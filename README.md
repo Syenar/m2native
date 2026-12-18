@@ -8,7 +8,7 @@ owned copy of *Majesty 2* (for example the *Majesty 2 Collection* on Steam or
 GOG), read from your install folder at run time. Nothing from the game is
 copied into this repository or its releases.
 
-Status: early. The data layer works on the base game; see
+Status: early. The data layer works on the whole Collection; see
 [docs/MILESTONES.md](docs/MILESTONES.md) for the plan.
 
 ## What works today
@@ -19,14 +19,16 @@ target/release/m2tool --game "C:/Program Files (x86)/Steam/steamapps/common/Maje
 target/release/m2tool ls entity/buildings/castle
 target/release/m2tool cat entity/buildings/castle/castle.def
 target/release/m2tool validate
+target/release/m2tool --expansion 3 verify
 ```
 
 * `m2-vfs` mounts the game's `.pak` archives and the `resource.mod` folder
-  into one case-insensitive file system. Plain ZIP paks are read; encrypted
-  paks (expansions, DLC packs, texts) are detected and listed.
+  into one case-insensitive file system, including the encrypted paks of the
+  expansions, DLC packs and localized text. Keys are derived from your own
+  `Majesty2.exe`; none are in this repository.
 * `m2-sdl` parses the brace-structured text the game uses for nearly all of
   its definitions (`.def`, `.inc`, `.mi`, `.set`, `.material`, `.fx`, ...).
-  On the base game, all 12,075 such files parse (about one million nodes).
+  With all three expansions, all 18,972 such files parse (2.25 million nodes).
 * `m2tool` lists, extracts and validates resources.
 
 ## How it is built

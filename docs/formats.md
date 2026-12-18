@@ -13,23 +13,32 @@ Two kinds, told apart by the first two bytes:
   encryption, no ZIP64. Traced: io.dll mounts them with minizip 1.01.
 * **Encrypted**: every expansion pak, `resource_pp_01..04.pak`,
   `resource.std.pak`, `resource.editor.pak`, `texts.pak`, `2d_patch.pak`,
-  `3d_patch.pak`. The first u16 is a key check word; the rest is a ZIP inside
-  a Rijndael stream with 0x8000-byte blocks.
+  `3d_patch.pak`. The whole file is a ZIP encrypted in 16-byte blocks.
 
-Key derivation, traced in `Majesty2.exe` (`FileSystem::Crypt`):
+Encryption, traced in `Majesty2.exe` (`FileSystem::Crypt`,
+`FileSystem::Secure`) and implemented in `crates/m2-vfs/src/crypt.rs`:
 
-* `StreamFactory::Create(name, mode)` lowercases the name and picks
-  `PakSetKeyCrypters` for `.pak` files.
-* The stream reads the check word, derives a key string from the file name,
-  and calls `SetKey(string, index, crypter)`.
-* `SetKey` hashes `string || u32 index` with MD5 and maps the digest to a
-  16-byte password through `PakExeDecryptPassword`, an obfuscated 32-entry
-  table built by code in the exe. The XOR of the password's eight u16 words
-  must equal the check word; then the Rijndael crypter is keyed with it.
+1. `StreamFactory::Create` picks `PakSetKeyCrypters` for `.pak` files and
+   opens a `FileRijndaelStream` with 0x8000-byte buffers.
+2. The key name is the file name only, lowercased (`resource.expansion_1.pak`).
+3. `PakSetKeyCrypters::SetKey` computes `MD5(name || u32 LE file size)` and
+   passes it to `PakExeDecryptPassword`, which looks it up in a 32-entry
+   table. The table is written byte by byte by obfuscated code
+   (`mov byte [ebx], imm8; inc ebx`, 0x82 bytes per entry, entered through a
+   `push; stc; jnc; ret` trampoline and visited in pseudo-random order).
+   Each entry is 16 digest bytes and 16 key bytes, both XOR a 32-bit mask
+   set at run time. Every shipped pak (25 of them) has an entry.
+4. The XOR of the key's eight u16 words is compared with the file's first
+   u16. Equal means the pak is stored plain (true for the four base paks,
+   whose check word is `PK`); otherwise every 16-byte block is decrypted as:
+   `b[j] ^= b[j+1]` for j = 0..14, then AES-128 decrypt (the exe's
+   `Rijndael` class, standard S-box), then `b[j] ^= b[j-1]` for j = 15..1.
+   Blocks are independent, so any range can be read directly.
 
-Open question (milestone M1b): which name form and index the game passes, so
-that the check words match. Keys will be derived at run time from the
-player's own `Majesty2.exe`; m2native will not contain them.
+m2native reads the table from the player's Majesty2.exe (found through the
+trampoline code, not its contents) and recovers the mask from the player's
+paks, so no key material is in the source. `m2tool verify` decrypts and
+CRC-checks every file: 24 paks, about 2 GB, with no errors.
 
 Mount order and overrides: provisional (base, patch, DLC packs,
 localization, then the `resource.mod` folder). To be confirmed in io.dll

@@ -7,12 +7,12 @@
 //! Nothing here ships or copies game data: every byte is read from the
 //! player's own install at run time.
 //!
-//! Pak archives come in two kinds (see `docs/formats/pak.md`):
-//! * plain ZIP (first two bytes `PK`), e.g. `resource/resource.pak`;
-//! * encrypted (a 16-bit check word, then a Rijndael-encrypted ZIP), e.g. the
-//!   expansion and `resource_pp_*` paks. Those are detected and reported as
-//!   [`PakKind::Encrypted`]; decryption is milestone M1b.
+//! Pak archives are ZIP files, stored either plain or encrypted (the
+//! expansion, DLC, text and patch paks). Encrypted paks are decrypted on the
+//! fly with keys derived from the player's own Majesty2.exe; see [`crypt`]
+//! and `docs/formats.md`.
 
+pub mod crypt;
 mod zip;
 
 use std::collections::HashMap;
@@ -20,6 +20,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+pub use crypt::KeyTable;
 pub use zip::{ZipArchive, ZipEntry};
 
 #[derive(Debug, thiserror::Error)]
@@ -28,7 +29,7 @@ pub enum VfsError {
     Io(PathBuf, std::io::Error),
     #[error("{0}: {1}")]
     Format(PathBuf, String),
-    #[error("{0}: encrypted pak (not yet supported)")]
+    #[error("{0}: encrypted pak, but no key table was loaded")]
     Encrypted(PathBuf),
     #[error("resource not found: {0}")]
     NotFound(String),
@@ -80,7 +81,11 @@ pub enum Mount {
 impl Mount {
     pub fn label(&self) -> String {
         match self {
-            Mount::Pak { archive } => archive.path().display().to_string(),
+            Mount::Pak { archive } => format!(
+                "{}{}",
+                archive.path().display(),
+                if archive.is_encrypted() { " (decrypted)" } else { "" }
+            ),
             Mount::Folder { root } => format!("{} (folder)", root.display()),
             Mount::Skipped { path, reason } => format!("{} (skipped: {reason})", path.display()),
         }
@@ -150,24 +155,30 @@ impl Vfs {
         Err(VfsError::NotAnInstall(start.to_owned()))
     }
 
-    /// Mount a player's install. Encrypted paks are listed as skipped for now.
+    /// Mount a player's install for an edition.
+    ///
+    /// Keys for encrypted paks come from the install's own Majesty2.exe. If
+    /// that table cannot be read, plain paks still mount and encrypted ones
+    /// are listed as skipped.
     pub fn mount_install(install: &Path, edition: Edition) -> Result<Self, VfsError> {
         let install = Self::find_install(install)?;
         let mut vfs = Vfs { install: install.clone(), mounts: Vec::new(), index: HashMap::new(), folder_files: Vec::new() };
+        let mut keys = KeyTable::load(&install.join("Majesty2.exe"));
         for rel in resource_paks(edition) {
             let path = install.join(rel);
             if !path.is_file() {
                 continue;
             }
-            match pak_kind(&path)? {
-                PakKind::Zip => {
-                    let archive = ZipArchive::open(&path)?;
-                    vfs.push(Mount::Pak { archive });
-                }
-                PakKind::Encrypted(w) => vfs.push(Mount::Skipped {
-                    path,
-                    reason: format!("encrypted, check word {w:#06x}"),
-                }),
+            let opened = match &mut keys {
+                Ok(k) => k.open(&path).and_then(|src| ZipArchive::from_source(&path, src)),
+                Err(e) => match pak_kind(&path)? {
+                    PakKind::Zip => ZipArchive::open(&path),
+                    PakKind::Encrypted(_) => Err(VfsError::Format(path.clone(), e.to_string())),
+                },
+            };
+            match opened {
+                Ok(archive) => vfs.push(Mount::Pak { archive }),
+                Err(e) => vfs.push(Mount::Skipped { path, reason: e.to_string() }),
             }
         }
         let modfolder = install.join("resource.mod");

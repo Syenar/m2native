@@ -8,16 +8,18 @@ real install. Every step starts by mapping the original behaviour with REA.
 * [x] Map the module structure and pak handling with REA.
 * [x] `m2-vfs`: plain ZIP paks, `resource.mod` overrides, case-insensitive names.
 * [x] `m2-sdl`: parser for all SDL text; 12,075/12,075 base-game files parse.
+* [x] `m2tool`: `verify` decrypts and CRC-checks every pak.
 * [x] `m2tool`: `info`, `ls`, `cat`, `validate`.
 
-## M1b Encrypted paks
+## M1b Encrypted paks (done, except mount points)
 
-* Finish tracing the key input (name form, index) for `PakSetKeyCrypters`.
-* Port `PakExeDecryptPassword`, reading its table from the player's own
-  `Majesty2.exe` at run time, and the Rijndael block stream.
-* Confirm mount order and override rules in io.dll `xRepository`.
-* Done when every pak in the Collection, including the three expansions and
-  `texts.pak` (all localized text), mounts and validates.
+* [x] Trace the key derivation (`PakSetKeyCrypters`, `PakExeDecryptPassword`)
+  and the block cipher with REA.
+* [x] Decrypt on the fly, with the table read from the player's own
+  `Majesty2.exe`. All 24 game paks verify (about 2 GB); all 18,972 SDL files
+  of the full Collection parse.
+* [ ] Confirm mount points and override order in io.dll `xRepository` (text
+  paks hold `enGUIne/...` paths that mount under the interface folder).
 
 ## M2 Asset formats and a viewer
 

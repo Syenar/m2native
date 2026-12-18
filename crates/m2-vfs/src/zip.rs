@@ -14,6 +14,7 @@ use std::sync::Mutex;
 
 use flate2::read::DeflateDecoder;
 
+use crate::crypt::PakSource;
 use crate::VfsError;
 
 const EOCD_SIG: u32 = 0x0605_4b50;
@@ -39,11 +40,21 @@ impl ZipEntry {
 }
 
 /// An opened ZIP archive: its path and central directory.
-#[derive(Debug)]
 pub struct ZipArchive {
     path: PathBuf,
     entries: Vec<ZipEntry>,
-    file: Mutex<File>,
+    file: Mutex<PakSource>,
+    encrypted: bool,
+}
+
+impl std::fmt::Debug for ZipArchive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZipArchive")
+            .field("path", &self.path)
+            .field("entries", &self.entries.len())
+            .field("encrypted", &self.encrypted)
+            .finish()
+    }
 }
 
 fn u16le(b: &[u8], o: usize) -> u16 {
@@ -54,9 +65,16 @@ fn u32le(b: &[u8], o: usize) -> u32 {
 }
 
 impl ZipArchive {
+    /// Open a plain ZIP file.
     pub fn open(path: &Path) -> Result<Self, VfsError> {
-        let mut f = File::open(path).map_err(|e| VfsError::io(path, e))?;
-        let len = f.metadata().map_err(|e| VfsError::io(path, e))?.len();
+        let f = File::open(path).map_err(|e| VfsError::io(path, e))?;
+        Self::from_source(path, PakSource::Plain(f))
+    }
+
+    /// Open a ZIP from a plain or decrypting source.
+    pub fn from_source(path: &Path, mut f: PakSource) -> Result<Self, VfsError> {
+        let encrypted = f.is_encrypted();
+        let len = f.seek(SeekFrom::End(0)).map_err(|e| VfsError::io(path, e))?;
         // EOCD is 22 bytes plus an optional comment of up to 65535 bytes.
         let tail_len = len.min(22 + 65535);
         f.seek(SeekFrom::Start(len - tail_len)).map_err(|e| VfsError::io(path, e))?;
@@ -100,7 +118,12 @@ impl ZipArchive {
             entries.push(ZipEntry { name, method, crc32, compressed_size, size, local_header_offset });
             p += 46 + name_len + extra_len + comment_len;
         }
-        Ok(Self { path: path.to_owned(), entries, file: Mutex::new(f) })
+        Ok(Self { path: path.to_owned(), entries, file: Mutex::new(f), encrypted })
+    }
+
+    /// True when the pak is stored encrypted on disk.
+    pub fn is_encrypted(&self) -> bool {
+        self.encrypted
     }
 
     pub fn path(&self) -> &Path {

@@ -5,6 +5,7 @@
 //!   m2tool [--game DIR] ls [PREFIX]
 //!   m2tool [--game DIR] cat NAME            (raw bytes to stdout)
 //!   m2tool [--game DIR] validate            (parse every SDL text file)
+//!   m2tool [--game DIR] verify              (read every file in every pak, checking CRCs)
 //!
 //! With no --game, the current folder and its parents are searched for
 //! Majesty2.exe, then the default Steam library paths.
@@ -75,6 +76,7 @@ fn main() -> Result<()> {
             }
         }
         "validate" => validate(&vfs),
+        "verify" => verify(&vfs),
         other => bail!("unknown command {other}"),
     }
 }
@@ -135,5 +137,42 @@ fn validate(vfs: &Vfs) -> Result<()> {
     if !failed.is_empty() {
         std::process::exit(1);
     }
+    Ok(())
+}
+
+/// Read and CRC-check every entry of every mounted pak, including entries
+/// that later mounts override.
+fn verify(vfs: &Vfs) -> Result<()> {
+    let mut bad = 0usize;
+    for m in vfs.mounts() {
+        match m {
+            Mount::Pak { archive } => {
+                let mut ok = 0usize;
+                let mut bytes = 0u64;
+                for e in archive.entries().iter().filter(|e| !e.is_dir()) {
+                    match archive.read(e) {
+                        Ok(d) => {
+                            ok += 1;
+                            bytes += d.len() as u64;
+                        }
+                        Err(err) => {
+                            bad += 1;
+                            println!("  FAIL {err}");
+                        }
+                    }
+                }
+                println!("{:6} files {:>6} MB  {}", ok, bytes >> 20, m.label());
+            }
+            Mount::Skipped { .. } => {
+                bad += 1;
+                println!("  SKIPPED {}", m.label());
+            }
+            Mount::Folder { .. } => println!("  {}", m.label()),
+        }
+    }
+    if bad > 0 {
+        bail!("{bad} problems");
+    }
+    println!("all paks verified");
     Ok(())
 }
