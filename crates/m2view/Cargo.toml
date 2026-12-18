@@ -1,0 +1,20 @@
+[package]
+name = "m2view"
+description = "Viewer for Majesty 2 models and maps, read from the player's own install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+m2-vfs.workspace = true
+m2-sdl.workspace = true
+m2-mesh.workspace = true
+m2-terrain.workspace = true
+wgpu = "31"
+winit = "0.30"
+glam = { version = "0.30", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
+ddsfile = "0.6"
+png = "0.18"

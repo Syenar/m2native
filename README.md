@@ -33,6 +33,9 @@ target/release/m2tool --expansion 3 verify
   All 6,525 mesh files of the Collection parse.
 * `m2-anim` reads `.anm` bone animations (all 1,499 parse).
 * `m2-terrain` reads map heightmaps and grass maps (all shipped maps parse).
+* `m2view` shows a model or map from your install:
+  `m2view --expansion 3 map/multiplayer_missions/mp_01` (add `--shot out.png`
+  to save a picture instead of opening a window).
 * `m2tool` lists, extracts and validates resources, and exports a mesh as OBJ.
 
 ## How it is built
