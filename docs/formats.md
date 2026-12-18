@@ -210,6 +210,15 @@ A dotted name like `Mover.FootMover` or `Behaviour.HeroBehaviour` is the
 interface and the concrete class. Names are matched case-insensitively by the
 registry (both `EntityNationality` and `entitynationality` occur).
 
+Game components derive from `xEntity::eExtender` (scene.dll) and
+`xDda::eServer` (dda.dll), a reflection layer: they publish named fields and
+react to changes in `DDA_Handle` (vtable slot 2). `tools/rtti.ts` recovers
+every class, base class and vtable from Majesty2.exe's RTTI (2,391 classes
+with vtables) and names slots from the DLL exports and import thunks. For
+example `Game::Health` (vtable 0x89b30c) handles `value`, `min` and `max`
+(fields at +0x1c, +0x20, +0x24) in 0x56d880: it clamps value to the range and,
+on a change, sends event 0x6ad122 with the owner entity and the difference.
+
 `m2tool extenders` counts them over all 7,371 definitions (all parse):
 
 | Node | Definitions |

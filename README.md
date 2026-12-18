@@ -31,6 +31,7 @@ target/release/m2tool --expansion 3 verify
   With all three expansions, all 18,972 such files parse (2.25 million nodes).
 * `m2-mesh` reads `.mesh` models and map geometry, with skinning data.
   All 6,525 mesh files of the Collection parse.
+* `tools/rtti.ts` (Bun) lists the classes and vtables of the game executable from its RTTI.
 * `m2-anim` reads `.anm` bone animations (all 1,499 parse).
 * `m2-terrain` reads map heightmaps and grass maps (all shipped maps parse).
 * `m2-world` reads map instances and model skeletons.
