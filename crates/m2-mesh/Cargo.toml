@@ -1,0 +1,9 @@
+[package]
+name = "m2-mesh"
+description = "Reader for Majesty 2 .mesh files (PMSH mesh containers with PM01 poly meshes)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true

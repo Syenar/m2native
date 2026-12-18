@@ -6,6 +6,9 @@
 //!   m2tool [--game DIR] cat NAME            (raw bytes to stdout)
 //!   m2tool [--game DIR] validate            (parse every SDL text file)
 //!   m2tool [--game DIR] grep TEXT [PREFIX]  (case-insensitive search in text resources)
+//!   m2tool [--game DIR] meshes              (parse every .mesh file)
+//!   m2tool [--game DIR] mesh NAME           (describe one .mesh)
+//!   m2tool [--game DIR] obj NAME            (first mesh of a .mesh as Wavefront OBJ on stdout)
 //!   m2tool [--game DIR] verify              (read every file in every pak, checking CRCs)
 //!
 //! With no --game, the current folder and its parents are searched for
@@ -78,6 +81,9 @@ fn main() -> Result<()> {
         }
         "validate" => validate(&vfs),
         "verify" => verify(&vfs),
+        "meshes" => meshes(&vfs),
+        "mesh" => mesh_info(&vfs, args.get(1).context("mesh needs a resource name")?),
+        "obj" => mesh_obj(&vfs, args.get(1).context("obj needs a resource name")?),
         "grep" => {
             let needle = args.get(1).context("grep needs a text to find")?.to_ascii_lowercase();
             let prefix = m2_vfs::normalize(args.get(2).map(String::as_str).unwrap_or(""));
@@ -197,6 +203,95 @@ fn grep(vfs: &Vfs, needle: &[u8], prefix: &str) -> Result<()> {
                     return Ok(());
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+fn meshes(vfs: &Vfs) -> Result<()> {
+    let (mut ok, mut models, mut tris, mut skinned) = (0usize, 0usize, 0usize, 0usize);
+    let mut formats: BTreeMap<u16, usize> = BTreeMap::new();
+    let mut failed: Vec<(String, String)> = Vec::new();
+    for n in vfs.names().into_iter().filter(|n| ext(n) == "mesh") {
+        match m2_mesh::parse(&vfs.read(n)?) {
+            Ok(f) => {
+                ok += 1;
+                for m in &f.meshes {
+                    models += 1;
+                    tris += m.indices.len() / 3;
+                    if !m.bones.is_empty() {
+                        skinned += 1;
+                    }
+                    for sm in &m.submeshes {
+                        *formats.entry(sm.format).or_default() += 1;
+                    }
+                }
+            }
+            Err(e) => failed.push((n.to_owned(), e.to_string())),
+        }
+    }
+    println!("mesh: {ok} files, {models} meshes ({skinned} skinned), {tris} triangles, {} failed", failed.len());
+    for (f, c) in &formats {
+        let l = m2_mesh::VertexLayout::from_format(*f);
+        println!("  format {f:#06x}: {c} submeshes, {} bytes", l.size);
+    }
+    for (n, e) in failed.iter().take(40) {
+        println!("  FAIL {n}: {e}");
+    }
+    if !failed.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn mesh_info(vfs: &Vfs, name: &str) -> Result<()> {
+    let f = m2_mesh::parse(&vfs.read(name)?)?;
+    for m in &f.meshes {
+        println!(
+            "{}: {} vertices x {} bytes, {} triangles, {} bones, bounds {:?}",
+            m.name,
+            m.vertex_count,
+            m.stride,
+            m.indices.len() / 3,
+            m.bones.len(),
+            m.bounds
+        );
+        for sm in &m.submeshes {
+            println!(
+                "  {:<24} format {:#06x} tris {}+{} verts {}+{} flags {:#x} palette {:?}",
+                sm.material, sm.format, sm.first_triangle, sm.triangle_count, sm.first_vertex, sm.vertex_count, sm.flags, sm.bone_palette
+            );
+        }
+        if !m.bones.is_empty() {
+            println!("  bones: {}", m.bones.join(", "));
+        }
+    }
+    Ok(())
+}
+
+fn mesh_obj(vfs: &Vfs, name: &str) -> Result<()> {
+    let f = m2_mesh::parse(&vfs.read(name)?)?;
+    let m = f.meshes.first().context("no meshes")?;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let fmt = m.submeshes.iter().map(|s| s.format).max_by_key(|f| m2_mesh::VertexLayout::from_format(*f).size).unwrap_or(1);
+    let l = m2_mesh::VertexLayout::from_format(fmt);
+    for i in 0..m.vertex_count as usize {
+        let [x, y, z] = m.floats::<3>(i, l.position.unwrap_or(0));
+        writeln!(out, "v {x} {y} {z}")?;
+        if l.texcoords.1 > 0 {
+            let [u, v] = m.floats::<2>(i, l.texcoords.0);
+            writeln!(out, "vt {u} {}", 1.0 - v)?;
+        }
+        if let Some(o) = l.normal {
+            let [x, y, z] = m.floats::<3>(i, o);
+            writeln!(out, "vn {x} {y} {z}")?;
+        }
+    }
+    for sm in &m.submeshes {
+        writeln!(out, "g {}", sm.material)?;
+        for [a, b, c] in m.triangles(sm) {
+            let (a, b, c) = (a + 1, b + 1, c + 1);
+            writeln!(out, "f {a}/{a}/{a} {b}/{b}/{b} {c}/{c}/{c}")?;
         }
     }
     Ok(())

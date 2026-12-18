@@ -92,11 +92,45 @@ Seen and parsed in full by `m2-sdl`. Nested brace nodes:
 * Resource paths are absolute (`/entity/...`), relative to the file, or
   `$/...` (a library root, to be traced).
 
+## `.mesh` (traced, read by `m2-mesh`)
+
+Traced with REA in render.dll and scene.dll, whose export tables name the
+functions. All integers little-endian; strings are a `u8` length then bytes.
+
+* Container (`eMeshContainer`, render.dll 0x10023d50): `"PMSH"`, `"MTBL"`,
+  `i32` count, then per mesh a name string and a `u32` offset counted from
+  the end of the table. A mesh runs to the next offset or the end of file.
+* Mesh blob: `"MESH"`, a kind, then chunks until the blob ends (`eMesh::Load`
+  0x10022af0). Chunks carry no size.
+* Kind `PM01`, `ePolyMesh::LoadChunk` (0x10028370), models:
+  * `BNDS`: 6 floats, min and max corner.
+  * `SUBM`: `u16` format, `u16` first triangle, `u16` triangle count, `u16`
+    first vertex, `u16` vertex count, `u8` flags, `u8` unused; if
+    `flags & 2`, a `u8` count and that many bone palette bytes; then the
+    material name (`eSubMesh::Load` 0x1002add0).
+  * `VERT`: `u32` vertex count, `u16` stride, `u16` unused, then the vertices.
+    The stride is the widest submesh format; narrower submeshes use a prefix.
+  * `INDX`: `u32` count, then `u16` indices (absolute, three per triangle).
+  * `SKIN`: `u32` count, then bone names.
+* Kind `BM01`, `eBigMesh::LoadChunk` (scene.dll 0x1003a1a0), map geometry:
+  `BNDS`, `BSUB` (`u16` format, `u32` first triangle, `u32` triangle count,
+  material name), `VERT`, `IND4` (`u32` count, `u32` indices), `BAS2`
+  (12 floats), `InfG` (4 `i32` grid rectangle, 2 floats, `u32` count, `u16`
+  cells) and `MTLS` (`u32` size, then an SDL material library).
+* Vertex format bits (`VertexSizeByFormat` 0x1004e140 and the declaration
+  builder 0x1004e220), in memory order: `0x1` position (3 floats); bits 9..10
+  = n blend weights (n floats) followed by 4 `u8` bone indices; `0x2` normal
+  (3 floats); `0x4`, `0x8` two D3D colours; bits 4..7 = number of float2
+  texcoord sets; `0x100` tangent (4 floats).
+* Seen in the Collection: 6,525 files, 6,824 meshes (300 skinned), 5.1
+  million triangles, formats `0x13 0x17 0x113 0x117 0x213 0x217 0x413`.
+  Bone palettes hold one more entry than the mesh has bones and start at 0;
+  how the extra entry is used is not traced yet.
+
 ## Binary formats (seen, layouts to be traced in M2)
 
 | Ext | Magic | Notes |
 |---|---|---|
-| `.mesh` | `PMSH` `MTBL` ... `MESH` `PM01` `BNDS` `SUBM` | material table, mesh with bounds and submeshes |
 | `.anm` | `EANM` `FRMS` `BMAP` `FRM2` | frame count, bone map by name, per-frame transforms |
 | `.heightmap` | `HMAP` `MAP0` `MAP1`... | terrain heights plus named layers (`ground`, `shallow_water`, `water`, `fly_over`) |
 | `.grass` | `GRASPMAP` | grass type names then a density map |

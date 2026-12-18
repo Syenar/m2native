@@ -29,7 +29,9 @@ target/release/m2tool --expansion 3 verify
 * `m2-sdl` parses the brace-structured text the game uses for nearly all of
   its definitions (`.def`, `.inc`, `.mi`, `.set`, `.material`, `.fx`, ...).
   With all three expansions, all 18,972 such files parse (2.25 million nodes).
-* `m2tool` lists, extracts and validates resources.
+* `m2-mesh` reads `.mesh` models and map geometry, with skinning data.
+  All 6,525 mesh files of the Collection parse.
+* `m2tool` lists, extracts and validates resources, and exports a mesh as OBJ.
 
 ## How it is built
 
