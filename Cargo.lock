@@ -894,6 +894,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "m2-txml"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "m2-vfs"
 version = "0.1.0"
 dependencies = [
@@ -919,6 +926,7 @@ dependencies = [
  "m2-mesh",
  "m2-sdl",
  "m2-terrain",
+ "m2-txml",
  "m2-vfs",
  "m2-world",
 ]

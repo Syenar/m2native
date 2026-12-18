@@ -1,0 +1,9 @@
+[package]
+name = "m2-txml"
+description = "Reader for Majesty 2 binary TXML documents (gamedata tables)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true

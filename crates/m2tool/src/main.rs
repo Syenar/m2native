@@ -88,6 +88,15 @@ fn main() -> Result<()> {
         "anims" => anims(&vfs),
         "terrain" => terrain(&vfs),
         "extenders" => extenders(&vfs),
+        "txml" => match args.get(1) {
+            Some(n) => {
+                let mut out = String::new();
+                m2_txml::parse(&vfs.read(n)?)?.dump(0, &mut out);
+                print!("{out}");
+                Ok(())
+            }
+            None => txml_all(&vfs),
+        },
         "animcheck" => animcheck(&vfs, args.get(1).context("animcheck DIR ANIM")?, args.get(2).context("animcheck DIR ANIM")?),
         "skincheck" => skincheck(&vfs, args.get(1).context("skincheck DIR")?),
         "textures" => textures(&vfs),
@@ -495,6 +504,28 @@ fn animcheck(vfs: &Vfs, dir: &str, anim: &str) -> Result<()> {
 
 /// Tally the top-level nodes of every `.def` (`{entity ...}` children):
 /// these name the entity extenders (components) the game creates.
+/// Parse every binary TXML document in the install.
+fn txml_all(vfs: &Vfs) -> Result<()> {
+    let (mut ok, mut text, mut bad) = (0, 0, 0);
+    let names: Vec<String> = vfs.names().into_iter().filter(|n| n.ends_with(".xml")).map(String::from).collect();
+    for n in &names {
+        let d = vfs.read(n)?;
+        if !m2_txml::is_binary(&d) {
+            text += 1;
+            continue;
+        }
+        match m2_txml::parse(&d) {
+            Ok(_) => ok += 1,
+            Err(e) => {
+                bad += 1;
+                println!("{n}: {e}");
+            }
+        }
+    }
+    println!("{ok} binary TXML documents parsed, {bad} failed, {text} plain-text .xml skipped");
+    Ok(())
+}
+
 fn extenders(vfs: &Vfs) -> Result<()> {
     let mut count: std::collections::BTreeMap<String, usize> = Default::default();
     let (mut files, mut bad) = (0, 0);

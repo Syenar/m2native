@@ -361,3 +361,26 @@ DXT5 (327), uncompressed 16 and 32 bit (199, two of them volumes). One
 | `.xml` | XML | GUI layouts, Windows-1251 |
 | `.wav .mp3` | | sound, voices, music |
 | `.ogg` | | Theora video (in `video/`) |
+
+## Game data tables (binary TXML)
+
+Unit stats, actions, spells and similar tables are `.xml` files in a binary
+form, `txml binv2.0` (16 of the 211 `.xml` files; the rest are plain XML for
+the UI, campaigns and sound). The `.xsd` schema still ships beside each one.
+The layout was traced in Majesty2.exe at `TXML::BinaryReader::LoadNode`
+(0x73e980, `Source\TXMLBin.cpp`), and `m2-txml` reads it. All 16 parse
+(`m2tool txml`).
+
+* Header: the magic, then 5 `u32`s.
+* String table: `u32` count, `u32` blob size, then `count` pairs of
+  (`u32` offset, `u32` length) into the blob, then the blob. Id 0 is "".
+* Node: name id; attribute count and (name id, text id) pairs; value count
+  and (name id, `u32` type, data) triples; child count and children.
+* Value types: 0 int, 1 float, 2 string id, 3 bool (1 byte), 8 `u32`
+  (likely a colour), 9 `u32` size plus bytes, 5/6/10 8 bytes, 7 12 bytes and
+  11 16 bytes (vectors and rectangles, not identified yet).
+
+This is where combat stats live, not in the `.def` files. A unit's `Health`
+extender has a placeholder of 1, and `gamedata/units/rpg_params.xml` gives
+the real figures, for example `mks_guard`: `maxHealth` 100, `dps_hth` 8 and
+melee/ranged `Distance` and `Angle` ranges.
