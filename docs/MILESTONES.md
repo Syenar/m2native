@@ -55,7 +55,7 @@ real install. Every step starts by mapping the original behaviour with REA.
 
 * Entity definitions, buildings, heroes, monsters, economy and bounty flags.
 * Unit, building and economy logic: native `Game::` code in Majesty2.exe
-  (traced with REA). Animation state machines (`fsm.inc`; `.graphml` is its
+  (traced with REA; see classes.md for the 2,076 classes). Animation state machines (`fsm.inc`; `.graphml` is its
   editor source) and the small `.es` script interpreter.
 * A fixed-step, deterministic tick (needed for multiplayer lockstep).
 * Done when a campaign map runs headless and matches the original's
