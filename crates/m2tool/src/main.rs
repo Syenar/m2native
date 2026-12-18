@@ -5,6 +5,7 @@
 //!   m2tool [--game DIR] ls [PREFIX]
 //!   m2tool [--game DIR] cat NAME            (raw bytes to stdout)
 //!   m2tool [--game DIR] validate            (parse every SDL text file)
+//!   m2tool [--game DIR] grep TEXT [PREFIX]  (case-insensitive search in text resources)
 //!   m2tool [--game DIR] verify              (read every file in every pak, checking CRCs)
 //!
 //! With no --game, the current folder and its parents are searched for
@@ -77,6 +78,11 @@ fn main() -> Result<()> {
         }
         "validate" => validate(&vfs),
         "verify" => verify(&vfs),
+        "grep" => {
+            let needle = args.get(1).context("grep needs a text to find")?.to_ascii_lowercase();
+            let prefix = m2_vfs::normalize(args.get(2).map(String::as_str).unwrap_or(""));
+            grep(&vfs, needle.as_bytes(), &prefix)
+        }
         other => bail!("unknown command {other}"),
     }
 }
@@ -90,7 +96,7 @@ fn info(vfs: &Vfs) -> Result<()> {
     println!("install: {}", vfs.install().display());
     for m in vfs.mounts() {
         let n = match m {
-            Mount::Pak { archive } => archive.entries().iter().filter(|e| !e.is_dir()).count(),
+            Mount::Pak { archive, .. } => archive.entries().iter().filter(|e| !e.is_dir()).count(),
             _ => 0,
         };
         println!("  mount {:6} files  {}", n, m.label());
@@ -146,7 +152,7 @@ fn verify(vfs: &Vfs) -> Result<()> {
     let mut bad = 0usize;
     for m in vfs.mounts() {
         match m {
-            Mount::Pak { archive } => {
+            Mount::Pak { archive, .. } => {
                 let mut ok = 0usize;
                 let mut bytes = 0u64;
                 for e in archive.entries().iter().filter(|e| !e.is_dir()) {
@@ -174,5 +180,24 @@ fn verify(vfs: &Vfs) -> Result<()> {
         bail!("{bad} problems");
     }
     println!("all paks verified");
+    Ok(())
+}
+
+/// Print lines of text resources that contain `needle` (ASCII case-insensitive).
+fn grep(vfs: &Vfs, needle: &[u8], prefix: &str) -> Result<()> {
+    const TEXT: &[&str] = &["def", "inc", "mi", "set", "material", "fx", "ebm", "mover", "mdl", "xml", "txt", "con", "graphml", "xsd", "tuv", "hlsl"];
+    let mut out = std::io::stdout().lock();
+    for n in vfs.names().into_iter().filter(|n| n.starts_with(prefix) && TEXT.contains(&ext(n))) {
+        let data = vfs.read(n)?;
+        for (i, line) in data.split(|&b| b == b'\n').enumerate() {
+            let low: Vec<u8> = line.iter().map(u8::to_ascii_lowercase).collect();
+            if low.windows(needle.len()).any(|w| w == needle) {
+                let text: String = line.iter().map(|&b| b as char).collect();
+                if writeln!(out, "{n}:{}: {}", i + 1, text.trim_end()).is_err() {
+                    return Ok(());
+                }
+            }
+        }
+    }
     Ok(())
 }

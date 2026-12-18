@@ -40,9 +40,36 @@ trampoline code, not its contents) and recovers the mask from the player's
 paks, so no key material is in the source. `m2tool verify` decrypts and
 CRC-checks every file: 24 paks, about 2 GB, with no errors.
 
-Mount order and overrides: provisional (base, patch, DLC packs,
-localization, then the `resource.mod` folder). To be confirmed in io.dll
-`xRepository`.
+### Mount table
+
+Traced with REA in Majesty2.exe. `FileSystem::MountResources` (0x72e510)
+calls `MountDefault` (0x72bc60, MountConfig.cpp), then `MountExpansion`
+(0x72dd50) for the edition chosen in the launcher. Editions come from a table
+at 0x8c0c98 (name, campaign, resource dir, localization dir, xbox dir, GUID,
+short name). Later mounts override earlier ones. Paths are relative to the
+install; mount points are virtual folders (`/` is the root).
+
+| Order | Source | Mount point |
+|---|---|---|
+| 1 | `resource.std/resource.std.pak` | `/` |
+| 2 | `resource.editor/resource.editor.pak` | `/` |
+| 3 | `localization/texts/texts.pak` (+ `_patch`) | `/` |
+| 4 | folders `localization/texts/video`, `localization/texts/enGUIne` | `/video`, `/enGUIne` |
+| 5 | `resource/resource.pak` (+ `resource_patch.pak`) | `/` |
+| 6 | folders `resource/video`, `resource/gameData/smp` | `/video`, `/gameData/smp` |
+| 7 | folder `localization/sound/2d` (voices) | `/music` |
+| 8 | folder `localization/sound/3d` (unit asks) | `/sound` |
+| 9 | `resource.mod/{entity,localization,interface,gameData,music,properties,set,sound,texture,video}` | the same name |
+| 10 | folder `user_maps` | `/map/Single_missions` |
+| 11 | `resource/resource_pp_01..04.pak` | `/` |
+| Expansion N | `localization.expansion_N/texts/texts.expansion_N.pak` (+ `_patch`), `resource.expansion_N/resource.expansion_N.pak` (+ `_patch`), then the same video, enGUIne, `sound/2d`→`/music`, `sound/3d`→`/sound` folders from the expansion dirs | as above |
+
+Two helpers explain the rest. `FUN_0072b950` mounts `X.pak` and then
+`X_patch.pak` if it exists. A folder mount (vtable slot 1 of the repository)
+also mounts the `.pak` files inside it at the folder's mount point, which is
+how `2d.pak` and `2d_patch.pak` end up under `/music`. The game's own dump of
+its file tree, `interface/file_system.txt`, and references such as
+`asks/#ATTACK_...` in `gameData/units/ask.xml` agree with this table.
 
 ## SDL text (`.def .inc .mi .set .material .fx .ebm .mover .mdl`)
 

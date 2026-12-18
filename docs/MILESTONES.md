@@ -11,15 +11,16 @@ real install. Every step starts by mapping the original behaviour with REA.
 * [x] `m2tool`: `verify` decrypts and CRC-checks every pak.
 * [x] `m2tool`: `info`, `ls`, `cat`, `validate`.
 
-## M1b Encrypted paks (done, except mount points)
+## M1b Encrypted paks and mount table (done)
 
 * [x] Trace the key derivation (`PakSetKeyCrypters`, `PakExeDecryptPassword`)
   and the block cipher with REA.
 * [x] Decrypt on the fly, with the table read from the player's own
   `Majesty2.exe`. All 24 game paks verify (about 2 GB); all 18,972 SDL files
   of the full Collection parse.
-* [ ] Confirm mount points and override order in io.dll `xRepository` (text
-  paks hold `enGUIne/...` paths that mount under the interface folder).
+* [x] Mount points and order traced in `FileSystem::MountDefault` and
+  `MountExpansion`; `m2-vfs` follows them (see `docs/formats.md`).
+* [x] `m2tool grep` searches text resources.
 
 ## M2 Asset formats and a viewer
 

@@ -41,7 +41,7 @@ with REA from the Steam *Majesty 2 Collection* build:
 
 ```
 crates/
-  m2-vfs   mounts paks and folders; ZIP reader; (next) pak decryption
+  m2-vfs   ZIP reader, pak decryption, the game's mount table
   m2-sdl   SDL text parser
   m2tool   command-line inspector and validator
 ```

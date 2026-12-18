@@ -71,22 +71,26 @@ pub enum Edition {
     Expansion(u8),
 }
 
+/// One entry in the mount table. `point` is the folder the mount appears
+/// under, normalized with a trailing `/` (empty for the root).
 #[derive(Debug)]
 pub enum Mount {
-    Pak { archive: ZipArchive },
-    Folder { root: PathBuf },
+    Pak { archive: ZipArchive, point: String },
+    Folder { root: PathBuf, point: String, files: Vec<String> },
     Skipped { path: PathBuf, reason: String },
 }
 
 impl Mount {
     pub fn label(&self) -> String {
+        let at = |p: &str| if p.is_empty() { "/".to_owned() } else { format!("/{p}") };
         match self {
-            Mount::Pak { archive } => format!(
-                "{}{}",
+            Mount::Pak { archive, point } => format!(
+                "{} at {}{}",
                 archive.path().display(),
+                at(point),
                 if archive.is_encrypted() { " (decrypted)" } else { "" }
             ),
-            Mount::Folder { root } => format!("{} (folder)", root.display()),
+            Mount::Folder { root, point, .. } => format!("{} (folder) at {}", root.display(), at(point)),
             Mount::Skipped { path, reason } => format!("{} (skipped: {reason})", path.display()),
         }
     }
@@ -98,48 +102,42 @@ struct Loc {
     entry: usize,
 }
 
-/// The mounted file system.
+/// The mounted file system. Later mounts override earlier ones.
 pub struct Vfs {
     install: PathBuf,
     mounts: Vec<Mount>,
     index: HashMap<String, Loc>,
-    folder_files: Vec<(usize, Vec<String>)>,
+    keys: Result<KeyTable, String>,
 }
 
-/// Mount order for the resource tree, earliest first (later overrides).
-///
-/// Provisional: inferred from file names (base, then patch, then DLC packs,
-/// then localization). The exact order and override rules live in io.dll
-/// `xRepository` and the Majesty2.exe launcher; confirming them is part of
-/// milestone M1b in `docs/MILESTONES.md`.
-fn resource_paks(edition: Edition) -> Vec<&'static str> {
-    let mut v = vec![
-        "resource.std/resource.std.pak",
-        "resource/resource.pak",
-        "resource/resource_patch.pak",
-        "resource/resource_pp_01.pak",
-        "resource/resource_pp_02.pak",
-        "resource/resource_pp_03.pak",
-        "resource/resource_pp_04.pak",
-        "localization/texts/texts.pak",
-        "localization/sound/2d/2d.pak",
-        "localization/sound/2d/2d_patch.pak",
-        "localization/sound/3d/3d.pak",
-        "localization/sound/3d/3d_patch.pak",
-    ];
-    if let Edition::Expansion(n) = edition {
-        for p in [
-            ["resource.expansion_1/resource.expansion_1.pak", "localization.expansion_1/texts/texts.expansion_1.pak", "localization.expansion_1/sound/2d/2d.expansion_1.pak", "localization.expansion_1/sound/3d/3d.expansion_1.pak"],
-            ["resource.expansion_2/resource.expansion_2.pak", "localization.expansion_2/texts/texts.expansion_2.pak", "localization.expansion_2/sound/2d/2d.expansion_2.pak", "localization.expansion_2/sound/3d/3d.expansion_2.pak"],
-            ["resource.expansion_3/resource.expansion_3.pak", "localization.expansion_3/texts/texts.expansion_3.pak", "localization.expansion_3/sound/2d/2d.expansion_3.pak", "localization.expansion_3/sound/3d/3d.expansion_3.pak"],
-        ]
-        .into_iter()
-        .take(n as usize)
-        {
-            v.extend(p);
-        }
+/// One edition row from the table in Majesty2.exe (0x8c0c98): the launcher's
+/// choice of base game or one expansion.
+struct EditionDirs {
+    name: &'static str,
+    resource: &'static str,
+    localization: &'static str,
+}
+
+fn edition_dirs(n: u8) -> Option<EditionDirs> {
+    Some(match n {
+        1 => EditionDirs { name: "expansion_1", resource: "resource.expansion_1", localization: "localization.expansion_1" },
+        2 => EditionDirs { name: "expansion_2", resource: "resource.expansion_2", localization: "localization.expansion_2" },
+        3 => EditionDirs { name: "expansion_3", resource: "resource.expansion_3", localization: "localization.expansion_3" },
+        _ => return None,
+    })
+}
+
+/// Folders of `resource.mod` that the game mounts over the data, in order.
+const MOD_FOLDERS: [&str; 10] =
+    ["entity", "localization", "interface", "gameData", "music", "properties", "set", "sound", "texture", "video"];
+
+fn point(p: &str) -> String {
+    let n = normalize(p);
+    if n.is_empty() || n.ends_with('/') {
+        n
+    } else {
+        n + "/"
     }
-    v
 }
 
 impl Vfs {
@@ -155,69 +153,135 @@ impl Vfs {
         Err(VfsError::NotAnInstall(start.to_owned()))
     }
 
-    /// Mount a player's install for an edition.
+    /// Mount a player's install for an edition, in the game's own order.
     ///
-    /// Keys for encrypted paks come from the install's own Majesty2.exe. If
-    /// that table cannot be read, plain paks still mount and encrypted ones
-    /// are listed as skipped.
+    /// Traced with REA in Majesty2.exe `FileSystem::MountResources`, which
+    /// calls `MountDefault` (MountConfig.cpp) and then `MountExpansion` for the
+    /// chosen edition only. `X_patch.pak` is mounted right after `X.pak`, and
+    /// a mounted folder also mounts the paks inside it. Later mounts win, as
+    /// they must for the patch paks to take effect. See `docs/formats.md`.
     pub fn mount_install(install: &Path, edition: Edition) -> Result<Self, VfsError> {
         let install = Self::find_install(install)?;
-        let mut vfs = Vfs { install: install.clone(), mounts: Vec::new(), index: HashMap::new(), folder_files: Vec::new() };
-        let mut keys = KeyTable::load(&install.join("Majesty2.exe"));
-        for rel in resource_paks(edition) {
-            let path = install.join(rel);
-            if !path.is_file() {
-                continue;
-            }
-            let opened = match &mut keys {
-                Ok(k) => k.open(&path).and_then(|src| ZipArchive::from_source(&path, src)),
-                Err(e) => match pak_kind(&path)? {
-                    PakKind::Zip => ZipArchive::open(&path),
-                    PakKind::Encrypted(_) => Err(VfsError::Format(path.clone(), e.to_string())),
-                },
-            };
-            match opened {
-                Ok(archive) => vfs.push(Mount::Pak { archive }),
-                Err(e) => vfs.push(Mount::Skipped { path, reason: e.to_string() }),
-            }
+        let keys = KeyTable::load(&install.join("Majesty2.exe")).map_err(|e| e.to_string());
+        let mut vfs = Vfs { install: install.clone(), mounts: Vec::new(), index: HashMap::new(), keys };
+        let loc = "localization";
+
+        // FileSystem::MountDefault
+        vfs.mount_pak("resource.std/resource.std.pak", "");
+        vfs.mount_pak("resource.editor/resource.editor.pak", "");
+        vfs.mount_pak_with_patch(&format!("{loc}/texts/texts.pak"), "");
+        vfs.mount_folder(&format!("{loc}/texts/video"), "video");
+        vfs.mount_folder(&format!("{loc}/texts/enGUIne"), "enGUIne");
+        vfs.mount_pak_with_patch("resource/resource.pak", "");
+        vfs.mount_folder("resource/video", "video");
+        vfs.mount_folder("resource/gameData/smp", "gameData/smp");
+        vfs.mount_folder(&format!("{loc}/sound/2d"), "music");
+        vfs.mount_folder(&format!("{loc}/sound/3d"), "sound");
+        for f in MOD_FOLDERS {
+            vfs.mount_folder(&format!("resource.mod/{f}"), f);
         }
-        let modfolder = install.join("resource.mod");
-        if modfolder.is_dir() {
-            vfs.push(Mount::Folder { root: modfolder });
+        vfs.mount_folder("user_maps", "map/Single_missions");
+        for n in 1..=4 {
+            vfs.mount_pak(&format!("resource/resource_pp_0{n}.pak"), "");
+        }
+
+        // FileSystem::MountExpansion, for the chosen edition only.
+        if let Edition::Expansion(n) = edition {
+            if let Some(ed) = edition_dirs(n) {
+                let (res, l10n) = (ed.resource, ed.localization);
+                vfs.mount_pak_with_patch(&format!("{l10n}/texts/texts.{}.pak", ed.name), "");
+                vfs.mount_pak_with_patch(&format!("{res}/{res}.pak"), "");
+                vfs.mount_folder(&format!("{res}/video"), "video");
+                vfs.mount_folder(&format!("{l10n}/texts/video"), "video");
+                vfs.mount_folder(&format!("{l10n}/texts/enGUIne"), "enGUIne");
+                vfs.mount_folder(&format!("{l10n}/sound/2d"), "music");
+                vfs.mount_folder(&format!("{l10n}/sound/3d"), "sound");
+            }
         }
         Ok(vfs)
+    }
+
+    /// `FUN_0072b950`: mount `X.pak`, then `X_patch.pak` if present.
+    fn mount_pak_with_patch(&mut self, rel: &str, at: &str) {
+        self.mount_pak(rel, at);
+        if let Some(stem) = rel.strip_suffix(".pak") {
+            self.mount_pak(&format!("{stem}_patch.pak"), at);
+        }
+    }
+
+    fn mount_pak(&mut self, rel: &str, at: &str) {
+        let path = self.install.join(rel);
+        if path.is_file() {
+            self.mount_pak_path(path, at);
+        }
+    }
+
+    fn mount_pak_path(&mut self, path: PathBuf, at: &str) {
+        let opened = match &mut self.keys {
+            Ok(k) => k.open(&path).and_then(|src| ZipArchive::from_source(&path, src)),
+            Err(e) => match pak_kind(&path) {
+                Ok(PakKind::Zip) => ZipArchive::open(&path),
+                Ok(PakKind::Encrypted(_)) => Err(VfsError::Format(path.clone(), e.clone())),
+                Err(e) => Err(e),
+            },
+        };
+        match opened {
+            Ok(archive) => self.push(Mount::Pak { archive, point: point(at) }),
+            Err(e) => self.push(Mount::Skipped { path, reason: e.to_string() }),
+        }
+    }
+
+    /// Mount a folder: the paks directly inside it (in name order), then its
+    /// loose files.
+    fn mount_folder(&mut self, rel: &str, at: &str) {
+        let root = self.install.join(rel);
+        if !root.is_dir() {
+            return;
+        }
+        let mut paks: Vec<PathBuf> = std::fs::read_dir(&root)
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        paks.retain(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak")));
+        paks.sort();
+        for p in paks {
+            self.mount_pak_path(p, at);
+        }
+        let mut stack = vec![root.clone()];
+        let mut files = Vec::new();
+        while let Some(d) = stack.pop() {
+            if let Ok(rd) = std::fs::read_dir(&d) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak")) && p.parent() == Some(&root) {
+                        // already mounted as an archive
+                    } else if let Ok(rel) = p.strip_prefix(&root) {
+                        files.push(rel.to_string_lossy().replace('\\', "/"));
+                    }
+                }
+            }
+        }
+        if !files.is_empty() {
+            files.sort();
+            self.push(Mount::Folder { root, point: point(at), files });
+        }
     }
 
     fn push(&mut self, m: Mount) {
         let mi = self.mounts.len();
         match &m {
-            Mount::Pak { archive } => {
+            Mount::Pak { archive, point } => {
                 for (ei, e) in archive.entries().iter().enumerate() {
                     if !e.is_dir() {
-                        self.index.insert(normalize(&e.name), Loc { mount: mi, entry: ei });
+                        self.index.insert(format!("{point}{}", normalize(&e.name)), Loc { mount: mi, entry: ei });
                     }
                 }
             }
-            Mount::Folder { root } => {
-                let mut stack = vec![root.clone()];
-                let mut files = Vec::new();
-                while let Some(d) = stack.pop() {
-                    if let Ok(rd) = std::fs::read_dir(&d) {
-                        for e in rd.flatten() {
-                            let p = e.path();
-                            if p.is_dir() {
-                                stack.push(p);
-                            } else if let Ok(rel) = p.strip_prefix(root) {
-                                files.push(rel.to_string_lossy().into_owned());
-                            }
-                        }
-                    }
-                }
-                files.sort();
+            Mount::Folder { point, files, .. } => {
                 for (ei, f) in files.iter().enumerate() {
-                    self.index.insert(normalize(f), Loc { mount: mi, entry: ei });
+                    self.index.insert(format!("{point}{}", normalize(f)), Loc { mount: mi, entry: ei });
                 }
-                self.folder_files.push((mi, files));
             }
             Mount::Skipped { .. } => {}
         }
@@ -252,14 +316,8 @@ impl Vfs {
         let key = normalize(name);
         let loc = *self.index.get(&key).ok_or_else(|| VfsError::NotFound(name.to_owned()))?;
         match &self.mounts[loc.mount] {
-            Mount::Pak { archive } => archive.read(&archive.entries()[loc.entry]),
-            Mount::Folder { root } => {
-                let files = &self
-                    .folder_files
-                    .iter()
-                    .find(|(m, _)| *m == loc.mount)
-                    .expect("folder mount indexed")
-                    .1;
+            Mount::Pak { archive, .. } => archive.read(&archive.entries()[loc.entry]),
+            Mount::Folder { root, files, .. } => {
                 let p = root.join(&files[loc.entry]);
                 std::fs::read(&p).map_err(|e| VfsError::io(&p, e))
             }
