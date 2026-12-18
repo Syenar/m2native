@@ -38,6 +38,9 @@ real install. Every step starts by mapping the original behaviour with REA.
   (diffuse, second `blend` layer, alpha test).
 * [x] `m2-world`: map instances (`map`, `.mi`), bone links, building pieces
   and `.mdl` skeletons; `m2view` places every entity on all 58 shipped maps.
+* [x] Skinned models and animation playback in `m2view` (`--anim CLIP`).
+* [ ] Animation frame rate, blending (`blend`/`pose` in `anim.inc`) and the
+  `.anm` key flags 0x04/0x08/0x10.
 * [ ] Building piece and upgrade visibility from the game logic (provisional
   rule in the viewer), effects and decals, `.tuv` atlases.
 * `m2view`: a wgpu window that shows any model with its animation, and any

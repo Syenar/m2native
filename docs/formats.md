@@ -199,6 +199,26 @@ into another folder's `.material`. Material kinds are `simple`, `blend` (two
 layers), `bump`, `envmap`, `water` (surface texture in `simple`, a `color`)
 and `sky`.
 
+## Skinning and animation playback (traced, used by `m2view`)
+
+`ePolyView::UpdateSkinBones` (scene.dll 0x10035600) finds each `SKIN` bone
+name in the skeleton, and `ePolyView::InitSkinMatrices` (0x100356d0) calls
+`ePolyMesh::InitSkinBone` (render.dll 0x10027bc0) for each skin slot with the
+view bone's matrix and the inverse of the slot bone's bind matrix. Skin slot 0
+is the bone that shows the mesh (`{view poly ...}`); slot k is `SKIN` name
+k-1. A skinned vertex has 3 index bytes that go through the submesh palette
+to a slot, and 2 stored weights; the third weight is 1 minus the other two.
+(`m2tool skincheck DIR` confirms the slot order: with it, vertices sit next to
+their bones in the bind pose.)
+
+`.anm` keys are bone-local: the quaternion gives the same rotation rows as the
+`.mdl` (`m2tool animcheck DIR CLIP` compares them; static bones match
+exactly), and the translation replaces the bone position. The folder's
+`anim.inc` lists clips as `{binary "NAME" {speed S}}` (read by
+`xBone::eAnimationSystem::Load`, 0x10024380). The base frame rate that speed
+scales is not traced yet; `m2view` assumes 30 frames per second and
+interpolates linearly between keys.
+
 ## Textures
 
 Plain DirectDraw Surface files: DXT1 (923, plus 13 cube maps), DXT3 (8),

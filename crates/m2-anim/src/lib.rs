@@ -183,3 +183,62 @@ pub fn parse(data: &[u8]) -> Result<Animation> {
     }
     Ok(a)
 }
+
+/// Per-bone key tracks of an [`Animation`], for sampling at any time.
+#[derive(Debug, Clone)]
+pub struct Clip {
+    pub frame_count: u32,
+    /// Names from `BMAP`, in track order.
+    pub bones: Vec<String>,
+    tracks: Vec<Vec<(f32, Option<[f32; 3]>, Option<[f32; 4]>)>>,
+}
+
+impl Clip {
+    pub fn new(a: &Animation) -> Clip {
+        let mut tracks = vec![Vec::new(); a.bones.len()];
+        for f in &a.frames {
+            for k in &f.keys {
+                if let Some(t) = tracks.get_mut(k.bone as usize) {
+                    t.push((f.frame as f32, k.translation, k.rotation));
+                }
+            }
+        }
+        for t in &mut tracks {
+            t.sort_by(|a: &(f32, _, _), b| a.0.total_cmp(&b.0));
+        }
+        Clip { frame_count: a.frame_count, bones: a.bones.iter().map(|b| b.name.clone()).collect(), tracks }
+    }
+
+    /// Bone-local translation and rotation (quaternion x, y, z, w) of track
+    /// `bone` at `frame`, interpolated linearly between its keys (provisional:
+    /// the engine's interpolation is not traced yet). `None` where the track
+    /// has no data.
+    pub fn sample(&self, bone: usize, frame: f32) -> (Option<[f32; 3]>, Option<[f32; 4]>) {
+        let Some(t) = self.tracks.get(bone).filter(|t| !t.is_empty()) else { return (None, None) };
+        let i = t.partition_point(|k| k.0 <= frame);
+        if i == 0 {
+            return (t[0].1, t[0].2);
+        }
+        if i == t.len() {
+            return (t[i - 1].1, t[i - 1].2);
+        }
+        let (a, b) = (&t[i - 1], &t[i]);
+        let s = ((frame - a.0) / (b.0 - a.0).max(1e-6)).clamp(0.0, 1.0);
+        let tr = match (a.1, b.1) {
+            (Some(x), Some(y)) => Some(std::array::from_fn(|k| x[k] + (y[k] - x[k]) * s)),
+            (x, y) => x.or(y),
+        };
+        let rot = match (a.2, b.2) {
+            (Some(x), Some(mut y)) => {
+                if x.iter().zip(&y).map(|(p, q)| p * q).sum::<f32>() < 0.0 {
+                    y = y.map(|v| -v);
+                }
+                let q: [f32; 4] = std::array::from_fn(|k| x[k] + (y[k] - x[k]) * s);
+                let n = q.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
+                Some(q.map(|v| v / n))
+            }
+            (x, y) => x.or(y),
+        };
+        (tr, rot)
+    }
+}

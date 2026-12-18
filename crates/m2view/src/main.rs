@@ -222,7 +222,7 @@ impl Renderer {
         let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytemuck::cast_slice(&s.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
         let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
@@ -439,6 +439,7 @@ struct App {
     cam: Camera,
     drag: Option<MouseButton>,
     last: Option<(f64, f64)>,
+    start: std::time::Instant,
 }
 
 impl ApplicationHandler for App {
@@ -530,6 +531,12 @@ impl ApplicationHandler for App {
                     }
                     _ => return,
                 };
+                if let Some(skin) = self.scene.skin.as_ref().filter(|s| s.frame_count() > 1) {
+                    let t = self.start.elapsed().as_secs_f32() * skin.fps;
+                    skin.pose(t % (skin.frame_count() - 1) as f32, &mut self.scene.vertices);
+                    r.queue.write_buffer(&r.vbuf, 0, bytemuck::cast_slice(&self.scene.vertices));
+                    window.request_redraw();
+                }
                 let view = frame.texture.create_view(&Default::default());
                 r.render(&view, config.width, config.height, &self.cam);
                 r.queue.present(frame);
@@ -557,12 +564,15 @@ fn default_install() -> Option<PathBuf> {
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (mut game, mut edition, mut name, mut shot) = (None, Edition::Base, None, None);
+    let (mut anim, mut frame) = (None, 0f32);
     let mut at: Option<[f32; 4]> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--game" => game = args.next().map(PathBuf::from),
             "--expansion" => edition = Edition::Expansion(args.next().context("--expansion N")?.parse()?),
             "--shot" => shot = args.next(),
+            "--anim" => anim = args.next(),
+            "--frame" => frame = args.next().context("--frame N")?.parse()?,
             "--at" => {
                 let mut v = [0f32; 4];
                 for x in &mut v {
@@ -573,10 +583,15 @@ fn main() -> Result<()> {
             _ => name = Some(a),
         }
     }
-    let name = name.context("usage: m2view [--game DIR] [--expansion N] NAME [--shot OUT.png]")?;
+    let name = name.context("usage: m2view [--game DIR] [--expansion N] NAME [--anim CLIP] [--frame N] [--at X Y Z DIST] [--shot OUT.png]")?;
     let game = game.or_else(default_install).context("Majesty 2 install not found; pass --game DIR")?;
     let vfs = Vfs::mount_install(&game, edition)?;
-    let scene = scene::load(&vfs, &name)?;
+    let mut scene = scene::load(&vfs, &name, anim.as_deref())?;
+    if let Some(skin) = &scene.skin {
+        let mut v = std::mem::take(&mut scene.vertices);
+        skin.pose(frame, &mut v);
+        scene.vertices = v;
+    }
     println!(
         "{}: {} vertices, {} triangles, {} draws, {} textures",
         scene.title,
@@ -602,6 +617,7 @@ fn main() -> Result<()> {
         cam,
         drag: None,
         last: None,
+        start: std::time::Instant::now(),
     };
     el.run_app(&mut app)?;
     Ok(())

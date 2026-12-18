@@ -34,7 +34,7 @@ target/release/m2tool --expansion 3 verify
 * `m2-anim` reads `.anm` bone animations (all 1,499 parse).
 * `m2-terrain` reads map heightmaps and grass maps (all shipped maps parse).
 * `m2-world` reads map instances and model skeletons.
-* `m2view` shows a model or a whole map with its scenery and buildings:
+* `m2view` shows a model (animated with `--anim CLIP`) or a whole map with its scenery and buildings:
   `m2view --expansion 3 map/multiplayer_missions/mp_01` (add `--shot out.png`
   to save a picture instead of opening a window).
 * `m2tool` lists, extracts and validates resources, and exports a mesh as OBJ.

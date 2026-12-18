@@ -87,6 +87,8 @@ fn main() -> Result<()> {
         "meshes" => meshes(&vfs),
         "anims" => anims(&vfs),
         "terrain" => terrain(&vfs),
+        "animcheck" => animcheck(&vfs, args.get(1).context("animcheck DIR ANIM")?, args.get(2).context("animcheck DIR ANIM")?),
+        "skincheck" => skincheck(&vfs, args.get(1).context("skincheck DIR")?),
         "textures" => textures(&vfs),
         "mesh" => mesh_info(&vfs, args.get(1).context("mesh needs a resource name")?),
         "obj" => mesh_obj(&vfs, args.get(1).context("obj needs a resource name")?),
@@ -269,6 +271,20 @@ fn mesh_info(vfs: &Vfs, name: &str) -> Result<()> {
             println!("  grid rect {:?} params {:?} cells {}", g.rect, g.params, g.cells.len());
         }
         for sm in &m.submeshes {
+            let l = m2_mesh::VertexLayout::from_format(sm.format);
+            if let (Some(bi), Some((wo, wn))) = (l.bone_indices, l.weights) {
+                let (mut max_idx, mut wmin, mut wmax) = (0u8, f32::MAX, f32::MIN);
+                for v in sm.first_vertex as usize..(sm.first_vertex + sm.vertex_count) as usize {
+                    let raw = m.vertex(v);
+                    let ws: f32 = (0..wn).map(|k| f32::from_le_bytes(raw[wo + 4 * k..wo + 4 * k + 4].try_into().unwrap())).sum();
+                    wmin = wmin.min(ws);
+                    wmax = wmax.max(ws);
+                    for k in 0..=wn {
+                        max_idx = max_idx.max(raw[bi + k]);
+                    }
+                }
+                println!("  skin: {wn} weights (+1 implied), max bone index {max_idx}, explicit weight sum {wmin}..{wmax}");
+            }
             println!(
                 "  {:<24} format {:#06x} tris {}+{} verts {}+{} flags {:#x} palette {:?}",
                 sm.material, sm.format, sm.first_triangle, sm.triangle_count, sm.first_vertex, sm.vertex_count, sm.flags, sm.bone_palette
@@ -409,6 +425,69 @@ fn textures(vfs: &Vfs) -> Result<()> {
     }
     for (k, c) in &kinds {
         println!("{c:>7}  {k}");
+    }
+    Ok(())
+}
+
+/// Which skin slot layout puts vertices next to their bones in the bind pose?
+fn skincheck(vfs: &Vfs, dir: &str) -> Result<()> {
+    let dir = m2_vfs::normalize(dir);
+    let name = dir.rsplit('/').next().unwrap_or("");
+    let sk = m2_world::Skeleton::parse(&m2_sdl::parse(&vfs.read(&format!("{dir}/{name}.mdl"))?).map_err(|e| anyhow::anyhow!("{e:?}"))?);
+    let world = sk.world();
+    let f = m2_mesh::parse(&vfs.read(&format!("{dir}/.mesh"))?)?;
+    for m in f.meshes.iter().filter(|m| !m.bones.is_empty()) {
+        let view = sk.bones.iter().position(|b| b.views.iter().any(|v| v.0.eq_ignore_ascii_case(&m.name)));
+        let Some(view) = view else { continue };
+        let vw = world[view];
+        for (label, off) in [("names first, extra last", 0i32), ("extra first, names after", -1)] {
+            let (mut sum, mut n) = (0f64, 0usize);
+            for sm in &m.submeshes {
+                let l = m2_mesh::VertexLayout::from_format(sm.format);
+                let (Some(bi), Some(po)) = (l.bone_indices, l.position) else { continue };
+                for v in sm.first_vertex as usize..(sm.first_vertex + sm.vertex_count) as usize {
+                    let raw = m.vertex(v);
+                    let slot = sm.bone_palette.get(raw[bi] as usize).copied().unwrap_or(0) as i32 + off;
+                    let bone = if slot < 0 || slot as usize >= m.bones.len() { view } else {
+                        match sk.find(&m.bones[slot as usize]) { Some(b) => b, None => continue }
+                    };
+                    let p = vw.transform(m.floats::<3>(v, po));
+                    let o = world[bone].pos;
+                    sum += ((p[0] - o[0]).powi(2) + (p[1] - o[1]).powi(2) + (p[2] - o[2]).powi(2)).sqrt() as f64;
+                    n += 1;
+                }
+            }
+            println!("{}: {label}: mean distance to first bone {:.3} over {n} vertices", m.name, sum / n.max(1) as f64);
+        }
+    }
+    Ok(())
+}
+
+/// Compare the first key of each animated bone with the `.mdl` bind pose.
+fn animcheck(vfs: &Vfs, dir: &str, anim: &str) -> Result<()> {
+    let dir = m2_vfs::normalize(dir);
+    let name = dir.rsplit('/').next().unwrap_or("");
+    let sk = m2_world::Skeleton::parse(&m2_sdl::parse(&vfs.read(&format!("{dir}/{name}.mdl"))?).map_err(|e| anyhow::anyhow!("{e:?}"))?);
+    let a = m2_anim::parse(&vfs.read(&format!("{dir}/{anim}.anm"))?)?;
+    println!("{} frames, {} bones, {} key frames", a.frame_count, a.bones.len(), a.frames.len());
+    let mut seen = vec![false; a.bones.len()];
+    for f in &a.frames {
+        for k in &f.keys {
+            if std::mem::replace(&mut seen[k.bone as usize], true) { continue }
+            let bn = &a.bones[k.bone as usize].name;
+            let Some(b) = sk.find(bn) else { println!("{bn}: not in skeleton"); continue };
+            let l = &sk.bones[b].local;
+            let q = k.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            println!("{bn:28} frame {:3} flags {:#04x} t {:?} vs pos {:?}", f.frame, k.flags, k.translation.map(|t| t.map(|v| (v * 1000.0).round() / 1000.0)), l.pos.map(|v| (v * 1000.0).round() / 1000.0));
+            // quaternion -> rows, both conventions
+            let [x, y, z, w] = q;
+            let m = [[1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w)],
+                     [2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w)],
+                     [2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y)]];
+            let (mut d_row, mut d_col) = (0f32, 0f32);
+            for i in 0..3 { for j in 0..3 { d_row = d_row.max((m[i][j] - l.rows[i][j]).abs()); d_col = d_col.max((m[j][i] - l.rows[i][j]).abs()); } }
+            println!("{:28} rot diff as rows {d_row:.3}, transposed {d_col:.3}", "");
+        }
     }
     Ok(())
 }

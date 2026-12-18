@@ -51,6 +51,72 @@ pub struct SceneData {
     pub min: Vec3,
     pub max: Vec3,
     pub title: String,
+    /// Set for a single model: its skeleton, to pose and animate.
+    pub skin: Option<Skin>,
+}
+
+/// One vertex's bind-pose position and normal (model space) and up to three
+/// bone influences.
+struct SkinVert {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    bones: [u16; 3],
+    weights: [f32; 3],
+}
+
+/// CPU skinning for a model, the way `ePolyView::InitSkinMatrices` (scene.dll
+/// 0x100356d0) sets it up: skin slot 0 is the bone the mesh hangs on, slots
+/// 1.. are the mesh's `SKIN` bone names looked up in the skeleton, and each
+/// slot's matrix is the bone's bind inverse followed by its current pose.
+pub struct Skin {
+    skeleton: Skeleton,
+    inv_bind: Vec<Matrix34>,
+    verts: Vec<SkinVert>,
+    clip: Option<(m2_anim::Clip, Vec<Option<usize>>)>,
+    /// Frames per second of the loaded clip.
+    pub fps: f32,
+}
+
+impl Skin {
+    pub fn frame_count(&self) -> u32 {
+        self.clip.as_ref().map_or(0, |c| c.0.frame_count)
+    }
+
+    /// Pose the model at `frame` of its clip and write the vertices.
+    pub fn pose(&self, frame: f32, out: &mut [Vertex]) {
+        let mut locals: Vec<Matrix34> = self.skeleton.bones.iter().map(|b| b.local).collect();
+        if let Some((clip, track)) = &self.clip {
+            for (b, l) in locals.iter_mut().enumerate() {
+                let Some(t) = track[b] else { continue };
+                let (tr, rot) = clip.sample(t, frame);
+                if let Some(q) = rot {
+                    l.rows = Matrix34::from_quat(q, [0.0; 3]).rows;
+                }
+                if let Some(p) = tr {
+                    l.pos = p;
+                }
+            }
+        }
+        let world = self.skeleton.world_with(&locals);
+        let m: Vec<Matrix34> = self.inv_bind.iter().zip(&world).map(|(i, w)| i.then(w)).collect();
+        for (v, o) in self.verts.iter().zip(out.iter_mut()) {
+            let (mut p, mut n) = ([0f32; 3], [0f32; 3]);
+            for k in 0..3 {
+                let w = v.weights[k];
+                if w == 0.0 {
+                    continue;
+                }
+                let b = &m[v.bones[k] as usize];
+                let (tp, tn) = (b.transform(v.pos), b.rotate(v.normal));
+                for c in 0..3 {
+                    p[c] += tp[c] * w;
+                    n[c] += tn[c] * w;
+                }
+            }
+            o.pos = p;
+            o.normal = Vec3::from(n).normalize_or_zero().into();
+        }
+    }
 }
 
 impl SceneData {
@@ -78,13 +144,18 @@ impl SceneData {
 
 /// Load what `name` points at: a `.mesh` file, a folder holding one, or a map
 /// folder (with `.heightmap`).
-pub fn load(vfs: &Vfs, name: &str) -> Result<SceneData> {
+pub fn load(vfs: &Vfs, name: &str, anim: Option<&str>) -> Result<SceneData> {
     let n = m2_vfs::normalize(name);
     let n = n.trim_end_matches('/');
     let dir = if n.ends_with(".mesh") { n.rsplit_once('/').map_or("", |p| p.0).to_owned() } else { n.to_owned() };
     let hm = format!("{dir}/.heightmap");
     if vfs.exists(&hm) {
         return load_map(vfs, &dir);
+    }
+    if !n.ends_with(".mesh") {
+        if let Some(model) = load_model(vfs, &dir) {
+            return load_unit(vfs, model, anim);
+        }
     }
     let mesh = if n.ends_with(".mesh") { n.to_owned() } else { format!("{dir}/.mesh") };
     if !vfs.exists(&mesh) {
@@ -186,6 +257,90 @@ fn load_map(vfs: &Vfs, dir: &str) -> Result<SceneData> {
     miss.sort_by(|a, b| b.1.cmp(&a.1));
     eprintln!("{} entities, {placed} drawn; without a model: {:?}", all.entities.len(), &miss[..miss.len().min(12)]);
     Ok(s)
+}
+
+/// A model with its skeleton, posed and optionally animated with `anim`
+/// (a clip name from the folder, like `idle`).
+fn load_unit(vfs: &Vfs, model: Model, anim: Option<&str>) -> Result<SceneData> {
+    let mut s = SceneData::new(format!("{}/{}.mdl", model.dir, model.dir.rsplit('/').next().unwrap_or("")));
+    let sk = &model.skeleton;
+    let bind = sk.world();
+    let mut verts = Vec::new();
+    for (b, bone) in sk.bones.iter().enumerate() {
+        for (mesh, lod) in &bone.views {
+            let Some(m) = model.file.meshes.iter().find(|m| m.name.eq_ignore_ascii_case(mesh)).filter(|_| *lod == 0) else { continue };
+            let start = s.vertices.len();
+            add_mesh_at(vfs, &mut s, m, &model.mats, &model.dir, &bind[b]);
+            let inf = influences(m, sk, b);
+            for (v, (bones, weights)) in s.vertices[start..].iter().zip(inf) {
+                verts.push(SkinVert { pos: v.pos, normal: v.normal, bones, weights });
+            }
+        }
+    }
+    if verts.len() != s.vertices.len() {
+        bail!("skin vertex count mismatch");
+    }
+    let (clip, fps) = match anim {
+        Some(a) => {
+            let path = format!("{}/{a}.anm", model.dir);
+            let clip = m2_anim::Clip::new(&m2_anim::parse(&vfs.read(&path)?).with_context(|| path.clone())?);
+            let track = sk.bones.iter().map(|b| clip.bones.iter().position(|n| n.eq_ignore_ascii_case(&b.name))).collect();
+            (Some((clip, track)), 30.0 * clip_speed(vfs, &model.dir, a))
+        }
+        None => (None, 30.0),
+    };
+    s.skin = Some(Skin { inv_bind: bind.iter().map(|m| m.inverse()).collect(), skeleton: model.skeleton, verts, clip, fps });
+    Ok(s)
+}
+
+/// The clip's `{binary "NAME" {speed S}}` from the folder's `anim.inc`
+/// (1 when absent). The base rate it scales is provisional (30 frames/s).
+fn clip_speed(vfs: &Vfs, dir: &str, name: &str) -> f32 {
+    let Ok(doc) = vfs.read(&format!("{dir}/anim.inc")).map_err(|_| ()).and_then(|d| m2_sdl::parse(&d).map_err(|_| ())) else { return 1.0 };
+    fn find(n: &m2_sdl::Node, name: &str) -> Option<f32> {
+        if n.name.eq_ignore_ascii_case("binary") && n.value(0).and_then(|v| v.as_str()).is_some_and(|v| v.eq_ignore_ascii_case(name)) {
+            return n.children().find(|c| c.name.eq_ignore_ascii_case("speed")).and_then(|c| c.value(0)).and_then(|v| v.as_f64()).map(|v| v as f32);
+        }
+        n.children().find_map(|c| find(c, name))
+    }
+    let speed = doc.nodes().find_map(|n| find(n, name)).unwrap_or(1.0);
+    speed
+}
+
+/// Bone influences of each vertex `add_mesh_at` copies from `m`, in the same
+/// order. Index bytes go through the submesh palette to a skin slot: slot 0
+/// is `view` (the bone showing the mesh), slot k is `SKIN` name k-1. The last
+/// weight is implied (1 - the stored ones).
+fn influences(m: &Mesh, sk: &Skeleton, view: usize) -> Vec<([u16; 3], [f32; 3])> {
+    let slots: Vec<usize> = std::iter::once(view).chain(m.bones.iter().map(|n| sk.find(n).unwrap_or(view))).collect();
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for sm in &m.submeshes {
+        let key = (sm.first_vertex, sm.vertex_count, sm.format);
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        let l = VertexLayout::from_format(sm.format);
+        for i in sm.first_vertex as usize..(sm.first_vertex + sm.vertex_count) as usize {
+            let (Some(bi), Some((wo, wn))) = (l.bone_indices, l.weights) else {
+                out.push(([view as u16, 0, 0], [1.0, 0.0, 0.0]));
+                continue;
+            };
+            let raw = m.vertex(i);
+            let mut bones = [view as u16; 3];
+            let mut weights = [0f32; 3];
+            let mut rest = 1.0;
+            for k in 0..(wn + 1).min(3) {
+                let slot = sm.bone_palette.get(raw[bi + k] as usize).copied().unwrap_or(0) as usize;
+                bones[k] = slots.get(slot).copied().unwrap_or(view) as u16;
+                weights[k] = if k < wn { f32::from_le_bytes(raw[wo + 4 * k..wo + 4 * k + 4].try_into().unwrap()) } else { rest };
+                rest -= weights[k];
+            }
+            out.push((bones, weights));
+        }
+    }
+    out
 }
 
 /// A model: its skeleton and the meshes its bones show.

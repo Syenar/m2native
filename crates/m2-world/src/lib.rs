@@ -36,6 +36,35 @@ impl Matrix34 {
         [0, 1, 2].map(|k| v[0] * r[0][k] + v[1] * r[1][k] + v[2] * r[2][k])
     }
 
+    /// Rotation rows from a quaternion (x, y, z, w), as `.anm` keys store it;
+    /// matches the `.mdl` bind pose rows for the same bone.
+    pub fn from_quat(q: [f32; 4], pos: [f32; 3]) -> Matrix34 {
+        let [x, y, z, w] = q;
+        Matrix34 {
+            rows: [
+                [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w)],
+                [2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w)],
+                [2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y)],
+            ],
+            pos,
+        }
+    }
+
+    pub fn inverse(&self) -> Matrix34 {
+        let m = &self.rows;
+        let c = |a: usize, b: usize, d: usize, e: usize| m[a][b] * m[d][e] - m[a][e] * m[d][b];
+        let det = m[0][0] * c(1, 1, 2, 2) - m[0][1] * c(1, 0, 2, 2) + m[0][2] * c(1, 0, 2, 1);
+        let k = if det.abs() > 1e-12 { 1.0 / det } else { 0.0 };
+        let rows = [
+            [c(1, 1, 2, 2) * k, -c(0, 1, 2, 2) * k, c(0, 1, 1, 2) * k],
+            [-c(1, 0, 2, 2) * k, c(0, 0, 2, 2) * k, -c(0, 0, 1, 2) * k],
+            [c(1, 0, 2, 1) * k, -c(0, 0, 2, 1) * k, c(0, 0, 1, 1) * k],
+        ];
+        let inv = Matrix34 { rows, pos: [0.0; 3] };
+        let p = inv.rotate(self.pos);
+        Matrix34 { rows, pos: p.map(|v| -v) }
+    }
+
     /// `self` applied first, then `parent` (row-vector order).
     pub fn then(&self, parent: &Matrix34) -> Matrix34 {
         Matrix34 { rows: self.rows.map(|row| parent.rotate(row)), pos: parent.transform(self.pos) }
@@ -125,11 +154,16 @@ impl Skeleton {
 
     /// Model-space matrix of every bone.
     pub fn world(&self) -> Vec<Matrix34> {
+        self.world_with(&self.bones.iter().map(|b| b.local).collect::<Vec<_>>())
+    }
+
+    /// Model-space matrices for the given bone-local matrices (a pose).
+    pub fn world_with(&self, locals: &[Matrix34]) -> Vec<Matrix34> {
         let mut out: Vec<Matrix34> = Vec::with_capacity(self.bones.len());
-        for b in &self.bones {
+        for (b, l) in self.bones.iter().zip(locals) {
             let m = match b.parent {
-                Some(p) => b.local.then(&out[p]),
-                None => b.local,
+                Some(p) => l.then(&out[p]),
+                None => *l,
             };
             out.push(m);
         }
@@ -287,4 +321,20 @@ fn parse_entity(n: &Node) -> Entity {
         }
     }
     e
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inverse_round_trip() {
+        let m = Matrix34::from_quat([0.1, 0.7, -0.2, 0.67], [1.0, -2.0, 3.0]);
+        let i = m.then(&m.inverse());
+        for (r, row) in i.rows.iter().enumerate() {
+            for (c, v) in row.iter().enumerate() {
+                assert!((v - if r == c { 1.0 } else { 0.0 }).abs() < 1e-3, "{i:?}");
+            }
+        }
+        assert!(i.pos.iter().all(|v| v.abs() < 1e-3));
+    }
 }
