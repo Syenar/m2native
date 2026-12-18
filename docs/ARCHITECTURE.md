@@ -14,7 +14,7 @@ with REA from the Steam *Majesty 2 Collection* build:
 | `base.dll` | Core types, MD5 (`xCrypt::eMD5`), formatting, debug | std + small helpers |
 | `scene.dll`, `render.dll`, `geometry.dll` | Scene graph, Direct3D 9 renderer, meshes | `m2-render` (planned, wgpu) |
 | `features.dll`, `ps.dll`, `advanced.dll` | Terrain, water, grass, particles, effects | `m2-render` |
-| `script.dll` | Compiled script VM (`majesty2.ks`, header `KS1C`) | `m2-script` (planned) |
+| `script.dll` | Interpreter for `.es` scripts (SDL syntax, read by `xScript::eModule::Load`); used for small entity effects | `m2-script` (planned) |
 | `ui.dll` | GUI from XML layouts | `m2-ui` (planned) |
 | `dda.dll`, `pf.dll`, `traceable.dll` | Decision/AI helpers, path finding, tracing | `m2-game` |
 | `audio.dll` | Sound via Miles (`mss32.dll`) | `m2-audio` (planned) |

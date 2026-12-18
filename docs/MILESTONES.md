@@ -54,7 +54,9 @@ real install. Every step starts by mapping the original behaviour with REA.
 ## M4 Simulation
 
 * Entity definitions, buildings, heroes, monsters, economy and bounty flags.
-* AI state machines (`.graphml`) and the `KS1C` script VM.
+* Unit, building and economy logic: native `Game::` code in Majesty2.exe
+  (traced with REA). Animation state machines (`fsm.inc`; `.graphml` is its
+  editor source) and the small `.es` script interpreter.
 * A fixed-step, deterministic tick (needed for multiplayer lockstep).
 * Done when a campaign map runs headless and matches the original's
   outcomes on recorded scenarios.

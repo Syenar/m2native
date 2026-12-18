@@ -231,9 +231,10 @@ DXT5 (327), uncompressed 16 and 32 bit (199, two of them volumes). One
 | Ext | Magic | Notes |
 |---|---|---|
 | `.tuv` | `TUVTXT` | text: texture atlas rectangles |
-| `.ks` | `KS1C` | compiled game script (`gameData/smp/majesty2.ks`) |
+| `.ks` | `KS1C` | encrypted data of the built-in item shop (`gameData/smp/majesty2.ks`, read near `freeitems.codes` in Majesty2.exe 0x46ff50); not gameplay, not needed |
+| `.es` | SDL text | entity scripts for `script.dll` (`{using ...}`, `{NAME func {...}}`) |
 | `.dds` | `DDS ` | DirectDraw Surface textures |
-| `.graphml` | XML | AI state machines |
+| `.graphml` | XML | yEd source of the animation state machines in `fsm.inc` |
 | `.con` | text | key-value console/config |
 | `.xml` | XML | GUI layouts, Windows-1251 |
 | `.wav .mp3` | | sound, voices, music |
