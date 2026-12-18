@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/m2-vfs", "crates/m2-sdl", "crates/m2-mesh", "crates/m2tool"]
+members = ["crates/m2-vfs", "crates/m2-sdl", "crates/m2-mesh", "crates/m2-anim", "crates/m2tool"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,6 +17,7 @@ md-5 = "0.10"
 m2-vfs = { path = "crates/m2-vfs" }
 m2-sdl = { path = "crates/m2-sdl" }
 m2-mesh = { path = "crates/m2-mesh" }
+m2-anim = { path = "crates/m2-anim" }
 
 [profile.release]
 debug = 1

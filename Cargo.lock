@@ -125,6 +125,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "m2-anim"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "m2-mesh"
 version = "0.1.0"
 dependencies = [
@@ -153,6 +160,7 @@ name = "m2tool"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "m2-anim",
  "m2-mesh",
  "m2-sdl",
  "m2-vfs",

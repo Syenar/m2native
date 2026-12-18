@@ -127,11 +127,27 @@ functions. All integers little-endian; strings are a `u8` length then bytes.
   Bone palettes hold one more entry than the mesh has bones and start at 0;
   how the extra entry is used is not traced yet.
 
+## `.anm` (traced, read by `m2-anim`)
+
+Traced with REA in scene.dll (bone_ani_state_binary.cpp). `"EANM"`, `i32`
+version (at least `0x60001`; every shipped file is `0x60001`), then chunks
+until the end of the file (loader 0x100226a0, chunk switch 0x100223c0):
+
+* `FRMS`: `i32` frame count.
+* `BMAP`: `i32` bone count (at most 255), then bone names; a `_lodN` suffix is
+  split off as a level of detail.
+* `FRM2` (0x10022150): a key frame. `u16` frame number, `u8` key count, then
+  per key `u8` bone index, `u16` flags, and: `0x1` translation (3 floats),
+  `0x2` rotation quaternion x, y, z (w = `sqrt(|1 - x² - y² - z²|)`), `0x20`
+  user data (`i32` size and bytes). `0x4`, `0x8`, `0x10` carry no data.
+* `FRMN`: an older key frame layout; no shipped file uses it.
+
+All 1,499 animations of the Collection parse (3.9 million bone keys).
+
 ## Binary formats (seen, layouts to be traced in M2)
 
 | Ext | Magic | Notes |
 |---|---|---|
-| `.anm` | `EANM` `FRMS` `BMAP` `FRM2` | frame count, bone map by name, per-frame transforms |
 | `.heightmap` | `HMAP` `MAP0` `MAP1`... | terrain heights plus named layers (`ground`, `shallow_water`, `water`, `fly_over`) |
 | `.grass` | `GRASPMAP` | grass type names then a density map |
 | `.tuv` | `TUVTXT` | text: texture atlas rectangles |

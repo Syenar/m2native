@@ -27,7 +27,9 @@ real install. Every step starts by mapping the original behaviour with REA.
 * [x] `m2-mesh`: `.mesh` (models `PM01` and map geometry `BM01`); all 6,525
   files of the Collection parse with range checks. `m2tool meshes`, `mesh`,
   `obj`.
-* [ ] Readers for `.anm`, `.heightmap`, `.grass`, `.tuv`, `.dds`, map
+* [x] `m2-anim`: `.anm` bone animations; all 1,499 files parse.
+  `m2tool anims`.
+* [ ] Readers for `.heightmap`, `.grass`, `.tuv`, `.dds`, map
   instances (`.mi`), materials.
 * `m2view`: a wgpu window that shows any model with its animation, and any
   map's terrain with its objects.

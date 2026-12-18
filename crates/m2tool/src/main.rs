@@ -7,6 +7,7 @@
 //!   m2tool [--game DIR] validate            (parse every SDL text file)
 //!   m2tool [--game DIR] grep TEXT [PREFIX]  (case-insensitive search in text resources)
 //!   m2tool [--game DIR] meshes              (parse every .mesh file)
+//!   m2tool [--game DIR] anims               (parse every .anm file)
 //!   m2tool [--game DIR] mesh NAME           (describe one .mesh)
 //!   m2tool [--game DIR] obj NAME            (first mesh of a .mesh as Wavefront OBJ on stdout)
 //!   m2tool [--game DIR] verify              (read every file in every pak, checking CRCs)
@@ -82,6 +83,7 @@ fn main() -> Result<()> {
         "validate" => validate(&vfs),
         "verify" => verify(&vfs),
         "meshes" => meshes(&vfs),
+        "anims" => anims(&vfs),
         "mesh" => mesh_info(&vfs, args.get(1).context("mesh needs a resource name")?),
         "obj" => mesh_obj(&vfs, args.get(1).context("obj needs a resource name")?),
         "grep" => {
@@ -293,6 +295,42 @@ fn mesh_obj(vfs: &Vfs, name: &str) -> Result<()> {
             let (a, b, c) = (a + 1, b + 1, c + 1);
             writeln!(out, "f {a}/{a}/{a} {b}/{b}/{b} {c}/{c}/{c}")?;
         }
+    }
+    Ok(())
+}
+
+fn anims(vfs: &Vfs) -> Result<()> {
+    let (mut ok, mut keys) = (0usize, 0usize);
+    let mut flags: BTreeMap<u16, usize> = BTreeMap::new();
+    let mut versions: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut failed: Vec<(String, String)> = Vec::new();
+    for n in vfs.names().into_iter().filter(|n| ext(n) == "anm") {
+        match m2_anim::parse(&vfs.read(n)?) {
+            Ok(a) => {
+                ok += 1;
+                *versions.entry(a.version).or_default() += 1;
+                for f in &a.frames {
+                    if u32::from(f.frame) >= a.frame_count {
+                        failed.push((n.to_owned(), format!("key frame {} of {}", f.frame, a.frame_count)));
+                    }
+                    for k in &f.keys {
+                        keys += 1;
+                        *flags.entry(k.flags).or_default() += 1;
+                    }
+                }
+            }
+            Err(e) => failed.push((n.to_owned(), e.to_string())),
+        }
+    }
+    println!("anm: {ok} files, {keys} bone keys, versions {versions:x?}, {} failed", failed.len());
+    for (f, c) in &flags {
+        println!("  key flags {f:#06x}: {c}");
+    }
+    for (n, e) in failed.iter().take(40) {
+        println!("  FAIL {n}: {e}");
+    }
+    if !failed.is_empty() {
+        std::process::exit(1);
     }
     Ok(())
 }
