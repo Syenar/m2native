@@ -1,0 +1,7 @@
+/target
+*.pak
+*.dds
+*.wav
+*.mp3
+*.ogg
+/extracted

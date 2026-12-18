@@ -1,0 +1,51 @@
+# m2native
+
+A native, open-source reimplementation of the **Majesty 2** engine in Rust,
+for Windows, macOS and Linux.
+
+m2native contains **no game data**. It runs on the files of your own, legally
+owned copy of *Majesty 2* (for example the *Majesty 2 Collection* on Steam or
+GOG), read from your install folder at run time. Nothing from the game is
+copied into this repository or its releases.
+
+Status: early. The data layer works on the base game; see
+[docs/MILESTONES.md](docs/MILESTONES.md) for the plan.
+
+## What works today
+
+```
+cargo build --release
+target/release/m2tool --game "C:/Program Files (x86)/Steam/steamapps/common/Majesty 2 Collection" info
+target/release/m2tool ls entity/buildings/castle
+target/release/m2tool cat entity/buildings/castle/castle.def
+target/release/m2tool validate
+```
+
+* `m2-vfs` mounts the game's `.pak` archives and the `resource.mod` folder
+  into one case-insensitive file system. Plain ZIP paks are read; encrypted
+  paks (expansions, DLC packs, texts) are detected and listed.
+* `m2-sdl` parses the brace-structured text the game uses for nearly all of
+  its definitions (`.def`, `.inc`, `.mi`, `.set`, `.material`, `.fx`, ...).
+  On the base game, all 12,075 such files parse (about one million nodes).
+* `m2tool` lists, extracts and validates resources.
+
+## How it is built
+
+The engine is mapped from the shipped binaries with
+[REA](https://github.com/morluto/rea) (static analysis and Frida runtime
+observation). Findings are written up in [docs/](docs/):
+
+* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the original engine's modules
+  and how m2native maps onto them.
+* [docs/formats.md](docs/formats.md): data formats, as far as they are known.
+
+## Multiplayer, installer, updater
+
+Serverless peer-to-peer multiplayer, the server browser, the installer and the
+updater from [m2online](https://github.com/Syenar/m2online) will be carried
+over as native parts of the engine (milestone M7/M8).
+
+## Legal
+
+Majesty 2 is a trademark of its owners. This project is not affiliated with
+or endorsed by them. You need your own copy of the game to use it.

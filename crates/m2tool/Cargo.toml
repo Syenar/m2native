@@ -1,0 +1,11 @@
+[package]
+name = "m2tool"
+description = "Inspect a Majesty 2 install: list and read resources, validate parsers against real data"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+m2-vfs.workspace = true
+m2-sdl.workspace = true

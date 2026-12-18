@@ -1,0 +1,60 @@
+# Milestones
+
+Each milestone ends with something runnable and a validation pass against a
+real install. Every step starts by mapping the original behaviour with REA.
+
+## M1 Data layer (in progress)
+
+* [x] Map the module structure and pak handling with REA.
+* [x] `m2-vfs`: plain ZIP paks, `resource.mod` overrides, case-insensitive names.
+* [x] `m2-sdl`: parser for all SDL text; 12,075/12,075 base-game files parse.
+* [x] `m2tool`: `info`, `ls`, `cat`, `validate`.
+
+## M1b Encrypted paks
+
+* Finish tracing the key input (name form, index) for `PakSetKeyCrypters`.
+* Port `PakExeDecryptPassword`, reading its table from the player's own
+  `Majesty2.exe` at run time, and the Rijndael block stream.
+* Confirm mount order and override rules in io.dll `xRepository`.
+* Done when every pak in the Collection, including the three expansions and
+  `texts.pak` (all localized text), mounts and validates.
+
+## M2 Asset formats and a viewer
+
+* Readers for `.mesh`, `.anm`, `.heightmap`, `.grass`, `.tuv`, `.dds`,
+  map instances (`.mi`), materials.
+* `m2view`: a wgpu window that shows any model with its animation, and any
+  map's terrain with its objects.
+
+## M3 Renderer
+
+* Terrain, water, grass, models, materials, particles (`.fx`), fog of war,
+  camera matching the original.
+
+## M4 Simulation
+
+* Entity definitions, buildings, heroes, monsters, economy and bounty flags.
+* AI state machines (`.graphml`) and the `KS1C` script VM.
+* A fixed-step, deterministic tick (needed for multiplayer lockstep).
+* Done when a campaign map runs headless and matches the original's
+  outcomes on recorded scenarios.
+
+## M5 Interface, audio, video
+
+* GUI from the XML layouts and textures, fonts, localization.
+* Audio with a cross-platform mixer (replacing Miles), Theora movies.
+
+## M6 Full game
+
+* Campaigns, single maps, the three expansions, save and load.
+
+## M7 Multiplayer
+
+* Port m2online's serverless design into the engine: STUN hole punching,
+  room signalling over public MQTT brokers, optional UDP relay, and the
+  server browser, without the Winsock hook.
+
+## M8 Distribution
+
+* Installer that finds Steam/GOG installs, in-app updater from GitHub
+  releases, CI builds for Windows, macOS and Linux.

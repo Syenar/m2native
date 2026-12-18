@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/m2-vfs", "crates/m2-sdl", "crates/m2tool"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/Syenar/m2native"
+
+[workspace.dependencies]
+anyhow = "1"
+flate2 = "1"
+thiserror = "2"
+m2-vfs = { path = "crates/m2-vfs" }
+m2-sdl = { path = "crates/m2-sdl" }
+
+[profile.release]
+debug = 1

@@ -1,0 +1,10 @@
+[package]
+name = "m2-vfs"
+description = "Read Majesty 2 resource archives (.pak) and folders from a player's own install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+flate2.workspace = true
+thiserror.workspace = true
