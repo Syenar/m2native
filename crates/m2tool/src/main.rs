@@ -87,6 +87,7 @@ fn main() -> Result<()> {
         "meshes" => meshes(&vfs),
         "anims" => anims(&vfs),
         "terrain" => terrain(&vfs),
+        "extenders" => extenders(&vfs),
         "animcheck" => animcheck(&vfs, args.get(1).context("animcheck DIR ANIM")?, args.get(2).context("animcheck DIR ANIM")?),
         "skincheck" => skincheck(&vfs, args.get(1).context("skincheck DIR")?),
         "textures" => textures(&vfs),
@@ -488,6 +489,30 @@ fn animcheck(vfs: &Vfs, dir: &str, anim: &str) -> Result<()> {
             for i in 0..3 { for j in 0..3 { d_row = d_row.max((m[i][j] - l.rows[i][j]).abs()); d_col = d_col.max((m[j][i] - l.rows[i][j]).abs()); } }
             println!("{:28} rot diff as rows {d_row:.3}, transposed {d_col:.3}", "");
         }
+    }
+    Ok(())
+}
+
+/// Tally the top-level nodes of every `.def` (`{entity ...}` children):
+/// these name the entity extenders (components) the game creates.
+fn extenders(vfs: &Vfs) -> Result<()> {
+    let mut count: std::collections::BTreeMap<String, usize> = Default::default();
+    let (mut files, mut bad) = (0, 0);
+    let names: Vec<String> = vfs.names().into_iter().filter(|n| n.ends_with(".def")).map(|n| n.to_string()).collect();
+    for n in &names {
+        files += 1;
+        let Ok(doc) = vfs.read(n).map_err(|_| ()).and_then(|d| m2_sdl::parse(&d).map_err(|_| ())) else { bad += 1; continue };
+        for e in doc.nodes().filter(|e| e.name.eq_ignore_ascii_case("entity")) {
+            for c in e.children() {
+                *count.entry(c.name.clone()).or_default() += 1;
+            }
+        }
+    }
+    let mut v: Vec<_> = count.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    println!("{files} .def files, {bad} failed to parse, {} distinct node names", v.len());
+    for (k, c) in v {
+        println!("{c:6} {k}");
     }
     Ok(())
 }

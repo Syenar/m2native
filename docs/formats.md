@@ -199,6 +199,119 @@ into another folder's `.material`. Material kinds are `simple`, `blend` (two
 layers), `bump`, `envmap`, `water` (surface texture in `simple`, a `color`)
 and `sky`.
 
+## Entity definitions (`.def`) and extenders
+
+Each `entity/.../NAME/NAME.def` is SDL with one `{entity ...}` node (includes
+already expanded by the exporter). Each child node names a component that
+scene.dll's `xEntity::eEntity::ExtenderCreate` builds through a name registry;
+the game classes in Majesty2.exe register their own (errors such as
+"Cannot find 'Health' extender. Check '.def' file for errors" name them).
+A dotted name like `Mover.FootMover` or `Behaviour.HeroBehaviour` is the
+interface and the concrete class. Names are matched case-insensitively by the
+registry (both `EntityNationality` and `entitynationality` occur).
+
+`m2tool extenders` counts them over all 7,371 definitions (all parse):
+
+| Node | Definitions |
+|---|---|
+| `zones` | 5678 |
+| `BuildingPiece` | 5515 |
+| `volumes` | 5399 |
+| `simulator` | 5113 |
+| `snd_props` | 337 |
+| `xform` | 321 |
+| `RPGModule` | 272 |
+| `skeleton` | 260 |
+| `EntityClasses` | 257 |
+| `sound` | 250 |
+| `actor` | 244 |
+| `Health` | 234 |
+| `Name` | 226 |
+| `EntityNationality` | 225 |
+| `EntityPrimeCost` | 224 |
+| `Level` | 223 |
+| `m2inventory` | 223 |
+| `Skeleton` | 211 |
+| `safety_emitter` | 208 |
+| `FogVisor` | 181 |
+| `m2sensor` | 176 |
+| `Flags` | 153 |
+| `ItemsAttachment` | 150 |
+| `Attacker` | 138 |
+| `ActionManager` | 137 |
+| `FXAttachment` | 132 |
+| `Unit` | 128 |
+| `.audible` | 125 |
+| `.speed_property` | 125 |
+| `FSM.AnimationsFSM` | 125 |
+| `IDeath.UnitDeath` | 125 |
+| `Mover.FootMover` | 125 |
+| `M2TexModManager` | 118 |
+| `placer` | 110 |
+| `Knockback` | 107 |
+| `building` | 107 |
+| `structure` | 107 |
+| `mover` | 101 |
+| `IDeath.BuildingDeath` | 100 |
+| `Home` | 98 |
+| `Upgrades` | 98 |
+| `Building` | 96 |
+| `Behaviour.HeroMonsterBehaviour` | 79 |
+| `visialstatemanager` | 76 |
+| `constrain` | 70 |
+| `M2Particle` | 69 |
+| `spawner_extender` | 63 |
+| `entity_seller` | 54 |
+| `script` | 44 |
+| `flags` | 42 |
+| `Laboratory` | 40 |
+| `Motivator` | 40 |
+| `MotivationModifier` | 38 |
+| `guard_point` | 37 |
+| `.emotiocons` | 33 |
+| `.sleep_in_guild` | 31 |
+| `Behaviour.HeroBehaviour` | 31 |
+| `simulator.pillar` | 25 |
+| `tree_extender` | 25 |
+| `.black_out` | 24 |
+| `Missile` | 17 |
+| `TreasuresGenerator` | 16 |
+| `.splash_hit` | 14 |
+| `Mana` | 13 |
+| `Behaviour.GuardTowerBehaviour` | 12 |
+| `entitynationality` | 12 |
+| `entityspawner` | 11 |
+| `flagview` | 8 |
+| `sewers` | 7 |
+| `Behaviour.CaravanBehaviour` | 5 |
+| `Behaviour.PeasantBehaviour` | 5 |
+| `land_patch.cut` | 5 |
+| `.citizen_options` | 4 |
+| `Behaviour.GuardBehaviour` | 3 |
+| `Doll.Human` | 3 |
+| `creatures_anim` | 3 |
+| `parts_builder` | 3 |
+| `treasures` | 3 |
+| `Behaviour.TaxerBehaviour` | 2 |
+| `KeepPopulation` | 2 |
+| `Safety_Emitter` | 2 |
+| `Sewers` | 2 |
+| `buildground` | 2 |
+| `grave_extender` | 2 |
+| `home` | 2 |
+| `jailer` | 2 |
+| `smart_spawn` | 2 |
+| `GuildExtender` | 1 |
+| `LootPickup` | 1 |
+| `M2Inventory` | 1 |
+| `MagicMissile` | 1 |
+| `anim_notifier` | 1 |
+| `exploreflag` | 1 |
+| `fearflag` | 1 |
+| `fx` | 1 |
+| `fxattachment` | 1 |
+| `rpgmodule` | 1 |
+
 ## Skinning and animation playback (traced, used by `m2view`)
 
 `ePolyView::UpdateSkinBones` (scene.dll 0x10035600) finds each `SKIN` bone
