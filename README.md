@@ -32,6 +32,7 @@ target/release/m2tool --expansion 3 verify
 * `m2-mesh` reads `.mesh` models and map geometry, with skinning data.
   All 6,525 mesh files of the Collection parse.
 * `m2-anim` reads `.anm` bone animations (all 1,499 parse).
+* `m2-terrain` reads map heightmaps and grass maps (all shipped maps parse).
 * `m2tool` lists, extracts and validates resources, and exports a mesh as OBJ.
 
 ## How it is built

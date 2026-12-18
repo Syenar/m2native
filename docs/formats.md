@@ -144,12 +144,37 @@ until the end of the file (loader 0x100226a0, chunk switch 0x100223c0):
 
 All 1,499 animations of the Collection parse (3.9 million bone keys).
 
+## `.heightmap` (traced, read by `m2-terrain`)
+
+`eHeightmap::Load` (scene.dll 0x100b6810, land_heightmap.cpp):
+`"HMAP"`, `u8` version (must be 2), `u8` sample spacing in centimetres (50 in
+every shipped map), `u16` width, `u16` height, two floats, then two string
+maps, `MAP0` (passability: `ground`, `no_pass`, `shallow_water`, `water`,
+`deep_water`, `fly_over`...) and `MAP1` (a second class), each a `u8` count
+and `u8` id + name pairs (helper 0x100b7b00). Then `"GRID"` and width x
+height samples, row by row: `i16` height in centimetres, `u8` `MAP0` id,
+`u8` `MAP1` id. All 58 shipped heightmaps parse to their exact end.
+
+## `.grass` (traced, read by `m2-terrain`)
+
+`xGrass::eManager::Load` (scene.dll 0x100a9d50) and `Store` (0x100a9390):
+`"GRAS"`, optional `"PMAP"` with an `i32` count and pattern names, an `i32`
+rectangle x0, y0, x1, y1 (exclusive), a float, then (x1 - x0) x (y1 - y0)
+`u32` cells. A cell has grass if bit 27 is set; its low 12 bits index the
+pattern list and bits 12..15 pick a variant (clamped to the pattern's
+variants). All 54 shipped grass maps parse.
+
+## Textures
+
+Plain DirectDraw Surface files: DXT1 (923, plus 13 cube maps), DXT3 (8),
+DXT5 (327), uncompressed 16 and 32 bit (199, two of them volumes). One
+`.dds` (`enGUIne/fonts/console.dds`) is really a BMP. There are also 81
+`.bmp`, 44 `.jpg` and 22 `.tga` files. `m2tool textures` tallies them.
+
 ## Binary formats (seen, layouts to be traced in M2)
 
 | Ext | Magic | Notes |
 |---|---|---|
-| `.heightmap` | `HMAP` `MAP0` `MAP1`... | terrain heights plus named layers (`ground`, `shallow_water`, `water`, `fly_over`) |
-| `.grass` | `GRASPMAP` | grass type names then a density map |
 | `.tuv` | `TUVTXT` | text: texture atlas rectangles |
 | `.ks` | `KS1C` | compiled game script (`gameData/smp/majesty2.ks`) |
 | `.dds` | `DDS ` | DirectDraw Surface textures |

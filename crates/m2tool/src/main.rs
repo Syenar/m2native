@@ -8,6 +8,8 @@
 //!   m2tool [--game DIR] grep TEXT [PREFIX]  (case-insensitive search in text resources)
 //!   m2tool [--game DIR] meshes              (parse every .mesh file)
 //!   m2tool [--game DIR] anims               (parse every .anm file)
+//!   m2tool [--game DIR] terrain             (parse every .heightmap and .grass file)
+//!   m2tool [--game DIR] textures            (tally texture file formats)
 //!   m2tool [--game DIR] mesh NAME           (describe one .mesh)
 //!   m2tool [--game DIR] obj NAME            (first mesh of a .mesh as Wavefront OBJ on stdout)
 //!   m2tool [--game DIR] verify              (read every file in every pak, checking CRCs)
@@ -84,6 +86,8 @@ fn main() -> Result<()> {
         "verify" => verify(&vfs),
         "meshes" => meshes(&vfs),
         "anims" => anims(&vfs),
+        "terrain" => terrain(&vfs),
+        "textures" => textures(&vfs),
         "mesh" => mesh_info(&vfs, args.get(1).context("mesh needs a resource name")?),
         "obj" => mesh_obj(&vfs, args.get(1).context("obj needs a resource name")?),
         "grep" => {
@@ -331,6 +335,74 @@ fn anims(vfs: &Vfs) -> Result<()> {
     }
     if !failed.is_empty() {
         std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn terrain(vfs: &Vfs) -> Result<()> {
+    let mut failed: Vec<(String, String)> = Vec::new();
+    let (mut hm, mut gr) = (0usize, 0usize);
+    let mut sizes: BTreeMap<(u16, u16, u8), usize> = BTreeMap::new();
+    let mut classes: BTreeMap<String, usize> = BTreeMap::new();
+    for n in vfs.names() {
+        match ext(n) {
+            "heightmap" => match m2_terrain::parse_heightmap(&vfs.read(n)?) {
+                Ok(h) => {
+                    hm += 1;
+                    *sizes.entry((h.width, h.height, h.cell_size_cm)).or_default() += 1;
+                    for (_, c) in h.passability.iter().chain(&h.layer2) {
+                        *classes.entry(c.clone()).or_default() += 1;
+                    }
+                }
+                Err(e) => failed.push((n.to_owned(), e.to_string())),
+            },
+            "grass" => match m2_terrain::parse_grass(&vfs.read(n)?) {
+                Ok(_) => gr += 1,
+                Err(e) => failed.push((n.to_owned(), e.to_string())),
+            },
+            _ => {}
+        }
+    }
+    println!("terrain: {hm} heightmaps, {gr} grass maps, {} failed", failed.len());
+    for ((w, h, c), k) in &sizes {
+        println!("  {w}x{h} samples at {c} cm: {k}");
+    }
+    println!("  classes: {classes:?}");
+    for (n, e) in failed.iter().take(40) {
+        println!("  FAIL {n}: {e}");
+    }
+    if !failed.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn textures(vfs: &Vfs) -> Result<()> {
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    for n in vfs.names() {
+        let e = ext(n);
+        if !["dds", "tga", "png", "jpg", "bmp"].contains(&e) {
+            continue;
+        }
+        let d = vfs.read(n)?;
+        let k = if e == "dds" {
+            if d.len() < 128 || &d[..4] != b"DDS " {
+                "dds: bad header".to_owned()
+            } else {
+                let pf_flags = u32::from_le_bytes(d[80..84].try_into().unwrap());
+                let caps2 = u32::from_le_bytes(d[112..116].try_into().unwrap());
+                let fourcc = String::from_utf8_lossy(&d[84..88]).into_owned();
+                let bits = u32::from_le_bytes(d[88..92].try_into().unwrap());
+                let shape = if caps2 & 0x200 != 0 { " cube" } else if caps2 & 0x200000 != 0 { " volume" } else { "" };
+                if pf_flags & 4 != 0 { format!("dds {fourcc}{shape}") } else { format!("dds rgb{bits} flags {pf_flags:#x}{shape}") }
+            }
+        } else {
+            e.to_owned()
+        };
+        *kinds.entry(k).or_default() += 1;
+    }
+    for (k, c) in &kinds {
+        println!("{c:>7}  {k}");
     }
     Ok(())
 }

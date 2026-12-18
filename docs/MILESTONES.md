@@ -29,8 +29,11 @@ real install. Every step starts by mapping the original behaviour with REA.
   `obj`.
 * [x] `m2-anim`: `.anm` bone animations; all 1,499 files parse.
   `m2tool anims`.
-* [ ] Readers for `.heightmap`, `.grass`, `.tuv`, `.dds`, map
-  instances (`.mi`), materials.
+* [x] `m2-terrain`: `.heightmap` and `.grass`; all shipped maps parse.
+  `m2tool terrain`.
+* [x] Textures are standard DDS (DXT1/3/5 and uncompressed); `m2tool
+  textures` tallies them.
+* [ ] Map instances (`.mi`), materials (`.material`), `.tuv` atlases.
 * `m2view`: a wgpu window that shows any model with its animation, and any
   map's terrain with its objects.
 

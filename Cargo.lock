@@ -146,6 +146,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "m2-terrain"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "m2-vfs"
 version = "0.1.0"
 dependencies = [
@@ -163,6 +170,7 @@ dependencies = [
  "m2-anim",
  "m2-mesh",
  "m2-sdl",
+ "m2-terrain",
  "m2-vfs",
 ]
 
