@@ -82,8 +82,9 @@ pub struct Heightmap {
     pub cell_size_cm: u8,
     pub width: u16,
     pub height: u16,
-    /// Two floats after the size; stored by the game at eHeightmap+0x24/0x28
-    /// (meaning not traced yet).
+    /// Two floats after the size (eHeightmap+0x24/0x28). Sample (0, 0) sits
+    /// at world (-params[0], -params[1]): checked against every shipped map's
+    /// land mesh and the explicit heights of placed entities.
     pub params: [f32; 2],
     /// `MAP0`: id and name of each passability class (`ground`, `no_pass`,
     /// `shallow_water`, `water`, `fly_over`...).
@@ -105,6 +106,19 @@ impl Heightmap {
     /// Height of a sample in metres.
     pub fn height_m(&self, x: usize, y: usize) -> f32 {
         self.cell(x, y).height as f32 * 0.01
+    }
+
+    /// Ground height at a world position, bilinear between samples.
+    pub fn ground(&self, x: f32, y: f32) -> f32 {
+        let sp = self.spacing();
+        let fx = ((x + self.params[0]) / sp).clamp(0.0, (self.width - 1) as f32);
+        let fy = ((y + self.params[1]) / sp).clamp(0.0, (self.height - 1) as f32);
+        let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(self.width as usize - 1), (y0 + 1).min(self.height as usize - 1));
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let a = self.height_m(x0, y0) * (1.0 - tx) + self.height_m(x1, y0) * tx;
+        let b = self.height_m(x0, y1) * (1.0 - tx) + self.height_m(x1, y1) * tx;
+        a * (1.0 - ty) + b * ty
     }
 }
 

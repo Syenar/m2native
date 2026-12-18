@@ -262,6 +262,12 @@ fn mesh_info(vfs: &Vfs, name: &str) -> Result<()> {
             m.bones.len(),
             m.bounds
         );
+        if let Some(b) = m.basis {
+            println!("  basis {b:?}");
+        }
+        if let Some(g) = &m.grid {
+            println!("  grid rect {:?} params {:?} cells {}", g.rect, g.params, g.cells.len());
+        }
         for sm in &m.submeshes {
             println!(
                 "  {:<24} format {:#06x} tris {}+{} verts {}+{} flags {:#x} palette {:?}",

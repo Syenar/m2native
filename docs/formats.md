@@ -164,6 +164,41 @@ rectangle x0, y0, x1, y1 (exclusive), a float, then (x1 - x0) x (y1 - y0)
 pattern list and bits 12..15 pick a variant (clamped to the pattern's
 variants). All 54 shipped grass maps parse.
 
+## Map instances (`map`, `<mission>.mi`) and `.mdl` skeletons (traced, read by `m2-world`)
+
+A map folder holds `map` (static scenery) and `<mission>.mi` (the mission's
+entities), both SDL. `xEntity::eEntity::LoadLocal` (scene.dll 0x1000b2d0) and
+`StoreLocal` (0x10009db0) give the entity keys:
+
+* `{entity "DEF" ID ...}`: DEF names the folder `entity/.../DEF/` that holds
+  `DEF.def`, `DEF.mdl`, `.mesh` and `.material`.
+* `{position X Y [Z]}`: world position. Z is absolute and only stored when it
+  differs from the ground (the loader sets a flag when it is present).
+* `{xform zl A y B zw C scale S}`: angles in degrees, composed by
+  `Matrix33::Compose`, and a uniform scale. Shipped maps use `zl` and `scale`.
+* `{constrain water|zero|surface}`, `{player N}`, `{aid N}`, `{flags ...}`.
+* `{link CHILD {PARENT "bone"}}` attaches an entity to a bone of another.
+* `{extenders ID {"buildingpiece" {built 1} {ownerbuilding OWNER}
+  {placename "bone"}}}` marks building parts. `dummy_static_N` pieces are the
+  upgrade levels.
+
+Ground height comes from the heightmap: sample (0, 0) is at world
+(-params[0], -params[1]). The land mesh is stored mirrored in Y, like every
+exported model; each `.mdl` root carries the same `orientation 1 0 0 0 -1 0 0 0 1`.
+
+`.mdl` skeletons (`xBone::eBone::LoadLocal`, 0x10018da0): nested `{bone
+"name" ...}` with `orientation` (3 rows), `position`, or `matrix34` (3 rows
+then the translation row). Points are row vectors (`p * R + T`), and a child
+applies its local matrix and then its parent's. `{view poly "mesh" {lod N}}`
+draws a mesh of the folder's `.mesh` on that bone.
+
+Material texture paths starting with `$/` resolve under `/texture/common/`,
+the default path that `xRender::eTexture::Load` pushes (render.dll
+0x100322b0). Submesh material names can be paths (`../common/name`) that point
+into another folder's `.material`. Material kinds are `simple`, `blend` (two
+layers), `bump`, `envmap`, `water` (surface texture in `simple`, a `color`)
+and `sky`.
+
 ## Textures
 
 Plain DirectDraw Surface files: DXT1 (923, plus 13 cube maps), DXT3 (8),

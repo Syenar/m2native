@@ -36,7 +36,10 @@ real install. Every step starts by mapping the original behaviour with REA.
 * [x] `m2view` (wgpu + winit): textured models and maps from the install,
   orbit camera, `--shot` for off-screen PNGs. Materials read from `.material`
   (diffuse, second `blend` layer, alpha test).
-* [ ] Map instances (`.mi`), materials (`.material`), `.tuv` atlases.
+* [x] `m2-world`: map instances (`map`, `.mi`), bone links, building pieces
+  and `.mdl` skeletons; `m2view` places every entity on all 58 shipped maps.
+* [ ] Building piece and upgrade visibility from the game logic (provisional
+  rule in the viewer), effects and decals, `.tuv` atlases.
 * `m2view`: a wgpu window that shows any model with its animation, and any
   map's terrain with its objects.
 

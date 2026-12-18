@@ -4,6 +4,8 @@ use anyhow::{bail, Context, Result};
 use glam::Vec3;
 use m2_mesh::{Mesh, VertexLayout};
 use m2_vfs::Vfs;
+use m2_world::{Instances, Matrix34, Skeleton};
+use std::collections::HashMap;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -106,11 +108,157 @@ fn load_map(vfs: &Vfs, dir: &str) -> Result<SceneData> {
     } else {
         let file = m2_mesh::parse(&vfs.read(&mesh)?)?;
         let mats = Materials::load(vfs, dir);
+        // The land mesh is stored mirrored in y, like every exported model
+        // (their .mdl roots carry the same orientation).
+        let mirror = Matrix34 { rows: [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]], pos: [0.0; 3] };
         for m in &file.meshes {
-            add_mesh(vfs, &mut s, m, &mats, dir);
+            add_mesh_at(vfs, &mut s, m, &mats, dir, &mirror);
         }
     }
+    let hm = m2_terrain::parse_heightmap(&vfs.read(&format!("{dir}/.heightmap"))?)?;
+    let land = |x: f32, y: f32| hm.ground(x, y);
+    let (lmin, lmax) = (s.min, s.max);
+    let mut placed = 0;
+    let mut missing: HashMap<String, usize> = HashMap::new();
+    let defs = def_index(vfs);
+    let mut models: HashMap<String, Option<Model>> = HashMap::new();
+    let mut files = vec![format!("{dir}/map")];
+    let mission = dir.rsplit('/').next().unwrap_or("");
+    files.push(format!("{dir}/{mission}.mi"));
+    let mut all = Instances::default();
+    for f in files.iter().filter(|f| vfs.exists(f)) {
+        let doc = m2_sdl::parse(&vfs.read(f)?).map_err(|e| anyhow::anyhow!("{f}: {e:?}"))?;
+        let inst = Instances::parse(&doc);
+        all.entities.extend(inst.entities);
+        all.links.extend(inst.links);
+        all.pieces.extend(inst.pieces);
+    }
+    // World matrix of every entity, resolving links to bones of their parents.
+    let by_id: HashMap<i64, usize> = all.entities.iter().enumerate().filter_map(|(i, e)| e.id.map(|id| (id, i))).collect();
+    let link_of: HashMap<i64, &m2_world::Link> = all.links.iter().map(|l| (l.child, l)).collect();
+    let mut world: Vec<Option<Matrix34>> = vec![None; all.entities.len()];
+    for i in 0..all.entities.len() {
+        resolve(i, &all, &by_id, &link_of, &land, &defs, vfs, &mut models, &mut world, 0);
+    }
+    // Building pieces: show built ones, and the `dummy_static_N` level piece
+    // matching the owner's current upgrade (provisional: the building logic
+    // that switches pieces is not traced yet).
+    let hidden: std::collections::HashSet<i64> = all
+        .pieces
+        .iter()
+        .filter(|p| {
+            let level = p.owner.and_then(|o| by_id.get(&o)).and_then(|&i| all.entities[i].upgrade).unwrap_or(1);
+            match p.place.strip_prefix("dummy_static_").and_then(|n| n.parse::<i64>().ok()) {
+                Some(n) => n != level,
+                None => !p.built,
+            }
+        })
+        .map(|p| p.id)
+        .collect();
+    for (i, e) in all.entities.iter().enumerate() {
+        let Some(w) = world[i] else { continue };
+        if e.id.is_some_and(|id| hidden.contains(&id)) {
+            continue;
+        }
+        let key = e.def.to_ascii_lowercase();
+        let Some(Some(model)) = models.get(&key) else {
+            *missing.entry(key).or_default() += 1;
+            continue;
+        };
+        let bw = model.skeleton.world();
+        let mut drew = false;
+        for (b, bone) in model.skeleton.bones.iter().enumerate() {
+            for (mesh, lod) in &bone.views {
+                if *lod != 0 {
+                    continue;
+                }
+                if let Some(m) = model.file.meshes.iter().find(|m| m.name.eq_ignore_ascii_case(mesh)) {
+                    add_mesh_at(vfs, &mut s, m, &model.mats, &model.dir, &bw[b].then(&w));
+                    drew = true;
+                }
+            }
+        }
+        placed += drew as usize;
+    }
+    s.min = lmin;
+    s.max = lmax;
+    let mut miss: Vec<_> = missing.into_iter().collect();
+    miss.sort_by(|a, b| b.1.cmp(&a.1));
+    eprintln!("{} entities, {placed} drawn; without a model: {:?}", all.entities.len(), &miss[..miss.len().min(12)]);
     Ok(s)
+}
+
+/// A model: its skeleton and the meshes its bones show.
+struct Model {
+    dir: String,
+    skeleton: Skeleton,
+    file: m2_mesh::MeshFile,
+    mats: Materials,
+}
+
+/// Definition name -> folder, from every `entity/.../NAME/NAME.def`.
+fn def_index(vfs: &Vfs) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for n in vfs.names() {
+        if let Some(stem) = n.strip_suffix(".def") {
+            if let Some((dir, name)) = stem.rsplit_once('/') {
+                if dir.rsplit('/').next() == Some(name) {
+                    out.entry(name.to_owned()).or_insert_with(|| dir.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn load_model(vfs: &Vfs, dir: &str) -> Option<Model> {
+    let name = dir.rsplit('/').next()?;
+    let mdl = vfs.read(&format!("{dir}/{name}.mdl")).ok()?;
+    let skeleton = Skeleton::parse(&m2_sdl::parse(&mdl).ok()?);
+    let file = vfs.read(&format!("{dir}/.mesh")).ok().and_then(|d| m2_mesh::parse(&d).ok()).unwrap_or(m2_mesh::MeshFile { meshes: vec![] });
+    Some(Model { dir: dir.to_owned(), skeleton, mats: Materials::load(vfs, dir), file })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve(
+    i: usize,
+    all: &Instances,
+    by_id: &HashMap<i64, usize>,
+    link_of: &HashMap<i64, &m2_world::Link>,
+    land: &dyn Fn(f32, f32) -> f32,
+    defs: &HashMap<String, String>,
+    vfs: &Vfs,
+    models: &mut HashMap<String, Option<Model>>,
+    world: &mut Vec<Option<Matrix34>>,
+    depth: u32,
+) -> Option<Matrix34> {
+    if let Some(w) = world[i] {
+        return Some(w);
+    }
+    let e = &all.entities[i];
+    let key = e.def.to_ascii_lowercase();
+    if !models.contains_key(&key) {
+        let m = defs.get(&key).and_then(|d| load_model(vfs, d));
+        models.insert(key.clone(), m);
+    }
+    let link = e.id.and_then(|id| link_of.get(&id));
+    let w = match (link, e.xy) {
+        (Some(l), _) if depth < 16 => {
+            let p = *by_id.get(&l.parent)?;
+            let pw = resolve(p, all, by_id, link_of, land, defs, vfs, models, world, depth + 1)?;
+            let pkey = all.entities[p].def.to_ascii_lowercase();
+            let bone = models.get(&pkey).and_then(|m| m.as_ref()).and_then(|m| {
+                let b = m.skeleton.find(&l.bone)?;
+                Some(m.skeleton.world()[b])
+            });
+            let local = e.matrix(0.0);
+            local.then(&bone.unwrap_or(Matrix34::IDENTITY).then(&pw))
+        }
+        (_, Some([x, y])) => e.matrix(land(x, y)),
+        _ => return None,
+    };
+    world[i] = Some(w);
+    Some(w)
 }
 
 /// Terrain as a grid, coloured by passability class. One vertex per sample;
@@ -158,6 +306,7 @@ fn add_terrain(s: &mut SceneData, h: &m2_terrain::Heightmap) {
     s.draws.push(Draw { first_index: first, index_count: s.indices.len() as u32 - first, texture: 0, texture1: None, alpha_test: false });
 }
 
+#[derive(Clone)]
 struct Material {
     name: String,
     diffuse: Option<String>,
@@ -167,17 +316,51 @@ struct Material {
 
 struct Materials(Vec<Material>);
 
+/// Resolve `rel` (`../x`, `/abs`, `x`) against folder `dir`.
+fn join(dir: &str, rel: &str) -> String {
+    if let Some(abs) = rel.strip_prefix('/') {
+        return m2_vfs::normalize(abs);
+    }
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    for p in rel.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    m2_vfs::normalize(&parts.join("/"))
+}
+
 impl Materials {
     /// The `.material` library next to a mesh: SDL nodes like
     /// `{bump "name" {diffuse "path"} {blend none|test|...}}`.
     fn load(vfs: &Vfs, dir: &str) -> Self {
+        thread_local! {
+            static CACHE: std::cell::RefCell<HashMap<String, std::rc::Rc<Vec<Material>>>> = Default::default();
+        }
+        if let Some(v) = CACHE.with(|c| c.borrow().get(dir).cloned()) {
+            return Materials(v.as_ref().clone());
+        }
+        let m = Self::load_uncached(vfs, dir);
+        CACHE.with(|c| c.borrow_mut().insert(dir.to_owned(), std::rc::Rc::new(m.0.clone())));
+        m
+    }
+
+    fn load_uncached(vfs: &Vfs, dir: &str) -> Self {
         let mut v = Vec::new();
         let Ok(data) = vfs.read(&format!("{dir}/.material")) else { return Materials(v) };
         let Ok(doc) = m2_sdl::parse(&data) else { return Materials(v) };
         for node in doc.nodes() {
             let Some(name) = node.value(0).and_then(|v| v.as_str()) else { continue };
             let get = |k: &str| node.child(k).and_then(|d| d.value(0)).and_then(|v| v.as_str()).map(str::to_owned);
-            let (diffuse, diffuse1) = (get("diffuse"), get("diffuse1"));
+            let (mut diffuse, diffuse1) = (get("diffuse"), get("diffuse1"));
+            if node.name.eq_ignore_ascii_case("water") {
+                // Water has no diffuse; its surface texture is `simple`.
+                diffuse = get("simple");
+            }
             let blend = node.child("blend").and_then(|d| d.value(0)).and_then(|v| v.as_str()).unwrap_or("none");
             v.push(Material { name: name.to_owned(), diffuse, diffuse1, alpha_test: blend == "test" });
         }
@@ -190,6 +373,10 @@ impl Materials {
 }
 
 fn add_mesh(vfs: &Vfs, s: &mut SceneData, m: &Mesh, mats: &Materials, dir: &str) {
+    add_mesh_at(vfs, s, m, mats, dir, &Matrix34::IDENTITY);
+}
+
+fn add_mesh_at(vfs: &Vfs, s: &mut SceneData, m: &Mesh, mats: &Materials, dir: &str, xf: &Matrix34) {
     // Map meshes (BM01) give every submesh the whole vertex buffer: copy each
     // distinct range once.
     let mut copied: Vec<((u32, u32, u16), u32)> = Vec::new();
@@ -203,8 +390,8 @@ fn add_mesh(vfs: &Vfs, s: &mut SceneData, m: &Mesh, mats: &Materials, dir: &str)
             copied.push((key, base));
         }
         for i in (lo..hi).filter(|_| known.is_none()) {
-            let pos = l.position.map_or([0.0; 3], |o| m.floats::<3>(i, o));
-            let normal = l.normal.map_or([0.0, 0.0, 1.0], |o| m.floats::<3>(i, o));
+            let pos = xf.transform(l.position.map_or([0.0; 3], |o| m.floats::<3>(i, o)));
+            let normal = Vec3::from(xf.rotate(l.normal.map_or([0.0, 0.0, 1.0], |o| m.floats::<3>(i, o)))).normalize_or_zero().into();
             let uv = if l.texcoords.1 > 0 { m.floats::<2>(i, l.texcoords.0) } else { [0.0; 2] };
             let color = match l.color0 {
                 Some(o) => {
@@ -223,7 +410,20 @@ fn add_mesh(vfs: &Vfs, s: &mut SceneData, m: &Mesh, mats: &Materials, dir: &str)
                 s.indices.push(base + i - lo as u32);
             }
         }
-        let mat = mats.get(&sm.material);
+        let shared;
+        let (mat, mdir) = match sm.material.rsplit_once('/') {
+            // `../common/name`: a material in another folder's library.
+            Some((rel, name)) => {
+                let d = join(dir, rel);
+                shared = Materials::load(vfs, &d);
+                (shared.get(name), d)
+            }
+            None => (mats.get(&sm.material), dir.to_owned()),
+        };
+        let dir = mdir.as_str();
+        if mat.is_none() && std::env::var_os("M2VIEW_DEBUG").is_some() {
+            eprintln!("no material {:?} in {dir}", sm.material);
+        }
         let texture = mat.and_then(|m| m.diffuse.as_deref()).map_or(0, |d| texture_index(vfs, s, d, dir));
         let texture1 = mat.and_then(|m| m.diffuse1.as_deref()).map(|d| texture_index(vfs, s, d, dir));
         s.draws.push(Draw {
@@ -239,7 +439,14 @@ fn add_mesh(vfs: &Vfs, s: &mut SceneData, m: &Mesh, mats: &Materials, dir: &str)
 /// Resolve a material texture path (absolute from the root, or relative to
 /// the material's folder, without extension) and load it once.
 fn texture_index(vfs: &Vfs, s: &mut SceneData, path: &str, dir: &str) -> usize {
-    let base = if path.starts_with('/') { path.trim_start_matches('/').to_owned() } else { format!("{dir}/{path}") };
+    // `$` is the default bitmap path xRender::eTexture::Load pushes (render.dll 0x100322b0).
+    let base = if let Some(rest) = path.strip_prefix("$/") {
+        format!("texture/common/{rest}")
+    } else if path.starts_with('/') {
+        path.trim_start_matches('/').to_owned()
+    } else {
+        format!("{dir}/{path}")
+    };
     let name = m2_vfs::normalize(&format!("{base}.dds"));
     if let Some(i) = s.textures.iter().position(|t| t.name == name) {
         return i;

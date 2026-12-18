@@ -18,3 +18,4 @@ bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
 ddsfile = "0.6"
 png = "0.18"
+m2-world.workspace = true

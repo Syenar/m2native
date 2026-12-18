@@ -1,6 +1,6 @@
 //! m2view: look at Majesty 2 models and maps from the player's own install.
 //!
-//!   m2view [--game DIR] [--expansion N] NAME [--shot OUT.png]
+//!   m2view [--game DIR] [--expansion N] NAME [--at X Y Z DIST] [--shot OUT.png]
 //!
 //! NAME is a `.mesh` file, a folder that holds one (`entity/units/citizens/caravan`),
 //! or a map folder (`map/multiplayer_missions/mp_01`). With `--shot` the view is
@@ -386,7 +386,7 @@ async fn gpu(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> 
 }
 
 /// Render one frame off screen and save it as a PNG.
-fn screenshot(scene: &SceneData, out: &str) -> Result<()> {
+fn screenshot(scene: &SceneData, cam: &Camera, out: &str) -> Result<()> {
     let (w, h) = (1280u32, 720u32);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let (_, device, queue) = pollster::block_on(gpu(&instance, None))?;
@@ -403,7 +403,7 @@ fn screenshot(scene: &SceneData, out: &str) -> Result<()> {
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    r.render(&target.create_view(&Default::default()), w, h, &Camera::new(scene));
+    r.render(&target.create_view(&Default::default()), w, h, cam);
     let buf = r.device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: (w * h * 4) as u64,
@@ -557,11 +557,19 @@ fn default_install() -> Option<PathBuf> {
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (mut game, mut edition, mut name, mut shot) = (None, Edition::Base, None, None);
+    let mut at: Option<[f32; 4]> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--game" => game = args.next().map(PathBuf::from),
             "--expansion" => edition = Edition::Expansion(args.next().context("--expansion N")?.parse()?),
             "--shot" => shot = args.next(),
+            "--at" => {
+                let mut v = [0f32; 4];
+                for x in &mut v {
+                    *x = args.next().context("--at X Y Z DIST")?.parse()?;
+                }
+                at = Some(v);
+            }
             _ => name = Some(a),
         }
     }
@@ -577,11 +585,16 @@ fn main() -> Result<()> {
         scene.draws.len(),
         scene.textures.len() - 1
     );
+    let mut cam = Camera::new(&scene);
+    if let Some([x, y, z, d]) = at {
+        cam.target = Vec3::new(x, y, z);
+        cam.dist = d;
+        cam.home = (cam.target, d);
+    }
     if let Some(out) = shot {
-        return screenshot(&scene, &out);
+        return screenshot(&scene, &cam, &out);
     }
     let el = EventLoop::new()?;
-    let cam = Camera::new(&scene);
     let mut app = App {
         scene,
         instance: wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()),

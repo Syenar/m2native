@@ -1,0 +1,9 @@
+[package]
+name = "m2-world"
+description = "Majesty 2 map instances (.mi / map) and model skeletons (.mdl)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+m2-sdl.workspace = true
