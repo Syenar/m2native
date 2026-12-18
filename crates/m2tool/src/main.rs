@@ -88,6 +88,7 @@ fn main() -> Result<()> {
         "anims" => anims(&vfs),
         "terrain" => terrain(&vfs),
         "extenders" => extenders(&vfs),
+        "defs" => defs(&vfs, args.get(1).map(String::as_str)),
         "txml" => match args.get(1) {
             Some(n) => {
                 let mut out = String::new();
@@ -523,6 +524,30 @@ fn txml_all(vfs: &Vfs) -> Result<()> {
         }
     }
     println!("{ok} binary TXML documents parsed, {bad} failed, {text} plain-text .xml skipped");
+    Ok(())
+}
+
+/// Load every entity definition; with a name, print that one's typed data.
+fn defs(vfs: &Vfs, only: Option<&str>) -> Result<()> {
+    let report = m2_def::load_all(vfs)?;
+    let (all, bad) = (&report.defs, &report.failed);
+    if let Some(name) = only {
+        for d in all.iter().filter(|d| d.name.eq_ignore_ascii_case(name)) {
+            println!("{} ({})", d.name, d.path);
+            println!("  classes: {}", d.classes.join(" "));
+            println!("  components: {}", d.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", "));
+            println!("  mover: {:?}", d.mover);
+            println!("  rpg: {:#?}", d.rpg.as_ref().map(|r| (r.max_health, r.dps_hth, r.dps_range, r.dps_magic, r.distance, r.angle)));
+        }
+        return Ok(());
+    }
+    for (n, e) in bad {
+        println!("{n}: {e}");
+    }
+    let movers = all.iter().filter(|d| d.mover.is_some()).count();
+    let rpg = all.iter().filter(|d| d.rpg.is_some()).count();
+    println!("{} entity definitions loaded, {} failed; {movers} with a foot mover, {rpg} with combat stats", all.len(), bad.len());
+    println!("other .def roots: {:?}", report.other);
     Ok(())
 }
 

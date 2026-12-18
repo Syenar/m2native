@@ -384,3 +384,13 @@ This is where combat stats live, not in the `.def` files. A unit's `Health`
 extender has a placeholder of 1, and `gamedata/units/rpg_params.xml` gives
 the real figures, for example `mks_guard`: `maxHealth` 100, `dps_hth` 8 and
 melee/ranged `Distance` and `Angle` ranges.
+
+### Typed definitions (m2-def)
+
+`m2-def` loads every `entity/**/*.def` into an `EntityDef`. It keeps the
+extender nodes in order, the `EntityClasses` tags and a typed
+`Mover.FootMover`, and joins the `rpg_params.xml` row whose `type` equals
+the file stem. All 96 rows match a `.def`. The install has 6,636 entity
+definitions. All of them load (`m2tool defs`): 125 have a foot mover and 96
+have combat stats. The other 735 `.def` files have a different root: `fx`
+(690 effects), `css` (44 cut-scene camera tracks) and one stub.

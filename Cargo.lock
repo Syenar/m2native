@@ -873,6 +873,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "m2-def"
+version = "0.1.0"
+dependencies = [
+ "m2-sdl",
+ "m2-txml",
+ "m2-vfs",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "m2-mesh"
 version = "0.1.0"
 dependencies = [
@@ -923,6 +933,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "m2-anim",
+ "m2-def",
  "m2-mesh",
  "m2-sdl",
  "m2-terrain",

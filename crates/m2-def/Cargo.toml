@@ -1,0 +1,12 @@
+[package]
+name = "m2-def"
+description = "Typed Majesty 2 entity definitions: .def components joined with the game data tables"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+m2-vfs.workspace = true
+m2-sdl.workspace = true
+m2-txml.workspace = true
+thiserror.workspace = true
