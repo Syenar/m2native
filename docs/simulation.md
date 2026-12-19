@@ -7,6 +7,11 @@ Verification status: the animation-timing trace was re-checked by a second, adve
 
 ## Update loop and simulation tick
 
+> **Checked against the running game.** 1,000 quants recorded on
+> single_01 (`tools/oracle`, `crates/m2-sim/tests/oracle_tick.json`) match
+> `m2_sim::clock` exactly. That includes the inferred x87 quirk: every 33 ms
+> quant advanced game time by 32 ms.
+
 _Scope: Main loop and simulation tick: xApp::eApplication / Game::Application frame loop, xScene::eQuantControl (time, delta, speed stack, pause set, inside-quant context), the eScene quant phases and extender ordering, how dt reaches extenders, Game::InfrequentQuantManager, game-speed UI, and Multiplayer.dll server-authoritative lockstep_
 
 **Provisional** (single trace).

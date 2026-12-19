@@ -1,0 +1,9 @@
+[package]
+name = "m2-sim"
+description = "Majesty 2 simulation: game clock, movement, combat (traced from the original, checked against recorded values)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+serde_json = "1"
