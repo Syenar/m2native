@@ -3,5 +3,6 @@
 //! the running game (tests/oracle_*.json).
 
 pub mod clock;
+pub mod combat;
 pub mod loco;
 pub mod num;
