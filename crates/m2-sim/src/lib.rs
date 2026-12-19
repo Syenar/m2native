@@ -2,6 +2,7 @@
 //! docs/simulation.md). Each part is checked against values recorded from
 //! the running game (tests/oracle_*.json).
 
+pub mod anim;
 pub mod clock;
 pub mod combat;
 pub mod loco;
