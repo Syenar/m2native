@@ -37,7 +37,9 @@ target/release/m2tool --expansion 3 verify
 * `m2-world, m2-txml (binary game data tables), m2-def (typed entity definitions)` reads map instances and model skeletons.
 * `m2view` shows a model (animated with `--anim CLIP`) or a whole map with its scenery and buildings:
   `m2view --expansion 3 map/multiplayer_missions/mp_01` (add `--shot out.png`
-  to save a picture instead of opening a window).
+  to save a picture instead of opening a window). `--fullscreen` starts it
+  fullscreen; fullscreen is always borderless windowed, and Alt+Enter switches
+  between fullscreen and a window.
 * `m2tool` lists, extracts and validates resources, and exports a mesh as OBJ.
 
 ## How it is built

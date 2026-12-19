@@ -1,6 +1,6 @@
 //! m2view: look at Majesty 2 models and maps from the player's own install.
 //!
-//!   m2view [--game DIR] [--expansion N] NAME [--at X Y Z DIST] [--shot OUT.png]
+//!   m2view [--game DIR] [--expansion N] NAME [--at X Y Z DIST] [--fullscreen | --windowed] [--shot OUT.png]
 //!
 //! NAME is a `.mesh` file, a folder that holds one (`entity/units/citizens/caravan`),
 //! or a map folder (`map/multiplayer_missions/mp_01`). With `--shot` the view is
@@ -21,8 +21,8 @@ use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::keyboard::{Key, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{Fullscreen, Window, WindowId};
 
 const SHADER: &str = r#"
 struct Globals { view_proj: mat4x4<f32>, light: vec4<f32> };
@@ -440,6 +440,14 @@ struct App {
     drag: Option<MouseButton>,
     last: Option<(f64, f64)>,
     start: std::time::Instant,
+    /// Fullscreen is borderless windowed: a window covering the monitor, so
+    /// switching away (Alt+Tab) is instant. Alt+Enter toggles it.
+    fullscreen: bool,
+    modifiers: ModifiersState,
+}
+
+fn display_mode(fullscreen: bool) -> Option<Fullscreen> {
+    fullscreen.then_some(Fullscreen::Borderless(None))
 }
 
 impl ApplicationHandler for App {
@@ -448,7 +456,9 @@ impl ApplicationHandler for App {
             return;
         }
         let window = Arc::new(
-            el.create_window(Window::default_attributes().with_title(format!("m2view - {}", self.scene.title)))
+            el.create_window(Window::default_attributes()
+                .with_title(format!("m2view - {}", self.scene.title))
+                .with_fullscreen(display_mode(self.fullscreen)))
                 .expect("window"),
         );
         let surface = self.instance.create_surface(window.clone()).expect("surface");
@@ -513,7 +523,12 @@ impl ApplicationHandler for App {
                 self.cam.dist *= 0.9f32.powf(y);
                 window.request_redraw();
             }
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => match event.logical_key {
+                Key::Named(NamedKey::Enter) if self.modifiers.alt_key() && !event.repeat => {
+                    self.fullscreen = !self.fullscreen;
+                    window.set_fullscreen(display_mode(self.fullscreen));
+                }
                 Key::Named(NamedKey::Escape) => el.exit(),
                 Key::Character(c) if c.eq_ignore_ascii_case("r") => {
                     (self.cam.target, self.cam.dist) = self.cam.home;
@@ -566,11 +581,14 @@ fn main() -> Result<()> {
     let (mut game, mut edition, mut name, mut shot) = (None, Edition::Base, None, None);
     let (mut anim, mut frame) = (None, 0f32);
     let mut at: Option<[f32; 4]> = None;
+    let mut fullscreen = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--game" => game = args.next().map(PathBuf::from),
             "--expansion" => edition = Edition::Expansion(args.next().context("--expansion N")?.parse()?),
             "--shot" => shot = args.next(),
+            "--fullscreen" => fullscreen = true,
+            "--windowed" => fullscreen = false,
             "--anim" => anim = args.next(),
             "--frame" => frame = args.next().context("--frame N")?.parse()?,
             "--at" => {
@@ -583,7 +601,7 @@ fn main() -> Result<()> {
             _ => name = Some(a),
         }
     }
-    let name = name.context("usage: m2view [--game DIR] [--expansion N] NAME [--anim CLIP] [--frame N] [--at X Y Z DIST] [--shot OUT.png]")?;
+    let name = name.context("usage: m2view [--game DIR] [--expansion N] NAME [--anim CLIP] [--frame N] [--at X Y Z DIST] [--fullscreen | --windowed] [--shot OUT.png]")?;
     let game = game.or_else(default_install).context("Majesty 2 install not found; pass --game DIR")?;
     let vfs = Vfs::mount_install(&game, edition)?;
     let mut scene = scene::load(&vfs, &name, anim.as_deref())?;
@@ -618,6 +636,8 @@ fn main() -> Result<()> {
         drag: None,
         last: None,
         start: std::time::Instant::now(),
+        fullscreen,
+        modifiers: ModifiersState::empty(),
     };
     el.run_app(&mut app)?;
     Ok(())
