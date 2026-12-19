@@ -337,9 +337,11 @@ their bones in the bind pose.)
 `.mdl` (`m2tool animcheck DIR CLIP` compares them; static bones match
 exactly), and the translation replaces the bone position. The folder's
 `anim.inc` lists clips as `{binary "NAME" {speed S}}` (read by
-`xBone::eAnimationSystem::Load`, 0x10024380). The base frame rate that speed
-scales is not traced yet; `m2view` assumes 30 frames per second and
-interpolates linearly between keys.
+`xBone::eAnimationSystem::Load`, 0x10024380). A clip plays at `speed × 50`
+frames per second, and `speed` defaults to 1.0. Most shipped clips use 0.6,
+which is 30 frames per second (traced and verified; see simulation.md,
+"Animation timing"). `m2view` uses that rate and interpolates linearly
+between keys.
 
 ## Textures
 

@@ -285,7 +285,7 @@ fn load_unit(vfs: &Vfs, model: Model, anim: Option<&str>) -> Result<SceneData> {
             let path = format!("{}/{a}.anm", model.dir);
             let clip = m2_anim::Clip::new(&m2_anim::parse(&vfs.read(&path)?).with_context(|| path.clone())?);
             let track = sk.bones.iter().map(|b| clip.bones.iter().position(|n| n.eq_ignore_ascii_case(&b.name))).collect();
-            (Some((clip, track)), 30.0 * clip_speed(vfs, &model.dir, a))
+            (Some((clip, track)), 50.0 * clip_speed(vfs, &model.dir, a))
         }
         None => (None, 30.0),
     };
