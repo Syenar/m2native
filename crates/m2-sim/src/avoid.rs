@@ -21,7 +21,10 @@ use crate::num::st;
 
 /// `Vec2::I`, the fallback direction for a zero-length vector.
 const I: (f64, f64) = (1.0, 0.0);
-const EPS: f64 = 1e-5;
+/// 1e-5 as stored (f32 at 0x882c80).
+const EPS: f64 = 1e-5_f32 as f64;
+/// 0.1 as stored (f32 at 0x882d90).
+const MIN_DIST: f32 = 0.1;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Neighbour {
@@ -62,21 +65,32 @@ fn sqr_distance(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
 }
 
 /// One avoidance step for a unit of radius `rs` that moved `old -> new`.
-/// `neighbours` must already be the movers within 2.0 of `new`, without the
-/// unit itself. `blocked` says whether a pushed neighbour's spot is blocked.
+/// `neighbours` must already be the movers within 2.0 of `new` that have the
+/// avoid flag, without the unit itself, in query order. `blocked` says
+/// whether a pushed neighbour's spot is blocked.
+///
+/// Rounding follows the x87 code (53-bit precision): the repulsion is kept in
+/// a stack slot (f32) and in registers; each moving neighbour adds to the
+/// stored value, and a standing neighbour reloads the stored value, so the
+/// value used at the end is unrounded only if the last neighbour was moving.
+/// The new offset is stored as f32, but the 4 rS cap is computed from the
+/// unrounded sum.
 pub fn avoid(rs: f32, old: V2, new: V2, offset: V2, neighbours: &[Neighbour], delta: f32, blocked: impl Fn(V2) -> bool) -> Avoidance {
     let rs64 = rs as f64;
     let dt = delta as f64;
     let (o, n) = ((old.x as f64, old.y as f64), (new.x as f64, new.y as f64));
     let (mut off_x, mut off_y) = (offset.x, offset.y);
-    let (mut rep_x, mut rep_y) = (0.0f32, 0.0f32);
+    let mut mem = (0.0f32, 0.0f32);
+    let mut rep = (0.0f64, 0.0f64);
     let mut pushed = Vec::new();
 
     for (i, e) in neighbours.iter().enumerate() {
         let ep = (e.pos.x as f64, e.pos.y as f64);
         if !e.moving {
-            let reach = st((rs64 + e.radius as f64) * (rs64 + e.radius as f64)) as f64;
-            let d2 = st(sqr_distance(o, n, ep)) as f64;
+            let r = st(rs64 + e.radius as f64) as f64;
+            let reach = st(r * r) as f64;
+            let d2 = sqr_distance(o, n, ep);
+            rep = (mem.0 as f64, mem.1 as f64);
             #[allow(clippy::neg_cmp_op_on_partial_ord)] // NaN counts as out of reach
             if !(d2 <= reach) {
                 continue;
@@ -92,46 +106,45 @@ pub fn avoid(rs: f32, old: V2, new: V2, offset: V2, neighbours: &[Neighbour], de
                 }
                 d
             };
-            let (px, py) = (st(dt * dir.0), st(dir.1 * dt));
-            let to = V2::new(st(px as f64 + ep.0), st(ep.1 + py as f64));
+            let (px, py) = (dt * dir.0, dir.1 * dt);
+            let to = V2::new(st(px + ep.0), st(ep.1 + py));
             if !blocked(to) {
                 pushed.push((i, to));
             }
-            off_x = st(off_x as f64 - px as f64);
-            off_y = st(off_y as f64 - py as f64);
+            off_x = st(off_x as f64 - st(px) as f64);
+            off_y = st(off_y as f64 - st(py) as f64);
         } else {
             let (d, l) = unit(n.0 - ep.0, n.1 - ep.1);
-            let k = rs64 / l.max(0.1);
-            rep_x = st(d.0 * k + rep_x as f64);
-            rep_y = st(d.1 * k + rep_y as f64);
+            let div = if (MIN_DIST as f64) < l { st(l) } else { MIN_DIST };
+            let k = rs64 / div as f64;
+            rep = (d.0 * k + mem.0 as f64, d.1 * k + mem.1 as f64);
+            mem = (st(rep.0), st(rep.1));
         }
     }
 
-    if (rep_x.abs() as f64) <= EPS && (rep_y.abs() as f64) <= EPS {
+    if rep.0.abs() <= EPS && rep.1.abs() <= EPS {
         let (u, l) = unit(off_x as f64, off_y as f64);
         if rs64 + rs64 < l {
-            rep_x = st(rep_x as f64 - u.0);
-            rep_y = st(rep_y as f64 - u.1);
+            rep = (rep.0 - u.0, rep.1 - u.1);
         } else {
             let s = -(l / (rs64 + rs64)).sqrt();
-            rep_x = st(u.0 * s + rep_x as f64);
-            rep_y = st(u.1 * s + rep_y as f64);
+            rep = (u.0 * s + rep.0, u.1 * s + rep.1);
         }
     }
-    let r2 = rep_x as f64 * rep_x as f64 + rep_y as f64 * rep_y as f64;
+    let r2 = rep.0 * rep.0 + rep.1 * rep.1;
     if 16.0 < r2 {
         let k = 4.0 / r2.sqrt();
-        rep_x = st(k * rep_x as f64);
-        rep_y = st(k * rep_y as f64);
+        rep = (k * rep.0, k * rep.1);
     }
-    off_x = st(dt * rep_x as f64 + off_x as f64);
-    off_y = st(off_y as f64 + dt * rep_y as f64);
+    let ox = dt * rep.0 + off_x as f64;
+    let oy = off_y as f64 + dt * rep.1;
+    let (mut off_x, mut off_y) = (st(ox), st(oy));
     let cap = rs64 * 4.0;
-    let o2 = off_x as f64 * off_x as f64 + off_y as f64 * off_y as f64;
+    let o2 = ox * ox + oy * oy;
     if cap * cap < o2 {
         let k = cap / o2.sqrt();
-        off_x = st(off_x as f64 * k);
-        off_y = st(k * off_y as f64);
+        off_x = st(ox * k);
+        off_y = st(k * oy);
     }
     Avoidance { offset: V2::new(off_x, off_y), pushed }
 }

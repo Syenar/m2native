@@ -36,6 +36,8 @@ other windows.
      pauses while recording).
    * `record_tick.js`: records the game clock.
    * `record_movement.js`: records every FootMover tick and combat hits.
+  * `record_avoid.js`: records avoidance calls (offset before/after, the
+    neighbours seen, pushes); spawn a crowd with `exec.js` first.
 
 Scripts log to files in the temp folder (`m2oracle-*.log`, `*.jsonl`).
 Calls into the game run from the main thread's message loop (`GetMessageA`

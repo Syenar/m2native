@@ -546,6 +546,7 @@ then uid.Quant()
 - **Moving neighbour:** `rep += dir(new - E) * rS / max(L, 0.1)`.
 - If `rep ≈ 0`: `rep -= u` if `L > 2rS`, else `rep -= u*sqrt(L/2rS)`.
 - Clamp `|rep| <= 4`; `offset += rep*dt`; clamp `|offset| <= 4rS`.
+- **Rounding [O, checked against 1,565 recorded calls bit for bit]:** `rep` lives in a stack slot (f32) and in registers. A moving neighbour adds to the stored value; a standing neighbour reloads it, so the final `rep` is unrounded only if the last neighbour was moving. The moving divisor is `f32(L)` (or f32 0.1). The push is applied unrounded to the neighbour but subtracted from the offset as f32. The 4 rS cap is computed from the unrounded new offset. Constants 1e-5 and 0.1 are f32.
 
 ### 2.8 Placement (scene `SetPlacement` 0x10003c80) [O]
 
