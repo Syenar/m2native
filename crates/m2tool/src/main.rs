@@ -82,6 +82,20 @@ fn main() -> Result<()> {
                 r => Ok(r?),
             }
         }
+        "anm" => {
+            let name = args.get(1).context("anm needs a resource name")?;
+            let a = m2_anim::parse(&vfs.read(name)?)?;
+            println!("{name}: version {:#x}, {} frames, {} key frames", a.version, a.frame_count, a.frames.len());
+            Ok(())
+        }
+        "which" => {
+            let name = args.get(1).context("which needs a resource name")?;
+            match vfs.provider(name) {
+                Some(m) => println!("{}", m.label()),
+                None => println!("not found"),
+            }
+            Ok(())
+        }
         "validate" => validate(&vfs),
         "verify" => verify(&vfs),
         "meshes" => meshes(&vfs),

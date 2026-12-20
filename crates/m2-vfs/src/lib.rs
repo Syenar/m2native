@@ -312,6 +312,34 @@ impl Vfs {
         self.index.get(&normalize(name)).map(|l| &self.mounts[l.mount])
     }
 
+    /// Every mounted copy of a resource, in mount order (the last one is what
+    /// [`Vfs::read`] returns). The game merges some data tables across copies
+    /// (`FileSystem::XMLFileMerger`) instead of taking the last.
+    pub fn read_all(&self, name: &str) -> Result<Vec<Vec<u8>>, VfsError> {
+        let key = normalize(name);
+        let mut out = Vec::new();
+        for m in &self.mounts {
+            match m {
+                Mount::Pak { archive, point } => {
+                    if let Some(e) = archive.entries().iter().find(|e| !e.is_dir() && format!("{point}{}", normalize(&e.name)) == key) {
+                        out.push(archive.read(e)?);
+                    }
+                }
+                Mount::Folder { root, point, files } => {
+                    if let Some(f) = files.iter().find(|f| format!("{point}{}", normalize(f)) == key) {
+                        let p = root.join(f);
+                        out.push(std::fs::read(&p).map_err(|e| VfsError::io(&p, e))?);
+                    }
+                }
+                Mount::Skipped { .. } => {}
+            }
+        }
+        if out.is_empty() {
+            return Err(VfsError::NotFound(name.to_owned()));
+        }
+        Ok(out)
+    }
+
     pub fn read(&self, name: &str) -> Result<Vec<u8>, VfsError> {
         let key = normalize(name);
         let loc = *self.index.get(&key).ok_or_else(|| VfsError::NotFound(name.to_owned()))?;

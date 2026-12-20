@@ -194,9 +194,173 @@ pub fn parse(data: &[u8]) -> Result<Node> {
     r.node(0)
 }
 
+/// Parse a data table in either form: binary TXML, or the plain XML some
+/// patch paks ship (`resource_pp_03.pak` has a plain `rpg_params.xml`).
+pub fn parse_any(data: &[u8]) -> Result<Node> {
+    if is_binary(data) { parse(data) } else { parse_text(data) }
+}
+
+/// Plain XML with typed element names, the text form of TXML: a leaf
+/// element `f_name` is the float value `name`, `s_` a string, `i_` an int,
+/// `b_` a bool (`true`/`1`). Other elements are child nodes. Text is read as
+/// single bytes (the files are windows-1251; table keys are ASCII).
+pub fn parse_text(data: &[u8]) -> Result<Node> {
+    let t: String = data.iter().map(|&b| b as char).collect();
+    let mut p = TextParser { s: t.as_bytes(), p: 0 };
+    p.skip_misc();
+    let root = p.element()?;
+    Ok(root)
+}
+
+struct TextParser<'a> {
+    s: &'a [u8],
+    p: usize,
+}
+
+impl TextParser<'_> {
+    fn eof(&self) -> TxmlError {
+        TxmlError::Eof(self.p)
+    }
+    fn starts(&self, pat: &str) -> bool {
+        self.s[self.p..].starts_with(pat.as_bytes())
+    }
+    fn skip_to(&mut self, pat: &str) -> Result<()> {
+        while !self.starts(pat) {
+            if self.p >= self.s.len() {
+                return Err(self.eof());
+            }
+            self.p += 1;
+        }
+        self.p += pat.len();
+        Ok(())
+    }
+    fn skip_ws(&mut self) {
+        while self.p < self.s.len() && self.s[self.p].is_ascii_whitespace() {
+            self.p += 1;
+        }
+    }
+    /// Whitespace, declarations, comments.
+    fn skip_misc(&mut self) {
+        loop {
+            self.skip_ws();
+            if self.starts("<?") {
+                if self.skip_to("?>").is_err() { return; }
+            } else if self.starts("<!--") {
+                if self.skip_to("-->").is_err() { return; }
+            } else if self.starts("<!") {
+                if self.skip_to(">").is_err() { return; }
+            } else {
+                return;
+            }
+        }
+    }
+    fn name(&mut self) -> String {
+        let st = self.p;
+        while self.p < self.s.len() && !self.s[self.p].is_ascii_whitespace() && !b"/>=".contains(&self.s[self.p]) {
+            self.p += 1;
+        }
+        String::from_utf8_lossy(&self.s[st..self.p]).into_owned()
+    }
+    fn element(&mut self) -> Result<Node> {
+        if !self.starts("<") {
+            return Err(self.eof());
+        }
+        self.p += 1;
+        let tag = self.name();
+        let mut n = Node { name: tag.clone(), ..Default::default() };
+        loop {
+            self.skip_ws();
+            if self.p >= self.s.len() {
+                return Err(self.eof());
+            }
+            if self.starts("/>") {
+                self.p += 2;
+                return Ok(n);
+            }
+            if self.starts(">") {
+                self.p += 1;
+                break;
+            }
+            let k = self.name();
+            self.skip_ws();
+            let mut v = String::new();
+            if self.starts("=") {
+                self.p += 1;
+                self.skip_ws();
+                let q = *self.s.get(self.p).ok_or_else(|| self.eof())?;
+                self.p += 1;
+                let st = self.p;
+                while self.p < self.s.len() && self.s[self.p] != q {
+                    self.p += 1;
+                }
+                v = String::from_utf8_lossy(&self.s[st..self.p]).into_owned();
+                self.p += 1;
+            }
+            n.attributes.push((k, v));
+        }
+        let mut text = String::new();
+        loop {
+            let st = self.p;
+            while self.p < self.s.len() && self.s[self.p] != b'<' {
+                self.p += 1;
+            }
+            text.push_str(&String::from_utf8_lossy(&self.s[st..self.p]));
+            if self.p >= self.s.len() {
+                return Err(self.eof());
+            }
+            if self.starts("</") {
+                self.skip_to(">")?;
+                if n.children.is_empty() && n.values.is_empty() && !text.trim().is_empty() {
+                    n.attributes.push(("#text".into(), text.trim().to_string()));
+                }
+                break;
+            }
+            if self.starts("<!--") || self.starts("<?") {
+                self.skip_misc();
+                continue;
+            }
+            let c = self.element()?;
+            match typed(&c) {
+                Some(v) => n.values.push(v),
+                None => n.children.push(c),
+            }
+        }
+        Ok(n)
+    }
+}
+
+/// A leaf element with a type prefix, as a value.
+fn typed(c: &Node) -> Option<(String, Value)> {
+    if !c.children.is_empty() || !c.values.is_empty() {
+        return None;
+    }
+    let (pre, name) = c.name.split_once('_')?;
+    // The leaf's text is kept as the pseudo-attribute "#text".
+    let t = c.attribute("#text").unwrap_or("").trim();
+    let v = match pre {
+        "f" => Value::Float(t.parse().ok()?),
+        "i" | "n" => Value::Int(t.parse().ok()?),
+        "s" => Value::Str(t.to_string()),
+        "b" => Value::Bool(t == "1" || t.eq_ignore_ascii_case("true")),
+        _ => return None,
+    };
+    Some((name.to_string(), v))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_xml_typed_leaves() {
+        let x = b"<?xml version=\"1.0\"?>\n<R a=\"1\"><!-- c --><Monsters><Params><s_type>beast_rat</s_type><f_dps_hth>5</f_dps_hth><Distance><f_h2hDa>2.5</f_h2hDa></Distance></Params></Monsters></R>";
+        let r = parse_any(x).unwrap();
+        assert_eq!(r.name, "R");
+        let p = r.child("Monsters").unwrap().child("Params").unwrap();
+        assert_eq!(p.value("type"), Some(&Value::Str("beast_rat".into())));
+        assert_eq!(p.value("dps_hth"), Some(&Value::Float(5.0)));
+        assert_eq!(p.child("Distance").unwrap().value("h2hDa"), Some(&Value::Float(2.5)));
+    }
 
     fn doc() -> Vec<u8> {
         let strings = ["", "Root", "type", "guard", "maxHealth", "Child"];
