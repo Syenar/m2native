@@ -5,10 +5,11 @@
 //!   the game's stored floats bit for bit.
 //! * Moving ticks: on straight steps the distance covered must equal
 //!   `step_distance(dt)`; turning steps cover the chord of an arc, which is
-//!   shorter. A few ticks (52 of 2,000, all with another unit a few metres
-//!   away) cover up to 1.3x more: something outside FootMover::Tick adds
-//!   speed there, probably party catch-up (`m2Party_AccelerateRadius`). That
-//!   is not modelled yet, so they are counted and bounded, not matched.
+//!   shorter. A few ticks (52 of 2,000, all with another unit nearby) cover
+//!   more: the unit is placed at path position + avoidance offset
+//!   (FollowPath 0x4baa50, docs/simulation.md §2.7), and that offset changes
+//!   by at most |rep| <= 4 m/s per quant as units pass and then relax back.
+//!   So the extra distance must stay within 4 * dt (observed: <= 0.41 m/s).
 
 use m2_sim::loco::{FootMover, SpeedMode};
 
@@ -50,7 +51,7 @@ fn distance_per_tick_matches_recorded_ticks() {
         let want = m.step_distance(t[0] as f32) as f64;
         let got = (t[4] - t[2]).hypot(t[5] - t[3]);
         // Positions are f32 near |x| < 100: allow a few of their ulps.
-        assert!(got <= want * 1.3 + 1e-4, "tick {i}: moved {got}, step {want}");
+        assert!(got <= want + 4.0 * t[0] + 1e-4, "tick {i}: moved {got}, step {want}, beyond the avoidance limit");
         total += 1;
         if got > want + 1e-4 {
             faster += 1;
