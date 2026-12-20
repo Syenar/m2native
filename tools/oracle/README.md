@@ -42,6 +42,9 @@ other windows.
     stage, and the final lines and arcs).
   * `record_follow.js`: records path-following steps (controller before and
     after, step distance, path point, turn, new position and facing).
+  * `record_pnet.js`: records each path network build at map load (input
+    obstacles, block edges and randomizer state; output trees, nodes and
+    portals). Load it together with `background.js`, before the map loads.
 
 Scripts log to files in the temp folder (`m2oracle-*.log`, `*.jsonl`).
 Calls into the game run from the main thread's message loop (`GetMessageA`
@@ -57,3 +60,4 @@ What is recorded so far:
 | `crates/m2-sim/tests/oracle_avoid.json` | 1,565 avoidance calls | `cargo test -p m2-sim` |
 | `crates/m2-sim/tests/oracle_curve.json` | 283 path curves | `cargo test -p m2-sim` |
 | `crates/m2-sim/tests/oracle_follow.json` | 2,234 path-following steps (sample of 30,000, all of which match) | `cargo test -p m2-sim` |
+| `crates/m2-sim/tests/oracle_pnet.json.gz` | One path network build on single_01 (all 7 match; set `M2_PNET_RECORDING` to a full recording to check them all) | `cargo test -p m2-sim` |

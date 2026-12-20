@@ -682,6 +682,12 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
   6. **Portal cost** (0x100f4e50):
      - INF if either factor >= INF.
      - Otherwise `|X - cA|*fA + |cB - X|*fB`, with `X = P + clamp(t, 0.05, 0.95)*D`. A parallel case gives `t = 0`, which clamps to 0.05.
+- **Implemented:** `m2-sim::pnet` builds the whole network from the registered obstacles and block edges. It matches the game bit for bit on all 7 networks of single_01 (every BSP node, node id, centre, factor, portal segment and cost), recorded with `tools/oracle/record_pnet.js`.
+- Details settled by that check [O]:
+  - Clipping by a geometry obstacle (0x100f40a0) keeps the parts **outside** the polygon: up to two pieces, from at most two edge crossings; a collinear overlap keeps only the parts past the edge ends, and only when the obstacle index is above the segment owner's.
+  - Leaves get node ids in tree-node order, the negative child before the positive one.
+  - Internal portals (0x100f8780) run from the last tree node to the first. Each splitting line is extended 1.5 blocks either side of the block centre (0x100f48e0), clipped to the block square (0x100f3ff0) and to the node's own region by walking up its parents (0x100f47c0), split down both subtrees into leaf intervals (0x100ff6c0), sorted by start with MSVC `std::sort`, and swept.
+  - Border portals (0x100f8510) use the right and top block edges against the neighbour's tree.
 - [I] 0x3305 is sent inside `InsideQuantPush(true)`, so the BSP consumes the **synced** RNG. The node layout therefore depends on the RNG state at load, and later random sequences depend on map geometry.
 
 ### 3.5 Dynamic updates [O]
@@ -734,9 +740,8 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
 
 ### 3.7 Open pathfinding questions
 
-- [U] Border portals and the cell-segment helpers (0x100f8510, 0x100f48e0, 0x100f47c0).
-- [U] Exact clipping in 0x100f40a0.
-- [U] Leaf node-id assignment order.
+- Resolved: border portals, the cell-segment helpers, clipping in 0x100f40a0 and leaf id order (section 3.4).
+- [U] Node flags bit 31 is left uninitialised by the game (stack data); the Rust build leaves it 0.
 - [U] Incremental rebuild internals.
 - [U] Exact and area goal tests.
 - [U] The swept-shape geometry.

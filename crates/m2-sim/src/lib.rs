@@ -11,4 +11,5 @@ pub mod loco;
 pub mod num;
 pub mod fsm;
 pub mod pather;
+pub mod pnet;
 pub mod timers;

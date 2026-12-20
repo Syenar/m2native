@@ -906,6 +906,7 @@ dependencies = [
 name = "m2-sim"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "serde_json",
 ]
 
