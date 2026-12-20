@@ -7,4 +7,6 @@ pub mod clock;
 pub mod combat;
 pub mod loco;
 pub mod num;
+pub mod fsm;
 pub mod pather;
+pub mod timers;
