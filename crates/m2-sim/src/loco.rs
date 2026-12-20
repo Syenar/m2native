@@ -209,7 +209,8 @@ pub fn build_flags(segs: &[Seg]) -> Vec<u8> {
     f
 }
 
-/// The path controller: segment index and parameter.
+/// A simplified path controller over `Seg`. The engine-exact one, checked
+/// against 30,000 recorded game steps, is `curve::Controller`.
 #[derive(Debug, Clone)]
 pub struct Controller {
     pub segs: Vec<Seg>,

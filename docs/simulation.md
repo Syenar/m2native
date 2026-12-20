@@ -483,6 +483,10 @@ then uid.Quant()
   repathCount = 0
   ```
   [I] As a result, turning in place happens almost only at path start and after repaths.
+- **Implemented** in `crates/m2-sim/src/curve.rs` (`Controller`, `follow_step`, `heading_change`) [O]. Checked against 30,000 recorded FollowPath steps bit for bit (distance, controller, path point, tangent, turn, forward, position); a 2,234-step sample is in `tests/oracle_follow.json`. Rounding notes:
+  - `MoveToEdge` keeps `t*len` and `d + t*len` in registers; `t`, `dist` and the remaining `d` are stored as f32.
+  - `fpatan` ignores the precision control, so the two headings carry 64 bits; the turn is computed as one atan2 of the cross and dot products, then wrapped by the f32 2π.
+  - The rotated forward vector is stored f32, then `SetPlacement` (scene 0x10004da0) re-orthonormalises it against +Z: `fwd * (1/sqrt(x²+y²))`.
 - **Arrival:** the unit rests at the path end plus the avoidance offset, not exactly at `dest`.
 
 ### 2.5 FindPath and locomotion build [O]

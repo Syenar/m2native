@@ -534,6 +534,174 @@ pub fn build(segs: &mut [Seg]) {
     }
 }
 
+/// `xLocomotion::eController` (scene.dll): position on a built path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Controller {
+    /// Segment index (+0x00).
+    pub seg: usize,
+    /// Parameter on the segment, 0..1 (+0x04).
+    pub t: f32,
+    /// Distance travelled from the path start (+0x08).
+    pub dist: f32,
+    /// Path length (+0x0c).
+    pub total: f32,
+}
+
+impl Controller {
+    /// `Init` (0x101066a0).
+    pub fn new(segs: &[Seg]) -> Self {
+        let mut total = 0.0f32;
+        for s in segs {
+            total = st(s.traj.len() as f64 + total as f64);
+        }
+        Controller { seg: 0, t: 0.0, dist: 0.0, total }
+    }
+
+    /// `MoveToEdge` (0x10106af0): move `d` (either sign) within the current
+    /// segment, stepping to the neighbouring segment at an edge; `d` keeps
+    /// what is left.
+    pub fn move_to_edge(&mut self, segs: &[Seg], d: &mut f32) {
+        let l = segs[self.seg].traj.len() as f64;
+        let off = self.t as f64 * l;
+        let nd = *d as f64 + off;
+        // `fcom` with the parity check: NaN counts as not forward.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        let back = !(0.0 < *d);
+        if back {
+            if nd < 0.0 {
+                if self.seg == 0 {
+                    self.dist = 0.0;
+                    self.t = 0.0;
+                    *d = 0.0;
+                    return;
+                }
+                self.seg -= 1;
+                *d = st(*d as f64 + off);
+                self.dist = st(self.dist as f64 - off);
+                self.t = 1.0;
+                return;
+            }
+        } else if l <= nd {
+            if self.seg + 1 == segs.len() {
+                self.dist = self.total;
+                self.t = 1.0;
+                *d = 0.0;
+                return;
+            }
+            self.seg += 1;
+            let rest = l - off;
+            *d = st(*d as f64 - rest);
+            self.dist = st(rest + self.dist as f64);
+            self.t = 0.0;
+            return;
+        }
+        self.t = st(nd / l);
+        self.dist = st(*d as f64 + self.dist as f64);
+        *d = 0.0;
+    }
+
+    /// `MoveToEnd` (0x10106c20): move `d`, through corners and stops; any
+    /// overshoot past the path end is dropped.
+    pub fn move_to_end(&mut self, segs: &[Seg], mut d: f32) {
+        while d != 0.0 {
+            self.move_to_edge(segs, &mut d);
+        }
+    }
+
+    pub fn position(&self, segs: &[Seg]) -> V2 {
+        segs[self.seg].traj.position(self.t)
+    }
+    pub fn tangent(&self, segs: &[Seg]) -> V2 {
+        segs[self.seg].traj.tangent(self.t)
+    }
+    /// `IsEnd` (0x100f0520).
+    pub fn is_end(&self, segs: &[Seg]) -> bool {
+        self.seg + 1 >= segs.len() && self.t >= 1.0
+    }
+    /// `IsStop` (0x10106a80): at the end of a STOP segment.
+    pub fn is_stop(&self, segs: &[Seg]) -> bool {
+        if self.t == 1.0 {
+            return segs[self.seg].flags & STOP != 0;
+        }
+        self.t == 0.0 && self.seg >= 1 && segs[self.seg - 1].flags & STOP != 0
+    }
+    /// `IsCorner` (0x100f0cd0): at the start of a CORNER segment.
+    pub fn is_corner(&self, segs: &[Seg]) -> bool {
+        segs[self.seg].flags & CORNER != 0 && self.t == 0.0
+    }
+    /// `ToStop` (0x100f0ca0).
+    pub fn to_stop(&self, segs: &[Seg]) -> f32 {
+        st(segs[self.seg].to_stop as f64 - self.dist as f64)
+    }
+    /// `ToEnd` (0x100ee300).
+    pub fn to_end(&self) -> f32 {
+        st(self.total as f64 - self.dist as f64)
+    }
+}
+
+/// `atan2(to) - atan2(from)` wrapped once by the f32 2π, as FollowPath does
+/// it (0x4bab52). `fpatan` ignores the precision control, so both angles
+/// carry 64 bits and their difference is accurate well below an f64 ulp of
+/// the result; computing the difference directly as one atan2 of the cross
+/// and dot products (exact products of f32s) reproduces that, where two f64
+/// atan2 calls would not when the turn is tiny.
+pub fn heading_change(from: V2, to: V2) -> f64 {
+    let (fx, fy, tx, ty) = (from.x as f64, from.y as f64, to.x as f64, to.y as f64);
+    let raw = ty.atan2(tx) - fy.atan2(fx);
+    let d = (fx * ty - fy * tx).atan2(fx * tx + fy * ty);
+    // The raw difference lies in (-2π, 2π); bring d onto the same branch.
+    let tau = std::f64::consts::TAU;
+    let a = d + ((raw - d) / tau).round() * tau;
+    if PI_F < a {
+        a - TWO_PI_F
+    } else if a < -PI_F {
+        a + TWO_PI_F
+    } else {
+        a
+    }
+}
+
+/// What one `FollowPath` step computes before the obstacle check.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FollowStep {
+    /// Distance passed to `MoveToEnd`.
+    pub d: f32,
+    /// Heading change applied to the unit's forward vector.
+    pub turn: f32,
+    /// New forward vector (x, y; z is 0), as SetPlacement stores it.
+    pub fwd: V2,
+    /// New position: path point plus the avoidance offset.
+    pub pos: V2,
+}
+
+/// `FollowPath` (Majesty2.exe 0x4baa50) up to the placement: advance the
+/// controller by the slope-corrected step and turn the unit onto the path
+/// tangent. `speed` is the mover's current speed, `normal` the land normal
+/// under the unit, `fwd`/`side` the first two rows of its matrix (x, y).
+/// The caller then checks obstacles, places the unit and runs avoidance.
+#[allow(clippy::too_many_arguments)]
+pub fn follow_step(ctl: &mut Controller, segs: &[Seg], speed: f32, dt: f32, normal: (f32, f32), fwd: V2, side: V2, offset: V2) -> FollowStep {
+    let v = speed as f64;
+    let c = (normal.1 as f64 * side.x as f64 - side.y as f64 * normal.0 as f64) * v;
+    let mut d = (v * v - c * c).sqrt();
+    if v < 0.0 {
+        d = -d;
+    }
+    let d = st(d * dt as f64);
+    ctl.move_to_end(segs, d);
+    let tan = ctl.tangent(segs);
+    let p = ctl.position(segs);
+    let turn = st(heading_change(fwd, tan));
+    let (cs, sn) = (st((turn as f64).cos()) as f64, st((turn as f64).sin()) as f64);
+    let (fx, fy) = (fwd.x as f64, fwd.y as f64);
+    let (rx, ry) = (st(cs * fx - sn * fy) as f64, st(cs * fy + sn * fx) as f64);
+    // SetPlacement re-orthonormalises the matrix against +Z (scene 0x10004da0).
+    let inv = 1.0 / (rx * rx + ry * ry).sqrt();
+    let nf = V2::new(st(rx * inv), st(ry * inv));
+    let pos = V2::new(st(offset.x as f64 + p.x as f64), st(offset.y as f64 + p.y as f64));
+    FollowStep { d, turn, fwd: nf, pos }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
