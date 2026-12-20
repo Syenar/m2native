@@ -491,7 +491,9 @@ pub fn create(b: &CurveBuilder) -> Vec<Seg> {
             let next = b.rotors[i + 1].tin;
             let dx = (r.tout.x - next.x).abs() as f64;
             let dy = (r.tout.y - next.y).abs() as f64;
-            if EPS < dx || !(dy <= EPS) {
+            #[allow(clippy::neg_cmp_op_on_partial_ord)] // NaN counts as different
+            let differs = EPS < dx || !(dy <= EPS);
+            if differs {
                 segs.push(seg(Traj::Line(Line::new(r.tout, next)), i as i64));
             }
         }
