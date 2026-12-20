@@ -21,9 +21,11 @@ const msvcp = Process.getModuleByName('MSVCP80.dll');
 const strCtor = new NativeFunction(msvcp.getExportByName('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z'), 'pointer', ['pointer', 'pointer'], 'thiscall');
 const locationCtor = new NativeFunction(scn.getExportByName('??0eLocation@xScene@@QAE@ABVstring@@@Z'), 'pointer', ['pointer', 'pointer'], 'thiscall');
 const eventCtor = new NativeFunction(base.getExportByName('??0eEvent@@IAE@KPBVeEventData@@@Z'), 'pointer', ['pointer', 'uint32', 'pointer'], 'thiscall');
-const eventSend = new NativeFunction(base.getExportByName('?Send@eEvent@@QAEXXZ'), 'void', ['pointer'], 'thiscall');
+// 'propagate': the game throws and catches its own exceptions while it
+// switches state; Frida's default would take the first one for a crash.
+const eventSend = new NativeFunction(base.getExportByName('?Send@eEvent@@QAEXXZ'), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' });
 
-function send(id, data) {
+function sendEvent(id, data) {
   const ev = Memory.alloc(0x40);
   eventCtor(ev, id, data);
   eventSend(ev);
@@ -37,18 +39,24 @@ function location(text) {
 }
 const keep = []; // event data must outlive the handlers
 const steps = [
-  [30, 'evSingleGame', () => send(0x6ad05e, Memory.alloc(16))],
-  [30, 'pick ' + LOCATION, () => { const l = location(LOCATION); keep.push(l); send(0x6ddd18, l); }],
-  [15, 'start', () => send(0x6ddd14, Memory.alloc(16))],
+  [30, 'evSingleGame', () => sendEvent(0x6ad05e, Memory.alloc(16))],
+  [30, 'pick ' + LOCATION, () => { const l = location(LOCATION); keep.push(l); sendEvent(0x6ddd18, l); }],
+  [15, 'start', () => sendEvent(0x6ddd14, Memory.alloc(16))],
 ];
 
 let mainTid = -1, frames = 0, step = 0;
 Interceptor.attach(scn.getExportByName('?DeltaQuants@eQuantControl@xScene@@QAEXH@Z'), { onEnter() { mainTid = this.threadId; } });
-Interceptor.attach(Process.getModuleByName('user32.dll').getExportByName('GetMessageA'), { onEnter() {
-  if (step >= steps.length || this.threadId !== mainTid || ++frames < steps[step][0]) return;
-  const [, name, fn] = steps[step++];
-  frames = 0;
-  try { fn(); log.push('done: ' + name); } catch (e) { log.push(name + ' threw ' + e); }
-} });
+// Run from a replacement of GetMessageA (not an attach callback), so an
+// exception the game raises and handles never crosses Frida's hook frames.
+const gm = Process.getModuleByName('user32.dll').getExportByName('GetMessageA');
+const gmOrig = new NativeFunction(gm, 'int', ['pointer', 'pointer', 'uint', 'uint'], 'stdcall');
+Interceptor.replace(gm, new NativeCallback(function (msg, hwnd, lo, hi) {
+  if (step < steps.length && this.threadId === mainTid && ++frames >= steps[step][0]) {
+    const [, name, fn] = steps[step++];
+    frames = 0;
+    try { fn(); log.push('done: ' + name); } catch (e) { log.push(name + ' threw ' + e + ' at ' + (e.address || '?')); }
+  }
+  return gmOrig(msg, hwnd, lo, hi);
+}, 'int', ['pointer', 'pointer', 'uint', 'uint'], 'stdcall'));
 const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-start.log', 'w');
 setInterval(() => { if (log.length) { f.write(log.splice(0).join('\n') + '\n'); f.flush(); } }, 1000);

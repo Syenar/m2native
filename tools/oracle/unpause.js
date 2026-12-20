@@ -16,7 +16,7 @@ let done = false;
 Interceptor.attach(dq, { onEnter() {
   if (done) return; done = true;
   const qc = this.context.ecx, ids = [];
-  (function walk(n, d) { if (d > 20 || n.add(0x15).readU8()) return; walk(n.readPointer(), d + 1); ids.push(n.add(0xc).readU32()); walk(n.add(8).readPointer(), d + 1); })(qc.add(0x38).readPointer().add(4).readPointer(), 0);
+  (function walk(n, d) { if (d > 20 || n.add(0x11).readU8()) return; walk(n.readPointer(), d + 1); ids.push(n.add(0xc).readU32()); walk(n.add(8).readPointer(), d + 1); })(qc.add(0x38).readPointer().add(4).readPointer(), 0);
   for (const id of ids) endP(qc, id);
   send({ unpaused: ids });
 } });

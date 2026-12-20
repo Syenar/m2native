@@ -24,6 +24,9 @@ other windows.
    * `startmission.js`: starts a single mission the way the menus do
      (evSingleGame, then the mission list's 0x6ddd18 with an eLocation
      "map:mission", then the start button's 0x6ddd14).
+   * `statewatch.js` + `startmission.js` reach `GameStateLevel` and the
+     mission runs normally. Then load `unpause.js` (the level starts with two
+     pauses set) and `record_movement.js`.
    * `loadmap.js`: calls the level loader (`OnConsoleLoadLevel`, 0x452790)
      directly from the main menu. The map loads, but the level state's own
      start-up (game mode, starting units, mission script) does not run.
@@ -43,3 +46,4 @@ What is recorded so far:
 | File | What it holds | Checked by |
 |---|---|---|
 | `crates/m2-sim/tests/oracle_tick.json` | 1,000 quants on single_01 | `cargo test -p m2-sim` |
+| `crates/m2-sim/tests/oracle_movement.json` | FootMover definitions and 2,000 moving ticks on single_01 | `cargo test -p m2-sim` |

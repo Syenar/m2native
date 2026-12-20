@@ -3,8 +3,10 @@
 
 use crate::num::st;
 
-pub const DEG: f64 = 0.017453292; // the constant the original multiplies by
-const HALF_DEG: f64 = 0.008726646;
+// The original multiplies by these as 32-bit floats (`fmul dword`), so they
+// are widened from f32, not written as f64 decimals.
+pub const DEG: f64 = 0.017453292_f32 as f64;
+const HALF_DEG: f64 = 0.008726646_f32 as f64; // 0x88ebb4
 
 /// Speed modes (table 0xac4f6c).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,12 +58,14 @@ impl FootMover {
         m
     }
 
-    /// Turning radii (0x4eb460): R = stepLength / (2 sin(angleSpeed/2)),
-    /// rMin = R / 4.
+    /// Turning radii (0x4eb460): k = 1 / (2 sin(angleSpeed/2)),
+    /// R = stepLength * k, rMin = 0.25 * stepLength * k, in that order.
     pub fn update_radii(&mut self) {
-        let r = self.step_length as f64 / (2.0 * (self.angle_speed as f64 * HALF_DEG).sin());
-        self.r = st(r);
-        self.r_min = st(r * 0.25);
+        let s = (self.angle_speed as f64 * HALF_DEG).sin();
+        let k = 1.0 / (s + s);
+        let step = self.step_length as f64;
+        self.r = st(step * k);
+        self.r_min = st(0.25 * step * k);
     }
 
     /// `NC_Spawn`: radii and effective speed.

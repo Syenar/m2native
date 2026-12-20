@@ -3,7 +3,7 @@
 // M2_Debug.log (Documents/majesty2); console writer output is logged. Load after loadmap.js (it silences
 // OutputDebugString, which native calls from Frida cannot survive).
 'use strict';
-const COMMANDS = ['m2LoadLevel "single_missions/single_01" "single_01"'];
+const COMMANDS = ['m2SetGameSpeed 4'];
 const gb = Process.getModuleByName('gembase.dll');
 const scn = Process.getModuleByName('scene.dll');
 const msvcp = Process.getModuleByName('MSVCP80.dll');
