@@ -507,6 +507,8 @@ then uid.Quant()
 
 ### 2.6 Curve builder, trajectories, controller (scene.dll) [O]
 
+Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, arcs, flags and stop distances match 283 recorded curves (930 segments) bit for bit (`tests/oracle_curve.rs`). Rotor radii are computed unrounded and stored as f32; the centre uses the unrounded radius. The passability check is implemented against caller-supplied blocked tests and not yet checked against the game.
+
 **Rotors** (`eCurveBuilder`):
 - Radius: `r = level < 0 ? 0 : rMin + level*0.2*(R - rMin)`. Interior rotors start at level 5. End rotors start at level 5 only with a direction (FootMover sets only the start direction).
 - Clamp neighbours: start rotor `pts[1]`; interior rotor `pts[i]` and `pts[i+2]`; end rotor `pts[n-2]`.

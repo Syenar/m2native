@@ -38,6 +38,8 @@ other windows.
    * `record_movement.js`: records every FootMover tick and combat hits.
   * `record_avoid.js`: records avoidance calls (offset before/after, the
     neighbours seen, pushes); spawn a crowd with `exec.js` first.
+  * `record_curve.js`: records path curves (waypoints, rotors after each
+    stage, and the final lines and arcs).
 
 Scripts log to files in the temp folder (`m2oracle-*.log`, `*.jsonl`).
 Calls into the game run from the main thread's message loop (`GetMessageA`

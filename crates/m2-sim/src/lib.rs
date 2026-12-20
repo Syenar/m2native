@@ -5,6 +5,7 @@
 pub mod anim;
 pub mod avoid;
 pub mod clock;
+pub mod curve;
 pub mod combat;
 pub mod loco;
 pub mod num;
