@@ -6,7 +6,8 @@
 //     and are never activated, so the game cannot take the foreground;
 //   * the game still believes it is the active window (otherwise it pauses
 //     and stops its videos);
-//   * dialogs are reported with send() instead of being shown.
+//   * dialogs are reported with send() instead of being shown, and any
+//     window that still reaches the screen is hidden or moved off it.
 // (A separate hidden desktop would be cleaner, but Direct3D 9 cannot create
 // a device there.)
 const u = Process.getModuleByName('user32.dll');
@@ -57,4 +58,48 @@ for (const n of ['MessageBoxA', 'MessageBoxW']) {
 }
 for (const n of ['DialogBoxParamA', 'DialogBoxParamW', 'DialogBoxIndirectParamA', 'DialogBoxIndirectParamW'])
   Interceptor.replace(u.getExportByName(n), new NativeCallback(() => { send({ dialog: n }); return 1; }, 'int', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'stdcall'));
+
+// Windows made without the hooked entry points (CreateDialog* builds its
+// window inside user32, so the CreateWindowEx hooks never see it; GEM's
+// "Exception" box is one) are caught here: a dialog is reported, dismissed
+// with OK and hidden; any other window of the game found on screen is moved
+// back off-screen. Checked as soon as a dialog is created and every 50 ms.
+const pidSelf = Process.id;
+const k = (n, r, a) => nf(n, r, a);
+const enumW = k('EnumWindows', 'int', ['pointer', 'pointer']);
+const enumC = k('EnumChildWindows', 'int', ['pointer', 'pointer', 'pointer']);
+const tidOf = k('GetWindowThreadProcessId', 'uint', ['pointer', 'pointer']);
+const visible = k('IsWindowVisible', 'int', ['pointer']);
+const rectOf = k('GetWindowRect', 'int', ['pointer', 'pointer']);
+const clsOf = k('GetClassNameW', 'int', ['pointer', 'pointer', 'int']);
+const textOf = k('GetWindowTextW', 'int', ['pointer', 'pointer', 'int']);
+const post = k('PostMessageW', 'int', ['pointer', 'uint', 'pointer', 'pointer']);
+const buf = Memory.alloc(4096), rc = Memory.alloc(16), pidBuf = Memory.alloc(4);
+const str = (f, h) => { f(h, buf, 2048); return buf.readUtf16String(); };
+const reported = new Set();
+function tame(h) {
+  if (h.isNull() || !visible(h)) return;
+  rectOf(h, rc);
+  const x = rc.readS32(), y = rc.add(4).readS32();
+  if (x < -10000 && y < -10000) return; // already off-screen
+  const c = str(clsOf, h);
+  if (c === '#32770') {
+    showW(h, 0);
+    const parts = [str(textOf, h)];
+    enumC(h, new NativeCallback((ch) => { const t = str(textOf, ch); if (t) parts.push(t); return 1; }, 'int', ['pointer', 'pointer'], 'stdcall'), ptr(0));
+    const key = h.toString();
+    if (!reported.has(key)) { reported.add(key); send({ dialog: parts.join(' | ') }); }
+    post(h, 0x111, ptr(1), ptr(0)); // WM_COMMAND IDOK
+  } else {
+    swp(h, ptr(0), OFF, OFF, 0, 0, 0x1 | 0x4 | 0x10); // NOSIZE|NOZORDER|NOACTIVATE
+  }
+}
+for (const n of ['CreateDialogParamA', 'CreateDialogParamW', 'CreateDialogIndirectParamA', 'CreateDialogIndirectParamW'])
+  Interceptor.attach(u.getExportByName(n), { onLeave(r) { tame(r); } });
+const sweep = new NativeCallback((h) => {
+  tidOf(h, pidBuf);
+  if (pidBuf.readU32() === pidSelf) tame(h);
+  return 1;
+}, 'int', ['pointer', 'pointer'], 'stdcall');
+setInterval(() => { try { enumW(sweep, ptr(0)); } catch (e) {} }, 50);
 send({ background: true });

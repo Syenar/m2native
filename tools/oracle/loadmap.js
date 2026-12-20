@@ -1,0 +1,48 @@
+// Load a map in the running game without the menus.
+//
+// Majesty 2's console command m2LoadLevel only reaches the level loader
+// (OnConsoleLoadLevel, 0x452790) from in-game states; at the main menu the
+// event goes to the mission-preview handler instead. This script calls
+// 0x452790 itself, on the main thread, with the same event the console
+// sends (0x6ad08a, data = two std::strings: map folder under map/ and the
+// mission name). The game joins them as "map:mission" into an
+// xScene::eLocation, then runs eManager::Prepare and Process.
+//
+// Edit MAP and MISSION below, load after background.js.
+'use strict';
+const MAP = 'single_missions/single_01';
+const MISSION = 'single_01';
+
+const log = [];
+const scn = Process.getModuleByName('scene.dll');
+const base = Process.getModuleByName('base.dll');
+const msvcp = Process.getModuleByName('MSVCP80.dll');
+const strCtor = new NativeFunction(msvcp.getExportByName('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z'), 'pointer', ['pointer', 'pointer'], 'thiscall');
+const eventCtor = new NativeFunction(base.getExportByName('??0eEvent@@IAE@KPBVeEventData@@@Z'), 'pointer', ['pointer', 'uint32', 'pointer'], 'thiscall');
+const onConsoleLoadLevel = new NativeFunction(ptr(0x452790), 'void', ['pointer'], 'mscdecl');
+const dqAddr = scn.getExportByName('?DeltaQuants@eQuantControl@xScene@@QAEXH@Z');
+const deltaQuants = new NativeFunction(dqAddr, 'void', ['pointer', 'int'], 'thiscall');
+
+Interceptor.attach(scn.getExportByName('?Prepare@eManager@xScene@@QAEAAV12@UeLocation@2@@Z'), { onEnter() { log.push('eManager::Prepare'); } });
+Interceptor.attach(scn.getExportByName('?Process@eManager@xScene@@QAEXXZ'), { onEnter() { log.push('eManager::Process'); }, onLeave() { log.push('eManager::Process done'); } });
+
+let pending = true;
+Interceptor.replace(dqAddr, new NativeCallback(function (self, ms) {
+  if (pending) {
+    pending = false;
+    try {
+      const data = Memory.alloc(0x40);
+      strCtor(data, Memory.allocUtf8String(MAP));
+      strCtor(data.add(0x1c), Memory.allocUtf8String(MISSION));
+      const ev = Memory.alloc(0x40);
+      eventCtor(ev, 0x6ad08a, data);
+      log.push('loading ' + MAP + ':' + MISSION);
+      onConsoleLoadLevel(ev);
+      log.push('load returned');
+    } catch (e) {
+      log.push('threw ' + e);
+    }
+  }
+  deltaQuants(self, ms);
+}, 'void', ['pointer', 'int'], 'thiscall'));
+setInterval(() => { if (log.length) send({ loadmap: log.splice(0, 60) }); }, 1000);

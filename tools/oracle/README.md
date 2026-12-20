@@ -20,10 +20,12 @@ other windows.
    * `unpause.js`: clears the scene clock's pause set.
    * `record_tick.js`: records the game clock.
 
-Loading a map from the console is not solved yet. `m2LoadLevel` takes two
-arguments that `OnConsoleLoadLevel` (0x452790) joins as `"1:2"` into an
-`xScene::eLocation`, but none of the command forms tried so far reach the
-atom (factory 0x55b250, evaluate 0x55c800).
+Loading a map: `m2LoadLevel "<folder under map/>" "<mission>"` (for example
+`"single_missions/single_01" "single_01"`) reaches the game, but at the main
+menu its event only updates the mission preview. `loadmap.js` calls the level
+loader (`OnConsoleLoadLevel`, 0x452790) directly instead. Status: called from
+inside the scene clock step, `eManager::Prepare` throws ("operation was not
+completed"); the next try is to call it from the message loop instead.
 
 What is recorded so far:
 
