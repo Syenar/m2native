@@ -61,9 +61,9 @@ for (const n of ['DialogBoxParamA', 'DialogBoxParamW', 'DialogBoxIndirectParamA'
 
 // Windows made without the hooked entry points (CreateDialog* builds its
 // window inside user32, so the CreateWindowEx hooks never see it; GEM's
-// "Exception" box is one) are caught here: a dialog is reported, dismissed
-// with OK and hidden; any other window of the game found on screen is moved
-// back off-screen. Checked as soon as a dialog is created and every 50 ms.
+// "Exception" box is one) are caught here: a dialog is reported, hidden and
+// closed with its own button; any other window of the game found on screen is moved
+// back off-screen. Checked as soon as a dialog is created and every 250 ms.
 const pidSelf = Process.id;
 const k = (n, r, a) => nf(n, r, a);
 const enumW = k('EnumWindows', 'int', ['pointer', 'pointer']);
@@ -72,27 +72,39 @@ const tidOf = k('GetWindowThreadProcessId', 'uint', ['pointer', 'pointer']);
 const visible = k('IsWindowVisible', 'int', ['pointer']);
 const rectOf = k('GetWindowRect', 'int', ['pointer', 'pointer']);
 const clsOf = k('GetClassNameW', 'int', ['pointer', 'pointer', 'int']);
-const textOf = k('GetWindowTextW', 'int', ['pointer', 'pointer', 'int']);
+const textOf = k('InternalGetWindowText', 'int', ['pointer', 'pointer', 'int']); // sends no message to the busy game thread
 const post = k('PostMessageW', 'int', ['pointer', 'uint', 'pointer', 'pointer']);
 const buf = Memory.alloc(4096), rc = Memory.alloc(16), pidBuf = Memory.alloc(4);
 const str = (f, h) => { f(h, buf, 2048); return buf.readUtf16String(); };
 const reported = new Set();
+const ctrlId = k('GetDlgCtrlID', 'int', ['pointer']);
 function tame(h) {
-  if (h.isNull() || !visible(h)) return;
+  if (h.isNull()) return;
+  const c = str(clsOf, h);
+  if (c === '#32770') {
+    // A dialog stays a target until it is gone, even once hidden, because
+    // its modal loop blocks the game. It is closed with its own first
+    // button (GEM's "Exception" box has a single OK button with id 2,
+    // IDCANCEL), posted as a click.
+    if (visible(h)) showW(h, 0);
+    const parts = [str(textOf, h)];
+    let button = null;
+    enumC(h, new NativeCallback((ch) => {
+      const t = str(textOf, ch); if (t) parts.push(t);
+      if (button === null && str(clsOf, ch) === 'Button') button = ch;
+      return 1;
+    }, 'int', ['pointer', 'pointer'], 'stdcall'), ptr(0));
+    const key = h.toString();
+    if (!reported.has(key)) { reported.add(key); send({ dialog: parts.join(' | ') }); }
+    if (button !== null) post(h, 0x111, ptr(ctrlId(button) & 0xffff), button); // WM_COMMAND, BN_CLICKED
+    else post(h, 0x111, ptr(2), ptr(0)); // WM_COMMAND IDCANCEL
+    return;
+  }
+  if (!visible(h)) return;
   rectOf(h, rc);
   const x = rc.readS32(), y = rc.add(4).readS32();
   if (x < -10000 && y < -10000) return; // already off-screen
-  const c = str(clsOf, h);
-  if (c === '#32770') {
-    showW(h, 0);
-    const parts = [str(textOf, h)];
-    enumC(h, new NativeCallback((ch) => { const t = str(textOf, ch); if (t) parts.push(t); return 1; }, 'int', ['pointer', 'pointer'], 'stdcall'), ptr(0));
-    const key = h.toString();
-    if (!reported.has(key)) { reported.add(key); send({ dialog: parts.join(' | ') }); }
-    post(h, 0x111, ptr(1), ptr(0)); // WM_COMMAND IDOK
-  } else {
-    swp(h, ptr(0), OFF, OFF, 0, 0, 0x1 | 0x4 | 0x10); // NOSIZE|NOZORDER|NOACTIVATE
-  }
+  swp(h, ptr(0), OFF, OFF, 0, 0, 0x1 | 0x4 | 0x10); // NOSIZE|NOZORDER|NOACTIVATE
 }
 for (const n of ['CreateDialogParamA', 'CreateDialogParamW', 'CreateDialogIndirectParamA', 'CreateDialogIndirectParamW'])
   Interceptor.attach(u.getExportByName(n), { onLeave(r) { tame(r); } });
@@ -101,5 +113,15 @@ const sweep = new NativeCallback((h) => {
   if (pidBuf.readU32() === pidSelf) tame(h);
   return 1;
 }, 'int', ['pointer', 'pointer'], 'stdcall');
-setInterval(() => { try { enumW(sweep, ptr(0)); } catch (e) {} }, 50);
+setInterval(() => { try { enumW(sweep, ptr(0)); } catch (e) {} }, 250);
+// OutputDebugString works by raising 0x40010006 and catching it itself.
+// Any game code that Frida calls (loadmap.js, events.js, exec.js...) and
+// that logs a debug line would have that exception taken for a crash, so
+// the debugger copy of the game's debug lines is dropped (they also go to
+// M2_Debug.log).
+for (const n of ['OutputDebugStringA', 'OutputDebugStringW']) {
+  for (const mod of ['kernelbase.dll', 'kernel32.dll']) {
+    try { Interceptor.replace(Process.getModuleByName(mod).getExportByName(n), new NativeCallback(() => {}, 'void', ['pointer'], 'stdcall')); } catch (e) {}
+  }
+}
 send({ background: true });

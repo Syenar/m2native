@@ -1,0 +1,54 @@
+// Start a single mission through the game's own menu states, without
+// clicks. Load after background.js once the main menu is up; load
+// statewatch.js too to see the states change.
+//
+// The steps are what the menus do:
+//   1. evSingleGame 0x6ad05e: MainMenu -> SingleGame/SelectMission.
+//   2. 0x6ddd18 with an xScene::eLocation "map:mission" (what picking a
+//      mission in the list sends; the state keeps it at +0x24).
+//   3. 0x6ddd14 (StartSingleGameAction, the start button): the state
+//      loads that location and moves on to the level. Sent without step 2
+//      it dereferences an empty location and the game crashes.
+// Each step runs on the main thread from the message loop, some frames
+// after the previous one. Log: <tmp>/m2oracle-start.log.
+'use strict';
+const LOCATION = 'single_missions/single_01:single_01';
+
+const log = [];
+const scn = Process.getModuleByName('scene.dll');
+const base = Process.getModuleByName('base.dll');
+const msvcp = Process.getModuleByName('MSVCP80.dll');
+const strCtor = new NativeFunction(msvcp.getExportByName('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z'), 'pointer', ['pointer', 'pointer'], 'thiscall');
+const locationCtor = new NativeFunction(scn.getExportByName('??0eLocation@xScene@@QAE@ABVstring@@@Z'), 'pointer', ['pointer', 'pointer'], 'thiscall');
+const eventCtor = new NativeFunction(base.getExportByName('??0eEvent@@IAE@KPBVeEventData@@@Z'), 'pointer', ['pointer', 'uint32', 'pointer'], 'thiscall');
+const eventSend = new NativeFunction(base.getExportByName('?Send@eEvent@@QAEXXZ'), 'void', ['pointer'], 'thiscall');
+
+function send(id, data) {
+  const ev = Memory.alloc(0x40);
+  eventCtor(ev, id, data);
+  eventSend(ev);
+}
+function location(text) {
+  const s = Memory.alloc(0x20);
+  strCtor(s, Memory.allocUtf8String(text));
+  const loc = Memory.alloc(0x80); // eLocation is 0x54 bytes
+  locationCtor(loc, s);
+  return loc;
+}
+const keep = []; // event data must outlive the handlers
+const steps = [
+  [30, 'evSingleGame', () => send(0x6ad05e, Memory.alloc(16))],
+  [30, 'pick ' + LOCATION, () => { const l = location(LOCATION); keep.push(l); send(0x6ddd18, l); }],
+  [15, 'start', () => send(0x6ddd14, Memory.alloc(16))],
+];
+
+let mainTid = -1, frames = 0, step = 0;
+Interceptor.attach(scn.getExportByName('?DeltaQuants@eQuantControl@xScene@@QAEXH@Z'), { onEnter() { mainTid = this.threadId; } });
+Interceptor.attach(Process.getModuleByName('user32.dll').getExportByName('GetMessageA'), { onEnter() {
+  if (step >= steps.length || this.threadId !== mainTid || ++frames < steps[step][0]) return;
+  const [, name, fn] = steps[step++];
+  frames = 0;
+  try { fn(); log.push('done: ' + name); } catch (e) { log.push(name + ' threw ' + e); }
+} });
+const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-start.log', 'w');
+setInterval(() => { if (log.length) { f.write(log.splice(0).join('\n') + '\n'); f.flush(); } }, 1000);

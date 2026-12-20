@@ -16,16 +16,27 @@ other windows.
      showing them. In a test the game held the foreground for 0 seconds.
      (A separate hidden desktop does not work: Direct3D 9 cannot create a
      device there.)
-   * `console.js`: runs a console command on the main thread.
-   * `unpause.js`: clears the scene clock's pause set.
+     It also silences OutputDebugString: that call raises exception
+     0x40010006 and catches it itself, and Frida's native-call wrapper takes
+     the exception for a crash, so any game function called from a script
+     would be abandoned halfway.
+   * `statewatch.js`: logs the menu/game state machine's active state.
+   * `startmission.js`: starts a single mission the way the menus do
+     (evSingleGame, then the mission list's 0x6ddd18 with an eLocation
+     "map:mission", then the start button's 0x6ddd14).
+   * `loadmap.js`: calls the level loader (`OnConsoleLoadLevel`, 0x452790)
+     directly from the main menu. The map loads, but the level state's own
+     start-up (game mode, starting units, mission script) does not run.
+   * `events.js`, `exec.js`: send game events / run console commands on the
+     main thread.
+   * `unpause.js`: clears the scene clock's pause set (and refuses new
+     pauses while recording).
    * `record_tick.js`: records the game clock.
+   * `record_movement.js`: records every FootMover tick and combat hits.
 
-Loading a map: `m2LoadLevel "<folder under map/>" "<mission>"` (for example
-`"single_missions/single_01" "single_01"`) reaches the game, but at the main
-menu its event only updates the mission preview. `loadmap.js` calls the level
-loader (`OnConsoleLoadLevel`, 0x452790) directly instead. Status: called from
-inside the scene clock step, `eManager::Prepare` throws ("operation was not
-completed"); the next try is to call it from the message loop instead.
+Scripts log to files in the temp folder (`m2oracle-*.log`, `*.jsonl`).
+Calls into the game run from the main thread's message loop (`GetMessageA`
+is pumped once per frame), never from inside the scene clock step.
 
 What is recorded so far:
 
