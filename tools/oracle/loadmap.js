@@ -20,29 +20,45 @@ const msvcp = Process.getModuleByName('MSVCP80.dll');
 const strCtor = new NativeFunction(msvcp.getExportByName('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z'), 'pointer', ['pointer', 'pointer'], 'thiscall');
 const eventCtor = new NativeFunction(base.getExportByName('??0eEvent@@IAE@KPBVeEventData@@@Z'), 'pointer', ['pointer', 'uint32', 'pointer'], 'thiscall');
 const onConsoleLoadLevel = new NativeFunction(ptr(0x452790), 'void', ['pointer'], 'mscdecl');
-const dqAddr = scn.getExportByName('?DeltaQuants@eQuantControl@xScene@@QAEXH@Z');
-const deltaQuants = new NativeFunction(dqAddr, 'void', ['pointer', 'int'], 'thiscall');
 
 Interceptor.attach(scn.getExportByName('?Prepare@eManager@xScene@@QAEAAV12@UeLocation@2@@Z'), { onEnter() { log.push('eManager::Prepare'); } });
 Interceptor.attach(scn.getExportByName('?Process@eManager@xScene@@QAEXXZ'), { onEnter() { log.push('eManager::Process'); }, onLeave() { log.push('eManager::Process done'); } });
 
-let pending = true;
-Interceptor.replace(dqAddr, new NativeCallback(function (self, ms) {
-  if (pending) {
-    pending = false;
-    try {
-      const data = Memory.alloc(0x40);
-      strCtor(data, Memory.allocUtf8String(MAP));
-      strCtor(data.add(0x1c), Memory.allocUtf8String(MISSION));
-      const ev = Memory.alloc(0x40);
-      eventCtor(ev, 0x6ad08a, data);
-      log.push('loading ' + MAP + ':' + MISSION);
-      onConsoleLoadLevel(ev);
-      log.push('load returned');
-    } catch (e) {
-      log.push('threw ' + e);
-    }
+// Errors the engine raises (xDebug::Error) and C++ throws.
+Interceptor.attach(base.getExportByName('?Error@xDebug@@YAXPBDH0@Z'), { onEnter(a) {
+  try { log.push('engine error: ' + a[2].readCString() + ' (' + a[0].readCString() + ':' + a[1].toInt32() + ')'); } catch (e) {}
+} });
+try {
+  Interceptor.attach(Process.getModuleByName('MSVCR80.dll').getExportByName('_CxxThrowException'), { onEnter() {
+    log.push('C++ throw from ' + DebugSymbol.fromAddress(this.returnAddress));
+  } });
+} catch (e) {}
+
+// Run the load from the main thread's message loop, outside any scene
+// update (from inside DeltaQuants, eManager::Prepare fails).
+let pending = true, waitFrames = 0;
+function load() {
+  try {
+    const data = Memory.alloc(0x40);
+    strCtor(data, Memory.allocUtf8String(MAP));
+    strCtor(data.add(0x1c), Memory.allocUtf8String(MISSION));
+    const ev = Memory.alloc(0x40);
+    eventCtor(ev, 0x6ad08a, data);
+    log.push('loading ' + MAP + ':' + MISSION);
+    onConsoleLoadLevel(ev);
+    log.push('load returned');
+  } catch (e) {
+    log.push('threw ' + e);
   }
-  deltaQuants(self, ms);
-}, 'void', ['pointer', 'int'], 'thiscall'));
+}
+const u = Process.getModuleByName('user32.dll');
+let mainTid = -1; // the thread that runs the scene clock
+Interceptor.attach(scn.getExportByName('?DeltaQuants@eQuantControl@xScene@@QAEXH@Z'), { onEnter() { mainTid = this.threadId; } });
+for (const n of ['PeekMessageA', 'PeekMessageW']) {
+  const orig = new NativeFunction(u.getExportByName(n), 'int', ['pointer', 'pointer', 'uint', 'uint', 'uint'], 'stdcall');
+  Interceptor.replace(u.getExportByName(n), new NativeCallback(function (m, h, a, b, r) {
+    if (pending && this.threadId === mainTid && ++waitFrames > 30) { pending = false; load(); }
+    return orig(m, h, a, b, r);
+  }, 'int', ['pointer', 'pointer', 'uint', 'uint', 'uint'], 'stdcall'));
+}
 setInterval(() => { if (log.length) send({ loadmap: log.splice(0, 60) }); }, 1000);
