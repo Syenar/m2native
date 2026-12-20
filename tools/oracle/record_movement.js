@@ -16,6 +16,7 @@ const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const mv = new File(dir + '/m2oracle-movement2.jsonl', 'w');
 const cb = new File(dir + '/m2oracle-combat.jsonl', 'w');
 let n = 0, hits = 0, buf = [], cbuf = [];
+const dumped = new Set();
 const delta = Process.getModuleByName('gembase.dll').getExportByName('?delta@eQuantImpl@@1MA');
 const v3 = (p) => [p.readFloat(), p.add(4).readFloat(), p.add(8).readFloat()];
 
@@ -42,9 +43,29 @@ Interceptor.attach(ptr(0x4ebb90), {
   },
 });
 
+// ComputeHit (cdecl) writes its result into the hit record passed as the
+// sixth argument: +0xb4 experience, +0xb8 damage, +0xbc the third float,
+// +0xc0 an int (0x4d2919..0x4d2935). Arguments are logged raw and as floats.
 Interceptor.attach(ptr(0x4d2730), {
-  onEnter(a) { this.args = [0, 1, 2, 3, 4, 5].map((i) => a[i].toString()); this.ecx = this.context.ecx.toString(); },
-  onLeave(r) { hits++; cbuf.push(JSON.stringify({ k: 'hit', ecx: this.ecx, args: this.args, ret: r.toString(), st0: null })); },
+  onEnter(a) {
+    this.args = [0, 1, 2, 3, 4, 5].map((i) => a[i].toString());
+    this.fargs = [0, 1, 2, 3, 4, 5].map((i) => new Float32Array(new Uint32Array([a[i].toUInt32()]).buffer)[0]);
+    this.ecx = this.context.ecx.toString();
+    this.out = a[5];
+    // The first hits of each attacker/target pair: dump both argument
+    // objects as floats so their RPG blocks can be mapped.
+    const key = this.args[0] + '/' + this.args[1];
+    if (!dumped.has(key) && dumped.size < 20) {
+      dumped.add(key);
+      try { cbuf.push(JSON.stringify({ k: 'objs', a0: this.args[0], a1: this.args[1], f0: Array.from(new Float32Array(a[0].readByteArray(0x200))), f1: Array.from(new Float32Array(a[1].readByteArray(0x200))) })); } catch (e) {}
+    }
+  },
+  onLeave(r) {
+    hits++;
+    let res = null;
+    try { const o = this.out; res = { exp: o.add(0xb4).readFloat(), dmg: o.add(0xb8).readFloat(), f3: o.add(0xbc).readFloat(), i4: o.add(0xc0).readS32() }; } catch (e) {}
+    cbuf.push(JSON.stringify({ k: 'hit', args: this.args, fargs: this.fargs, res }));
+  },
 });
 Interceptor.attach(ptr(0x56d260), {
   onEnter(a) { cbuf.push(JSON.stringify({ k: 'health', ecx: this.context.ecx.toString(), a0: a[0].toString(), f0: (() => { try { return a[0].toUInt32() ? new Float32Array(new Uint32Array([a[0].toUInt32()]).buffer)[0] : 0; } catch (e) { return null; } })() })); },
