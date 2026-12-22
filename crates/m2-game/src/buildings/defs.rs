@@ -126,7 +126,7 @@ pub fn visual_descs(n: &Node) -> Vec<VisualDesc> {
 
 /// Area data a building def gives the scene: obstacle class and shape sources.
 /// The passage cost itself comes from the obstacle class (`ObstacleID`), the shape from the
-/// model's bodies/volumes named under `body` (see docs.md).
+/// model's bodies/volumes named under `body` (see docs/gameplay.md, section 6).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AreaDef {
     /// `ObstacleID` values of `zones` nodes (e.g. "fly_over").

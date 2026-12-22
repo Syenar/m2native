@@ -2,7 +2,7 @@
 //! their executors (lair = units, city = buildings), `Game::SpawnerExtender`,
 //! the building place finder (`Game::BuildingSpawnPlaceFinder`) and the data of
 //! the `entityspawner` and `smart_spawn` extenders. Traced from Majesty2.exe;
-//! docs.md next to the crate lists the addresses.
+//! docs/gameplay.md, section 6, lists the addresses.
 
 pub mod data;
 pub mod exec;
@@ -73,7 +73,7 @@ pub struct BuildingSpawn<'a> {
     pub dir: [f32; 3],
 }
 
-/// Engine services the place finder needs (buildings worker).
+/// Engine services the place finder needs.
 pub trait PlaceWorld {
     /// `xScene::ClipperCommon()` map rectangle `[x0, y0, x1, y1]`.
     fn clipper(&self) -> [f32; 4];

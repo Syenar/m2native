@@ -276,7 +276,7 @@ pub struct OwnBuildingCounts {
 /// What the pick needs to know about one buildable item's def.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BuildItemKind {
-    /// Def has the EntityClasses bit DAT_00abf2e0 (0x4c9270): it is placed
+    /// Def has the EntityClasses bit 0xabf2e0 (0x4c9270): it is placed
     /// on a special map zone (temples, trade posts) [I].
     pub needs_special_place: bool,
     /// Tag "market".

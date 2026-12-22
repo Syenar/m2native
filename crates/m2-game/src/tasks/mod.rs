@@ -1,6 +1,6 @@
 //! The AI task system of Majesty 2 (`Game::AI::Task`, `TaskManager`,
 //! `Success`, `StaticParams`, the task catalogue and the task-related
-//! `.def` data), traced from Majesty2.exe. See `docs.md` next to this crate.
+//! `.def` data), traced from Majesty2.exe. See docs/gameplay.md, section 4.
 //!
 //! Layout:
 //! - [`framework`]: status, task kinds, which tasks each behaviour class owns,

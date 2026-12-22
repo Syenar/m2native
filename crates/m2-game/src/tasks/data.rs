@@ -4,7 +4,7 @@
 //! No `.def` lists tasks: the task sets are hard-coded per behaviour class
 //! ([`BehaviourClass::group`]). The data that does reach the tasks:
 //! * `{"Behaviour.<Class>" ...}` — which behaviour, hence which task sets
-//!   (its TargetManager/AllureFactors children are the targets worker's).
+//!   (its TargetManager/AllureFactors children are read by `crate::targets::data`).
 //! * `{"Motivator" {max_tasks {work N} {relaxation N}}}` — how many tasks of
 //!   each motive run before the motivator switches motive (Motivator
 //!   handler 0x4f18d0 "Max tasks"; reader near the "max_tasks" string use in

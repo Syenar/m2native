@@ -20,7 +20,7 @@ use super::cards::{CardType, CashCard, LoadError};
 use super::sdl;
 use super::treasure::{self, Keeper, Kind, NegativeValue, TakeKind, Treasure};
 
-/// Registry id a castle machine starts with (DAT_009b4e70 = 0xffffffff).
+/// Registry id a castle machine starts with (0x9b4e70 = 0xffffffff).
 pub const NO_ACCOUNT_ID: i32 = -1;
 
 /// Where a machine's money lives.

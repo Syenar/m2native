@@ -51,7 +51,7 @@ real install. Every step starts by mapping the original behaviour with REA.
 * Terrain, water, grass, models, materials, particles (`.fx`), fog of war,
   camera matching the original.
 
-## M4 Simulation
+## M4 Simulation (in progress)
 
 * Entity definitions, buildings, heroes, monsters, economy and bounty flags.
 * Unit, building and economy logic: native `Game::` code in Majesty2.exe
@@ -60,6 +60,17 @@ real install. Every step starts by mapping the original behaviour with REA.
 * A fixed-step, deterministic tick (needed for multiplayer lockstep).
 * Done when a campaign map runs headless and matches the original's
   outcomes on recorded scenarios.
+
+Gameplay rules so far (`crates/m2-game`, documented in gameplay.md): the
+console settings with the shipped start-up scripts; the cost of crossing
+other entities' areas for the pather; behaviours, motivation and their
+cadence; task selection and the tasks; target allure, bounty flags,
+purchases, sensors and the safety field; construction, repair, upgrades,
+guards, spawning, hiring and research; treasuries, taxes, income, rewards,
+shops and prices. Each loads its data from the install and is unit tested
+for its formulas and draw order. Still open: wiring these into one world
+tick with the entity model, the parts each section lists as not traced,
+and every check against the running game (gameplay.md section 8).
 
 ## M5 Interface, audio, video
 

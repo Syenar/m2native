@@ -245,7 +245,8 @@ pub fn flag_reward_sum(rewards: &[f32]) -> f32 {
 
 /// 0x5984e0 total: a guard tower gives only the flag sum, anything else
 /// `f32(building + f32(unit + flag))`; shared like the death prize (same
-/// recipients). The flag's follow-up calls 0x598480(0), (1) are worker domain.
+/// recipients). The flag's follow-up calls 0x598480(0), (1) are in
+/// `crate::targets::flags`.
 pub fn flag_prize_total(tower_guard: bool, building: f32, unit: f32, flag: f32) -> f32 {
     if tower_guard {
         flag

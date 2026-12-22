@@ -1,5 +1,5 @@
 //! Majesty 2 economy: gold, treasury, income, taxes, prices and trading.
-//! Traced from Majesty2.exe; see docs.md (economy section of docs/gameplay.md).
+//! Traced from Majesty2.exe; see docs/gameplay.md, section 7.
 //!
 //! * [`treasure`]: `Game::TreasureKeeper`, the f32 purse behind every amount.
 //! * [`cards`], [`machine`], [`duty`]: unit cash cards, building cash machines,

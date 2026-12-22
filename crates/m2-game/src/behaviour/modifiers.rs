@@ -12,7 +12,7 @@ use super::ids::notify;
 use super::settings::HEALTH_REFLEX_LEAVE_PERCENT;
 
 /// What a reflex reads about its owner. The parent implements it over the
-/// entity's extenders; `is_safe` is the targets worker's safety query.
+/// entity's extenders; `is_safe` is the safety query (`crate::targets::safety`).
 pub trait ReflexQuery {
     /// Health percent `cur / max · 100` (see [`super::num::percent`]).
     fn health_percent(&self) -> f64;

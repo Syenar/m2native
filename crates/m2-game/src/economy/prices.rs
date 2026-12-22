@@ -73,7 +73,7 @@ pub fn gather_party(payer: &mut dyn Keeper, cost: f32) -> Result<bool, NegativeV
 /// when short); then, for every commodity type except `units` (hero hiring),
 /// the seller building's cash-machine account 0 (Building +0x7c, vtable +0x18)
 /// receives the same price through AddAll (0x4b1380). The order itself
-/// (production queue, callback) is the buildings worker's part.
+/// (production queue, callback) is in `crate::buildings::hire`.
 pub fn pay_order(
     payer: &mut dyn Keeper,
     price: &Treasure,

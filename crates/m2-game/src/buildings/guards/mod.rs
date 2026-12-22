@@ -1,7 +1,7 @@
 //! Guards sub-area of buildings: guard points (0x89b4a4), the castle
 //! jailer (0x89b1dc), sewers (0x896f50), graves and dead heroes (0x89f57c,
 //! 0x89f674), the tavern party builder (0x891de0) and the debug kingdom bot
-//! (0x8b0c64). Traced from Majesty2.exe; see docs.md.
+//! (0x8b0c64). Traced from Majesty2.exe; see docs/gameplay.md, section 6.
 
 pub mod grave;
 pub mod guard_point;

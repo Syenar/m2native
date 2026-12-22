@@ -185,7 +185,7 @@ pub struct PopulationTarget {
     pub target: i64,
 }
 
-/// The spawner calls KeepPopulation makes (EntitySpawner, static index DAT_00abecd8).
+/// The spawner calls KeepPopulation makes (EntitySpawner, static index 0xabecd8).
 pub trait Spawner {
     /// Scheduled entries of this type (0x68c940).
     fn pending(&self, unit: &str) -> i64;
@@ -315,7 +315,7 @@ pub struct KingdomPopulation {
     pub members: Vec<Option<EntityId>>,
 }
 
-/// PopulationManager (SE DAT_00a0f13c, vt 0x882594, HandleEvent 0x4188b0, map 0x419ff0) [O].
+/// PopulationManager (SE 0xa0f13c, vt 0x882594, HandleEvent 0x4188b0, map 0x419ff0) [O].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PopulationManager {
     /// Records by kingdom.

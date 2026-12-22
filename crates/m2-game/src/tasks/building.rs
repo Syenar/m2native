@@ -4,7 +4,8 @@
 //! user owns a UseBuildingTask and a *movement* object (what happens inside).
 //!
 //! What a unit buys (PurchaseMovement's buy calls, candidate buildings of
-//! PurchaseTask 0x5194f0) belongs to the economy worker; this module keeps
+//! PurchaseTask 0x5194f0) is in `crate::targets::purchase` and
+//! `crate::economy`; this module keeps
 //! the timing and the task rules.
 
 use super::framework::{Reaction, Status};

@@ -118,7 +118,7 @@ pub struct TaskInfo {
     pub skip_nonpositive: bool,
     /// Slot 19 (reaction handler).
     pub reaction: Reaction,
-    /// The economy worker owns this task's rules.
+    /// This task's money rules are in `crate::economy` (duty, prices).
     pub economy: bool,
 }
 
@@ -212,7 +212,7 @@ pub enum BehaviourClass {
     Caravan,
 }
 
-/// Strategy ids (behaviour worker's table 0x9b0ab0): group 0 runs player /
+/// Strategy ids (table 0x9b0ab0, `crate::behaviour::ids::Strategy`): group 0 runs player /
 /// script orders ("golem"), group 1 the unit's own life ("everyday").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Strategy {

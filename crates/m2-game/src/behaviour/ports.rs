@@ -1,5 +1,5 @@
 //! Traits through which the behaviour code calls code it does not own:
-//! the task framework (tasks worker), the owner's other extenders and the
+//! the task framework (`crate::tasks`), the owner's other extenders and the
 //! world (engine), the party code, and the targets queries. Each method
 //! names the exe call it stands for.
 
@@ -148,7 +148,7 @@ pub trait UnitPort {
     fn home(&self) -> Option<EntityId>;
     /// 0x47f8b0: the entity has a Death extender whose alive flag is clear.
     fn is_dead(&self, e: EntityId) -> bool;
-    /// FUN_007172c0 on the Unit: a second way the home check passes [U].
+    /// 0x7172c0 on the Unit: a second way the home check passes [U].
     fn home_override(&mut self) -> bool;
     /// Unit +0x24 (`sos` in the def): chance to answer another building's
     /// SOS; `None` when the owner has no Unit extender.
@@ -188,11 +188,11 @@ pub trait PartyPort {
     /// 0x4b4280: tell the other members (not self, not id -1) to react to
     /// `e`: notify 0x5c when `a` is false, 0x5b when true.
     fn broadcast_react(&mut self, party: i32, a: bool, e: EntityId);
-    /// FUN_004f2f20: leave the party.
+    /// 0x4f2f20: leave the party.
     fn leave(&mut self, party: i32);
     /// 0x4b38b0 tail: re-register with the party after enabling.
     fn rejoin(&mut self, party: i32);
-    /// FUN_004f2270 from 0x4b3620: disabled member.
+    /// 0x4f2270 from 0x4b3620: disabled member.
     fn disabled(&mut self, party: i32);
     /// Notify 0x4e handler: re-add after revive, else 0x4b3af0.
     fn revived(&mut self, party: i32);

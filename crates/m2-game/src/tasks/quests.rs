@@ -109,7 +109,7 @@ pub fn casting_params(r: f32) -> ProtectParams {
 
 /// Sensor list order of TheftTask CollectCandidates 0x520b90: ally (L0),
 /// enemy (L1), fellow (L3), neutral (L2). (Lists: Sensor +0x54/+0x6c/+0x84/
-/// +0x9c, see the targets worker.)
+/// +0x9c, see `crate::targets`.)
 pub const THEFT_LIST_ORDER: [SensorList; 4] = [SensorList::Ally, SensorList::Enemy, SensorList::Fellow, SensorList::Neutral];
 
 /// The four Sensor lists (Sensor +0x50 + i·0x18).

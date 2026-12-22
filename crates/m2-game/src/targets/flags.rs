@@ -40,8 +40,8 @@ impl FlagKind {
 }
 
 /// A kingdom treasury as seen by the flag code: amount via 0x4b1120(0),
-/// change via the kingdom's vt+0x10 (negative = withdraw). The economy
-/// worker owns the real implementation.
+/// change via the kingdom's vt+0x10 (negative = withdraw). The real one is
+/// `crate::economy::kingdom::Kingdom`.
 pub trait Treasury {
     fn amount(&self) -> f32;
     fn add(&mut self, delta: f32);

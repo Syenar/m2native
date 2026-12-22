@@ -18,7 +18,7 @@ pub trait JailerWorld {
     /// The castle's Home occupants in vector order (+0x24..+0x28); `None`
     /// for a dead soft link.
     fn castle_occupants(&self) -> Vec<Option<Self::Unit>>;
-    /// Class tag "hero" (0x572060, tag DAT_00acb734).
+    /// Class tag "hero" (0x572060, tag 0xacb734).
     fn is_hero(&self, u: Self::Unit) -> bool;
     /// `Unit::FindHome` (0x7172c0, units area): look for a guild of the
     /// unit's kingdom with a free slot that hires its type, binding it.

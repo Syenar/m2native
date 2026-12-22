@@ -6,7 +6,7 @@
 //! Every `m2SafetyField_UpdatePeriod` seconds (quant 0x501160) the field
 //! zeroes every grid, raises the emit event 0x6ad095 (every active emitter
 //! and fear flag adds its power over a square of cells) and then 0x6ad096
-//! (heroes' SafetyReflex 0x4ee120 reads the result; behaviour worker).
+//! (heroes' SafetyReflex 0x4ee120 reads the result; `crate::behaviour::modifiers`).
 //! Friends add, enemies subtract, so a negative cell is dangerous; the
 //! danger a hero's scorers use is `-value` there (0x4c49e0).
 

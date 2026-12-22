@@ -106,8 +106,8 @@ impl Motive {
 }
 
 /// The tasks the behaviours look up by name (`0x4b3f90(group, &name)`),
-/// with the exe's name literal. Task code itself belongs to the tasks
-/// worker; names are compared by pointer in the exe, by value here.
+/// with the exe's name literal. The task code itself is in `crate::tasks`;
+/// names are compared by pointer in the exe, by value here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(missing_docs)]
 pub enum TaskKind {
