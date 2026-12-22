@@ -131,6 +131,37 @@ pub fn letterbox(frame_w: u32, frame_h: u32, target_w: u32, target_h: u32) -> Re
     }
 }
 
+/// Encodes RGBA8 pixels as a PNG file (for tools; no filtering).
+pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(data);
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc.sum().to_be_bytes());
+    }
+    let mut raw = Vec::with_capacity((width as usize * 4 + 1) * height as usize);
+    for row in rgba.chunks_exact(width as usize * 4).take(height as usize) {
+        raw.push(0);
+        raw.extend_from_slice(row);
+    }
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    z.write_all(&raw).expect("in-memory write");
+    let idat = z.finish().expect("in-memory write");
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &idat);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +209,14 @@ mod tests {
         assert_eq!(letterbox(1024, 576, 1024, 768), Rect { x: 0, y: 96, width: 1024, height: 576 });
         assert_eq!(letterbox(1024, 576, 1920, 1200), Rect { x: 0, y: 60, width: 1920, height: 1080 });
         assert_eq!(letterbox(800, 448, 2560, 1080), Rect { x: 316, y: 0, width: 1928, height: 1080 });
+    }
+
+    #[test]
+    fn png_has_signature_and_chunks() {
+        let png = encode_png(2, 1, &[255, 0, 0, 255, 0, 255, 0, 255]);
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&png[12..16], b"IHDR");
+        assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
     }
 
     #[test]

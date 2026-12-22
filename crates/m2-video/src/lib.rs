@@ -10,11 +10,17 @@
 
 mod bits;
 pub mod frame;
+pub mod movie;
 pub mod ogg;
+pub mod player;
+pub mod playlist;
 pub mod theora;
 pub mod vorbis;
 
-pub use frame::{letterbox, Rect, YuvFrame};
+pub use frame::{encode_png, letterbox, Rect, YuvFrame};
+pub use movie::{FrameStep, Movie};
+pub use player::{Pacing, PlayState, Player, PlayerOptions, Update};
+pub use playlist::{PlayMode, PlaylistPlayer, VideoRequest};
 pub use vorbis::{sample_to_i16, AudioInfo};
 
 /// Errors of this crate.
