@@ -5,4 +5,5 @@
 pub mod consts;
 pub mod defs;
 pub mod install;
+pub mod passage;
 pub mod sdl;
