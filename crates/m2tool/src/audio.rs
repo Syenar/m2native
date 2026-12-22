@@ -10,6 +10,8 @@
 //!   every decoded file with ffmpeg's decoder.
 //! - `sounds adpcm [--ffmpeg PATH]`: compare the ADPCM decoders with ffmpeg
 //!   on synthetic files ffmpeg encodes.
+//! - `sounds decode FILE OUT.wav`: the decoder's output as it is (16-bit, or
+//!   float for MP3).
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
@@ -34,7 +36,8 @@ pub fn run(vfs: &Vfs, game: &Path, args: &[String]) -> Result<()> {
         "playlists" => playlists(vfs, args.get(1).map(String::as_str)),
         "compare" => compare(game, &args[1..]),
         "adpcm" => adpcm(&args[1..]),
-        other => bail!("unknown sounds command '{other}' (check, render, info, playlists, compare, adpcm)"),
+        "decode" => decode(vfs, args.get(1).context("sounds decode FILE OUT.wav")?, args.get(2).context("sounds decode FILE OUT.wav")?),
+        other => bail!("unknown sounds command '{other}' (check, render, info, playlists, compare, adpcm, decode)"),
     }
 }
 
@@ -188,6 +191,19 @@ fn render(vfs: &Vfs, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn decode(vfs: &Vfs, file: &str, out: &str) -> Result<()> {
+    let name = m2_vfs::normalize(file);
+    let data = vfs.read(&name).with_context(|| format!("reading {name}"))?;
+    let s = m2_audio::decode(&name, &data).map_err(|e| anyhow!("{name}: {e}"))?;
+    let bytes = match &s.samples {
+        Samples::I16(d) => m2_audio::wav::write_i16(s.rate, s.channels, d),
+        Samples::F32(d) => m2_audio::wav::write_f32(s.rate, s.channels, d),
+    };
+    std::fs::write(out, bytes).with_context(|| format!("writing {out}"))?;
+    println!("{out}: {} Hz, {} ch, {} frames", s.rate, s.channels, s.frames());
+    Ok(())
+}
+
 fn describe(vfs: &Vfs, path: &str) -> String {
     match vfs.read(path).map_err(|e| e.to_string()).and_then(|d| validate::decode_file(path, &d).map_err(|e| e.to_string())) {
         Ok(d) => format!("{}, {} frames, {:.3} s", d.format, d.frames, d.frames as f64 / d.rate.max(1) as f64),
@@ -316,7 +332,9 @@ fn compare_one(ffmpeg: &str, name: &str, data: &[u8]) -> Result<(String, bool, i
         let (_, ours) = m2_audio::mp3::decode(data).map_err(|e| anyhow!("{e}"))?;
         let ch = ours.channels as usize;
         let theirs = ffmpeg_decode(ffmpeg, data, "f32le", &["-flags2", "+skip_manual"])?;
-        let t: Vec<f32> = theirs.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        // ffmpeg's float decoder does not clip; Symphonia's (and Miles'
+        // 16-bit output) does, so compare within full scale
+        let t: Vec<f32> = theirs.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]).clamp(-1.0, 1.0)).collect();
         let Samples::F32(o) = &ours.samples else { bail!("mp3 decoder gave non-float samples") };
         let n = o.len().min(t.len());
         let mut max = 0f64;
