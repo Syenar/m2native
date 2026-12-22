@@ -1,0 +1,17 @@
+[package]
+name = "m2-launch"
+description = "m2native launcher: finds Steam/GOG installs of Majesty 2, keeps the settings, and updates m2native from GitHub releases"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "m2launch"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+flate2.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
+m2-vfs.workspace = true
