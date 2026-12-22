@@ -1,0 +1,56 @@
+# Build and test the whole workspace on the three platforms m2native supports.
+# No job needs Majesty 2: tests that read game data use recorded oracles, and the
+# network tests run on 127.0.0.1 only.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Debug info is not needed on CI and makes the cache much larger.
+  CARGO_PROFILE_RELEASE_DEBUG: 0
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # winit and wgpu load these at run time; the headers keep their build
+      # scripts happy on a bare runner.
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libxkbcommon-dev libwayland-dev
+
+      - name: Build
+        run: cargo build --workspace --all-targets --release --locked
+
+      - name: Test
+        run: cargo test --workspace --release --locked
+
+      # Reported, not enforced: some crates still carry warnings.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --release --locked

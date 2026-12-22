@@ -86,8 +86,35 @@ and every check against the running game (gameplay.md section 8).
 * Port m2online's serverless design into the engine: STUN hole punching,
   room signalling over public MQTT brokers, optional UDP relay, and the
   server browser, without the Winsock hook.
+* [x] `m2-net` (see [net.md](net.md)): rooms and sealed notes on public MQTT
+  brokers, STUN, hole punching, the relay protocol (client, relay, `m2relay`),
+  lobby notes and `ServerBrowser`; bit for bit compatible with m2online's
+  signalling (checked against its code), in a namespace of its own.
+* [x] Reliable ordered links per player over direct or relayed paths.
+* [x] Lockstep sessions: lobby admission, per-tick input frames sealed by the
+  host, leaves and stalls applied at the same tick everywhere, state hash
+  exchange with desync reports; `Simulation` trait and an in-memory network
+  for `m2-sim` tests.
+* [x] `m2net`: STUN check, server browser, room chat, relay, local broker.
+* [ ] Drive `m2-sim`'s world tick through a session (needs M4's tick).
+* [ ] Hot-join with a state snapshot, reconnects, host migration.
+* [ ] Encrypt link traffic; rate limits.
+* [ ] Lobby and browser screens in the game (needs M5).
 
 ## M8 Distribution
 
 * Installer that finds Steam/GOG installs, in-app updater from GitHub
   releases, CI builds for Windows, macOS and Linux.
+* [x] `m2-launch` / `m2launch` (see [distribution.md](distribution.md)): finds
+  Steam (library folders, app manifests), GOG, Heroic and Wine-bottle installs
+  on Windows, macOS and Linux; the settings file `m2native.ini`; `m2tool` and
+  `m2view` use its discovery.
+* [x] Updater from GitHub releases of Syenar/m2native: check, download, verify
+  the SHA-256, swap with a journal and roll back, clean up; in the background
+  from the launcher, as m2online does.
+* [x] `m2native://join/ROOM` links from the server browser.
+* [x] GitHub Actions: CI on windows-latest, macos-latest and ubuntu-latest; a
+  release workflow that builds and packages every target and publishes a
+  pre-release with checksums (committed, not run yet).
+* [ ] First release; a macOS `.app` bundle (needed for links there) and code
+  signing; a graphical launcher once there is a GUI (M5).

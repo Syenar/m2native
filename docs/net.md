@@ -1,0 +1,280 @@
+# Networking: `m2-net`
+
+How m2native players find each other, reach each other and play in lockstep,
+without servers of the project's own. The design is
+[m2online](https://github.com/Syenar/m2online)'s, ported into the engine: no
+Winsock hook, and instead of carrying the original game's LAN packets, the
+links carry m2native's own messages.
+
+```
+ room code ──► MQTT topic + note key + packet tag     (room.rs)
+     │
+     ├─ notes on public MQTT brokers: who is in the room, at which addresses
+     │                                                (board.rs, announce.rs, mqtt.rs)
+     ├─ STUN: our public address                      (stun.rs)
+     ├─ hole punching, or the optional UDP relay      (endpoint.rs, relay.rs)
+     │
+     └─ per player: a reliable ordered link           (frame.rs, reliable.rs)
+            └─ channel 0: endpoint control (hosted game info)
+            └─ channel 1: lockstep session            (lockstep.rs)
+            └─ channels 2-255: the application
+```
+
+The crate is sans-IO where it matters: `Relay`, `Reliable` and `Session` are
+state machines fed with packets and the time; `Endpoint` owns one non-blocking
+UDP socket and is polled from the game loop; MQTT runs on one thread per broker.
+All integers on the wire are big-endian.
+
+## Rooms
+
+A room is a code the players share (`PUBLIC` when none is set). Codes are
+case-insensitive: they are trimmed and upper-cased, as m2online's ini reader
+does. Everything else follows from the code, with a prefix that is `m2online`
+for m2online's boards and `m2native` for m2native's own (`Namespace`):
+
+| Value | Derivation |
+|---|---|
+| MQTT topic | `<prefix>/v1/` + hex of the first 16 bytes of `sha256("<prefix>-topic:" + CODE)` |
+| Note key | `sha256("<prefix>-key:" + CODE)`, for ChaCha20-Poly1305 |
+| Packet tag ("secret") | first 4 bytes, big-endian, of `sha256("<prefix>-secret:" + CODE)` |
+| Relay room name | `CODE` (m2online) or `M2N-CODE` (m2native) |
+
+The brokers see only the hashed topic and sealed notes. The packet tag marks
+PUNCH and DIRECT packets so that strays from other rooms are dropped; it is not
+encryption (see "Not done yet").
+
+## Signalling: notes on public MQTT brokers
+
+Each player connects to every broker (`broker.hivemq.com`, `broker.emqx.io`,
+`test.mosquitto.org`, port 1883, plain TCP), with MQTT 3.1.1, a clean session,
+keep-alive 60 s, client id `m2n-<random hex>`, and subscribes to the room topic
+at QoS 0. Every 3 s it posts its **announce** there, sealed with the room key:
+
+```
+sealed   = nonce[12] || ChaCha20-Poly1305(key, nonce, announce)
+announce = "M2A1" id:u64 vip:u8 public_ip[4] public_port:u16 lan_ip[4] lan_port:u16
+           name_len:u8 name[name_len <= 32]
+```
+
+`id` is a random 64-bit player id, new each start. `vip` is the player's slot
+address in the room, 1 to 250 (shown as `10.77.0.<vip>`): `id % 250 + 1` at
+first; when two players claim the same one, the one with the higher id picks
+another. A note that does not open with the room key is ignored. A broker
+session that fails is retried after 3 s, doubling up to 60 s (reset after a
+minute of good connection); one that received nothing for 90 s is reconnected.
+Packets larger than 1 MiB end the session.
+
+Players are forgotten 15 s after their last note or packet.
+
+## Public addresses and paths
+
+**STUN.** Binding requests (RFC 5389, XOR-MAPPED-ADDRESS, falling back to
+MAPPED-ADDRESS) go to `stun.l.google.com:19302`, `stun1.l.google.com:19302` and
+`stun.cloudflare.com:3478`, every 2 s until an answer comes, then every 25 s. If
+two servers report different ports, the router maps ports per destination
+(symmetric NAT) and direct paths may fail: the endpoint says so (`SymmetricNat`).
+
+**Hole punching.** Every second each player sends a PUNCH to every other
+player, at its known direct path, else at its public and LAN addresses. A
+PUNCH is answered with a PUNCH_ACK; a PUNCH_ACK or any DIRECT packet from a
+player proves a direct path, which counts for 6 s after its last packet.
+
+**Relay.** With `relay = host:port` set, the relay assigns the slot addresses,
+lists the room's players, and forwards packets for players without a direct
+path (direct paths are still tried unless `p2p` is off). The client sends a
+JOIN until it is welcomed, then a KEEPALIVE every second, and joins again if the
+relay has been silent for 15 s. The relay (`m2relay`, or m2online's
+`relay/relay.ts`) keeps at most 8 players per room, forgets a player after 20 s
+without a packet (checked every 5 s), and answers STUN requests on its port.
+
+| Packet | Bytes |
+|---|---|
+| JOIN c→r | `01 "M2O1" room:str8 name:str8 lan_ip[4] lan_port:u16` |
+| WELCOME r→c | `02 vip:u8 token:u32 secret:u32 peers` |
+| PEERS r→c | `03 peers` |
+| KEEPALIVE c↔r | `04 token:u32` (the relay answers with a bare `04`) |
+| ERROR r→c | `05 text` ("room full", "rejoin") |
+| DATA_OUT c→r | `10 token:u32 dst_vip:u8 src_port:u16 dst_port:u16 payload` (dst 255: everyone) |
+| DATA_IN r→c | `11 src_vip:u8 src_port:u16 dst_port:u16 payload` |
+| PUNCH, PUNCH_ACK p→p | `20` / `21` then `secret:u32 src_vip:u8 dst_vip:u8` |
+| DIRECT p→p | `30 secret:u32 src_vip:u8 src_port:u16 dst_port:u16 payload` |
+
+`str8` is a length byte and at most 32 bytes of UTF-8; `peers` is a count byte
+and per player `vip:u8 public_ip[4] public_port:u16 lan_ip[4] lan_port:u16
+name:str8`. m2online fills the ports with the game's own UDP ports; m2native
+uses `0x4D4E` for both and drops anything else.
+
+## Links between players
+
+Inside a DIRECT or relayed payload travels one **frame**:
+
+```
+"MN" kind:u8 src_id:u64 dst_id:u64 ...
+  1 DATA  ack:u32 sack:u32 seq:u32 frag:u16 nfrag:u16 bytes     (a chunk of the stream)
+  2 ACK   ack:u32 n:u16 bitmap[n <= 512]
+  3 PING  time_ms:u32 proto:u16 name:str8      (dst_id 0: "whoever is at this address")
+  4 PONG  time_ms:u32 proto:u16 name:str8      (time_ms echoed)
+  5 BYE                                          (quitting: drop the link now)
+```
+
+Both ends are named by their player ids, so a frame meant for an earlier
+holder of an address (a restarted game, a brief address clash) is never taken
+for someone else's. Every tick each player pings every room member it has a
+path to; a link is **up** once a PING or PONG addressed to its id arrived (then
+both ends know each other's id, name and protocol version `proto`, currently
+1). Links drop after 10 s without a frame, or at once on BYE.
+
+Each link carries one **reliable, ordered stream** of messages (up to 4 MiB).
+Messages are cut into chunks of 1,100 bytes (a full frame stays under 1,200
+bytes on the wire). The receiver acknowledges cumulatively (`ack` = the next
+chunk it waits for) plus a bitmap of the chunks after it that arrived: 32 bits
+in every DATA frame, the whole receive window (4,096 chunks) in an ACK frame.
+The sender retransmits when a chunk was not acknowledged within the
+retransmission timeout (RFC 6298: smoothed RTT plus four deviations, at least
+100 ms, at most 3 s, doubling per retry up to 5 s), or as soon as a chunk sent
+later has been acknowledged (RACK, RFC 8985). How many chunks are in flight
+follows a congestion window (16 at the start, doubling per round trip, halved
+on loss, 4 after a timeout, at most 512).
+
+The first byte of every message is its **channel**: 0 is the endpoint's own
+(today: the game a player hosts, `GameInfo`, which linked players see in
+`Endpoint::games()` and the server browser as "hosting"), 1 the lockstep
+session, 2 and up are free (`m2net room` chats on 2).
+
+## The server browser
+
+Every 10 s each player also posts a plain JSON **lobby note** on
+`<prefix>/v1/lobby`, exactly as m2online does:
+
+```json
+{"v":1,"id":"<16 hex>","name":"Sam","room":"PUBLIC","players":2,"ver":"0.1.0",
+ "host":{"name":"Duel","map":"mp_01","players":1,"max":2,"pw":false},"t":1766400000}
+```
+
+A room is listed (`room` set, `name` shown) only if the player chose so
+(`listed`; by default only `PUBLIC` is), and only codes of 1 to 16 characters
+`A-Z 0-9 _ -` are shown; otherwise `name` is empty and `room` null, and the
+player only counts as "in a private room". `ServerBrowser` reads the lobby
+topic like m2online's web page: notes older than 30 s drop out, rooms are sorted
+by player count, then code. Join links are `m2native://join/ROOM` (handled by
+`m2launch open-link`, see [distribution.md](distribution.md)).
+
+## Lockstep sessions
+
+Every player runs the same deterministic simulation (`m2-sim`'s fixed-step
+tick) and only commands travel. The host (the player who created the game, as
+in the original's LAN mode) orders them:
+
+1. Players join in the **lobby** with HELLO (protocol version, name, password,
+   build string). The host checks them and answers WELCOME (slot, tick length,
+   input delay, player limit) or REJECT ("wrong password", "different game
+   version", "the game is full", "the game has already started"), and sends the
+   ROSTER to everyone. CUSTOM messages carry lobby chat and settings.
+2. START sends the seed, the settings bytes (map, options) and the roster.
+3. When a player takes sealed tick `T` to run, it sends its commands given
+   since the last tick as its INPUT for tick `T + delay` (empty inputs too).
+   The first `delay` ticks have no inputs.
+4. The host **seals** tick `T` when its time has come (`start + T × tick`) and
+   it has every active player's input for `T`, and sends the FRAME to everyone:
+   per slot, the commands in the order given; and the players who are gone
+   from this tick on (left, connection lost, or no input for `stall_timeout`,
+   20 s by default). Every machine removes them at the same tick. After a stall
+   the clock restarts instead of racing to catch up.
+5. Players report a hash of their state after every `hash_every` ticks (HASH).
+   The host compares each with its own, sends its own to all, and reports any
+   mismatch to everyone (DESYNC), so every player learns which slots are out
+   of step.
+
+| Message | Sent | Body |
+|---|---|---|
+| HELLO `01` | to host | `"M2LS" version:u16 name password build` (strings: length byte + UTF-8) |
+| WELCOME `02` | to player | `slot:u8 tick_ms:u16 delay:u16 max_players:u8` |
+| REJECT `03` | to player | `reason` |
+| ROSTER `04` | to all | `n:u8 (slot:u8 peer:u64 name)*` |
+| START `05` | to all | `seed:u64 tick_ms:u16 delay:u16 settings_len:u32 settings roster` |
+| INPUT `06` | to host | `tick:u32 n:u16 (len:u16 command)*` |
+| FRAME `07` | to all | `tick:u32 n:u8 (slot:u8 m:u16 (len:u16 command)*)* left:u8 (slot:u8 reason)*` |
+| HASH `08` | both ways | `tick:u32 hash:u64` |
+| DESYNC `09` | to all | `tick:u32 n:u8 slot*` |
+| LEAVE `0a` | both ways | `reason` (from the host: you were removed, or the game ended) |
+| CUSTOM `0b` | both ways | `from_slot:u8 len:u32 data` (relayed by the host) |
+
+The defaults are a 50 ms tick and an input delay of 4 ticks (200 ms, which
+covers the round trip to the host); the host's choice reaches every player.
+
+**Plugging in the simulation.** Implement `m2_net::Simulation` for the world:
+`run_tick(&Frame)` removes the players in `frame.left`, applies
+`frame.inputs` in slot order, then steps one fixed tick; `state_hash()` hashes
+the state with `StateHasher` (FNV-1a over little-endian values, floats by their
+bit patterns, so equal states hash equal on every platform). Each frame of the
+game loop: `session.pump(&mut endpoint, now)`, `session.submit(command)` for the
+player's orders, and `lockstep::run_ready(&mut session, &mut world, hash_every)`.
+`m2_net::mem::MemNet` runs sessions without sockets for simulation tests.
+
+## Compatibility with m2online
+
+| Part | Same as m2online? | Notes |
+|---|---|---|
+| MQTT packets (CONNECT, SUBSCRIBE, PUBLISH, framing) | byte for byte | |
+| Room topic, note key, packet tag | with `Namespace::M2Online`, bit for bit | m2native's own boards use the prefix `m2native` by default |
+| Announce notes and their sealing | byte for byte | names cut at 32 bytes on a character boundary (m2online cuts mid-character; both decode either) |
+| Lobby notes and the browser's rules | same JSON and validation | `ServerBrowser` reads either namespace |
+| STUN | same requests and parsing | |
+| Relay protocol | byte for byte | `m2relay` can replace `relay.ts`; one relay serves m2online and m2native players, whose rooms never meet (`M2N-` names) |
+| PUNCH, PUNCH_ACK, DIRECT | byte for byte | |
+| What the links carry | **no** | m2online carries the original game's LAN packets; m2native its own frames (ports `0x4D4E`), so the two games never play each other, and separate namespaces keep them from meeting |
+| Timings (3 s notes, 10 s lobby, 1 s punch, 6 s direct, 15 s forget, STUN 2 s/25 s, relay 1 s/15 s) | same | `Timing` can change them (tests run faster) |
+
+This was checked against m2online's own code: unmodified copies of its
+`hook/src/signal.rs` and `hook/src/proto.rs`, built next to `m2-net` in a
+scratch harness, agreed on 62 checks (topics, secrets, notes sealed by either
+side opened by the other, announces, lobby notes, MQTT, STUN, relay packets).
+Vectors from that run are in `room.rs`'s tests; the byte layouts of MQTT,
+relay and STUN packets are in the tests of `mqtt.rs`, `relay.rs` and `stun.rs`.
+With `m2net room CODE --m2online`, the players of an m2online room are listed.
+
+## Programs
+
+```
+m2net stun [HOST:PORT...]          public address, and whether the router keeps ports
+m2net browse [--watch] [--m2online] the server browser
+m2net room CODE [--name N] [--relay HOST:PORT] [--no-p2p]   join a room and chat
+m2net relay [--port N]             a relay
+m2net broker [--port N]            a small MQTT broker, for a LAN without internet
+m2relay [--port 27777] [--bind ADDR]   the relay (port also from M2RELAY_PORT or M2ONLINE_PORT)
+```
+
+## Tests
+
+Nothing leaves 127.0.0.1: the tests start a local MQTT broker
+(`mqtt::Broker`), STUN server (`stun::StunServer`) and relay
+(`relay::RelayServer`).
+
+* Unit tests: packet layouts, m2online vectors, the relay state machine, the
+  reliable stream over a simulated channel with loss, duplicates and
+  reordering, the session frame codec.
+* `tests/endpoint_local.rs`: three players find each other through two brokers
+  and STUN and exchange 210 messages up to 20 KB in order, while players in
+  another room and another namespace see nobody; an address clash is settled;
+  players talk through the relay with p2p off and punch through with it on; a
+  full relay room; a relay that drops 25 % of what it forwards; hosted games in
+  the room and the server browser; BYE; a lockstep game of three players over
+  real links, with one leaving.
+* `tests/lockstep_mem.rs`: four players run 300 ticks of random commands to the
+  same state; a desync is reported to everyone; leaves and stalls are applied
+  at the same tick everywhere; admission rules; lobby chat, kick and
+  disconnects; the host leaving; no catch-up burst after a slow start.
+* `tests/cli.rs`: `m2relay`, `m2net stun` and two `m2net room` chatting.
+
+## Not done yet
+
+* **Hot-join and reconnect.** Players join in the lobby only; one who drops
+  out is removed. Joining a running game needs a state snapshot from the host.
+* **Host migration.** When the host leaves, the game ends for everyone.
+* **Traffic is tagged, not encrypted** (as in m2online): anyone who knows the
+  room code can read and forge packets. Sealing frames with the room key, or a
+  key agreed per link, would fix that.
+* **No rate limits** on what a player or a relay client may send.
+* IPv4 only (as m2online).
+* The game's own lobby screens (M5) and the simulation's world tick (M4) do not
+  exist yet; `m2net` and the tests stand in for them.

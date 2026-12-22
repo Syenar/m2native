@@ -1,0 +1,158 @@
+# Build the release archives for every target and publish them as a GitHub
+# pre-release when a tag vX.Y.Z is pushed. Run by hand (workflow_dispatch) it only
+# builds the archives and keeps them as workflow artifacts.
+#
+# The archives follow the conventions m2launch's updater checks (see
+# docs/distribution.md): m2native-<target>.zip on Windows, .tar.gz elsewhere,
+# with the programs, README.md, LICENSE and the manifest m2native-release.txt at
+# the top level, plus a SHA256SUMS asset. The tag must equal the workspace
+# version, which every m2launch embeds as its version marker.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_DEBUG: 0
+
+jobs:
+  version:
+    name: check version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Tag matches the workspace version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "workspace version: $version"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $version; bump [workspace.package] version first"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          # The oldest supported runner: its glibc is what the binaries need at least.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          # Cross-built on the Apple silicon runner; not run there.
+          - { os: macos-latest, target: x86_64-apple-darwin, cross: true }
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libxkbcommon-dev libwayland-dev
+
+      - name: Test
+        if: ${{ !matrix.cross }}
+        run: cargo test --workspace --release --locked
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }} -p m2-launch -p m2tool -p m2view -p m2-net --bins
+
+      - name: Smoke test
+        if: ${{ !matrix.cross }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="target/$TARGET/release"
+          out=$("$bin/m2launch" --version)
+          echo "$out"
+          case "$out" in
+            "m2launch $VERSION ($TARGET)") ;;
+            *) echo "::error::m2launch says '$out', expected version $VERSION for $TARGET"; exit 1 ;;
+          esac
+          "$bin/m2net" --version
+          "$bin/m2relay" --version
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          stage=dist/stage
+          mkdir -p "$stage"
+          files=()
+          for p in m2launch m2tool m2view m2net m2relay; do
+            cp "target/$TARGET/release/$p$exe" "$stage/"
+            files+=("$p$exe")
+          done
+          cp README.md LICENSE "$stage/"
+          files+=(README.md LICENSE)
+          {
+            echo "m2native $VERSION $TARGET"
+            printf '%s\n' "${files[@]}"
+          } > "$stage/m2native-release.txt"
+          files+=(m2native-release.txt)
+          cat "$stage/m2native-release.txt"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            (cd "$stage" && 7z a -tzip "../m2native-$TARGET.zip" "${files[@]}")
+          else
+            # No AppleDouble ._ files from macOS tar.
+            COPYFILE_DISABLE=1 tar -czf "dist/m2native-$TARGET.tar.gz" -C "$stage" "${files[@]}"
+          fi
+          rm -rf "$stage"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m2native-${{ matrix.target }}
+          path: dist/m2native-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    needs: [version, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum m2native-* > SHA256SUMS
+          cat SHA256SUMS
+
+      # Pre-releases are how m2native ships for now; m2launch takes them unless
+      # prerelease=0 is set.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag --prerelease --generate-notes \
+            --title "m2native ${{ needs.version.outputs.version }}"

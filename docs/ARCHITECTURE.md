@@ -19,7 +19,7 @@ with REA from the Steam *Majesty 2 Collection* build:
 | `dda.dll`, `pf.dll`, `traceable.dll` | Decision/AI helpers, path finding, tracing | `m2-game` |
 | `audio.dll` | Sound via Miles (`mss32.dll`) | `m2-audio` (planned) |
 | `video.dll`, `rk_theora.dll` | Theora `.ogg` movies | `m2-video` (planned) |
-| `net.dll`, `Multiplayer.dll` | LAN/online multiplayer over Winsock | `m2-net` (planned, from m2online) |
+| `net.dll`, `Multiplayer.dll` | LAN/online multiplayer over Winsock | `m2-net` (from m2online: rooms, hole punching, relay, lockstep) |
 | `app.dll`, `gembase.dll` | Application shell, window, main loop | `m2` binary |
 | `editor.dll`, `M2Editor.exe` | Map editor | out of scope for now |
 
@@ -44,6 +44,8 @@ crates/
   m2-vfs   ZIP reader, pak decryption, the game's mount table
   m2-sdl   SDL text parser
   m2tool   command-line inspector and validator
+  m2-net   multiplayer: rooms over MQTT, STUN, hole punching, relay, lockstep (docs/net.md)
+  m2-launch  launcher: install discovery, settings, updater, join links (docs/distribution.md)
 ```
 
 Planned crates are listed in [MILESTONES.md](MILESTONES.md). Rules that hold

@@ -20,3 +20,4 @@ ddsfile = "0.6"
 png = "0.18"
 m2-world.workspace = true
 m2-anim.workspace = true
+m2-launch.workspace = true
