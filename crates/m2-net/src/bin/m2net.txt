@@ -1,0 +1,14 @@
+m2net: try the m2native multiplayer network from a terminal.
+
+  m2net stun [HOST:PORT...]           our public address, and whether the router
+                                      keeps one port for every destination
+  m2net browse [--watch] [--m2online] players and rooms in the server browser
+  m2net room CODE [--name NAME]       join a room and chat: each line typed goes to
+       [--relay HOST:PORT] [--no-p2p]  every linked player; an empty line lists
+       [--m2online]                    the room (--m2online: an m2online room)
+  m2net relay [--port N]              run a relay (as m2relay)
+  m2net broker [--port N]             run a small MQTT broker for a LAN without
+                                      internet (point --broker at it)
+
+Options: --broker HOST:PORT and --stun HOST:PORT (repeatable; default: the public
+ones), --bind ADDR (UDP socket, default 0.0.0.0:0), --quiet (no network log).
