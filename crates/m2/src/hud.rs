@@ -233,3 +233,42 @@ impl Hud {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use m2_ui::MouseButton;
+
+    /// The HUD's pause button and minimap answer clicks; the open map does
+    /// not belong to the HUD, so a click there falls through to the world.
+    #[test]
+    fn install_hud_clicks() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+        hud.load_minimap(&vfs, "map/single_missions/single_01", [-150.5, -200.5, 150.5, 200.5]);
+        assert!(hud.minimap.is_some());
+        let press = |hud: &mut Hud, x: i32, y: i32| {
+            let mut acts = Vec::new();
+            let mut over = false;
+            for i in [Input::Move { x, y }, Input::Down { x, y, button: MouseButton::Left }, Input::Up { x, y, button: MouseButton::Left }] {
+                let (evs, o) = hud.input(i);
+                over |= o;
+                acts.extend(evs.iter().map(|e| hud.action(e)).filter(|a| *a != HudAction::None));
+            }
+            (acts, over)
+        };
+        let r = hud.win.root.find("BUT_pause_big").unwrap().frame;
+        let (acts, over) = press(&mut hud, r.x + r.w / 2, r.y + r.h / 2);
+        assert!(over);
+        assert_eq!(acts, [HudAction::TogglePause]);
+        let r = hud.win.root.find("PANEL_minimap").unwrap().frame;
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 3);
+        let (acts, _) = press(&mut hud, x, y);
+        assert_eq!(acts, [HudAction::Minimap]);
+        let (wx, wy) = hud.minimap_to_world(x, y).unwrap();
+        assert!(wx.abs() < 2.0 && (-80.0..-50.0).contains(&wy), "({wx}, {wy})");
+        let (acts, over) = press(&mut hud, 640, 300);
+        assert!(!over && acts.is_empty());
+    }
+}

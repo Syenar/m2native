@@ -78,3 +78,25 @@ fn install_single_01_comes_alive() {
         assert!(e.pos.x.is_finite() && e.pos.y.is_finite() && e.z.is_finite(), "{} at {:?}", e.def.name, e.pos);
     }
 }
+
+/// Recruiting at the player's warrior guild: the hero comes out of the
+/// guild and the price leaves the treasury.
+#[test]
+fn install_recruit_a_warrior() {
+    let Some(mut w) = single_01(1) else { return };
+    w.quant(TICK_MS);
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == w.player).map(|e| e.id).expect("the player's warrior guild");
+    let (hero, price) = w.guild_hero(guild).expect("the guild sells a hero");
+    assert_eq!(hero, "hero_warrior");
+    assert!(price > 0.0);
+    let gold = w.treasury(w.player);
+    let before = w.ents.values().filter(|e| e.def.name == hero).count();
+    let f = Frame { tick: 1, inputs: vec![(0, vec![Command::Recruit { guild }.encode()])], left: Vec::new() };
+    w.run_tick(&f);
+    assert_eq!(w.ents.values().filter(|e| e.def.name == hero).count(), before + 1);
+    assert_eq!(w.treasury(w.player), gold - price);
+    let h = w.ents.values().find(|e| e.def.name == hero).unwrap();
+    assert_eq!(h.home, Some(guild));
+    // (stamina 15 + maxHealth 12) x (level 1 + 2) x 1.2
+    assert!((h.max_hp - 97.2).abs() < 0.01, "{}", h.max_hp);
+}

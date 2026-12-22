@@ -185,6 +185,12 @@ fn headless(vfs: Arc<Vfs>, o: &Opts) -> Result<()> {
     for (k, v) in by {
         println!("  {k} x{}: {}", v.len(), v.join(", "));
     }
+    let mut houses: std::collections::BTreeMap<String, usize> = Default::default();
+    for e in w.ents.values().filter(|e| !e.is_unit()) {
+        let k = e.kingdom.and_then(|k| w.kingdoms.list.get(k)).map_or("-", |k| k.name.as_str());
+        *houses.entry(format!("{} ({k})", e.def.name)).or_default() += 1;
+    }
+    println!("  buildings: {}", houses.iter().map(|(k, n)| format!("{k} x{n}")).collect::<Vec<_>>().join(", "));
     Ok(())
 }
 
@@ -681,6 +687,11 @@ impl ApplicationHandler for App {
                 }
                 match (&mut self.screen, &event.logical_key) {
                     (Screen::Game(..), Key::Named(NamedKey::Escape)) => {
+                        // A fresh sound engine: the mission's music and ambience stop.
+                        if self.audio.is_some() {
+                            self.audio = None;
+                            self.audio = audio::Audio::new(self.vfs.clone());
+                        }
                         self.screen = match self.open_menu() {
                             Some(m) => Screen::Menu(m),
                             None => Screen::Start,

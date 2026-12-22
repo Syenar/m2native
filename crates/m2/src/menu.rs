@@ -129,3 +129,40 @@ impl Menu {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use m2_ui::MouseButton;
+
+    /// Click the centre of a named component; the actions it leads to.
+    fn click(m: &mut Menu, gui: &Gui, vfs: &Vfs, name: &str) -> (Vec<UiEvent>, Vec<MenuAction>) {
+        let r = m.win.root.find(name).unwrap_or_else(|| panic!("{name}")).frame;
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        let mut evs = m.input(Input::Move { x, y });
+        evs.extend(m.input(Input::Down { x, y, button: MouseButton::Left }));
+        evs.extend(m.input(Input::Up { x, y, button: MouseButton::Left }));
+        let acts = evs.iter().map(|e| m.action(gui, vfs, e)).filter(|a| *a != MenuAction::None).collect();
+        (evs, acts)
+    }
+
+    /// Main menu > Single Mission > Quick Mission asks to play; Back returns;
+    /// Exit asks to leave. The buttons make their sounds.
+    #[test]
+    fn install_menu_flow() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut m = Menu::new(&gui, &vfs, "MENU_MAIN", 1280, 720).unwrap();
+        assert!(m.advance(0.04), "the menu movie shows a picture");
+        let (evs, acts) = click(&mut m, &gui, &vfs, "but_single");
+        assert!(acts.is_empty());
+        assert!(evs.iter().any(|e| matches!(e, UiEvent::Sound(_))), "{evs:?}");
+        assert!(m.win.name.eq_ignore_ascii_case("MENU_SINGLE"), "{}", m.win.name);
+        let (_, acts) = click(&mut m, &gui, &vfs, "but_quick_mission");
+        assert_eq!(acts, [MenuAction::Play]);
+        click(&mut m, &gui, &vfs, "but_back");
+        assert!(m.win.name.eq_ignore_ascii_case("MENU_MAIN"));
+        let (_, acts) = click(&mut m, &gui, &vfs, "but_exit");
+        assert_eq!(acts, [MenuAction::Exit]);
+    }
+}
