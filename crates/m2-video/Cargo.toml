@@ -8,3 +8,5 @@ license.workspace = true
 [dependencies]
 m2-vfs.workspace = true
 thiserror.workspace = true
+flate2.workspace = true
+lewton = { version = "0.10.2", default-features = false }
