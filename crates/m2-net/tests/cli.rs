@@ -5,6 +5,19 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+/// No console window for the programs, even when the tests run without one.
+fn quiet(c: Command) -> Command {
+    #[cfg(windows)]
+    let c = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = c;
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+    c
+}
+
 struct Proc {
     child: Child,
     lines: Receiver<String>,
@@ -12,7 +25,8 @@ struct Proc {
 
 impl Proc {
     fn start(exe: &str, args: &[&str]) -> Proc {
-        let mut child = Command::new(exe).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut cmd = quiet(Command::new(exe));
+        let mut child = cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let out = child.stdout.take().unwrap();
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || {
@@ -57,7 +71,7 @@ fn relay_stun_and_chat_through_the_programs() {
     let line = relay.expect("listening on udp/127.0.0.1:", 10);
     let addr = line.rsplit("udp/").next().unwrap().trim().to_string();
 
-    let stun = Command::new(env!("CARGO_BIN_EXE_m2net")).args(["stun", "--bind", "127.0.0.1:0", &addr]).output().unwrap();
+    let stun = quiet(Command::new(env!("CARGO_BIN_EXE_m2net"))).args(["stun", "--bind", "127.0.0.1:0", &addr]).output().unwrap();
     let text = String::from_utf8_lossy(&stun.stdout);
     assert!(stun.status.success(), "{text}");
     assert!(text.contains(&addr) && text.contains("127.0.0.1:") && text.contains("one answer"), "{text}");
