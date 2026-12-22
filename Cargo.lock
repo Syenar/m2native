@@ -977,6 +977,7 @@ dependencies = [
  "anyhow",
  "m2-anim",
  "m2-def",
+ "m2-fx",
  "m2-mesh",
  "m2-render",
  "m2-sdl",
