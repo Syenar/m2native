@@ -747,6 +747,13 @@ obstacle lists as the game, and the seven resulting networks equal the
 recorded build input (tests/oracle_obstacles.rs, recorder
 tools/oracle/record_obstacles.js).
 
+Terrain passage cost (pp_cost.cpp: the `eAccurateCostIntegrator` walk
+0x100ee5a0 and the terrain samples of `eLinearPath::EvaluateCost`
+0x100ef550) is implemented in `m2_sim::cost`. 3,985 recorded walks (5,483
+samples) during play match to the bit (tests/oracle_cost.rs, recorder
+tools/oracle/record_cost.js). The area part of EvaluateCost, other entities'
+obstacle areas, is an input to the walk and belongs with the entity model.
+
 ### 3.7 Open pathfinding questions
 
 - Resolved: border portals, the cell-segment helpers, clipping in 0x100f40a0 and leaf id order (section 3.4).
