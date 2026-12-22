@@ -33,6 +33,18 @@ struct Frame {
     clip: vec4<f32>,
     // x cos, y sin of the sun azimuth (sky env matrix rows), z water height.
     sky: vec4<f32>,
+    // Sun shadow map (shadow/sm.hlsl, shadow/receive.inc): world to light
+    // clip (caster VS c9), world to (u w, v w, z, w) (receiver VS c88), the
+    // texel-length probe (caster VS c88).
+    light_vp: mat4x4<f32>,
+    shadow_tm: mat4x4<f32>,
+    texel_tm: mat4x4<f32>,
+    // xyz direction the sun light travels (caster VS c3), w texel length
+    // scale (2 with LOW_RESOLUTION).
+    light: vec4<f32>,
+    // x 1 when the shadow map is drawn, y 0.75 haze end, z 2 / (end - start),
+    // w 1 when the haze falloff applies.
+    shadow: vec4<f32>,
 };
 
 struct Draw {
@@ -56,6 +68,10 @@ struct Draw {
 @group(0) @binding(2) var reflection: texture_2d<f32>;
 @group(0) @binding(3) var sky_cube: texture_cube<f32>;
 @group(0) @binding(4) var s_clamp: sampler;
+@group(0) @binding(5) var shadow_map: texture_depth_2d;
+@group(0) @binding(6) var shadow_cmp: sampler_comparison;
+// Caster pass only: the alpha test's point sampler.
+@group(0) @binding(7) var s_point: sampler;
 
 @group(1) @binding(0) var t0: texture_2d<f32>;
 @group(1) @binding(1) var t1: texture_2d<f32>;
@@ -94,6 +110,8 @@ const F_HAZE_BLACK: u32 = 131072u;
 const F_UV1: u32 = 262144u;
 const F_TEXMORPH: u32 = 1048576u;
 const F_SPRITE: u32 = 2097152u;
+const F_CAST: u32 = 4194304u;
+const F_RECEIVE: u32 = 8388608u;
 
 struct VIn {
     @location(0) pos: vec3<f32>,
@@ -114,6 +132,9 @@ struct VOut {
     @location(5) haze: f32,
     @location(6) tangent: vec3<f32>,
     @location(7) binormal: vec3<f32>,
+    // Shadow map coordinate (u w, v w, z, w) and the haze falloff.
+    @location(8) sm: vec4<f32>,
+    @location(9) falloff: f32,
 };
 
 fn has(f: u32) -> bool {
@@ -156,6 +177,14 @@ fn vs_main(v: VIn) -> VOut {
         }
     }
     o.haze = h;
+    // receive.inc: smCoord = texture matrix * posW; _FalloffByHaze fades the
+    // shadow out from 0.5 to 0.75 of the haze end (with haze on).
+    o.sm = frame.shadow_tm * vec4<f32>(p, 1.0);
+    var fo = 0.0;
+    if has(F_HAZE) && frame.shadow.w > 0.5 {
+        fo = 1.0 - clamp((frame.shadow.y - dist) * frame.shadow.z, 0.0, 1.0);
+    }
+    o.falloff = fo;
     var uv0: vec2<f32>;
     if has(F_UV_POS) {
         uv0 = vec2<f32>(dot(vec4<f32>(p, 1.0), d.uv_x), dot(vec4<f32>(p, 1.0), d.uv_y));
@@ -181,12 +210,26 @@ fn sun_k(n: vec3<f32>) -> f32 {
     return max(dot(n, -frame.sun_dir.xyz), 0.0) * frame.sun_diffuse.w;
 }
 
-// The light sum of simple_ps/twotex_ps: sun + ambient, or 1 unlit.
-fn lighting(n: vec3<f32>) -> vec3<f32> {
+// The light sum of simple_ps/twotex_ps: sun times its shadow + ambient,
+// or 1 unlit.
+fn lighting(n: vec3<f32>, sh: f32) -> vec3<f32> {
     if has(F_LIT) {
-        return frame.sun_diffuse.rgb * sun_k(n) + frame.ambient.rgb;
+        return frame.sun_diffuse.rgb * sun_k(n) * sh + frame.ambient.rgb;
     }
     return vec3<f32>(1.0);
+}
+
+// receive.inc: 1 lit, 0 in the sun shadow. The receiver's light depth is
+// compared LessEqual against the map with a bilinear 2x2 PCF (the D24X8
+// hardware compare; R32F FILTER blends the same taps), then the haze
+// falloff lifts it: min(term + falloff, 1).
+fn shadow_term(sm: vec4<f32>, falloff: f32) -> f32 {
+    if !has(F_RECEIVE) || frame.shadow.x < 0.5 || sm.w <= 0.0 {
+        return 1.0;
+    }
+    let z = clamp(sm.z / sm.w, 0.0, 1.0);
+    let t = textureSampleCompareLevel(shadow_map, shadow_cmp, sm.xy / sm.w, z);
+    return min(t + falloff, 1.0);
 }
 
 fn luminance(c: vec3<f32>) -> f32 {
@@ -203,9 +246,10 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let tex1 = textureSample(t1, s1, uv1);
     let tex2 = textureSample(t2, s0, uv0);
     let cube = textureSample(env_cube, s_clamp, i.refl);
+    let sh = shadow_term(i.sm, i.falloff);
     var c: vec4<f32>;
     if kind == K_TWOTEX {
-        let base = vec4<f32>(lighting(i.normal) + lum, 1.0);
+        let base = vec4<f32>(lighting(i.normal, sh) + lum, 1.0);
         if has(F_TEXMUL) {
             var m = tex0 * tex1;
             if has(F_MOD2X) {
@@ -228,7 +272,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
             c = c * i.color;
         }
     } else if kind == K_ENVMAP {
-        c = vec4<f32>(lighting(i.normal) + lum, 1.0) * tex0;
+        c = vec4<f32>(lighting(i.normal, sh) + lum, 1.0) * tex0;
         var amount = vec3<f32>(d.params.x);
         if has(F_MASK) {
             amount = tex2.rgb;
@@ -257,7 +301,8 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
                 let sk = pow(max(dot(n, hv), 0.0), d.color.a);
                 l = l + sk * d.color.rgb * tex2.rgb;
             }
-            l = l + frame.ambient.rgb;
+            // Bump: the shadow scales the summed diffuse and specular.
+            l = l * sh + frame.ambient.rgb;
         } else {
             l = vec3<f32>(1.0);
         }
@@ -287,7 +332,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
             let hv = normalize(-frame.sun_dir.xyz + to_cam);
             l = l + pow(max(dot(n, hv), 0.0), d.params.w) * frame.specular.rgb * frame.sun_diffuse.rgb;
         }
-        l = l + frame.ambient.rgb + lum;
+        l = l * sh + frame.ambient.rgb + lum;
         c = vec4<f32>(l * mtl.rgb, mtl.a);
         let fres = mix(d.params.x, d.params.y, pow(1.0 - abs(dot(to_cam, n)), d.params.z));
         var refl = cube.rgb;
@@ -309,7 +354,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         c = c * d.tfactor;
     } else {
         // simple_ps
-        c = vec4<f32>(lighting(i.normal) + lum, 1.0) * tex0;
+        c = vec4<f32>(lighting(i.normal, sh) + lum, 1.0) * tex0;
         if has(F_TFACTOR) {
             c = c * d.tfactor;
         }
@@ -385,4 +430,51 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
         discard;
     }
     return c;
+}
+
+// shadow/sm.hlsl with CROSS (depth map types): the caster is pushed away
+// from the light by its normal and the map texel size, then its depth is
+// floored so casters in front of the map are flattened onto it.
+struct CasterOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_caster(v: VIn) -> CasterOut {
+    var p = v.pos;
+    if has(F_WIND) {
+        let a = sin(frame.wind.z + v.uv1.y) * v.uv1.x;
+        p = vec3<f32>(p.xy + frame.wind.xy * a, p.z);
+    }
+    let l = frame.light.xyz;
+    // Texel length: the world distance the probe matrix moves the point
+    // (r_texelLengthScale / 65535 in light depth), doubled at low resolution.
+    let probe = frame.texel_tm * vec4<f32>(p, 1.0);
+    let texel = length(p - probe.xyz / probe.w) * frame.light.w;
+    // Bias by normal (0.5): SMOOTH casters move into the surface, the rest
+    // along the light; then by the texel length (1.2, power 1.2).
+    let n = v.normal;
+    let b = (1.0 - clamp(dot(n, -l), 0.0, 1.0)) * 0.5;
+    if (d.mode.w & 1u) != 0u {
+        p = p - n * b;
+    } else {
+        p = p + l * b;
+    }
+    p = p + pow(texel * 1.2, 1.2) * l;
+    var c = frame.light_vp * vec4<f32>(p, 1.0);
+    c.z = max(c.z / c.w, 1e-5) * c.w;
+    var o: CasterOut;
+    o.clip = c;
+    o.uv = vec2<f32>(dot(vec3<f32>(v.uv, 1.0), d.uv_x.xyz), dot(vec3<f32>(v.uv, 1.0), d.uv_y.xyz));
+    return o;
+}
+
+// Casters that are not opaque keep the texels with alpha >= 0.5
+// (ALPHAREF 0x7f GREATER; R32F clip(a - 0.5)).
+@fragment
+fn fs_caster(i: CasterOut) {
+    if textureSample(t0, s_point, i.uv).a < 0.5 {
+        discard;
+    }
 }

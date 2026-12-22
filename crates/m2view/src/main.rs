@@ -102,6 +102,8 @@ impl Cam {
             distance: self.cam.distance,
             time,
             reflection: Some((self.cam.reflected_view(self.water), rproj)),
+            target: self.cam.target,
+            heights: [z.min_height, z.max_height],
         }
     }
 }

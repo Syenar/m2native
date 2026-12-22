@@ -1,9 +1,11 @@
 //! The wgpu side: uploads a [`Scene`], keeps one pipeline per state set and
-//! draws a frame in the original's order: the water reflection into its own
-//! target first, then the layers from background to alpha.
+//! draws a frame in the original's order: the sun shadow casters into the
+//! shadow map, the water reflection into its own target, then the layers
+//! from background to alpha.
 
 use crate::material::{rgba, Blend};
 use crate::scene::{flags, Cull, Draw, Layer, Scene};
+use crate::shadow::{self, ShadowFrame, ShadowScene, ShadowSettings, ShadowView};
 use crate::texture::{TexFormat, TexKind, TextureData};
 use crate::vertex::Vertex;
 use anyhow::{bail, Context, Result};
@@ -78,6 +80,11 @@ pub struct View {
     /// `GameCamera::reflected_view` and `reflection_projection` give it;
     /// None derives it from the main camera.
     pub reflection: Option<(Mat4, Mat4)>,
+    /// The point the camera orbits; the shadow light camera centres on it.
+    pub target: Vec3,
+    /// eCamera MinHeight and MaxHeight (`camera::ZRange`): the height slab
+    /// the shadow map covers.
+    pub heights: [f32; 2],
 }
 
 /// Replace a left-handed perspective's depth range (glam `perspective_lh`
@@ -114,6 +121,11 @@ struct FrameU {
     wind: [f32; 4],
     clip: [f32; 4],
     sky: [f32; 4],
+    light_vp: [[f32; 4]; 4],
+    shadow_tm: [[f32; 4]; 4],
+    texel_tm: [[f32; 4]; 4],
+    light: [f32; 4],
+    shadow: [f32; 4],
 }
 
 #[repr(C)]
@@ -148,6 +160,14 @@ struct MatKey {
     clamp: bool,
 }
 
+/// A shadow caster pipeline: the draw's cull mode, and whether the caster
+/// is alpha tested (`shadow::caster_opaque` false).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct CasterKey {
+    cull: Cull,
+    alpha: bool,
+}
+
 /// A draw ready to record: its source (static or dynamic buffers), range,
 /// material bind group and uniform slot.
 struct GpuDraw {
@@ -175,7 +195,6 @@ pub struct Renderer {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     shader: wgpu::ShaderModule,
-    frame_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
     draw_layout: wgpu::BindGroupLayout,
     world_layout: wgpu::PipelineLayout,
@@ -187,7 +206,6 @@ pub struct Renderer {
     bind_refl: wgpu::BindGroup,
     views: Vec<wgpu::TextureView>,
     kinds: Vec<TexKind>,
-    white_cube: usize,
     flat_volume: usize,
     wrap: wgpu::Sampler,
     clamp: wgpu::Sampler,
@@ -200,9 +218,19 @@ pub struct Renderer {
     sky: Option<(wgpu::Buffer, wgpu::Buffer, u32, f32)>,
     reflection: Option<(wgpu::TextureView, wgpu::TextureView)>,
     fogmap: wgpu::Texture,
-    fogmap_view: wgpu::TextureView,
-    black_view: wgpu::TextureView,
     fog: Option<[f32; 4]>,
+    /// The sun shadow map (Depth32Float, `shadow_settings.map_size`²).
+    shadow_view: wgpu::TextureView,
+    caster_layout: wgpu::PipelineLayout,
+    caster_pipelines: HashMap<CasterKey, wgpu::RenderPipeline>,
+    bind_caster: wgpu::BindGroup,
+    /// World box of each static draw, for the caster selection.
+    stat_bounds: Vec<(Vec3, Vec3)>,
+    /// Highest point of the scene (the shadow slab top, OnSceneInit 0x100434b0).
+    scene_top: f32,
+    /// The shadow type and map size: `cross_filter_shadowmap` at 2048², the
+    /// shipped "high" option. Type none turns shadows off.
+    pub shadow_settings: ShadowSettings,
     depth: Option<(wgpu::TextureView, u32, u32)>,
     /// Frame constants that come from the scene.
     pub env: crate::env::Environment,
@@ -337,7 +365,25 @@ impl Renderer {
         use wgpu::TextureViewDimension as Dim;
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame"),
-            entries: &[uniform_entry(0, false), tex_entry(1, Dim::D2), tex_entry(2, Dim::D2), tex_entry(3, Dim::Cube), sampler_entry(4)],
+            entries: &[
+                uniform_entry(0, false),
+                tex_entry(1, Dim::D2),
+                tex_entry(2, Dim::D2),
+                tex_entry(3, Dim::Cube),
+                sampler_entry(4),
+                // The shadow map and its LessEqual comparison sampler (s11).
+                entry(
+                    5,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: Dim::D2, multisampled: false },
+                ),
+                entry(6, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
+            ],
+        });
+        // The caster pass: frame constants and the point sampler of the caster alpha test.
+        let caster_frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("caster frame"),
+            entries: &[uniform_entry(0, false), sampler_entry(7)],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("material"),
@@ -359,6 +405,11 @@ impl Renderer {
         });
         let sky_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&frame_layout)], immediate_size: 0 });
+        let caster_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow caster"),
+            bind_group_layouts: &[Some(&caster_frame_layout), Some(&material_layout), Some(&draw_layout)],
+            immediate_size: 0,
+        });
         let sampler = |mode: wgpu::AddressMode| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 address_mode_u: mode,
@@ -426,6 +477,31 @@ impl Renderer {
             let d = target(&device, REFLECTION_SIZE, REFLECTION_SIZE, DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
             (c.create_view(&Default::default()), d.create_view(&Default::default()))
         });
+        let shadow_settings = ShadowSettings::default();
+        let shadow_size = shadow_settings.map_size.clamp(16, device.limits().max_texture_dimension_2d);
+        let shadow_view = target(&device, shadow_size, shadow_size, DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
+            .create_view(&Default::default());
+        // Receive: LessEqual against the stored depth, bilinear (the D24X8
+        // hardware PCF; R32F FILTER blends the same four taps), clamped, no mips.
+        let shadow_cmp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow compare"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        // Caster textures: WRAP, point filtered, point mips with r_shadowMIP 1 (0x100436f0).
+        let point = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("caster alpha"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
         let frame_bind = |buf: &wgpu::Buffer, refl: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
@@ -436,9 +512,34 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(refl) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&views[global_env]) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&clamp) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&shadow_view) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&shadow_cmp) },
                 ],
             })
         };
+        let bind_caster = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("caster frame"),
+            layout: &caster_frame_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: frame_main.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&point) },
+            ],
+        });
+        // Boxes of the static draws and the scene top.
+        let stat_bounds: Vec<(Vec3, Vec3)> = scene
+            .draws
+            .iter()
+            .map(|d| {
+                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for &i in &scene.indices[d.first_index as usize..(d.first_index + d.index_count) as usize] {
+                    let p = Vec3::from(scene.vertices[i as usize].pos);
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+                (lo, hi)
+            })
+            .collect();
+        let scene_top = stat_bounds.iter().map(|b| b.1.z).fold(f32::MIN, f32::max);
         let bind_main = frame_bind(&frame_main, reflection.as_ref().map_or(&black_view, |r| &r.0));
         let bind_refl = frame_bind(&frame_refl, &black_view);
         let geometry = |v: &[Vertex], i: &[u32]| {
@@ -476,7 +577,6 @@ impl Renderer {
             device,
             queue,
             shader,
-            frame_layout,
             material_layout,
             draw_layout,
             world_layout,
@@ -488,7 +588,6 @@ impl Renderer {
             bind_refl,
             views,
             kinds,
-            white_cube,
             flat_volume,
             wrap,
             clamp,
@@ -501,9 +600,14 @@ impl Renderer {
             sky,
             reflection,
             fogmap,
-            fogmap_view,
-            black_view,
             fog: None,
+            shadow_view,
+            caster_layout,
+            caster_pipelines: HashMap::new(),
+            bind_caster,
+            stat_bounds,
+            scene_top,
+            shadow_settings,
             depth: None,
             env: scene.env.clone(),
             haze_rect: scene.haze_rect,
@@ -684,9 +788,21 @@ impl Renderer {
         PipeKey { blend, z: d.layer.z_mode(), cull: d.cull, mirrored, sky: false, format }
     }
 
-    fn frame_constants(&self, view_proj: Mat4, main_view_proj: Mat4, v: &View, clip: Option<f32>) -> FrameU {
+    fn frame_constants(&self, view_proj: Mat4, main_view_proj: Mat4, v: &View, clip: Option<f32>, shadow: Option<&ShadowFrame>) -> FrameU {
         let sun = self.env.sun();
         let haze = self.env.haze_range(v.distance);
+        let (light_vp, shadow_tm, texel_tm, light) = match shadow {
+            Some(f) => {
+                let k = if self.shadow_settings.low_resolution() { 2.0 } else { 1.0 };
+                (f.light_view_proj, f.texture_matrix, f.texel_length_tm, [f.light_dir.x, f.light_dir.y, f.light_dir.z, k])
+            }
+            None => (Mat4::IDENTITY, Mat4::IDENTITY, Mat4::IDENTITY, [0.0, 0.0, -1.0, 1.0]),
+        };
+        // receive.inc _FalloffByHaze: 1 - saturate((0.75 end - d) * 2 / (end - start)).
+        let falloff = match haze {
+            Some((s, e)) if e > s => [shadow::HAZE_FADE * e, 2.0 / (e - s), 1.0],
+            _ => [0.0, 0.0, 0.0],
+        };
         let h = self.water_altitude;
         let theta = sun.direction[1].atan2(sun.direction[0]);
         let sky_scale = self.sky.as_ref().map_or(1.0, |s| s.3);
@@ -720,7 +836,117 @@ impl Renderer {
                 None => [0.0, 0.0, 1.0, 0.0],
             },
             sky: [theta.cos(), theta.sin(), h, 0.0],
+            light_vp: light_vp.to_cols_array_2d(),
+            shadow_tm: shadow_tm.to_cols_array_2d(),
+            texel_tm: texel_tm.to_cols_array_2d(),
+            light,
+            shadow: [shadow.is_some() as u32 as f32, falloff[0], falloff[1], falloff[2]],
         }
+    }
+
+    /// This frame's light camera (`shadow::fit`): None when shadows are
+    /// off, nothing casts or the fit gives no usable matrix (a camera
+    /// looking above the horizon).
+    fn shadow_frame(&self, v: &View) -> Option<ShadowFrame> {
+        if self.shadow_settings.kind == shadow::ShadowType::None || !self.stat.draws.iter().any(|d| d.draw.material.flags & flags::CAST != 0) {
+            return None;
+        }
+        let view = ShadowView { view: v.view, proj: v.proj, eye: v.eye, target: v.target, min_height: v.heights[0], max_height: v.heights[1] };
+        let scene = ShadowScene {
+            sun_dir: Vec3::from(self.env.sun().direction),
+            haze_end: self.env.haze_range(v.distance).map(|h| h.1),
+            scene_top: self.scene_top,
+            casting_volumes: &[],
+        };
+        let f = shadow::fit(&self.shadow_settings, &view, &scene);
+        (f.light_view_proj.is_finite() && f.texture_matrix.is_finite() && f.texel_length_tm.is_finite()).then_some(f)
+    }
+
+    /// The static draws that cast this frame (selection scene.dll
+    /// 0x1009fdf0): CAST draws whose box meets the main view frustum and,
+    /// with haze, the sphere of 0.75 haze end around the eye; the ground
+    /// layer (the land) always. Opaque casters skip the alpha test
+    /// (`shadow::caster_opaque`).
+    fn casters(&self, v: &View) -> Vec<(usize, CasterKey)> {
+        let vp = v.proj * v.view;
+        let r = [vp.row(0), vp.row(1), vp.row(2), vp.row(3)];
+        // D3D clip planes, depth 0..1.
+        let planes = [r[3] + r[0], r[3] - r[0], r[3] + r[1], r[3] - r[1], r[2], r[3] - r[2]];
+        let radius = self.shadow_settings.caster_radius(self.env.haze_range(v.distance).map(|h| h.1));
+        let mut out = Vec::new();
+        for (i, gd) in self.stat.draws.iter().enumerate() {
+            let d = &gd.draw;
+            if d.material.flags & flags::CAST == 0 || d.index_count == 0 {
+                continue;
+            }
+            if d.layer != Layer::Ground {
+                let (lo, hi) = self.stat_bounds[i];
+                let outside = planes.iter().any(|p| {
+                    let q = Vec3::new(if p.x >= 0.0 { hi.x } else { lo.x }, if p.y >= 0.0 { hi.y } else { lo.y }, if p.z >= 0.0 { hi.z } else { lo.z });
+                    p.x * q.x + p.y * q.y + p.z * q.z + p.w < 0.0
+                });
+                if outside || radius.is_some_and(|r| v.eye.clamp(lo, hi).distance_squared(v.eye) > r * r) {
+                    continue;
+                }
+            }
+            let m = &d.material;
+            let opaque = shadow::caster_opaque(
+                matches!(d.layer, Layer::Ground | Layer::EntityOpaqueBiased),
+                m.textures[0].is_some(),
+                matches!(m.blend, Blend::None | Blend::Invalid),
+            );
+            out.push((i, CasterKey { cull: d.cull, alpha: !opaque }));
+        }
+        out
+    }
+
+    /// Depth-only pipeline of the caster pass (states 0x100436f0): Z LESS
+    /// with writes, no bias, no blending, the draw's cull; alpha-tested
+    /// casters discard below alpha 0.5.
+    fn caster_pipeline(&mut self, key: CasterKey) {
+        if self.caster_pipelines.contains_key(&key) {
+            return;
+        }
+        let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x4, 5 => Float32x4];
+        let p = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shadow caster"),
+            layout: Some(&self.caster_layout),
+            vertex: wgpu::VertexState {
+                module: &self.shader,
+                entry_point: Some("vs_caster"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &attrs,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                front_face: wgpu::FrontFace::Cw,
+                cull_mode: match key.cull {
+                    Cull::None => None,
+                    Cull::Back => Some(wgpu::Face::Back),
+                },
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: key.alpha.then(|| wgpu::FragmentState {
+                module: &self.shader,
+                entry_point: Some("fs_caster"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.caster_pipelines.insert(key, p);
     }
 
     fn draw_uniform(&self, d: &Draw, time: f32) -> DrawU {
@@ -733,7 +959,8 @@ impl Renderer {
         }
         let phase = if m.period > 0.0 { (time / m.period).fract() } else { 0.0 };
         DrawU {
-            mode: [m.kind as u32, f, m.alpharef as u32, 0],
+            // w: SMOOTH caster bias (ground and opaque-biased layers, sm.hlsl).
+            mode: [m.kind as u32, f, m.alpharef as u32, matches!(d.layer, Layer::Ground | Layer::EntityOpaqueBiased) as u32],
             luminosity: m.luminosity,
             tfactor: m.tfactor,
             color: m.color,
@@ -761,8 +988,9 @@ impl Renderer {
                 with_depth_range(v.proj, 0.5, far.max(1.0)) * v.view * mirror_z(self.water_altitude)
             }
         };
-        let main_u = self.frame_constants(vp, vp, v, None);
-        let refl_u = self.frame_constants(refl_vp, vp, v, Some(self.water_altitude));
+        let shadow = self.shadow_frame(v);
+        let main_u = self.frame_constants(vp, vp, v, None, shadow.as_ref());
+        let refl_u = self.frame_constants(refl_vp, vp, v, Some(self.water_altitude), shadow.as_ref());
         self.queue.write_buffer(&self.frame_main, 0, bytemuck::bytes_of(&main_u));
         self.queue.write_buffer(&self.frame_refl, 0, bytemuck::bytes_of(&refl_u));
 
@@ -808,12 +1036,41 @@ impl Renderer {
         if self.sky.is_some() {
             self.pipeline(sky_key(false, format));
         }
+        let casters = if shadow.is_some() { self.casters(v) } else { Vec::new() };
+        for &(_, k) in &casters {
+            self.caster_pipeline(k);
+        }
 
         let clear = {
             let c = rgba(self.env.haze.color);
             wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 }
         };
         let mut enc = self.device.create_command_encoder(&Default::default());
+        // The shadowcaster op runs before water_reflection and the main layers.
+        if shadow.is_some() {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow casters"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.bind_caster, &[]);
+            pass.set_vertex_buffer(0, self.stat.vbuf.slice(..));
+            pass.set_index_buffer(self.stat.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            for &(i, key) in &casters {
+                let gd = &self.stat.draws[i];
+                pass.set_pipeline(&self.caster_pipelines[&key]);
+                pass.set_bind_group(1, &self.materials[&gd.bind], &[]);
+                pass.set_bind_group(2, &self.draw_bind, &[(i as u64 * DRAW_STRIDE) as u32]);
+                pass.draw_indexed(gd.draw.first_index..gd.draw.first_index + gd.draw.index_count, 0, 0..1);
+            }
+        }
         let passes: Vec<(bool, &wgpu::TextureView, &wgpu::TextureView)> = {
             let mut p = Vec::new();
             if let Some((c, d)) = &self.reflection {

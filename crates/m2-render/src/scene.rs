@@ -41,6 +41,14 @@ pub mod flags {
     pub const UV1: u32 = 262144;
     pub const TEXMORPH: u32 = 1048576;
     pub const SPRITE: u32 = 2097152;
+    /// Drawn into the sun shadow map (the view's caster flag 0x10 on a
+    /// layer with OPF_SHADOW; AddPrimitive render.dll 0x100461f0).
+    pub const CAST: u32 = 4194304;
+    /// Receives the sun shadow (the view's receiver flag 0x20; with the
+    /// depth map types every such primitive receives, Receiver 0x10045db0).
+    pub const RECEIVE: u32 = 8388608;
+    /// Views cast and receive unless their entity turns it off.
+    pub const SHADOW: u32 = CAST | RECEIVE;
 }
 
 /// Render layers in draw order, with the settings of their descriptions
@@ -110,6 +118,16 @@ impl Layer {
     /// reflected.
     pub fn reflected(self) -> bool {
         matches!(self, Layer::EntityOpaque | Layer::EntityOpaqueBiased)
+    }
+
+    /// OPF_SHADOW: primitives of the layer may cast into the shadow map
+    /// (entity_opaque, entity_opaque_biased, ground, entity_alphatest,
+    /// alpha, alphazwrite, water; docs/render/shadows.md).
+    pub fn shadow_caster(self) -> bool {
+        matches!(
+            self,
+            Layer::EntityOpaque | Layer::EntityOpaqueBiased | Layer::Ground | Layer::EntityAlphaTest | Layer::Water | Layer::Alpha | Layer::AlphaZWrite
+        )
     }
 
     /// Drawn back to front.
@@ -631,7 +649,7 @@ pub fn load(vfs: &Vfs, name: &str, anim: Option<&str>, opts: &LoadOptions) -> Re
     let file = m2_mesh::parse(&vfs.read(&mesh)?).with_context(|| mesh.clone())?;
     let m = file.meshes.first().context("empty mesh file")?;
     let mats = Library::load(vfs, &dir);
-    add_mesh(vfs, &mut s, m, &mats, &dir, &Matrix34::IDENTITY, None, 0, opts);
+    add_mesh(vfs, &mut s, m, &mats, &dir, &Matrix34::IDENTITY, None, flags::SHADOW, opts);
     Ok(s)
 }
 
@@ -753,7 +771,8 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
             fogged += 1;
             continue;
         }
-        let extra = if ef.shade { flags::FOGMAP } else { 0 };
+        let mut extra = if ef.shade { flags::FOGMAP } else { 0 };
+        extra |= info.map_or(flags::SHADOW, DefInfo::shadow_flags);
         if let Some(info) = info {
             if info.fx {
                 if let Some(p) = &info.path {
@@ -848,7 +867,8 @@ fn add_decal(vfs: &Vfs, s: &mut Scene, land: &LandTriangles, dd: &DecalDef, w: &
     if layer.lighting() && !d.blend.unlit() {
         d.flags |= flags::LIT;
     }
-    d.flags |= flags::VCOLOR | flags::BOUNDARY | flags::FOGMAP;
+    // Decals receive the sun shadow but do not cast (docs/render/shadows.md).
+    d.flags |= flags::VCOLOR | flags::BOUNDARY | flags::FOGMAP | flags::RECEIVE;
     s.push(&verts, &idx, layer, Cull::Back, d);
     true
 }
@@ -884,7 +904,8 @@ fn add_grass(vfs: &Vfs, s: &mut Scene, dir: &str, hm: &m2_terrain::Heightmap) ->
         let Some(t) = t else { continue };
         let mut d = DrawMaterial::simple(Some(t));
         d.set_blend(if b.alpha_blend { Blend::Blend } else { Blend::Test }, 127);
-        d.flags |= flags::LIT | flags::VCOLOR | flags::BOUNDARY | flags::FOGMAP | flags::WIND;
+        // Grass receives with the depth map types and never casts (Paint scene.dll 0x100aabd0).
+        d.flags |= flags::LIT | flags::VCOLOR | flags::BOUNDARY | flags::FOGMAP | flags::WIND | flags::RECEIVE;
         let layer = if b.alpha_blend { Layer::Alpha } else { Layer::EntityAlphaTest };
         let base = s.add_vertices(&b.vertices);
         s.add_draw(base, &b.indices, layer, Cull::None, d);
@@ -970,7 +991,8 @@ fn add_land(vfs: &Vfs, s: &mut Scene, m: &Mesh, mats: &Library, dir: &str, xf: &
             d = DrawMaterial::simple(None);
         }
         // The land always samples the fog of war (xBigMesh pool render 0x10040490).
-        d.flags |= flags::LIT | flags::VCOLOR | flags::BOUNDARY | flags::FOGMAP;
+        // eBigPolyView casts and receives (ctor scene.dll 0x10036690).
+        d.flags |= flags::LIT | flags::VCOLOR | flags::BOUNDARY | flags::FOGMAP | flags::SHADOW;
         s.add_draw(base, &idx, Layer::Ground, Cull::Back, d);
     }
 }
@@ -1020,7 +1042,8 @@ fn add_heightmap_grid(s: &mut Scene, h: &m2_terrain::Heightmap) {
 /// Draw every LOD-0 view of `model` placed at `w`. Returns whether anything
 /// was drawn.
 /// Add a placed model; `extra` flags go on every draw (FOGMAP for entities
-/// shaded by the fog of war).
+/// shaded by the fog of war, CAST and RECEIVE for the sun shadow; CAST is
+/// dropped on layers that cannot cast).
 fn add_model(vfs: &Vfs, s: &mut Scene, model: &Model, w: &Matrix34, extra: u32, opts: &LoadOptions) -> bool {
     let bw = model.skeleton.world();
     let mut drew = false;
@@ -1089,6 +1112,9 @@ fn add_mesh(
             d.flags &= !flags::LIT;
         }
         d.flags |= flags::BOUNDARY | extra;
+        if !layer.shadow_caster() {
+            d.flags &= !flags::CAST;
+        }
         if l.texcoords.1 > 1 {
             d.flags |= flags::UV1;
         }
@@ -1147,7 +1173,7 @@ fn load_unit(vfs: &Vfs, model: Model, anim: Option<&str>, opts: &LoadOptions) ->
             let Some(m) = model.file.meshes.iter().find(|m| m.name.eq_ignore_ascii_case(mesh)).filter(|_| *lod == 0) else { continue };
             let start = s.vertices.len();
             let layer = model.layers.get(&mesh.to_ascii_lowercase()).copied();
-            add_mesh(vfs, &mut s, m, &model.mats, &model.dir, &bind[b], layer, 0, opts);
+            add_mesh(vfs, &mut s, m, &model.mats, &model.dir, &bind[b], layer, flags::SHADOW, opts);
             let inf = influences(m, sk, b);
             for (v, (bones, weights)) in s.vertices[start..].iter().zip(inf) {
                 verts.push(SkinVert { pos: v.pos, normal: v.normal, tangent: [v.tangent[0], v.tangent[1], v.tangent[2]], bones, weights });
@@ -1273,6 +1299,11 @@ pub struct DefInfo {
     pub flags: Vec<String>,
     /// The root is `{fx ...}`.
     pub fx: bool,
+    /// `{"shadow/caster" 0}` (eView::DDA_Handle scene.dll 0x1002a6d0): its
+    /// views cast no sun shadow (water, patches, missiles, fx meshes).
+    pub no_shadow_cast: bool,
+    /// `{"shadow/receiver" 0}`: its views receive none (water, many trees).
+    pub no_shadow_receive: bool,
 }
 
 impl DefInfo {
@@ -1289,8 +1320,46 @@ impl DefInfo {
             if let Some(f) = root.child("flags") {
                 info.flags.extend(f.values().filter_map(Value::as_str).map(str::to_ascii_lowercase));
             }
+            shadow_keys(root, &mut info);
         }
         info
+    }
+
+    /// CAST and RECEIVE unless the definition turns them off.
+    pub fn shadow_flags(&self) -> u32 {
+        let mut f = flags::SHADOW;
+        if self.no_shadow_cast {
+            f &= !flags::CAST;
+        }
+        if self.no_shadow_receive {
+            f &= !flags::RECEIVE;
+        }
+        f
+    }
+}
+
+/// The view DDA keys `"shadow/caster"` and `"shadow/receiver"` anywhere in a
+/// definition (they sit in `{skeleton ..}`, often from an include such as
+/// `/properties/skeleton_no_all_shadow.inc`).
+fn shadow_keys(n: &m2_sdl::Node, info: &mut DefInfo) {
+    let off = |c: &m2_sdl::Node| c.value(0).and_then(Value::as_f64).is_some_and(|v| v == 0.0);
+    if n.name.eq_ignore_ascii_case("shadow/caster") && off(n) {
+        info.no_shadow_cast = true;
+    }
+    if n.name.eq_ignore_ascii_case("shadow/receiver") && off(n) {
+        info.no_shadow_receive = true;
+    }
+    // The same keys as a sublevel: {shadow {caster 0} {receiver 0}}.
+    if n.name.eq_ignore_ascii_case("shadow") {
+        if n.children().any(|c| c.name.eq_ignore_ascii_case("caster") && off(c)) {
+            info.no_shadow_cast = true;
+        }
+        if n.children().any(|c| c.name.eq_ignore_ascii_case("receiver") && off(c)) {
+            info.no_shadow_receive = true;
+        }
+    }
+    for c in n.children() {
+        shadow_keys(c, info);
     }
 }
 
@@ -1362,6 +1431,24 @@ impl Placement<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_keys_turn_off_casting_and_receiving() {
+        let flags_of = |src: &str| {
+            let doc = m2_sdl::parse(src.as_bytes()).unwrap();
+            let mut info = DefInfo::default();
+            for n in doc.nodes() {
+                shadow_keys(n, &mut info);
+            }
+            info.shadow_flags()
+        };
+        assert_eq!(flags_of(r#"{entity {skeleton {"shadow/caster" 0} {"shadow/receiver" 0}}}"#), 0);
+        assert_eq!(flags_of(r#"{entity {skeleton {"shadow/receiver" 0}}}"#), flags::CAST);
+        assert_eq!(flags_of(r#"{entity {skeleton {shadow {caster 0}}}}"#), flags::RECEIVE);
+        assert_eq!(flags_of(r#"{entity {skeleton {"shadow/caster" 1}}}"#), flags::SHADOW);
+        assert!(Layer::Ground.shadow_caster() && Layer::Water.shadow_caster());
+        assert!(!Layer::GroundDecal.shadow_caster() && !Layer::Background.shadow_caster());
+    }
 
     #[test]
     fn layers_follow_blend_modes() {
