@@ -17,7 +17,12 @@ pub struct Audio {
 impl Audio {
     /// None when there is no output device (the game runs silent).
     pub fn new(vfs: Arc<Vfs>) -> Option<Audio> {
-        let engine = Arc::new(Mutex::new(Engine::from_vfs(vfs, SoundConfig::default())));
+        // Shared-mode devices only accept their own mix rate, so the mixer runs at it.
+        let mut config = SoundConfig::default();
+        if let Some(rate) = m2_audio::output::default_rate() {
+            config.rate = rate;
+        }
+        let engine = Arc::new(Mutex::new(Engine::from_vfs(vfs, config)));
         match Output::open(engine.clone()) {
             Ok(out) => Some(Audio { engine, _out: out }),
             Err(e) => {
