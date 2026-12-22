@@ -737,6 +737,7 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
   - `ignoreMask` hits.
 
   It returns INF for blockers. Otherwise it returns `ObstacleCost`.
+- **Implemented** in `m2-sim::pquery` (clip, point lookup, A*, `IsReached`, partial result, `BuildPath` with relaxation, costs and shortcut). `tests/oracle_path.rs` checks it against path queries recorded on single_01 (tools/oracle/record_path.js): every query made before the first network edit matches bit for bit (clipped ends, found node, best distance, every gate's node, segment, `t` and cost). Queries after an edit need the dynamic rebuild of §3.5, which is not implemented yet.
 
 ### 3.7 Open pathfinding questions
 
