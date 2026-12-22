@@ -760,6 +760,11 @@ Passage cost along a curve trajectory (`xPather::PassageCost` over an
 sample, so it matters for multiplayer sync. 1,161 recorded calls (19,307
 samples) match, generator state included (tests/oracle_passage.rs, recorder
 tools/oracle/record_passage.js); area costs are again an input.
+The look-ahead variant over a locomotion controller (0x100efa40) is
+written as `m2_sim::cost::passage_ahead` with its recorder
+(tools/oracle/record_ahead.js), but the shipped game never calls it: its only
+caller in Majesty2.exe (0x4ba750) is itself unreferenced, so it stays
+unchecked.
 
 ### 3.7 Open pathfinding questions
 

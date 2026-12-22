@@ -221,3 +221,60 @@ pub fn passage(
     }
     (acc, out)
 }
+
+/// One sample of [`passage_ahead`]: the controller after the step, the
+/// distance budget left, the point, the terrain part and the running total.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AheadSample {
+    pub c: crate::curve::Controller,
+    pub rem: f32,
+    pub p: V2,
+    pub terrain: f32,
+    pub acc: f32,
+}
+
+/// `xPather::PassageCost(eHandle, xLocomotion::eController, d, float*
+/// used, eBlockage*)` (0x100efa40): from the controller's place, walks up to
+/// `d` metres ahead along the path in random steps of half a metre on
+/// average (one draw each, never past what is left), adding [`area_step`]
+/// costs, until the path ends, the cost reaches 100000 or the budget is
+/// spent. Returns the cost, the distance used and the samples.
+pub fn passage_ahead(
+    grid: &CostGrid,
+    tab: &CostTables,
+    segs: &[crate::curve::Seg],
+    c0: crate::curve::Controller,
+    d: f32,
+    k: f32,
+    rng: &mut crate::num::Lcg,
+    mut area: impl FnMut(V2, V2) -> f64,
+) -> (f32, f32, Vec<AheadSample>) {
+    let mut c = c0;
+    let mut from = c.position(segs);
+    let mut acc32 = 0.0f32;
+    let mut total = 0.0f64;
+    let mut rem = d;
+    let mut out = Vec::new();
+    loop {
+        if !(c.seg + 1 < segs.len() || !(1.0 <= c.t)) {
+            break;
+        }
+        if !(total < w(BLOCKED)) {
+            break;
+        }
+        if !(w(1e-5f32) < w(rem)) {
+            break;
+        }
+        let step = ((rng.next_raw() >> 8) as f64 * (1.0 / 16_777_216.0) + 0.5) * w(k);
+        let s = if step <= w(rem) { st(step) } else { rem };
+        let mut left = s;
+        c.move_to_edge(segs, &mut left);
+        rem = st(w(rem) - (w(s) - w(left)));
+        let p = c.position(segs);
+        let (cost, terrain) = area_step(grid, tab, &mut from, p, &mut area);
+        total = cost + w(acc32);
+        acc32 = st(total);
+        out.push(AheadSample { c, rem, p, terrain, acc: acc32 });
+    }
+    (acc32, st(w(d) - w(rem)), out)
+}
