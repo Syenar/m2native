@@ -4,6 +4,7 @@
 //! entity's model views, water, decals, grass and the sky; a model folder
 //! becomes one posed (optionally animated) model.
 
+use crate::buildings::{add_missing_places, add_rebuild_copies, hidden_pieces, BuildingDef, Lookup, PieceDef, PieceView};
 use crate::decal::{DecalDef, LandTriangles};
 use crate::env::Environment;
 use crate::fog::{entity_fog, EntityFog, FogFlags, FogOfWar};
@@ -352,11 +353,13 @@ pub struct LoadOptions {
     pub fog: bool,
     /// The map's `.grass`.
     pub grass: bool,
+    /// Which building pieces are drawn (as at load, or a forced health).
+    pub pieces: PieceView,
 }
 
 impl Default for LoadOptions {
     fn default() -> Self {
-        LoadOptions { sky: true, real_reflection: true, fog: true, grass: true }
+        LoadOptions { sky: true, real_reflection: true, fog: true, grass: true, pieces: PieceView::AtLoad }
     }
 }
 
@@ -671,9 +674,9 @@ fn clippers(doc: &m2_sdl::Document) -> (Option<[f32; 4]>, Option<[f32; 4]>) {
 
 fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
     let mut s = Scene::new(dir.to_owned());
-    let mission = dir.rsplit('/').next().unwrap_or("");
     let mut docs = Vec::new();
-    for f in [format!("{dir}/map"), format!("{dir}/{mission}.mi")] {
+    let mission = crate::fog::mission_file(vfs, dir);
+    for f in std::iter::once(format!("{dir}/map")).chain(mission) {
         if vfs.exists(&f) {
             docs.push(m2_sdl::parse(&vfs.read(&f)?).map_err(|e| anyhow::anyhow!("{f}: {e:?}"))?);
         }
@@ -719,6 +722,14 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
     let defs = DefIndex::new(vfs);
     let mut models: HashMap<String, Option<Model>> = HashMap::new();
     let mut infos: HashMap<String, DefInfo> = HashMap::new();
+    if matches!(opts.pieces, PieceView::Construct(_)) {
+        let owners: HashSet<i64> = all.pieces.iter().filter_map(|p| p.owner).collect();
+        for e in all.entities.iter().filter(|e| e.id.is_some_and(|id| owners.contains(&id))) {
+            ensure_def(vfs, &defs, &e.def.to_ascii_lowercase(), &mut models, &mut infos);
+        }
+        add_missing_places(&mut all, &|k| infos.get(k).and_then(|i| i.building.clone()));
+    }
+    let copies = if matches!(opts.pieces, PieceView::Health(_)) { add_rebuild_copies(&mut all) } else { HashMap::new() };
     let by_id: HashMap<i64, usize> = all.entities.iter().enumerate().filter_map(|(i, e)| e.id.map(|id| (id, i))).collect();
     let link_of: HashMap<i64, &m2_world::Link> = all.links.iter().map(|l| (l.child, l)).collect();
     let mut world: Vec<Option<Matrix34>> = vec![None; all.entities.len()];
@@ -726,24 +737,16 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
     for i in 0..all.entities.len() {
         ctx.resolve(i, &mut models, &mut infos, &mut world, 0);
     }
-    // Building pieces: show the built ones. The `dummy_static_N` pieces are
-    // the construction-site models of each level; a building that already
-    // has built pieces is complete, so they stay hidden then, and otherwise
-    // the one matching the owner's current upgrade shows (provisional: the
-    // building visual states that switch pieces are not traced yet).
-    let complete: HashSet<i64> = all.pieces.iter().filter(|p| p.built && !p.place.starts_with("dummy_static_")).filter_map(|p| p.owner).collect();
-    let hidden: HashSet<i64> = all
-        .pieces
-        .iter()
-        .filter(|p| {
-            let level = p.owner.and_then(|o| by_id.get(&o)).and_then(|&i| all.entities[i].upgrade).unwrap_or(1);
-            match p.place.strip_prefix("dummy_static_").and_then(|n| n.parse::<i64>().ok()) {
-                Some(n) => p.owner.is_some_and(|o| complete.contains(&o)) || n != level,
-                None => !p.built,
-            }
-        })
-        .map(|p| p.id)
-        .collect();
+    // Building pieces: which ones the game draws (crate::buildings).
+    let rpg = m2_def::RpgTable::load(vfs).ok();
+    let hidden = {
+        let building = |k: &str| infos.get(k).and_then(|i| i.building.as_ref());
+        let piece = |k: &str| infos.get(k).and_then(|i| i.piece.as_ref());
+        let has_bone = |k: &str, b: &str| models.get(k).and_then(|m| m.as_ref()).is_some_and(|m| m.skeleton.find(b).is_some());
+        let rpg_max = |k: &str| rpg.as_ref().and_then(|t| t.get(k)).map(|r| r.max_health).filter(|&h| h > 0.0);
+        let lookup = Lookup { all: &all, by_id: &by_id, world: &world, building: &building, piece: &piece, has_bone: &has_bone, rpg_max_health: &rpg_max, copies: &copies };
+        hidden_pieces(&lookup, opts.pieces)
+    };
     // Fog of war at mission start, as the first human kingdom sees it.
     let fow = if opts.fog { mission_fog(vfs, dir, &s, &all, &defs) } else { None };
     if let Some((f, _)) = &fow {
@@ -1304,6 +1307,10 @@ pub struct DefInfo {
     pub no_shadow_cast: bool,
     /// `{"shadow/receiver" 0}`: its views receive none (water, many trees).
     pub no_shadow_receive: bool,
+    /// A building: what decides how its pieces show.
+    pub building: Option<BuildingDef>,
+    /// A building piece: its def flags.
+    pub piece: Option<PieceDef>,
 }
 
 impl DefInfo {
@@ -1322,6 +1329,8 @@ impl DefInfo {
             }
             shadow_keys(root, &mut info);
         }
+        info.building = BuildingDef::parse(&doc);
+        info.piece = PieceDef::parse(&doc);
         info
     }
 
@@ -1363,6 +1372,20 @@ fn shadow_keys(n: &m2_sdl::Node, info: &mut DefInfo) {
     }
 }
 
+/// Row 1 negated: what eLinker::UpdatePosition applies to a bone matrix.
+const LINK_MIRROR: Matrix34 = Matrix34 { rows: [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]], pos: [0.0; 3] };
+
+/// Loads the def info and model of entity def `key` (lower case) once.
+fn ensure_def(vfs: &Vfs, defs: &DefIndex, key: &str, models: &mut HashMap<String, Option<Model>>, infos: &mut HashMap<String, DefInfo>) {
+    if infos.contains_key(key) {
+        return;
+    }
+    let info = DefInfo::load(vfs, defs.path(key));
+    let model = if info.fx { None } else { info.path.as_deref().and_then(|p| p.rsplit_once('/')).and_then(|(d, _)| Model::load(vfs, d)) };
+    models.insert(key.to_owned(), model);
+    infos.insert(key.to_owned(), info);
+}
+
 struct Placement<'a> {
     all: &'a Instances,
     by_id: &'a HashMap<i64, usize>,
@@ -1390,16 +1413,7 @@ impl Placement<'_> {
         }
         let e = &self.all.entities[i];
         let key = e.def.to_ascii_lowercase();
-        if !infos.contains_key(&key) {
-            let info = DefInfo::load(self.vfs, self.defs.path(&key));
-            let model = if info.fx {
-                None
-            } else {
-                info.path.as_deref().and_then(|p| p.rsplit_once('/')).and_then(|(d, _)| Model::load(self.vfs, d))
-            };
-            models.insert(key.clone(), model);
-            infos.insert(key.clone(), info);
-        }
+        ensure_def(self.vfs, self.defs, &key, models, infos);
         let constrain = e.constrain.as_deref().map(str::to_ascii_lowercase).or_else(|| infos[&key].constrain.clone());
         let link = e.id.and_then(|id| self.link_of.get(&id));
         let w = match (link, e.xy) {
@@ -1411,7 +1425,14 @@ impl Placement<'_> {
                     let b = m.skeleton.find(&l.bone)?;
                     Some(m.skeleton.world()[b])
                 });
-                e.matrix(0.0).then(&bone.unwrap_or(Matrix34::IDENTITY).then(&pw))
+                // eLinker::UpdatePosition (scene.dll 0x1008b9f0): the child's
+                // matrix is the bone's world matrix with row 1 negated. That
+                // cancels the y mirror of the child's own model root, so its
+                // vertices pass through one mirror (the parent's root), like a
+                // model placed on its own; without it linked meshes come out
+                // mirrored and inside out. (No resource names a `handlebone`,
+                // the other branch.)
+                e.matrix(0.0).then(&LINK_MIRROR).then(&bone.unwrap_or(Matrix34::IDENTITY).then(&pw))
             }
             (_, Some([x, y])) => {
                 let ground = match constrain.as_deref() {
