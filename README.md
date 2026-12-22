@@ -52,11 +52,29 @@ observation). Findings are written up in [docs/](docs/):
   and how m2native maps onto them.
 * [docs/formats.md](docs/formats.md): data formats, as far as they are known.
 
-## Multiplayer, installer, updater
+## Multiplayer, launcher, updater
 
-Serverless peer-to-peer multiplayer, the server browser, the installer and the
-updater from [m2online](https://github.com/Syenar/m2online) will be carried
-over as native parts of the engine (milestone M7/M8).
+The serverless multiplayer of [m2online](https://github.com/Syenar/m2online)
+is now part of the engine (`m2-net`, see [docs/net.md](docs/net.md)): players
+meet in a room through encrypted notes on public MQTT brokers, punch through
+their routers with STUN, or fall back to a small relay (`m2relay`), and play in
+lockstep. The game itself does not use it yet; try it from a terminal:
+
+```
+target/release/m2net stun             # public address, and whether direct play can work
+target/release/m2net browse           # who is online, and in which rooms
+target/release/m2net room MYROOM      # join a room and chat with the others in it
+```
+
+`m2launch` finds your Majesty 2 install (Steam or GOG, on Windows, macOS and
+Linux), keeps the settings in `m2native.ini`, updates m2native from its GitHub
+releases and opens `m2native://join/ROOM` links; see
+[docs/distribution.md](docs/distribution.md).
+
+```
+target/release/m2launch find          # the installs found on this machine
+target/release/m2launch status
+```
 
 ## Legal
 
