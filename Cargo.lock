@@ -1153,7 +1153,8 @@ dependencies = [
 name = "m2-ui"
 version = "0.1.0"
 dependencies = [
- "m2-sdl",
+ "flate2",
+ "m2-txml",
  "m2-vfs",
  "thiserror 2.0.21",
 ]

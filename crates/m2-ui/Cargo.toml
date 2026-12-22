@@ -7,5 +7,6 @@ license.workspace = true
 
 [dependencies]
 m2-vfs.workspace = true
-m2-sdl.workspace = true
+m2-txml.workspace = true
 thiserror.workspace = true
+flate2.workspace = true

@@ -1,0 +1,582 @@
+//! Windows, drawing and input routing.
+
+use std::collections::{BTreeSet, HashMap};
+
+use m2_vfs::Vfs;
+
+use crate::draw::{DrawCmd, DrawList, Quad, TextureStore};
+use crate::image::Image;
+use crate::loc::Localization;
+use crate::skin::{CellFill, Mirror, SetDef, Skin, SkinError, Tuv};
+use crate::text::{self, Align as TextAlign};
+use crate::widget::{BuildReport, Component, Rect, Value};
+use crate::xml;
+
+/// A loaded bitmap font: its page texture (VFS path in the store), glyph
+/// rectangles for code page bytes 32..255 and the baseline.
+#[derive(Debug, Clone)]
+pub struct Font {
+    pub texture: String,
+    pub tuv: Tuv,
+    pub baseline: f32,
+}
+
+impl Font {
+    /// Glyph rectangle for a character, in base pixels.
+    pub fn glyph(&self, c: char) -> Option<[f32; 4]> {
+        let b = xml::cp1252_byte(c).unwrap_or(b'?');
+        if b < 32 {
+            return None;
+        }
+        self.tuv.rects.get(b as usize - 32).copied()
+    }
+
+    pub fn advance(&self, c: char, kerning: i32) -> f32 {
+        self.glyph(c).map_or(0.0, |g| g[2] - g[0] + kerning as f32)
+    }
+
+    pub fn line_height(&self) -> f32 {
+        self.tuv.rects.first().map_or(0.0, |g| g[3] - g[1])
+    }
+}
+
+/// One window built from its layout.
+#[derive(Debug, Clone)]
+pub struct Window {
+    pub name: String,
+    pub path: String,
+    pub root: Component,
+    pub report: BuildReport,
+    pub input: InputState,
+}
+
+/// Mouse buttons the interface reacts to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// Input fed to a window, in screen pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Input {
+    Move { x: i32, y: i32 },
+    Down { x: i32, y: i32, button: MouseButton },
+    Up { x: i32, y: i32, button: MouseButton },
+}
+
+/// What the interface asks the game to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiEvent {
+    /// A message reached a component. `action` is the handler named in the
+    /// component's `<events>` (for example `OpenCampaignMenuAction`).
+    Message { component: String, message: String, action: Option<String> },
+    /// Play an interface sound by its GUI name (`PUSH_BUTTON` is
+    /// `sound/interface/gui_button/push_button.wav`).
+    Sound(String),
+}
+
+/// Hover, press and focus, as paths of child indices from the root.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InputState {
+    pub hover: Option<Vec<usize>>,
+    pub pressed: Option<Vec<usize>>,
+    pub focus: Option<Vec<usize>>,
+}
+
+/// Visual state of a button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonState {
+    Normal,
+    Highlight,
+    Down,
+    Disabled,
+}
+
+impl Window {
+    /// Lay the window out for a screen size.
+    pub fn layout(&mut self, width: i32, height: i32) {
+        self.root.layout((0, 0), (width, height), false);
+    }
+
+    pub fn component(&self, path: &[usize]) -> Option<&Component> {
+        let mut c = &self.root;
+        for &i in path {
+            c = c.children.get(i)?;
+        }
+        Some(c)
+    }
+
+    fn component_mut(&mut self, path: &[usize]) -> Option<&mut Component> {
+        let mut c = &mut self.root;
+        for &i in path {
+            c = c.children.get_mut(i)?;
+        }
+        Some(c)
+    }
+
+    /// Topmost visible component under a point that takes the mouse:
+    /// children are tried last-drawn first, and components marked
+    /// `transparent` or `mouse_transparent` let the mouse through.
+    pub fn hit(&self, x: i32, y: i32) -> Option<Vec<usize>> {
+        fn walk(c: &Component, x: i32, y: i32, path: &mut Vec<usize>) -> bool {
+            if !c.visible() {
+                return false;
+            }
+            for i in (0..c.children.len()).rev() {
+                path.push(i);
+                if walk(&c.children[i], x, y, path) {
+                    return true;
+                }
+                path.pop();
+            }
+            c.client.contains(x, y) && !c.props.bool("transparent") && !c.props.bool("mouse_transparent")
+        }
+        let mut path = Vec::new();
+        walk(&self.root, x, y, &mut path).then_some(path)
+    }
+
+    /// Button look for a component given the input state.
+    pub fn button_state(&self, path: &[usize]) -> ButtonState {
+        let Some(c) = self.component(path) else { return ButtonState::Normal };
+        if !c.active() {
+            ButtonState::Disabled
+        } else if self.input.pressed.as_deref() == Some(path) && self.input.hover.as_deref() == Some(path) {
+            ButtonState::Down
+        } else if self.input.hover.as_deref() == Some(path) || (c.props.bool("checkbox_mode") && c.props.bool("checked")) {
+            ButtonState::Highlight
+        } else {
+            ButtonState::Normal
+        }
+    }
+
+    fn message(&self, path: &[usize], msg: &str, out: &mut Vec<UiEvent>) {
+        if let Some(c) = self.component(path) {
+            let action = c.events.iter().find(|(m, _)| m.eq_ignore_ascii_case(msg)).map(|(_, a)| a.clone());
+            out.push(UiEvent::Message { component: c.name.clone(), message: msg.to_owned(), action });
+        }
+    }
+
+    fn sound(&self, path: &[usize], prop: &str, out: &mut Vec<UiEvent>) {
+        if let Some(c) = self.component(path) {
+            let s = c.props.str(prop);
+            if !s.is_empty() && c.active() {
+                out.push(UiEvent::Sound(s));
+            }
+        }
+    }
+
+    /// Route one input event: hover enter/exit, press, release and click
+    /// messages with the component's handlers, and the button sounds.
+    pub fn handle(&mut self, input: Input) -> Vec<UiEvent> {
+        let mut out = Vec::new();
+        let (x, y) = match input {
+            Input::Move { x, y } | Input::Down { x, y, .. } | Input::Up { x, y, .. } => (x, y),
+        };
+        let hit = self.hit(x, y);
+        if hit != self.input.hover {
+            if let Some(old) = self.input.hover.clone() {
+                self.message(&old, "MT_MOUSEEXIT", &mut out);
+            }
+            if let Some(new) = hit.clone() {
+                self.message(&new, "MT_MOUSEENTER", &mut out);
+                self.sound(&new, "mouse_enter_sound", &mut out);
+            }
+            self.input.hover = hit.clone();
+        }
+        match input {
+            Input::Move { .. } => {
+                if let Some(h) = &hit {
+                    self.message(h, "MT_MOUSEMOVE", &mut out);
+                }
+            }
+            Input::Down { button, .. } => {
+                if let Some(h) = hit.clone() {
+                    let m = match button {
+                        MouseButton::Left => "MT_MOUSELDOWN",
+                        MouseButton::Right => "MT_MOUSERDOWN",
+                        MouseButton::Middle => "MT_MOUSEMDOWN",
+                    };
+                    self.message(&h, m, &mut out);
+                    if button == MouseButton::Left {
+                        self.sound(&h, "mouse_down_sound", &mut out);
+                        if self.component(&h).is_some_and(|c| c.props.bool("wants_focus")) && self.input.focus.as_ref() != Some(&h) {
+                            self.input.focus = Some(h.clone());
+                            self.message(&h, "MT_SET_FOCUS", &mut out);
+                        }
+                    }
+                    self.input.pressed = Some(h);
+                }
+            }
+            Input::Up { button, .. } => {
+                let pressed = self.input.pressed.take();
+                if let Some(h) = &hit {
+                    let (up, click) = match button {
+                        MouseButton::Left => ("MT_MOUSELUP", "MT_MOUSELCLICK"),
+                        MouseButton::Right => ("MT_MOUSERUP", "MT_MOUSERCLICK"),
+                        MouseButton::Middle => ("MT_MOUSEMUP", "MT_MOUSEMCLICK"),
+                    };
+                    self.message(h, up, &mut out);
+                    if pressed.as_ref() == Some(h) && self.component(h).is_some_and(Component::active) {
+                        if button == MouseButton::Left {
+                            if let Some(c) = self.component_mut(h) {
+                                if c.props.bool("checkbox_mode") {
+                                    let v = !c.props.bool("checked");
+                                    c.props.set("checked", Value::Bool(v));
+                                }
+                            }
+                        }
+                        self.message(h, click, &mut out);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Interface state shared by all windows: skin, strings and decoded
+/// textures.
+pub struct Gui {
+    pub skin: Skin,
+    pub loc: Localization,
+    pub store: TextureStore,
+    tuvs: HashMap<String, Option<Tuv>>,
+    fonts: HashMap<String, Option<Font>>,
+    /// Resources a draw could not find (`texture NAME`, `font NAME`...).
+    pub missing: BTreeSet<String>,
+}
+
+impl Gui {
+    /// Load the skin and the localized strings.
+    pub fn load(vfs: &Vfs) -> Result<Gui, SkinError> {
+        let skin = Skin::load(vfs)?;
+        let mut loc = match vfs.read("locdata.md") {
+            Ok(d) => Localization::from_locdata(&d).map_err(|e| SkinError::Bad("locdata.md".into(), e.to_string()))?,
+            Err(_) => Localization::default(),
+        };
+        let (mut kc, mut vc) = (1, 5);
+        if let Ok(cols) = vfs.read("loccolumns.xml").map_err(|_| ()).and_then(|d| xml::parse(&d).map_err(|_| ())) {
+            if let Some(lc) = cols.child("LocalizationColumns") {
+                kc = lc.text_of("i_key").and_then(|v| v.parse().ok()).unwrap_or(kc);
+                vc = lc.text_of("i_value").and_then(|v| v.parse().ok()).unwrap_or(vc);
+            }
+        }
+        let tables: Vec<String> = vfs.names().into_iter().filter(|n| n.starts_with("localization/") && n.ends_with(".loctable.xml")).map(str::to_owned).collect();
+        for t in tables {
+            if let Ok(d) = vfs.read(&t) {
+                loc.add_loctable(&d, kc, vc);
+            }
+        }
+        Ok(Gui { skin, loc, store: TextureStore::default(), tuvs: HashMap::new(), fonts: HashMap::new(), missing: BTreeSet::new() })
+    }
+
+    /// Build a window by registry name (`MENU_MAIN`) or layout path.
+    pub fn window(&self, vfs: &Vfs, name: &str) -> Result<Window, SkinError> {
+        let path = match self.skin.window_path(name) {
+            Some(p) => p.to_owned(),
+            None => m2_vfs::normalize(name),
+        };
+        let data = vfs.read(&path).map_err(|e| SkinError::Vfs(path.clone(), e))?;
+        let doc = xml::parse(&data).map_err(|e| SkinError::Xml(path.clone(), e))?;
+        let top = if doc.name.eq_ignore_ascii_case("Root") { doc.children.first().cloned().unwrap_or_default() } else { doc };
+        let mut report = BuildReport::default();
+        let root = Component::build(&top, &self.skin, &mut report);
+        Ok(Window { name: name.to_ascii_uppercase(), path, root, report, input: InputState::default() })
+    }
+
+    fn load_image(&mut self, vfs: &Vfs, path: &str) -> bool {
+        if self.store.images.contains_key(path) {
+            return true;
+        }
+        match vfs.read(path).ok().and_then(|d| Image::decode(&d).ok()) {
+            Some(img) => {
+                self.store.images.insert(path.to_owned(), img);
+                true
+            }
+            None => {
+                self.missing.insert(format!("image {path}"));
+                false
+            }
+        }
+    }
+
+    fn load_tuv(&mut self, vfs: &Vfs, path: &str) -> Option<Tuv> {
+        if let Some(t) = self.tuvs.get(path) {
+            return t.clone();
+        }
+        let t = vfs.read(path).ok().and_then(|d| Tuv::parse(&xml::decode(&d)).ok());
+        if t.is_none() {
+            self.missing.insert(format!("tuv {path}"));
+        }
+        self.tuvs.insert(path.to_owned(), t.clone());
+        t
+    }
+
+    /// Texture file by `textures.xml` name: the image path in the store and
+    /// its rectangle table.
+    pub fn texture_file(&mut self, vfs: &Vfs, name: &str) -> Option<(String, Tuv)> {
+        let Some(tf) = self.skin.textures.get(&name.to_ascii_uppercase()).cloned() else {
+            self.missing.insert(format!("texture file {name}"));
+            return None;
+        };
+        let tex = self.skin.resolve(vfs, &tf.tex_file);
+        let tuv = self.skin.resolve(vfs, &tf.tuv_file);
+        let (Some(tex), Some(tuv)) = (tex, tuv) else {
+            self.missing.insert(format!("texture file {name} ({} / {})", tf.tex_file, tf.tuv_file));
+            return None;
+        };
+        if !self.load_image(vfs, &tex) {
+            return None;
+        }
+        Some((tex, self.load_tuv(vfs, &tuv)?))
+    }
+
+    /// Font by `fonts.xml` name.
+    pub fn font(&mut self, vfs: &Vfs, name: &str) -> Option<Font> {
+        let key = name.trim().to_ascii_uppercase();
+        if let Some(f) = self.fonts.get(&key) {
+            return f.clone();
+        }
+        let f = (|| {
+            let def = self.skin.fonts.get(&key)?.clone();
+            let tex = self.skin.resolve(vfs, &def.file.tex_file)?;
+            let tuv = self.skin.resolve(vfs, &def.file.tuv_file)?;
+            if !self.load_image(vfs, &tex) {
+                return None;
+            }
+            Some(Font { texture: tex, tuv: self.load_tuv(vfs, &tuv)?, baseline: def.baseline })
+        })();
+        if f.is_none() {
+            self.missing.insert(format!("font {name}"));
+        }
+        self.fonts.insert(key, f.clone());
+        f
+    }
+
+    fn color(&mut self, name: &str) -> u32 {
+        match self.skin.color(name) {
+            Some(c) => c,
+            None => {
+                self.missing.insert(format!("color {name}"));
+                0xFFFF_FFFF
+            }
+        }
+    }
+
+    /// Draw list for a laid-out window.
+    pub fn draw(&mut self, vfs: &Vfs, win: &Window, screen: (i32, i32)) -> DrawList {
+        let mut list = DrawList::default();
+        let clip = Rect { x: 0, y: 0, w: screen.0, h: screen.1 };
+        let mut path = Vec::new();
+        self.draw_component(vfs, win, &win.root, &mut path, clip, &mut list);
+        list
+    }
+
+    fn draw_component(&mut self, vfs: &Vfs, win: &Window, c: &Component, path: &mut Vec<usize>, clip: Rect, list: &mut DrawList) {
+        if !c.visible() {
+            return;
+        }
+        let kind = c.kind.to_ascii_uppercase();
+        let is_button = kind.starts_with("BUTTON");
+        let state = if is_button { win.button_state(path) } else { ButtonState::Normal };
+        let mut tex = c.props.str("texture");
+        if is_button {
+            let alt = match state {
+                ButtonState::Highlight => c.props.str("highlight_texture"),
+                ButtonState::Down => c.props.str("down_texture"),
+                ButtonState::Disabled => c.props.str("disabled_texture"),
+                ButtonState::Normal => String::new(),
+            };
+            if !alt.is_empty() {
+                tex = alt;
+            }
+        }
+        if !tex.trim().is_empty() {
+            let color = self.color(&c.props.str("color"));
+            self.draw_texture(vfs, tex.trim(), c.frame, color, clip, list);
+        }
+        if is_button {
+            let icon = c.props.str("icon_texture");
+            if !icon.trim().is_empty() {
+                self.draw_texture(vfs, icon.trim(), c.client, 0xFFFF_FFFF, clip, list);
+            }
+        }
+        let (text, font, color) = if is_button {
+            let st = match state {
+                ButtonState::Normal => "normal",
+                ButtonState::Highlight => "highlight",
+                ButtonState::Down => "down",
+                ButtonState::Disabled => "disabled",
+            };
+            (c.props.str("text"), c.props.str(&format!("label_{st}_font")), c.props.str(&format!("label_{st}_color")))
+        } else {
+            (c.props.str("caption"), c.props.str("font"), c.props.str("font_color"))
+        };
+        if !text.is_empty() && !font.is_empty() {
+            let shown = self.loc.resolve(&text).to_owned();
+            let color = self.color(&color);
+            let opts = text::Options {
+                align: TextAlign::parse(&c.props.str("text_align")),
+                dx: c.props.int("text_dx"),
+                dy: c.props.int("text_dy"),
+                kerning: c.props.int("kerning"),
+                spacing: c.props.int("spacing"),
+                wrap: c.props.bool("word_wrap"),
+                underline: c.props.bool("underline"),
+            };
+            self.draw_text(vfs, &shown, &font, color, c.client, &opts, clip, list);
+        }
+        let inner = if c.props.bool("clip") { clip.intersect(&c.client) } else { clip };
+        for (i, child) in c.children.iter().enumerate() {
+            path.push(i);
+            self.draw_component(vfs, win, child, path, inner, list);
+            path.pop();
+        }
+    }
+
+    /// Draw a named texture (set, unit or whole file) over a rectangle.
+    pub fn draw_texture(&mut self, vfs: &Vfs, name: &str, r: Rect, color: u32, clip: Rect, list: &mut DrawList) {
+        let key = name.to_ascii_uppercase();
+        if let Some(set) = self.skin.sets.get(&key).cloned() {
+            let Some((tex, tuv)) = self.texture_file(vfs, &set.file) else { return };
+            self.draw_set(&set, &tex, &tuv, r, color, clip, list);
+        } else if let Some(unit) = self.skin.units.get(&key).cloned() {
+            let Some((tex, tuv)) = self.texture_file(vfs, &unit.file) else { return };
+            let Some(src) = tuv.rects.get(unit.tuv).copied() else {
+                self.missing.insert(format!("tuv entry {} of {}", unit.tuv, unit.file));
+                return;
+            };
+            let dst = if unit.stretch { r } else { Rect { x: r.x, y: r.y, w: (src[2] - src[0]) as i32, h: (src[3] - src[1]) as i32 } };
+            push_quad(list, &tex, &tuv, src, unit.mirror, dst_f(dst), color, unit.filtering, clip);
+        } else if self.skin.textures.contains_key(&key) {
+            let Some((tex, tuv)) = self.texture_file(vfs, name) else { return };
+            let src = [0.0, 0.0, tuv.base.0, tuv.base.1];
+            push_quad(list, &tex, &tuv, src, Mirror::default(), dst_f(r), color, true, clip);
+        } else {
+            self.missing.insert(format!("texture {name}"));
+        }
+    }
+
+    /// Lay a texture set's grid over a rectangle (0x799520).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_set(&self, set: &SetDef, tex: &str, tuv: &Tuv, r: Rect, color: u32, clip: Rect, list: &mut DrawList) {
+        let widths = SetDef::split(&set.cols, r.w as f32);
+        let heights = SetDef::split(&set.rows, r.h as f32);
+        let mut y = r.y as f32;
+        for (ri, h) in heights.iter().enumerate() {
+            let mut x = r.x as f32;
+            for (ci, w) in widths.iter().enumerate() {
+                let Some(cell) = set.cells.get(ri * set.cols.len() + ci) else { continue };
+                let dst = [x, y, x + w, y + h];
+                // A cell without a rectangle is built but flagged at +0x40,
+                // and the submit loop (0x799ea0) skips flagged quads.
+                let Some(src) = cell.tuv.and_then(|i| tuv.rects.get(i)).copied() else {
+                    x += w;
+                    continue;
+                };
+                match cell.fill {
+                    CellFill::Simple => push_quad(list, tex, tuv, src, cell.mirror, dst, color, cell.filtering, clip),
+                    CellFill::Tiling | CellFill::MirrorTiling => {
+                        let (tw, th) = (src[2] - src[0], src[3] - src[1]);
+                        if tw <= 0.0 || th <= 0.0 {
+                            continue;
+                        }
+                        let mut ty = 0;
+                        let mut py = y;
+                        while py < y + h - 0.01 {
+                            let ch = (y + h - py).min(th);
+                            let mut tx = 0;
+                            let mut px = x;
+                            while px < x + w - 0.01 {
+                                let cw = (x + w - px).min(tw);
+                                let mut m = cell.mirror;
+                                if cell.fill == CellFill::MirrorTiling {
+                                    m.horizontal ^= tx % 2 == 1;
+                                    m.vertical ^= ty % 2 == 1;
+                                }
+                                // Crop the last copy rather than squeeze it.
+                                let s = [src[0], src[1], src[0] + cw, src[1] + ch];
+                                push_quad(list, tex, tuv, s, m, [px, py, px + cw, py + ch], color, cell.filtering, clip);
+                                px += tw;
+                                tx += 1;
+                            }
+                            py += th;
+                            ty += 1;
+                        }
+                    }
+                }
+                x += w;
+            }
+            y += h;
+        }
+    }
+
+    /// Draw text with a bitmap font inside a rectangle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text(&mut self, vfs: &Vfs, s: &str, font: &str, color: u32, r: Rect, o: &text::Options, clip: Rect, list: &mut DrawList) {
+        let runs = text::parse_tagged(s, font, color, &self.skin);
+        let mut fonts: HashMap<String, Font> = HashMap::new();
+        for p in &runs {
+            if let text::Piece::Run(run) = p {
+                if let Some(f) = self.font(vfs, &run.font) {
+                    fonts.insert(run.font.to_ascii_uppercase(), f);
+                }
+            }
+        }
+        let lines = text::layout(&runs, &fonts, o, r.w as f32);
+        let line_h = |l: &text::Line| l.runs.iter().filter_map(|run| fonts.get(&run.font.to_ascii_uppercase())).map(Font::line_height).fold(0.0f32, f32::max);
+        let total: f32 = lines.iter().map(|l| line_h(l) + o.spacing as f32 + l.after).sum();
+        let mut y = r.y as f32 + o.dy as f32;
+        if o.align.vcenter() {
+            y = r.y as f32 + ((r.h as f32 - total) / 2.0).floor() + o.dy as f32;
+        } else if o.align == TextAlign::Bottom {
+            y = (r.y + r.h) as f32 - total + o.dy as f32;
+        }
+        for l in &lines {
+            let width = text::line_width(l, &fonts, o.kerning);
+            let mut x = r.x as f32 + o.dx as f32 + l.indent;
+            match l.align.unwrap_or(o.align) {
+                TextAlign::Right => x += r.w as f32 - width,
+                TextAlign::Center | TextAlign::VhCenter => x += ((r.w as f32 - width) / 2.0).floor(),
+                _ => {}
+            }
+            let lh = line_h(l);
+            for run in &l.runs {
+                let Some(f) = fonts.get(&run.font.to_ascii_uppercase()) else { continue };
+                let tex = f.texture.clone();
+                let start = x;
+                for ch in run.text.chars() {
+                    let Some(g) = f.glyph(ch) else { continue };
+                    let (gw, gh) = (g[2] - g[0], g[3] - g[1]);
+                    push_quad(list, &tex, &f.tuv, g, Mirror::default(), [x, y, x + gw, y + gh], run.color, false, clip);
+                    x += gw + o.kerning as f32;
+                }
+                if o.underline {
+                    let uy = y + lh - f.baseline;
+                    list.cmds.push(DrawCmd::Fill { dst: [start, uy, x, uy + 1.0], color: run.color, clip });
+                }
+            }
+            y += lh + o.spacing as f32 + l.after;
+        }
+    }
+}
+
+fn dst_f(r: Rect) -> [f32; 4] {
+    [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32]
+}
+
+/// Push a quad sampling `src` (base pixels of the tuv) of a texture.
+#[allow(clippy::too_many_arguments)]
+fn push_quad(list: &mut DrawList, tex: &str, tuv: &Tuv, src: [f32; 4], m: Mirror, dst: [f32; 4], color: u32, filtering: bool, clip: Rect) {
+    let (bw, bh) = tuv.base;
+    let mut uv = [src[0] / bw, src[1] / bh, src[2] / bw, src[3] / bh];
+    if m.horizontal {
+        uv.swap(0, 2);
+    }
+    if m.vertical {
+        uv.swap(1, 3);
+    }
+    list.cmds.push(DrawCmd::Quad(Quad { texture: tex.to_owned(), uv, dst, color, filtering, clip }));
+}
