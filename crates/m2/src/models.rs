@@ -135,7 +135,7 @@ fn anim_of(e: &Ent) -> (Anim, u32) {
 }
 
 fn load(vfs: &Vfs, r: &mut Renderer, dir: &str, def: &str) -> Option<Model> {
-    let opts = LoadOptions { sky: false, real_reflection: false, fog: false, grass: false };
+    let opts = LoadOptions { sky: false, real_reflection: false, fog: false, grass: false, ..Default::default() };
     let scene = m2_render::load(vfs, dir, Some("idle"), &opts).or_else(|_| m2_render::load(vfs, dir, None, &opts)).ok()?;
     let skin = scene.skin.as_ref()?;
     let mut clips = HashMap::new();
@@ -151,7 +151,7 @@ fn load(vfs: &Vfs, r: &mut Renderer, dir: &str, def: &str) -> Option<Model> {
 }
 
 fn load_static(vfs: &Vfs, r: &mut Renderer, dir: &str) -> Option<Model> {
-    let opts = LoadOptions { sky: false, real_reflection: false, fog: false, grass: false };
+    let opts = LoadOptions { sky: false, real_reflection: false, fog: false, grass: false, ..Default::default() };
     let scene = m2_render::load(vfs, dir, None, &opts).ok()?;
     if scene.indices.is_empty() {
         return None;

@@ -159,7 +159,7 @@ fn main() -> Result<()> {
 /// The world tick alone: `ticks` lockstep ticks, then the state hash.
 fn headless(vfs: Arc<Vfs>, o: &Opts) -> Result<()> {
     let dir = game::map_dir(&vfs, o.map.as_deref().unwrap_or(DEFAULT_MAP))?;
-    let water = m2_render::load(&vfs, &dir, None, &m2_render::LoadOptions { sky: false, real_reflection: false, fog: false, grass: false })?.water_altitude;
+    let water = m2_render::load(&vfs, &dir, None, &m2_render::LoadOptions { sky: false, real_reflection: false, fog: false, grass: false, ..Default::default() })?.water_altitude;
     let mut w = world::World::load(vfs, &dir, water, o.seed)?;
     let t0 = std::time::Instant::now();
     for _ in 0..o.ticks {
