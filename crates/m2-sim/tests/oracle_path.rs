@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{arr, f, network, u};
+use common::{arr, check_state, edges, f, network, obstacles, u};
 use flate2::read::GzDecoder;
 use m2_sim::loco::V2;
 use m2_sim::pnet::Network;
@@ -35,7 +35,7 @@ fn path_queries_match_recorded_game() {
             let mut s = String::new();
             GzDecoder::new(&include_bytes!("oracle_path.json.gz")[..]).read_to_string(&mut s).unwrap();
             let all = lines(&s);
-            let (n, q): (Vec<Value>, Vec<Value>) = all.into_iter().partition(|v| v.get("kind").is_some());
+            let (n, q): (Vec<Value>, Vec<Value>) = all.into_iter().partition(|v| v["kind"] == "in");
             (n, q)
         }
     };
@@ -48,17 +48,42 @@ fn path_queries_match_recorded_game() {
             built.insert(v["net"].as_str().unwrap().to_string(), net);
         }
     }
-    let (mut checked, mut skipped, mut with_gates) = (0, 0, 0);
-    let mut edited = false;
+    let (mut checked, mut skipped, mut with_gates, mut rebuilt) = (0, 0, 0, 0);
+    let mut stale: std::collections::HashSet<String> = Default::default();
     for (i, q) in queries.iter().enumerate() {
-        if u(&q["rebuilds"]) != 0 {
-            edited = true;
+        let key = q["net"].as_str().unwrap().to_string();
+        match q["kind"].as_str() {
+            Some("rebuild") => {
+                let net = built.get_mut(&key).unwrap();
+                net.obstacles = obstacles(&q["obstacles"]);
+                for (k, b) in q["blocks"].as_object().unwrap() {
+                    let bi: usize = k.parse().unwrap();
+                    net.blocks[bi].obstacles = arr(&b["obs"]).iter().map(|x| x.as_u64().unwrap() as usize).collect();
+                    net.blocks[bi].edges = edges(&b["edges"]);
+                }
+                let mut rng = m2_sim::num::Lcg { state: u(&q["rng"][0]), counter: u(&q["rng"][1]) };
+                let r = arr(&q["rect"]);
+                let at = |k: usize| r[k].as_i64().unwrap();
+                net.rebuild((at(0), at(1)), (at(2), at(3)), &mut rng);
+                continue;
+            }
+            Some("rebuilt") => {
+                check_state(&built[&key], q, &format!("line {i} rebuild"));
+                rebuilt += 1;
+                continue;
+            }
+            _ => {}
         }
-        if edited {
+        // Terrain rebuilds and obstacle disables are not modelled yet.
+        let terrain = q.get("terrain").map_or(u(&q["rebuilds"]), u);
+        if u(&q["disables"]) != 0 || terrain != 0 {
+            stale.insert(key.clone());
+        }
+        if stale.contains(&key) {
             skipped += 1;
             continue;
         }
-        let net = &built[q["net"].as_str().unwrap()];
+        let net = &built[&key];
         let r = &q["rect"];
         let query = Query {
             from: v2(&q["from"]),
@@ -90,6 +115,6 @@ fn path_queries_match_recorded_game() {
         }
         checked += 1;
     }
-    eprintln!("{checked} queries match ({with_gates} with paths); {skipped} after network edits skipped");
+    eprintln!("{rebuilt} block rebuilds and {checked} queries match ({with_gates} with paths); {skipped} after unmodelled network edits skipped");
     assert!(checked > 0);
 }

@@ -205,6 +205,9 @@ pub struct Network {
     pub blocks: Vec<Block>,
     pub nodes: Vec<Node>,
     pub portals: Vec<Portal>,
+    /// Freed node and portal slots (+0x70, +0x94), reused last first.
+    pub node_free: Vec<u32>,
+    pub portal_free: Vec<u32>,
 }
 
 impl Network {
@@ -237,23 +240,131 @@ impl Network {
         }
         for y in 0..self.ny {
             for x in 0..self.nx {
-                let bi = self.block_index(x, y);
-                for k in 0..self.blocks[bi].nodes.len() {
-                    let n = self.blocks[bi].nodes[k] as usize;
-                    for j in 0..self.nodes[n].portals.len() {
-                        let p = self.nodes[n].portals[j] as usize;
-                        let max = self.portals[p].costs.iter().fold(0.0f32, |m, &c| if m < c { c } else { m });
-                        if self.slots == 0 || max == 0.0 {
-                            self.portal_cost(p);
-                        }
-                    }
+                self.block_costs(x, y);
+            }
+        }
+    }
+
+    /// 0x100f53e0: costs of the block's nodes' portals that have none yet.
+    fn block_costs(&mut self, x: usize, y: usize) {
+        let bi = self.block_index(x, y);
+        for k in 0..self.blocks[bi].nodes.len() {
+            let n = self.blocks[bi].nodes[k] as usize;
+            for j in 0..self.nodes[n].portals.len() {
+                let p = self.nodes[n].portals[j] as usize;
+                let max = self.portals[p].costs.iter().fold(0.0f32, |m, &c| if m < c { c } else { m });
+                if self.slots == 0 || max == 0.0 {
+                    self.portal_cost(p);
                 }
             }
         }
     }
 
+    /// `0x100f9210`: rebuild the blocks in `lo..=hi` (block coordinates)
+    /// after their obstacles changed. Neighbours drop their portals into
+    /// the rectangle, the rectangle's nodes and portals are freed, then the
+    /// blocks get new trees and nodes (reusing freed slots), new internal
+    /// and border portals, centres, factors and portal costs. Neighbour
+    /// centres are left as they were.
+    pub fn rebuild(&mut self, lo: (i64, i64), hi: (i64, i64), rng: &mut Lcg) {
+        for x in lo.0..=hi.0 {
+            self.drop_portals_into(x, lo.1 - 1, 0, 1);
+            self.drop_portals_into(x, hi.1 + 1, 0, -1);
+        }
+        for y in lo.1..=hi.1 {
+            self.drop_portals_into(lo.0 - 1, y, 1, 0);
+            self.drop_portals_into(hi.0 + 1, y, -1, 0);
+        }
+        let blocks = |f: &mut dyn FnMut(usize, usize)| {
+            for y in lo.1..=hi.1 {
+                for x in lo.0..=hi.0 {
+                    f(x as usize, y as usize);
+                }
+            }
+        };
+        blocks(&mut |x, y| {
+            let bi = self.block_index(x, y);
+            self.blocks[bi].tree.clear();
+            for k in 0..self.blocks[bi].nodes.len() {
+                let n = self.blocks[bi].nodes[k] as usize;
+                for j in 0..self.nodes[n].portals.len() {
+                    let p = self.nodes[n].portals[j] as usize;
+                    if (self.portals[p].a as i32) >= 0 {
+                        self.portals[p].a = u32::MAX;
+                        self.portals[p].b = u32::MAX;
+                        self.portal_free.push(p as u32);
+                    }
+                }
+                self.node_free.push(n as u32);
+                // 0x100f5730.
+                let node = &mut self.nodes[n];
+                node.portals.clear();
+                node.center = V2::new(0.0, 0.0);
+                node.flags = (node.flags & 0xbfff_ffff) | 0x3fff_ffff;
+                node.block = (-2000, -2000);
+            }
+            self.blocks[bi].nodes.clear();
+        });
+        blocks(&mut |x, y| self.build_block(x, y, rng));
+        blocks(&mut |x, y| {
+            self.internal_portals(x, y);
+            self.border_portals(x, y, 0, 1);
+            self.border_portals(x, y, 1, 0);
+        });
+        if lo.1 >= 1 {
+            for x in lo.0..=hi.0 {
+                self.border_portals(x as usize, (lo.1 - 1) as usize, 0, 1);
+            }
+        }
+        if lo.0 >= 1 {
+            for y in lo.1..=hi.1 {
+                self.border_portals((lo.0 - 1) as usize, y as usize, 1, 0);
+            }
+        }
+        blocks(&mut |x, y| self.finalise(x, y));
+        blocks(&mut |x, y| self.block_costs(x, y));
+    }
+
+    /// 0x100f5a70: remove from the nodes of block (x, y) the portals to
+    /// block (x + dx, y + dy), from the first one on, keeping order.
+    fn drop_portals_into(&mut self, x: i64, y: i64, dx: i64, dy: i64) {
+        let (tx, ty) = (x + dx, y + dy);
+        let inside = |a: i64, b: i64| a >= 0 && (a as usize) < self.nx && b >= 0 && (b as usize) < self.ny;
+        if !inside(x, y) || !inside(tx, ty) {
+            return;
+        }
+        let target = (tx as i16, ty as i16);
+        let bi = self.block_index(x as usize, y as usize);
+        for k in 0..self.blocks[bi].nodes.len() {
+            let n = self.blocks[bi].nodes[k] as usize;
+            let touches = |net: &Network, p: u32| {
+                let q = &net.portals[p as usize];
+                net.nodes[q.a as usize].block == target || net.nodes[q.b as usize].block == target
+            };
+            let list = std::mem::take(&mut self.nodes[n].portals);
+            let kept = match list.iter().position(|&p| touches(self, p)) {
+                None => list,
+                Some(first) => {
+                    let mut kept = list[..first].to_vec();
+                    kept.extend(list[first + 1..].iter().copied().filter(|&p| !touches(self, p)));
+                    kept
+                }
+            };
+            self.nodes[n].portals = kept;
+        }
+    }
+
     /// 0x100f8ac0 / 0x100f4d60.
     fn new_node(&mut self, bx: usize, by: usize) -> u32 {
+        if let Some(id) = self.node_free.pop() {
+            let n = &mut self.nodes[id as usize];
+            n.flags &= 0xbfff_ffff;
+            n.center = V2::new(0.0, 0.0);
+            n.factors = vec![1.0; self.slots];
+            n.block = (bx as i16, by as i16);
+            n.portals.clear();
+            return id;
+        }
         self.nodes.push(Node { flags: 0, center: V2::new(0.0, 0.0), factors: vec![1.0; self.slots], block: (bx as i16, by as i16), portals: Vec::new() });
         (self.nodes.len() - 1) as u32
     }
@@ -461,8 +572,17 @@ impl Network {
 
     /// 0x100f7b10.
     fn add_portal(&mut self, a: u32, b: u32, seg: Seg) {
-        let id = self.portals.len() as u32;
-        self.portals.push(Portal { a, b, costs: vec![0.0; self.slots], seg });
+        let p = Portal { a, b, costs: vec![0.0; self.slots], seg };
+        let id = match self.portal_free.pop() {
+            Some(id) => {
+                self.portals[id as usize] = p;
+                id
+            }
+            None => {
+                self.portals.push(p);
+                (self.portals.len() - 1) as u32
+            }
+        };
         self.nodes[a as usize].portals.push(id);
         self.nodes[b as usize].portals.push(id);
     }

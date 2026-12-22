@@ -9,12 +9,13 @@
 //   {net, slot, from:[x,y], to:[x,y], fromC:[x,y], toC:[x,y],
 //    rect:[x0,y0,x1,y1], radius, partial, smooth, taskFlag, maxCost,
 //    found, best, built, gates:[[node,px,py,dx,dy,t,cost]...],
-//    rebuilds, disables}
+//    rebuilds, terrain, disables}
 //   from/to are as passed in, fromC/toC after clipping; rect is the first
 //   clipper rectangle used; found is the node index A* stopped at (-1 if
 //   none); gates are only set when BuildPath ran (built = 1).
-//   rebuilds and disables count network edits seen since the previous
-//   query started (block and terrain rebuilds, obstacle disable/enable).
+//   rebuilds, terrain and disables count network edits seen since the
+//   previous query started (block rebuilds, terrain rebuilds, obstacle
+//   disables).
 // Only reads memory.
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
@@ -26,7 +27,7 @@ const u = (p) => p.readU32();
 const us = (p, n) => { const a = []; for (let i = 0; i < n; i++) a.push(p.add(4 * i).readU32()); return a; };
 
 let cur = null;
-let rebuilds = 0, disables = 0;
+let rebuilds = 0, terrain = 0, disables = 0;
 
 Interceptor.attach(scene.add(0x1007a0), {
   onEnter() {
@@ -42,10 +43,10 @@ Interceptor.attach(scene.add(0x1007a0), {
         radius: u(handleTask.add(4)), partial: t.add(0x30).readU8(),
         smooth: u(SMOOTH), taskFlag: task.isNull() ? 0 : task.add(4).readU8(),
         maxCost: task.isNull() ? 0 : u(task.add(8)),
-        rect: null, built: 0, gates: [], rebuilds, disables,
+        rect: null, built: 0, gates: [], rebuilds, terrain, disables,
       },
     };
-    rebuilds = 0; disables = 0;
+    rebuilds = 0; terrain = 0; disables = 0;
   },
   onLeave() {
     if (cur === null) return;
@@ -158,5 +159,5 @@ Interceptor.attach(scene.add(0xf9210), {
     out.write(JSON.stringify(state(this.net, 'rebuilt')) + '\n'); out.flush();
   },
 });
-Interceptor.attach(scene.add(0xfa1c0), { onEnter() { rebuilds++; } });
+Interceptor.attach(scene.add(0xfa1c0), { onEnter() { terrain++; } });
 Interceptor.attach(scene.add(0xf5c90), { onEnter() { disables++; } });

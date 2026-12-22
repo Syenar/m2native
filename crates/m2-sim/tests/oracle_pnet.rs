@@ -8,43 +8,14 @@
 use flate2::read::GzDecoder;
 mod common;
 
-use common::{arr, network, u};
+use common::{check_state, network};
 use serde_json::Value;
 use std::io::Read;
 
 fn check(inp: &Value, out: &Value) -> (usize, usize, usize) {
     let (mut net, mut rng) = network(inp);
     net.build(&mut rng);
-    for (bi, (b, want)) in net.blocks.iter().zip(arr(&out["blocks"])).enumerate() {
-        let tree: Vec<[u32; 6]> = b.tree.iter().map(|t| [t.a.to_bits(), t.b.to_bits(), t.c.to_bits(), t.neg, t.pos, t.parent]).collect();
-        let wt: Vec<[u32; 6]> = arr(&want["tree"]).iter().map(|t| [u(&t[0]), u(&t[1]), u(&t[2]), u(&t[3]), u(&t[4]), u(&t[5])]).collect();
-        assert_eq!(tree, wt, "block {bi} tree");
-        let wn: Vec<u32> = arr(&want["nodes"]).iter().map(u).collect();
-        assert_eq!(b.nodes, wn, "block {bi} nodes");
-    }
-    let wn = arr(&out["nodes"]);
-    assert_eq!(net.nodes.len(), wn.len(), "node count");
-    let wp = arr(&out["portals"]);
-    assert_eq!(net.portals.len(), wp.len(), "portal count");
-    for (i, (p, w)) in net.portals.iter().zip(wp).enumerate() {
-        assert_eq!((p.a, p.b), (u(&w["a"]), u(&w["b"])), "portal {i} nodes");
-        let seg = [p.seg.p.x.to_bits(), p.seg.p.y.to_bits(), p.seg.d.x.to_bits(), p.seg.d.y.to_bits()];
-        let ws: Vec<u32> = arr(&w["seg"]).iter().map(u).collect();
-        assert_eq!(seg.to_vec(), ws, "portal {i} segment");
-    }
-    for (i, (n, w)) in net.nodes.iter().zip(wn).enumerate() {
-        let wp: Vec<u32> = arr(&w["p"]).iter().map(u).collect();
-        assert_eq!(n.portals, wp, "node {i} portals");
-        assert_eq!((n.center.x.to_bits(), n.center.y.to_bits()), (u(&w["c"][0]), u(&w["c"][1])), "node {i} centre");
-        let wf: Vec<u32> = arr(&w["f"]).iter().map(u).collect();
-        assert_eq!(n.factors.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), wf, "node {i} factors");
-        assert_eq!(n.flags & 0x7fff_ffff, u(&w["flags"]) & 0x7fff_ffff, "node {i} flags");
-        assert_eq!((n.block.0 as i64, n.block.1 as i64), (w["b"][0].as_i64().unwrap(), w["b"][1].as_i64().unwrap()), "node {i} block");
-    }
-    for (i, (p, w)) in net.portals.iter().zip(wp).enumerate() {
-        let wc: Vec<u32> = arr(&w["costs"]).iter().map(u).collect();
-        assert_eq!(p.costs.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), wc, "portal {i} costs");
-    }
+    check_state(&net, out, "build");
     (net.blocks.len(), net.nodes.len(), net.portals.len())
 }
 
