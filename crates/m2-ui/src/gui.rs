@@ -22,17 +22,26 @@ pub struct Font {
 }
 
 impl Font {
-    /// Glyph rectangle for a character, in base pixels.
+    /// Glyph rectangle for a character, in base pixels. As in 0x7e19f0 the
+    /// index is the code page byte minus 32, and control bytes use glyph 0
+    /// (the space).
     pub fn glyph(&self, c: char) -> Option<[f32; 4]> {
         let b = xml::cp1252_byte(c).unwrap_or(b'?');
-        if b < 32 {
-            return None;
-        }
-        self.tuv.rects.get(b as usize - 32).copied()
+        self.tuv.rects.get((b as usize).saturating_sub(32)).copied()
     }
 
+    /// Glyph width as 0x7e19f0 computes it: the rectangle's width in
+    /// texture coordinates times the page width, truncated. The executable
+    /// keeps the rectangles as texture coordinates, so this is done in
+    /// single precision.
+    pub fn glyph_width(&self, c: char) -> i32 {
+        let bw = self.tuv.base.0;
+        self.glyph(c).map_or(0, |g| ((g[2] / bw - g[0] / bw) * bw) as i32)
+    }
+
+    /// Pen advance: glyph width plus the component's kerning (0x7e1ae0).
     pub fn advance(&self, c: char, kerning: i32) -> f32 {
-        self.glyph(c).map_or(0.0, |g| g[2] - g[0] + kerning as f32)
+        (self.glyph_width(c) + kerning) as f32
     }
 
     pub fn line_height(&self) -> f32 {
@@ -234,6 +243,51 @@ impl Window {
         }
         out
     }
+}
+
+/// Result of [`check_regions`].
+#[derive(Debug, Default)]
+pub struct RegionCheck {
+    /// The screen size used: the root's saved region (roots are
+    /// `AL_CLIENT`, so that was the editor's screen), else its width and
+    /// height.
+    pub size: (i32, i32),
+    pub compared: usize,
+    pub matched: usize,
+    /// Mismatches inside a component the layout moved back into its
+    /// parent: the editor stored those regions before that step.
+    pub clamped: usize,
+    /// Other mismatches: (name, laid out, saved).
+    pub other: Vec<(String, Rect, Rect)>,
+}
+
+/// Lay a window out at the size it was saved at and compare every
+/// component's client rectangle with the region the editor stored for it.
+pub fn check_regions(win: &mut Window) -> RegionCheck {
+    let size = match win.root.regions.first() {
+        Some(r) => (r.w, r.h),
+        None => (win.root.props.int("width"), win.root.props.int("height")),
+    };
+    win.layout(size.0, size.1);
+    fn walk(c: &Component, under_clamp: bool, out: &mut RegionCheck) {
+        let under_clamp = under_clamp || c.clamped;
+        if let Some(r) = c.regions.first() {
+            out.compared += 1;
+            if *r == c.client {
+                out.matched += 1;
+            } else if under_clamp {
+                out.clamped += 1;
+            } else {
+                out.other.push((c.name.clone(), c.client, *r));
+            }
+        }
+        for ch in &c.children {
+            walk(ch, under_clamp, out);
+        }
+    }
+    let mut out = RegionCheck { size, ..Default::default() };
+    walk(&win.root, false, &mut out);
+    out
 }
 
 /// Interface state shared by all windows: skin, strings and decoded
@@ -537,9 +591,21 @@ impl Gui {
         for l in &lines {
             let width = text::line_width(l, &fonts, o.kerning);
             let mut x = r.x as f32 + o.dx as f32 + l.indent;
+            // Start of the line as 0x7c5e70 sets it: TAL_RIGHT and
+            // TAL_CENTER use integer arithmetic (the centre division
+            // truncates toward zero); TAL_WIDTH widens the spaces of a
+            // wrapped line so that it fills the box.
+            let mut space: Option<f32> = None;
             match l.align.unwrap_or(o.align) {
-                TextAlign::Right => x += r.w as f32 - width,
-                TextAlign::Center | TextAlign::VhCenter => x += ((r.w as f32 - width) / 2.0).floor(),
+                TextAlign::Right => x += (r.w - width as i32) as f32,
+                TextAlign::Center | TextAlign::VhCenter => x += ((r.w - width as i32) / 2) as f32,
+                TextAlign::Width if l.wrapped => {
+                    let n = l.runs.iter().map(|run| run.text.chars().filter(|&c| c == ' ').count()).sum::<usize>() as i32;
+                    let sw = l.runs.iter().find_map(|run| fonts.get(&run.font.to_ascii_uppercase())).map_or(0, |f| f.glyph_width(' '));
+                    if n > 0 {
+                        space = Some(((r.w + sw * n - width as i32) / n) as f32);
+                    }
+                }
                 _ => {}
             }
             let lh = line_h(l);
@@ -549,9 +615,13 @@ impl Gui {
                 let start = x;
                 for ch in run.text.chars() {
                     let Some(g) = f.glyph(ch) else { continue };
+                    if let (' ', Some(sp)) = (ch, space) {
+                        x += sp + o.kerning as f32;
+                        continue;
+                    }
                     let (gw, gh) = (g[2] - g[0], g[3] - g[1]);
                     push_quad(list, &tex, &f.tuv, g, Mirror::default(), [x, y, x + gw, y + gh], run.color, false, clip);
-                    x += gw + o.kerning as f32;
+                    x += f.advance(ch, o.kerning);
                 }
                 if o.underline {
                     let uy = y + lh - f.baseline;
@@ -579,4 +649,27 @@ fn push_quad(list: &mut DrawList, tex: &str, tuv: &Tuv, src: [f32; 4], m: Mirror
         uv.swap(1, 3);
     }
     list.cmds.push(DrawCmd::Quad(Quad { texture: tex.to_owned(), uv, dst, color, filtering, clip }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn font() -> Font {
+        // Glyph i spans x = 3i .. 3i + 2 + (i % 2) on a 256-pixel page.
+        let rects = (0..224).map(|i| [3.0 * i as f32, 0.0, 3.0 * i as f32 + 2.0 + (i % 2) as f32, 12.0]).collect();
+        Font { texture: "t".into(), tuv: Tuv { base: (256.0, 256.0), rects }, baseline: 3.0 }
+    }
+
+    #[test]
+    fn glyph_index_is_byte_minus_32_and_control_bytes_use_the_space() {
+        let f = font();
+        assert_eq!(f.glyph(' '), f.glyph('\t'));
+        assert_eq!(f.glyph('A').unwrap()[0], 3.0 * (65 - 32) as f32);
+        // 'é' is byte 0xE9 in code page 1252.
+        assert_eq!(f.glyph('é').unwrap()[0], 3.0 * (0xE9 - 32) as f32);
+        assert_eq!(f.glyph_width('A'), 3);
+        assert_eq!(f.glyph_width('B'), 2);
+        assert_eq!(f.advance('B', 1), 3.0);
+    }
 }

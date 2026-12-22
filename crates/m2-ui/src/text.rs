@@ -75,6 +75,9 @@ pub struct Line {
     pub indent: f32,
     /// Extra space after the line (a block's bottom margin).
     pub after: f32,
+    /// The line ended because the next word did not fit (TAL_WIDTH
+    /// justifies only such lines).
+    pub wrapped: bool,
 }
 
 /// Split tagged text into runs. Text without `<` is one run.
@@ -191,6 +194,7 @@ pub fn layout(pieces: &[Piece], fonts: &HashMap<String, Font>, o: &Options, widt
                 for word in split_keep_spaces(&r.text) {
                     let used = line_width(lines.last().unwrap(), fonts, o.kerning);
                     if used > 0.0 && used + adv(word.trim_end()) > width && !lines.last().unwrap().runs.is_empty() {
+                        lines.last_mut().unwrap().wrapped = true;
                         lines.push(Line { align: cur_align, ..Default::default() });
                         if word.trim().is_empty() {
                             continue;

@@ -1,0 +1,276 @@
+# Interface (m2-ui)
+
+`m2-ui` rebuilds the game's interface from the player's own data: window
+layouts, the skin's texture registries, bitmap fonts and the compiled string
+table. It lays windows out, routes mouse input to events, and turns a window
+into a flat list of textured quads. A small CPU rasterizer turns that list
+into an image, so screens can be checked off-screen (`m2tool ui shot`). A
+renderer can implement the `Painter` trait to draw the same list on the GPU.
+The crate does not depend on `m2-render`.
+
+Addresses are virtual addresses in the Steam build of `Majesty2.exe`
+(image base 0x400000).
+
+## Where the interface lives
+
+The game's GUI library ("enGUIne", C++ namespace `GUI::`) is linked
+statically into `Majesty2.exe`. `ui.dll` is something else: the `xUi`
+toolkit used by the developer tools (the editor and the console skins under
+`interface/skin`). The game does not use it for its menus or the HUD.
+
+Folders come from `/folders.xml` (windows-1251), platform `Platform_PC`,
+section `GUI` (loader around 0x800057, `GuiPlatforms.cpp`):
+
+| key | value |
+|---|---|
+| `s_rootPath` | `/interface/enguine/` |
+| `s_locPath` | `/enguine/` (the localized overlay, mounted from the localization paks) |
+| `s_texturesPath`, `s_fontsPath`, `s_commonPath` | textures, fonts, colours |
+
+A resource path is looked up in the localized folder first, then under the
+root. `settings.xml` names the current skin (`GENERAL`); `skins.xml` gives
+the skin's folder, its `TEMPLATES\` and `WINDOWS\` folders and the window
+registry `WINDOWS.XML` (`<s_NAME>file.xml</s_NAME>`).
+
+## Data files
+
+All interface files are XML. Windows and templates are UTF-8; registries are
+windows-1251; `/folders.xml` declares its encoding. The parser in
+`xml.rs` handles all three, plus binary TXML (`txml binv2.0`): the
+expansion 2 pak ships `textures.xml` in that form.
+
+| file | content |
+|---|---|
+| `textures.xml` | named texture files: `tex_file` (DDS) and `tuv_file` |
+| `texture_units.xml` | a named rectangle of a texture: file, tuv index, mirror bits, stretch, filtering |
+| `texture_sets.xml` | a named 9-slice style grid: row and column tracks (fixed or auto with a coefficient) and per-cell tuv index and fill mode |
+| `fonts.xml` | font name, page texture, glyph table and baseline |
+| `common/colors.xml` | `<COLOR name value="0xAARRGGBB"/>` |
+| `skins/general/defaultpropertyvalues.xml` | default properties per component type |
+| `skins/general/templates/templates.xml` | named component templates |
+| `skins/general/windows/*.xml` | window layouts |
+| `/localization/locdata.md` | compiled string table (below) |
+
+`textures.xml` and `texture_units.xml` exist in several paks. They are in
+`FileSystem::XMLFileMerger`'s table at 0x8c1b58 with the generic merge
+(0x730330), which appends the children of every copy in mount order. With a
+last-copy-wins reading, 239 texture names used by the base game's windows are
+undefined; after merging, 20 remain (below).
+
+A `.tuv` file is text: `TUVTXT`, `TUVCOUNT n`, `TUVBASE w h`, then `n` lines
+`x0 y0 x1 y1` in pixels of a `w`×`h` page.
+
+## Components
+
+The component loader (0x7815b0) reads `s_name`, `s_alias`, `tabOrder`,
+`template_name` and `is_template_instance`. A template instance is first
+cloned from the template (0x789ad0); then `difference_list` (0x786320)
+overrides properties, and `events`, `components` and `link_table` follow.
+Defaults come from `DefaultPropertyValues.xml` (loaded unconditionally,
+0x78d5b0). The `DefaultPropertyList` path (0x7bc1b0, 0x78d8b0) runs only if
+a skin flag at +0x41 is set. The constructor (0x78d6b0) clears that flag
+and its setter (0x78a820) has no callers, so `m2-ui` does not apply that
+list. The binary skin path (0x78d470, which asks for `DataCompiler.exe`) is
+also unused: no binary skin ships.
+
+Property names carry a type prefix (`i_`, `b_`, `s_`, `f_`). They are
+registered at 0x7ba6d0 (geometry, align, borders, proportions, clip, drag),
+around 0x7b6030 (panel `texture`, `adjust_bounds`, `color`) and at 0x7c5110
+(text: `font`, `font_color`, `caption`, `word_wrap`, `kerning`, `spacing`,
+`text_dx`, `text_dy`, `text_align`, `start_string`, `crop_text`,
+`formatted_mode`, `colorized`, `max_text_length`, `underline`, `crossout`).
+
+Events are `<s_MT_MOUSELCLICK>ActionName</…>`. A link table maps an alias to
+a child property (`s_child_name`, `s_child_property_name`); setting the
+alias sets the child's property. `<regions>` (`RectRegion`) hold rectangles
+cached by the editor; the game does not need them, and `m2-ui` uses them only
+to check its layout (below).
+
+## Layout
+
+**Alignment names** (0x7ba570): `AL_NONE` 0, `AL_CLIENT` 0x1, `AL_CENTER`
+0x10, `AL_TOP` 0x100, `AL_BOTTOM` 0x1000, `AL_LEFT` 0x10000, `AL_RIGHT`
+0x100000, `AL_VCENTER` 0x1000000, `AL_HCENTER` 0x10000000, `AL_VCLIENT`
+0xa, `AL_HCLIENT` 0xa0. The parser (0x7bbe50) does not split on spaces: it
+ORs the flags of case-sensitive markers found anywhere in the string
+(0x7bb910): `_NO`/`_DE` (none), `_CL`, `_CE`, `_TO`, `_BO`, `_LE`, `_RI`,
+`_VCE`, `_HCE`, `_VCL`, `_HCL`. So the shipped typos work the way the game
+reads them: `AL_RIGHTAL_BOTTOM` is right|bottom, `AL_CLINET` and
+`CL_CLIENT` are client, and `AL_HLEFT`/`AL_HRIGHT` are nothing.
+
+**ApplyAlign** (0x7be280) rewrites left/top/width/height from the parent's
+size (or the screen size, 0x797780, for a root). The original values are
+saved first; `AL_NONE` restores them. `widget.rs` ports the function branch
+for branch: client (with left/right/top/bottom variants), vertical client,
+horizontal client, centre, vcenter/hcenter alone, and then left, top, right,
+bottom with their centring modifiers. Right and bottom use the component's
+`right`/`bottom` values as margins.
+
+**UpdateRect** (0x7bd220), run after alignment:
+
+1. With `parent_proportions`, width and height are `of_parent_width` and
+   `of_parent_height` percent of the parent's size.
+2. If `can_be_outside` is false, left is clamped to `parent width - width`,
+   then to at least 0, and top the same way (a root measures against 0×0).
+3. The absolute position is the sum of the ancestors' left/top. The client
+   rectangle is (left + x, top + y, width, height). The outer rectangle
+   subtracts `left_border`/`top_border`. In `m2-ui` the right and bottom
+   borders grow it (inferred from the property names).
+
+**Check against the editor.** `m2tool ui regions` lays out every window at
+the size its root was saved at and compares each component with the
+rectangle the editor stored for it. 2,122 of 2,147 regions in 79 windows
+match exactly. The 25 that differ:
+
+- 19 are in `GAME_WINDOW`, under `ENTITY_INDEX` (`AL_RIGHT`, `right` = -5,
+  `can_be_outside` false). The clamp in step 2 moves it 5 pixels left. The
+  editor saved its regions without that step.
+- 6 are in `TMP_LIST_CAMPAIGN` and `TMP_CAMPAIGN_SELECT`. Their children
+  were saved while the template sat inside another window (a constant
+  offset).
+
+## Drawing
+
+- **Texture lookup.** A component's `s_texture` names a texture set, then a
+  texture unit, then a texture file. Names are case-insensitive.
+- **Units.** `TextureUnit::Draw` (0x7982d0) draws one rectangle. Mirror bit 1
+  flips it horizontally, bit 2 vertically. The filtering byte (+0x65) goes to
+  the driver's DrawRect (vtable +0x20).
+- **Sets.** The set builder (0x799520) splits the component into rows and
+  columns. Fixed tracks keep their size; auto tracks share the rest by
+  coefficient. Each cell has a fill mode:
+  - 0: one stretched quad;
+  - 1: tiles at native size, the last one cropped;
+  - 2: tiles with alternate tiles mirrored.
+
+  A cell with tuv index -1 is built but flagged (+0x40), and the submit loop
+  (0x799ea0) skips it. `BG_GRAD_FR` uses this for an empty centre.
+- **Loaders.** Set XML: 0x79a470. Unit XML: near 0x7988f0.
+- **Buttons** pick their state texture (normal, highlight, down, disabled)
+  and the matching label font and colour.
+- **Children** are clipped to the parent when `b_clip` is set.
+
+**Fonts.** `FontsManager::LoadFonts` (0x7d5ae0) upper-cases the names and
+reads `baseline`. A font page has 224 glyphs, for code page 1252 bytes
+32–255. Glyph lookup and width (0x7e19f0):
+
+- The index is the byte minus 32. Control bytes use glyph 0 (the space).
+- The width is the rectangle's width in texture coordinates times the page
+  width, truncated.
+
+A string's width (0x7e1ae0) is the sum of glyph width plus `kerning`.
+
+**Text alignment.** The names are at 0x7c5010: `TAL_LEFT` 0, `TAL_RIGHT` 1,
+`TAL_CENTER` 2, `TAL_WIDTH` 3, `TAL_TOP` 4, `TAL_BOTTOM` 5, `TAL_VCENTER` 6,
+`TAL_VHCENTER` 7. The line start is computed at 0x7c5e70:
+
+- right: box − text;
+- centre: (box − text) / 2, integer division;
+- width (justify): the space width becomes
+  (box + spaces × space width − line width) / spaces.
+
+`m2-ui` justifies only lines that wrapped. The flag that disables
+justification (the function's second argument) is taken to mean "last line
+of a paragraph"; that is inferred.
+
+**Tags.** Localized strings use only two tags: `<font face color>` and
+`<block align indent bottommargin>`. `text.rs` parses both and wraps words
+when `word_wrap` is set.
+
+## Strings: locdata.md
+
+`/localization/locdata.md` is a memory image written by the game's own
+string table. The loader is at 0x774e10:
+
+- Magic `mdmp`, version 0x000ffa07, then a 0x2d3810-byte image copied into
+  the table object at +4.
+- Pointer fix-ups: 0x774950 (rows) and 0x777a60 (string buckets).
+
+Offsets from the image start (file offset 8):
+
+| offset | content |
+|---|---|
+| +0 | code page (1252 in the English data) |
+| +4 | row count (7,265) |
+| +8 | rows of 16 bytes: key string id, table pointer, value string id, table pointer |
+| +0x3c008 | string table: bucket count (19,200), then 0x58-byte buckets |
+
+A bucket holds a count and up to seven items. Each item is: offset (from
+the string table start), length, row or -1. The string with id `i` is item
+`i / buckets` of bucket `i % buckets`.
+
+Keys are stored upper-case with their `#`. All 7,265 rows resolve, and each
+key's row index matches its own row. `Localization::resolve` maps `#KEY`
+text to its value and leaves other text as it is.
+
+`localization/*.loctable.xml` are SpreadsheetML tables, the source form of
+the same strings. `loccolumns.xml` gives the key column (1), the value
+column (5) and the code page. `m2-ui` loads them after `locdata.md`, so mod
+tables (`m2_mod.loctable.xml`) add keys.
+
+## Input
+
+`Window::handle` takes mouse moves and button presses. It hit-tests children
+front to back (last child first). It skips hidden components and those
+marked `transparent` or `mouse_transparent`. An inactive component is still
+hit; it shows its disabled texture. It produces:
+
+- `MT_MOUSEENTER`, `MT_MOUSEEXIT`, `MT_MOUSEMOVE`, `MT_MOUSELDOWN`,
+  `MT_MOUSELUP` and `MT_MOUSELCLICK` (and the right-button forms), each with
+  the action named in the layout's events;
+- `mouse_enter_sound` and `mouse_down_sound` as sound events. `PUSH_BUTTON`
+  and `SELECT_BUTTON` are `sound/interface/gui_button/*.wav`;
+- focus for `wants_focus` components and the `checked` toggle for
+  `checkbox_mode` buttons.
+
+The main menu's Campaign button yields `OpenCampaignMenuAction`.
+
+## Validation
+
+`m2tool ui check` runs over all four editions. In each, it parses all 103
+layout files (2,779 components) and builds every template. It loads every
+defined texture file, unit, set and font, and checks:
+
+- tuv index ranges and font glyph counts (≥ 224);
+- colours;
+- strings against the string table;
+- the GUI sounds against `sound/interface`.
+
+There are no failures. The data gaps it lists are references that nothing
+in any edition defines:
+
+- 20 texture names, among them `BG_GRAD_GLOW1` and the `BUT_CROWN_*`,
+  `BUT_MANTLE_*`, `BUT_ORB_*` and `BUT_SCEPTRE_*` artefact buttons of the
+  HUD. Every texture `MENU_MAIN` uses resolves once the registries are
+  merged.
+- 4 colours: `HUM_BUT_*` and `HUM_TEXT_DEFAULT`.
+- 3 strings: two composite keys and `#UISTARTCAMPAIGN_HINT`.
+
+The game draws nothing for a missing texture, and `m2-ui` does the same.
+
+`m2tool ui shot MENU_MAIN out.png` renders the main menu at 1024×768 over
+frame 250 of the menu movie (decoded by `m2-video`). `GAME_WINDOW` renders
+the HUD with its placeholder texts.
+
+Other subcommands:
+
+- `ui tree NAME` prints the laid-out component tree.
+- `ui click NAME X,Y` prints the events of a click.
+- `ui text KEY` prints a localized string.
+
+The install tests in `crates/m2-ui/tests/install.rs` load every edition and
+build every window. They also check the region match and the main menu's
+layout, drawing and click routing.
+
+## Not done
+
+- Component types beyond panels, buttons, labels and text are drawn only
+  through their textures and captions. Lists, scroll bars, edit boxes,
+  progress bars, counters, the minimap and the 3-D portrait have no
+  behaviour of their own yet.
+- Effects (`effect_type`, fade timing), hints and dragging.
+- `adjust_bounds` is read but not applied.
+- The runtime text the game fills in (counters, names, hint text).
+- Keyboard input and tab order.
+- The exact meaning of the borders on the right and bottom, and the
+  justification flag (see above), are inferred, not traced.

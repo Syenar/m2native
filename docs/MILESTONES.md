@@ -63,8 +63,27 @@ real install. Every step starts by mapping the original behaviour with REA.
 
 ## M5 Interface, audio, video
 
-* GUI from the XML layouts and textures, fonts, localization.
-* Audio with a cross-platform mixer (replacing Miles), Theora movies.
+* [x] `m2-ui`: window layouts, templates and default properties; merged
+  texture registries, texture sets and units; bitmap fonts; the compiled
+  string table `locdata.md` and SpreadsheetML tables. Alignment and
+  rectangle rules ported from the executable. Mouse routing to layout events
+  and GUI sounds. A draw list with a CPU rasterizer for off-screen PNGs
+  (`m2tool ui shot`). `m2tool ui check`: all 103 layouts of all four
+  editions parse and every defined texture, unit, set and font loads.
+  `m2tool ui regions`: 2,122 of 2,147 editor-saved rectangles are reproduced
+  exactly, and the other 25 are explained. See [ui.md](ui.md).
+* [x] `m2-audio`: sound definitions and categories, Miles-equivalent 3-D
+  falloff, a software mixer with cpal output, music channels, playlists and
+  ducking. `m2tool sounds`: every referenced sound exists and decodes in all
+  four editions (WAV bit-exact against ffmpeg). See [audio.md](audio.md).
+* [x] `m2-video`: Theora decoder bit-exact against `rk_theora.dll` on all
+  37 shipped movies (27,277 frames), Vorbis through lewton, playlists and
+  the player's timing. `m2tool videos`. See [video.md](video.md).
+* [ ] Behaviour of lists, scroll bars, edit boxes, progress bars, the
+  minimap and 3-D portraits. Effects, hints, dragging, keyboard input and
+  tab order. Runtime texts.
+* [ ] Miles' mix loop, ramps and resampler are approximated, not traced.
+  The per-frame music driver and the campaign movie flow remain.
 
 ## M6 Full game
 

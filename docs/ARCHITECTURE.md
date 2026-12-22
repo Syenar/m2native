@@ -15,10 +15,12 @@ with REA from the Steam *Majesty 2 Collection* build:
 | `scene.dll`, `render.dll`, `geometry.dll` | Scene graph, Direct3D 9 renderer, meshes | `m2-render` (planned, wgpu) |
 | `features.dll`, `ps.dll`, `advanced.dll` | Terrain, water, grass, particles, effects | `m2-render` |
 | `script.dll` | Interpreter for `.es` scripts (SDL syntax, read by `xScript::eModule::Load`); used for small entity effects | `m2-script` (planned) |
-| `ui.dll` | GUI from XML layouts | `m2-ui` (planned) |
+| `Majesty2.exe` (`GUI::`, "enGUIne") | The game's interface: XML layouts, skins, fonts, string table (see [ui.md](ui.md)) | `m2-ui` |
+| `ui.dll` | `xUi`, the developer tools' toolkit (editor and console skins); the game's menus do not use it | not needed |
 | `dda.dll`, `pf.dll`, `traceable.dll` | Decision/AI helpers, path finding, tracing | `m2-game` |
-| `audio.dll` | Sound via Miles (`mss32.dll`) | `m2-audio` (planned) |
-| `video.dll`, `rk_theora.dll` | Theora `.ogg` movies | `m2-video` (planned) |
+| `audio.dll` | Sound via Miles (`mss32.dll`); see [audio.md](audio.md) | `m2-audio` |
+| `rk_theora.dll` | Theora `.ogg` movies; see [video.md](video.md) | `m2-video` |
+| `video.dll` | An AVI/XviD player the game does not use | not needed |
 | `net.dll`, `Multiplayer.dll` | LAN/online multiplayer over Winsock | `m2-net` (planned, from m2online) |
 | `app.dll`, `gembase.dll` | Application shell, window, main loop | `m2` binary |
 | `editor.dll`, `M2Editor.exe` | Map editor | out of scope for now |
@@ -43,6 +45,9 @@ with REA from the Steam *Majesty 2 Collection* build:
 crates/
   m2-vfs   ZIP reader, pak decryption, the game's mount table
   m2-sdl   SDL text parser
+  m2-ui    interface: layouts, skin registries, fonts, strings, layout, input, draw list
+  m2-audio sound definitions, Miles-equivalent 3-D maths, mixer, music
+  m2-video Ogg demuxer, Theora decoder, movie player and playlists
   m2tool   command-line inspector and validator
 ```
 

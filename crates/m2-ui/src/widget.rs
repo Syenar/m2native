@@ -221,6 +221,14 @@ pub struct Component {
     /// Absolute rectangle the background texture covers: the client
     /// rectangle grown by the four `*_border` values.
     pub frame: Rect,
+    /// Rectangles the editor saved under `<regions>` (`RectRegion`
+    /// `ip2_coord` / `ip2_size`): absolute client rectangles at the size the
+    /// layout was saved at. Used to check the layout pass.
+    pub regions: Vec<Rect>,
+    /// The last layout moved this component back inside its parent
+    /// (`can_be_outside` false). The editor saved regions without that
+    /// step, so they differ under such a component.
+    pub clamped: bool,
     /// Original left/top/width/height kept while an alignment overrides
     /// them, put back when the alignment becomes `AL_NONE` (0x7be280).
     saved: [Option<i32>; 4],
@@ -249,6 +257,8 @@ impl Component {
             children: Vec::new(),
             client: Rect::default(),
             frame: Rect::default(),
+            regions: Vec::new(),
+            clamped: false,
             saved: [None; 4],
         }
     }
@@ -298,6 +308,17 @@ impl Component {
             for l in &lt.children {
                 c.links.push(Link { alias: l.name.clone(), child: l.text_of("s_child_name").unwrap_or("").into(), property: l.text_of("s_child_property_name").unwrap_or("").into() });
             }
+        }
+        if let Some(rs) = e.child("regions") {
+            let xy = |e: Option<&Element>| e.map_or((0, 0), |e| (e.attr("x").and_then(|v| v.trim().parse().ok()).unwrap_or(0), e.attr("y").and_then(|v| v.trim().parse().ok()).unwrap_or(0)));
+            c.regions = rs
+                .children_named("RectRegion")
+                .map(|r| {
+                    let (x, y) = xy(r.child("ip2_coord"));
+                    let (w, h) = xy(r.child("ip2_size"));
+                    Rect { x, y, w, h }
+                })
+                .collect();
         }
         if let Some(cs) = e.child("components") {
             for ce in &cs.children {
@@ -500,7 +521,9 @@ impl Component {
         }
         let mut left = self.props.int("left");
         let mut top = self.props.int("top");
+        self.clamped = false;
         if !self.props.bool_or("can_be_outside", true) {
+            let before = (left, top);
             if pw < w + left {
                 left = pw - w;
             }
@@ -509,6 +532,7 @@ impl Component {
             }
             left = left.max(0);
             top = top.max(0);
+            self.clamped = (left, top) != before;
             self.set_geom(0, left);
             self.set_geom(1, top);
         }

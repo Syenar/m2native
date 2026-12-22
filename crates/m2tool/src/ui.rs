@@ -1,6 +1,6 @@
 //! m2tool subcommands for m2-ui.
 //!
-//!   m2tool ui check                 every layout of every edition parses and
+//!   m2tool ui check [-v]            every layout of every edition parses and
 //!                                   every texture, font, colour, template,
 //!                                   string and sound it names exists and loads
 //!   m2tool ui windows               the window registry of the mounted edition
@@ -10,6 +10,9 @@
 //!                                   render a window off-screen to PNG
 //!   m2tool ui text KEY              look up a localized string
 //!   m2tool ui click NAME X,Y [--size WxH]   route a click and print events
+//!   m2tool ui regions [NAME] [-v]   lay every window out at the size it was
+//!                                   saved at and compare each component with
+//!                                   the rectangle the editor stored for it
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -18,17 +21,18 @@ use anyhow::{bail, Context, Result};
 use m2_ui::{Canvas, Component, DrawCmd, Gui, Image, Input, MouseButton, Painter, Value};
 use m2_vfs::{Edition, Vfs};
 
-const USAGE: &str = "usage: m2tool ui check | windows | tree NAME [--size WxH] | shot NAME OUT.png [--size WxH] [--no-movie] [--frame N] [--hover X,Y] [--press X,Y] [--show NAME]... | text KEY | click NAME X,Y [--size WxH]";
+const USAGE: &str = "usage: m2tool ui check [-v] | windows | tree NAME [--size WxH] | shot NAME OUT.png [--size WxH] [--no-movie] [--frame N] [--hover X,Y] [--press X,Y] [--show NAME]... | text KEY | click NAME X,Y [--size WxH] | regions [NAME] [-v]";
 
 pub fn run(vfs: &Vfs, game: &Path, args: &[String]) -> Result<()> {
     let rest = args.get(1..).unwrap_or(&[]);
     match args.first().map(String::as_str) {
-        None | Some("check") => check(game),
+        None | Some("check") => check(game, rest.iter().any(|a| a == "-v")),
         Some("windows") => windows(vfs),
         Some("tree") => tree(vfs, rest),
         Some("shot") => shot(vfs, rest),
         Some("text") => text(vfs, rest),
         Some("click") => click(vfs, rest),
+        Some("regions") => regions(vfs, rest),
         Some("help" | "-h" | "--help") => {
             println!("{USAGE}");
             Ok(())
@@ -141,6 +145,39 @@ fn click(vfs: &Vfs, args: &[String]) -> Result<()> {
             println!("{e:?}");
         }
     }
+    Ok(())
+}
+
+/// Compare the layout pass with the editor's saved regions.
+fn regions(vfs: &Vfs, args: &[String]) -> Result<()> {
+    let verbose = args.iter().any(|a| a == "-v");
+    let gui = load(vfs)?;
+    let names: Vec<String> = match positional(args).first() {
+        Some(n) => vec![n.to_string()],
+        None => gui.skin.windows.keys().cloned().collect(),
+    };
+    let (mut total, mut same, mut clamped, mut other, mut windows) = (0, 0, 0, 0, 0);
+    for name in names {
+        let Ok(mut win) = gui.window(vfs, &name) else { continue };
+        let r = m2_ui::gui::check_regions(&mut win);
+        if r.compared == 0 {
+            continue;
+        }
+        windows += 1;
+        total += r.compared;
+        same += r.matched;
+        clamped += r.clamped;
+        other += r.other.len();
+        if verbose || r.matched != r.compared {
+            println!("{name:28} {:5}/{:<5} at {}x{}  ({} under a clamped parent)", r.matched, r.compared, r.size.0, r.size.1, r.clamped);
+        }
+        if verbose {
+            for (c, got, want) in r.other.iter().take(20) {
+                println!("    {c}: laid out {got:?}, saved {want:?}");
+            }
+        }
+    }
+    println!("{same}/{total} saved component regions reproduced in {windows} windows ({:.2}%); {clamped} differ under a parent the game moves back inside its own parent (can_be_outside false, 0x7bd220), {other} other", 100.0 * same as f64 / total.max(1) as f64);
     Ok(())
 }
 
@@ -365,8 +402,9 @@ fn check_edition(vfs: &Vfs) -> Result<Tally> {
     Ok(t)
 }
 
-fn check(game: &Path) -> Result<()> {
+fn check(game: &Path, verbose: bool) -> Result<()> {
     let mut failed = false;
+    let shown = if verbose { usize::MAX } else { 10 };
     for e in [Edition::Base, Edition::Expansion(1), Edition::Expansion(2), Edition::Expansion(3)] {
         let label = match e {
             Edition::Base => "base".to_string(),
@@ -392,11 +430,11 @@ fn check(game: &Path) -> Result<()> {
         );
         for ((note, kind), items) in &t.problems {
             println!("  {} {kind}: {}", if *note { "data gap" } else { "FAIL" }, items.len());
-            for i in items.iter().take(10) {
+            for i in items.iter().take(shown) {
                 println!("    {i}");
             }
-            if items.len() > 10 {
-                println!("    ... {} more", items.len() - 10);
+            if items.len() > shown {
+                println!("    ... {} more (-v lists all)", items.len() - shown);
             }
             failed |= !note;
         }
