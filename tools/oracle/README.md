@@ -48,11 +48,28 @@ other windows.
   * `record_pnet.js`: records each path network build at map load (input
     obstacles, block edges and randomizer state; output trees, nodes and
     portals). Load it together with `background.js`, before the map loads.
-  * `record_behaviour.js`, `record_targets.js`: drafts that have **not been
-    run yet**. They read memory only and record the AI behaviour cadence,
-    draws and motive counts, and target scores, bounty payouts, purchase
-    needs, safety-field emissions and sensor lists (docs/gameplay.md
-    sections 8.1 and 8.3 give the hooks and the predicted values).
+  * Gameplay recorders (docs/gameplay.md section 8 gives the hooks, 8.0 the
+    results). They read memory only; load them in `GameStateLevel`. Each
+    writes `<tmp>/m2oracle-<pid>-<name>.jsonl`, which a test in
+    `crates/m2-game/tests` replays when its variable names the file:
+    | Script | Records | Test (variable) |
+    |---|---|---|
+    | `record_behaviour.js` | behaviour first deadline, cadence, ask period, crazy and SOS draws, motive counts, safety timer | `oracle_behaviour` (`M2_BEHAVIOUR_RECORDING`) |
+    | `record_tasks.js` | candidate sorts, evaluation walks, ChooseBest | `oracle_tasks` (`M2_TASKS_RECORDING`) |
+    | `record_targets.js` | target allure with the term inputs, manager factors, flag payouts, death takes and splits, GiveMoney | `oracle_targets` (`M2_TARGETS_RECORDING`) |
+    | `record_areas.js` | scene.dll per-area passage cost and the sum over met areas | `oracle_areas` (`M2_AREAS_RECORDING`) |
+    | `record_buildings.js` | building health-percent hook 0x542f80 (piece direction and its draws) | `oracle_buildings` (`M2_BUILDINGS_RECORDING`) |
+    | `record_finder.js` | building place finder requests, reshuffles, place tests, deliveries | `oracle_finder` (`M2_FINDER_RECORDING`) |
+    | `record_economy.js` | Pay and building prices | `oracle_economy` (`M2_ECONOMY_RECORDING`) |
+
+    `M2_TARGETS_RECORDING` and `M2_BUILDINGS_RECORDING` take several files
+    joined by `;`. The recordings are large and are not committed.
+  * `exec.js` runs the console commands in `<tmp>/m2oracle-<pid>-commands.txt`
+    (one per line) when that file exists, else it spawns 12 rats. For
+    example `m2SpawnCrowd "hero_warrior" "player" 3` adds heroes, and
+    `m2SetPlayerGold 20000` then `m2KingdomAI 1` start the Kingdom Bot, which
+    builds, hires and places flags (that drives the place finder, prices,
+    payments and flag payouts).
 
 Scripts log to files in the temp folder (`m2oracle-*.log`, `*.jsonl`).
 Calls into the game run from the main thread's message loop (`GetMessageA`

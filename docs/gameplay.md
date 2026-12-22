@@ -6,7 +6,7 @@ What heroes, monsters and citizens decide, how buildings are built, upgraded and
 
 - Same as simulation.md: **[O] observed** in disassembly or shipped data, with an address; **[I] inferred** from observed code but not seen directly or run; **[U] unknown**. Addresses without a module prefix are in `Majesty2.exe` (image base 0x400000).
 - Numbers that come from the player's install (definitions, `.set` files, console scripts) are read at run time and are not repeated here beyond examples. Constants compiled into the exe are given with their address.
-- **Checked against the running game:** nothing in this file yet. Section 8 lists what to record for each part.
+- **Checked against the running game:** the behaviour timers and motive counting (3.4, 3.6), task choice (4.1.3), target allure (5.2, 5.3), the flag and death prizes and GiveMoney (5.4.3, 7.4.4, 7.4.5), the per-area passage cost without a walker (2), the building piece direction (6.5), the place finder (6.11), Pay and building prices (7.2.2). Each such section says so; 8.0 lists the recordings and what they did not reach.
 - **Checked twice against the asm:** the per-area passage cost (section 2), the behaviour first deadline and cadence (3.4), task evaluation, sorting and choice with the slot-16 skip (4.1.3), hero allure (5.2), the attack bounty amounts (5.4.3), building cost and daily income (7.2.2, 7.4.2) and the building health pipeline (6.5) were each read a second time by someone who had not written them; the corrections that came out of it are in the code and the text.
 
 ---
@@ -104,6 +104,7 @@ The pather's cost walks (`m2_sim::cost`) take the cost of other entities' areas 
   3. With the class's descriptor flags (+0x1c): a hit in the handle's ignore mask costs 0; with blockers counted, a hit in the profile's blocker mask (+0xc) costs 100000. Shipped obstacles.set gives no flags, so neither applies [O data].
   4. Otherwise `eProfile::ObstacleCost` (0x1005f2a0): the profile's cost for the class, 100000 past the end of its table.
 - **Sum over the met areas (scene 0x100eeb30) [O]:** last area first; the running total is kept as f32, but the compare with 100000 uses the unrounded sum, and the function returns the unrounded last sum (left in st0). At 100000 or more it returns exactly 100000 and, if asked, records the blockage (`{1, owner}`).
+- **Checked at run time** (8.0, `tests/oracle_areas.rs`): 1,485 area costs and 148,514 sums recorded on single_01 match `passage::area_cost` and `areas_cost` to the bit, blockages included. Every recorded call had no walker entity (handle +0 = 0) and a class the profile prices, so the walker rules of step 2 and the class flags of step 3 were not reached.
 - [I] The collider mask test is implemented by tag name (a collider "collides with" another if its `collideWith` tags contain the other's `colliderId`); the tag-to-bit numbering was not traced.
 - [U] Which entities set +0xb7 bit 0 and the zones +0xdf bit 4 (stationary); both are inputs.
 
@@ -319,6 +320,8 @@ while alive in game mode (§3.6). [O]
 
 #### 3.4.1 First deadline (0x4b6aac–0x4b6b13) [O]
 
+**Checked at run time** (8.0): 45 first deadlines match, the delay bits and the deadline.
+
 With P = UpdatePeriod (f32) and A = P·4.0, all in f64:
 
     secs = f32( ((r · (A − (−A))) · c₁ + (−A) · c₂) + A · 1.5 )
@@ -330,6 +333,8 @@ r = 2²⁴−1 → 0x3f75c28f (959 ms). `num::first_update_secs`.
 
 #### 3.4.2 Cadence (0x4b68a0) [O]
 
+**Checked at run time** (8.0): 57,421 gates, draws and next deadlines match (speed 1, UpdateFrequency 1.0).
+
 - Skip unless +0x31, or +0x44 ≠ 0 and now ≥ +0x44 (u32 compare, `jb`).
 - Draw; pass when u ≤ UpdateFrequency (f64 compare against the f32,
   `test ah,0x41; jp`; NaN fails). A failed draw leaves the deadline and
@@ -340,6 +345,8 @@ r = 2²⁴−1 → 0x3f75c28f (959 ms). `num::first_update_secs`.
   trunc(k·P·1000) with that product order. `num::update_delay_ms`.
 
 #### 3.4.3 Hero ask period (0x4b63fe) [O]
+
+**Checked at run time** (8.0): 57,421 periods and 57,376 ask-timer deadlines match.
 
 Every everyday update draws: `period = f32((r · 2⁻²⁵ + 1) · HeroAskPeriod)`
 (30–45 s at the default; 45.0 itself is reached after rounding). The ask
@@ -428,6 +435,8 @@ index 0x41fdc0) vt+0x68(0), then the class's StartWork (vt+0x40) or
 StartRelaxation (vt+0x44) with the previous task name.
 
 ### 3.6 Motive counting (Motivator) [O]
+
+**Checked at run time** (8.0): 123 Count calls (value, counter and motive flip) match `Motivator::task_done`.
 
 - Count 0x4f1320 (a task of the current motive finished): m = current; if
   max_tasks[m] ≤ 0 return; counter[m] += 1; if refresh[m]:
@@ -685,6 +694,8 @@ Slot 16 is the shared "return true" 0x6e49c0 in 25 of the 33 task classes (Attac
   feeds the motivator counter, then Stop and choose again.
 
 #### 4.1.3 Choosing a task
+
+**Checked at run time** (8.0): 2,242 candidate sorts, 1,558 evaluation walks with the slot-16 skip and 729 ChooseBest calls match.
 
 - [O] Evaluate 0x4271a0(out, param): clears the global candidate vector
   0x00a0f4c0, calls slot 20 (CollectCandidates), then 0x426f90:
@@ -1175,6 +1186,8 @@ Where R gets its order [O]:
 
 #### 5.2.3 Evaluate (vt[3] 0x4c2580) [O]
 
+**Checked at run time** (8.0): the 834 hero scores whose term inputs were recorded (attack, loot and safety tasks) match `HeroTargetManager::evaluate` to the bit with the lazily loaded globals (0x4c12f0), and the factors of 33 hero managers equal what `targets::data` loads from the defs. Flag, casting, purchase and the other tasks read inputs the recorder does not log.
+
 | Task id | Allure |
 |---|---|
 | AttackQuest, ProtectQuest | `(Flag + st(Dist)) + st(Danger)` |
@@ -1201,6 +1214,8 @@ Example (unit test `attack_entity_hand_checked`): cl_dist 3, L 2, target 5 away,
 Code: `allure::{HeroAllureFactors, HeroTargetManager, TargetWorld, order_reward, dist2d, danger_of, TaskKind}`.
 
 ### 5.3 Other target managers [O]
+
+**Checked at run time** (8.0): 1,628 HeroMonsterTargetManager scores (factors of 101 managers equal the defs), 141 peasant and 250 taxer GoSafety scores match.
 
 **HeroMonsterTargetManager** (vt 0x88e448, ctor 0x4c4410, loader 0x4c3b70):
 - Fields: +8 `cl_dist`, +0xc `cl_danger` (default 1), +0x14 `relations` map.
@@ -1276,6 +1291,8 @@ SetFearFlagAction 0x595180 works the same way. ChangeOrderAction 0x5962b0 also g
 **RemoveOrder** (vt[8] 0x597af0; RemoveOrderAction 0x595cd0) never refunds. It fires 0x6ad15b, and 0x6ad155 when the flag is left empty.
 
 #### 5.4.3 Paying out [O]
+
+**Checked at run time** (8.0): one attack-flag payout (orders summed to 100, plus the dead rat's purse 10, gives 110 to the one hero) matches `flag_reward_sum` and `flag_prize_total`. Protect and explore payouts were not seen.
 
 **Recipients** (0x5975e0, called with the target and a relation code):
 - heroes whose area bounds meet the sphere of radius `m2Radius_PresentPrize` (read through
@@ -1608,6 +1625,8 @@ another extender (index 0x429310, lists +0x24 / +0x3c), stores +0x50, and starts
 states 1 and 4 (0x5431f0). `building::building_state`.
 
 ### 6.5 Health-percent pipeline (0x549820 per quant; 0x548fc0 on a hit)
+
+**Checked at run time** (8.0): 19,337 calls of 0x542f80 (18,644 with a zero hit vector, three draws each) make the draws of `piece_direction`, and the 18,004 recorded with their direction match it to the bit. The x256 scale when the percent did not fall is observed too (17,493 calls); the falling factor (pow) is not modelled.
 
 `building::HpTracker::update` [O, asm 0x549c28..0x549ee3]:
 - `p = value / max * 100` in f64; `pct = f32(p)`. When Building +0x80 is set, 0x546400 runs
@@ -2137,6 +2156,7 @@ Valid operators are ==, !=, >, << (less), >= and <<= (less or equal). Anything e
 5. **Save.** Only `spawned_entities` (0x68fac0). The timer is not saved, and event 0x6ad199 is ignored (0x68f760).
 
 ##### BuildingSpawnPlaceFinder (scene extender vt 0x8b27b4, SE 0xad8504) [O asm]
+- **Checked at run time** (8.0, `tests/oracle_finder.rs`): two recordings with 21 requests (9 on queue A with the synced generator, 12 on B with `xRnd::std`) replay through `PlaceFinder` to the bit: the reshuffles (table and generator after), the search boxes, 132 steps with 2,998 place tests (candidate positions) and 20 deliveries. The table built in the process equals `SpiralTable::build()`, checked through its first shuffle. Making the probe (0x545010) can draw `xRnd::std` before the reshuffle (4 draws over 11 requests); it never drew the synced generator.
 - **Scheduling.** The quant (vt+0x24, 0x685110) runs in scene bucket {1,0} (QuantInfo 0x542830). simulation.md gives the per-quant order bucket(1), entities NC 8, bucket(2), entities NC 9, bucket(3), so the finder runs before the spawner ticks:
   - a request made in quant N is first searched in quant N+1;
   - a finished request is removed one quant later.
@@ -2408,6 +2428,7 @@ Rust: `treasure.rs` (`Treasure`, trait `Keeper` for the Set/Add override, `pay`,
 - [U] How a mission selects shops/commodities by version (`ShopVersionSelector` DDA 0x57b030, `ShopsFilter` 0x57a3a0, mission "shops" data 0x587510 "> while loading shops mission data", `RemoveInvalidShops` inside 0x588070's range) was not traced.
 
 #### 7.2.2 Prices (GetCost, vtable slot 6) [O]
+- **Checked at run time** (8.0): 25 building prices (10 first of their kind, 15 raised) match `prices::building_cost`, and 40 Pay calls (11 paid by the kingdom) match `treasure::pay`.
 - Base (0x58c620): a copy of the shops.set Cost (+0x5c).
 - **Buildings** (0x4ce130): `n` = number of buildings of the same entity the buying kingdom already owns (registry 0x538110); `n` times `cost += f32(cost * f32(1/m2BuildingCostChangeCoefficient))` (Scale then AddAll); then RoundTo(10). With the shipped coefficient 2.0 each owned building raises the price by half (150, 230, 340, ...); the default 1.0 would double it.
 - **Unit upgrade** (0x4cd430): the recruit cost of the target entity (first `units` commodity for that entity in the mission's shops, 0x449670, else the zero keeper), then `Scale(f32(m2UpgradeCostCoefficient_1))` and `Scale(f32((level-1)*m2UpgradeCostCoefficient_2 + 1))`, level = the unit's Level +0x1c; without a unit the plain recruit cost. This matches the .con comment `cost = base*k1*(1 + k2*(level-1))`, with two f32 roundings.
@@ -2771,12 +2792,15 @@ store (`st()`); float to int truncates (`fistp` with chop, `_ftol2`).
 
 #### 7.4.4 Giving gold to a unit
 
+**Checked at run time** (8.0): 421 GiveMoney calls (both purses before and after, and the result) match `give_money`.
+
 [O] **Unit::GiveMoney 0x718280**(this = Unit, f32 amount): tax card +0x44,
 personal card +0x48 (keeper at card+0x20; slot 3 Set, slot 4 Add). None →
 false. Both → `Add(money, f32(amount*0.5))` to tax then personal. One → all
 to it. FX "loot_coin" at "head_fx_point"; true. 0x7185b0 gives a keeper's money.
 
 #### 7.4.5 Death
+- **Checked at run time** (8.0): 85 unit takes match `take_unit_treasures`, and 94 prize splits give `f32(total/n)` to each recipient (408 shares). A death with no Unit gives a unit part of 0 without calling the take.
 
 - [O] Death OnNotify 0x43a420 (UnitDeath 0x553950, BuildingDeath 0x554f40)
   on notify 0x50 (hit with HP ≤ 0, ApplyHit 0x4d2d80) or 0x4d → 0x43a370:
@@ -2849,18 +2873,39 @@ exact shape of `_IntersectMain` (sphere vs entity bounds); 0x598480.
 
 ## 8. Runtime recordings
 
-Nothing in sections 3 to 7 has been checked against the running game yet. This section says what to record, where, and what the Rust code predicts. Conventions for every item:
+This section says what to record, where, and what the Rust code predicts; 8.0 says what has been recorded and checked. Conventions for every item:
 
 - Addresses are Majesty2.exe VAs for image base 0x400000; a recorder rebases them with the module base. Hooks only read memory (Frida `Interceptor.attach`).
 - Floats are logged as raw u32 bits, so f32 results can be compared bit for bit.
 - The synced generator is `xRnd::randomizer` (pointer at IAT 0x87d0d0: +0 state, +4 counter); log state and counter at every hook so the draw order can be replayed. The game clock is `eQuantImpl::current` (pointer at 0x87d090).
 - Output goes to `<tmp>/m2oracle-<pid>-<area>.jsonl`, like the other recorders in `tools/oracle`.
-- Two recorders are drafted and have not been run: `tools/oracle/record_behaviour.js` (section 8.1) and `tools/oracle/record_targets.js` (section 8.3). The other areas list hook points only.
+- Recorders: `tools/oracle/record_behaviour.js` (8.1), `record_tasks.js` (8.2), `record_targets.js` (8.3), `record_areas.js` (section 2), `record_buildings.js` and `record_finder.js` (8.4), `record_economy.js` (8.5). The `tests/oracle_*.rs` of m2-game replay them (tools/oracle/README.md). Items without a recorder list hook points only.
+
+### 8.0 Results
+
+Recorded on single_01 in one hidden game (Majesty2.exe at its image base, scene.dll relocated) with heroes, rats and skeletons spawned by console, then with the Kingdom Bot (`m2KingdomAI 1`, after `m2SetPlayerGold 20000`) building, hiring and placing flags. Every check is to the bit (f32 bits, generator state and counter); nothing disagreed, so no m2-game code changed.
+
+| Area | Test (env var) | Checked | Not reached |
+|---|---|---|---|
+| Behaviours (3.4, 3.6, 3.10) | `oracle_behaviour` (`M2_BEHAVIOUR_RECORDING`) | 45 first deadlines; 57,421 cadence draws and deadlines, ask periods and updates; 57,376 ask timers; 82 crazy draws; 123 motive counts; 4 safety entries | SOS draws (none recorded); a passing crazy draw; speeds other than 1 |
+| Task choice (4.1.3) | `oracle_tasks` (`M2_TASKS_RECORDING`) | 2,242 sorts, 1,558 walks with the skip, 729 ChooseBest | |
+| Target allure (5.2, 5.3) | `oracle_targets` (`M2_TARGETS_RECORDING`, files joined by `;`) | 834 hero, 1,628 hero-monster, 141 peasant and 250 taxer scores; 134 managers' factors against the defs | scores whose inputs are not logged (flags, casting, purchases, theft with statues and health): 1,953 |
+| Prizes and gold (5.4.3, 7.4.4, 7.4.5) | `oracle_targets` | 1 flag payout, 94 splits, 85 takes, 421 GiveMoney | protect and explore payouts; building cash machine takes |
+| Areas (2) | `oracle_areas` (`M2_AREAS_RECORDING`) | 1,485 area costs, 148,514 sums | calls with a walker entity; class flags |
+| Building health (6.5) | `oracle_buildings` (`M2_BUILDINGS_RECORDING`, `;`) | 19,337 calls with their draws, 18,004 with the direction | fire-threshold draws (8.4 item 4) |
+| Place finder (6.11) | `oracle_finder` (`M2_FINDER_RECORDING`) | 21 requests and shuffles, 2,998 place tests, 20 deliveries, the table build | a search that runs off the table |
+| Prices and Pay (7.2) | `oracle_economy` (`M2_ECONOMY_RECORDING`) | 25 building prices, 40 payments | taxes and duty (8.5.2), income and days (8.5.3) |
+
+Notes from the runs:
+
+- The allure globals (0x9b5384, 0x9b5410) hold 1.0 until 0x4c12f0 loads them at the first evaluation; a snapshot taken earlier is stale. Loaded: hero 0.1, 1.0, 30.0, 20.0, 2.0, 1.5, 1.0, 1.0, 0, 0; monster 0.1, 2.0, 0, 0.
+- A behaviour object's address is reused by later entities, so a replay keys its state by the first-deadline event, not by address alone.
+- None of the 1,485 area records had a walker entity, so the walker paths of `area_cost` are checked against the asm only.
 
 ### 8.1 Behaviours
 
 Purpose: confirm the draw order and the exact float results of section 3
-with a read-only recorder (draft: `tools/oracle/record_behaviour.js`, not run). All
+with a read-only recorder (`tools/oracle/record_behaviour.js`, run: see 8.0). All
 addresses are Majesty2.exe VAs (image base 0x400000; rebase with the
 module base). Floats are logged as u32 bits.
 
@@ -3197,7 +3242,7 @@ floats as raw u32 bits, output <tmp>/m2oracle-<pid>-guards.jsonl.
 
 #### 8.4.2 Spawning
 
-Not run.
+Items 1, 2 and 6 are recorded by `tools/oracle/record_finder.js` (see 8.0); items 3, 4, 5 and 7 are not.
 
 1. **Spiral table.**
    - In a fresh process, hook 0x685bf4, where the table build ends and before the first shuffle.
