@@ -2,6 +2,8 @@
 //! citizens decide, how buildings are built, upgraded and hire, and how gold
 //! moves. Traced from Majesty2.exe; see docs/gameplay.md.
 //!
+//! * [`behaviour`]: the behaviour classes (strategy, quant order, motivation,
+//!   modifiers and reflexes) that pick what a unit does next.
 //! * [`buildings`]: construction, repair, upgrades, guards, spawn programs,
 //!   hiring and production, residents and research.
 //! * [`consts`]: the console settings (`m2*`) with their defaults and the
@@ -14,6 +16,7 @@
 //! * [`economy`]: treasuries, cash cards and machines, taxes, income,
 //!   rewards, shops and prices.
 
+pub mod behaviour;
 pub mod buildings;
 pub mod consts;
 pub mod defs;
