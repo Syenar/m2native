@@ -15,3 +15,4 @@ m2-terrain.workspace = true
 m2-world.workspace = true
 m2-txml.workspace = true
 m2-def.workspace = true
+m2-render.workspace = true

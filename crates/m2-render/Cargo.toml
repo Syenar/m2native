@@ -1,0 +1,22 @@
+[package]
+name = "m2-render"
+description = "wgpu renderer for Majesty 2 maps and models, matching the original's look"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+m2-vfs.workspace = true
+m2-sdl.workspace = true
+m2-mesh.workspace = true
+m2-terrain.workspace = true
+m2-world.workspace = true
+m2-anim.workspace = true
+m2-fx.workspace = true
+wgpu = "31"
+glam = { version = "0.30", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+ddsfile = "0.6"
+png = "0.18"
+pollster = "1"

@@ -8,15 +8,8 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 m2-vfs.workspace = true
-m2-sdl.workspace = true
-m2-mesh.workspace = true
-m2-terrain.workspace = true
+m2-render.workspace = true
 wgpu = "31"
 winit = "0.30"
 glam = { version = "0.30", features = ["bytemuck"] }
-bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
-ddsfile = "0.6"
-png = "0.18"
-m2-world.workspace = true
-m2-anim.workspace = true

@@ -1,0 +1,907 @@
+//! The wgpu side: uploads a [`Scene`], keeps one pipeline per state set and
+//! draws a frame in the original's order: the water reflection into its own
+//! target first, then the layers from background to alpha.
+
+use crate::material::{rgba, Blend};
+use crate::scene::{flags, Cull, Draw, Layer, Scene};
+use crate::texture::{TexFormat, TexKind, TextureData};
+use crate::vertex::Vertex;
+use anyhow::{bail, Context, Result};
+use glam::{Mat4, Vec3};
+use std::collections::HashMap;
+use wgpu::util::DeviceExt;
+
+/// Off-screen frames and the water reflection use this UNORM format (the
+/// original shades in gamma space, see `texture.rs`).
+pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// eWaterReflection's render target edge (scene.dll, r_waterReflectionSize).
+pub const REFLECTION_SIZE: u32 = 512;
+const DRAW_STRIDE: u64 = 256;
+/// The global wind sway direction (render.dll SetupWind: (0.4, 0.91, 0)).
+const WIND_DIR: [f32; 2] = [0.4, 0.91];
+
+pub struct Gpu {
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+impl Gpu {
+    /// An adapter and device with BC texture support, able to present to
+    /// `surface` when one is given.
+    pub async fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Gpu> {
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: surface,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await
+            .context("no graphics adapter")?;
+        if !adapter.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
+            bail!("the graphics adapter has no BC (DXT) texture support");
+        }
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor { required_features: wgpu::Features::TEXTURE_COMPRESSION_BC, ..Default::default() })
+            .await?;
+        Ok(Gpu { instance, adapter, device, queue })
+    }
+
+    /// A device for off-screen rendering only.
+    pub fn headless() -> Result<Gpu> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        pollster::block_on(Gpu::new(instance, None))
+    }
+}
+
+/// Where a frame is seen from.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    /// World to view (left-handed, z up).
+    pub view: Mat4,
+    /// View to clip, D3D depth 0..1.
+    pub proj: Mat4,
+    pub eye: Vec3,
+    /// The camera's orbit distance; haze moves out past 100.
+    pub distance: f32,
+    /// Seconds since the scene started.
+    pub time: f32,
+}
+
+/// Replace a left-handed perspective's depth range (glam `perspective_lh`
+/// layout), keeping its field of view.
+pub fn with_depth_range(proj: Mat4, near: f32, far: f32) -> Mat4 {
+    let mut m = proj;
+    let r = far / (far - near);
+    m.z_axis.z = r;
+    m.w_axis.z = -r * near;
+    m
+}
+
+/// Mirror through the plane z = h.
+pub fn mirror_z(h: f32) -> Mat4 {
+    Mat4::from_translation(Vec3::new(0.0, 0.0, 2.0 * h)) * Mat4::from_scale(Vec3::new(1.0, 1.0, -1.0))
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct FrameU {
+    view_proj: [[f32; 4]; 4],
+    main_view_proj: [[f32; 4]; 4],
+    sky_world: [[f32; 4]; 4],
+    eye: [f32; 4],
+    sun_dir: [f32; 4],
+    sun_diffuse: [f32; 4],
+    ambient: [f32; 4],
+    specular: [f32; 4],
+    haze: [f32; 4],
+    haze_color: [f32; 4],
+    haze_bound: [f32; 4],
+    fog: [f32; 4],
+    fog_xform: [f32; 4],
+    wind: [f32; 4],
+    clip: [f32; 4],
+    sky: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct DrawU {
+    mode: [u32; 4],
+    luminosity: [f32; 4],
+    tfactor: [f32; 4],
+    color: [f32; 4],
+    params: [f32; 4],
+    uv_x: [f32; 4],
+    uv_y: [f32; 4],
+    misc: [f32; 4],
+    pad: [f32; 32],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct PipeKey {
+    blend: Blend,
+    z: u8,
+    cull: Cull,
+    mirrored: bool,
+    sky: bool,
+    format: wgpu::TextureFormat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct MatKey {
+    t: [usize; 3],
+    cube: usize,
+    volume: usize,
+    clamp: bool,
+}
+
+/// A draw ready to record: its source (static or dynamic buffers), range,
+/// material bind group and uniform slot.
+struct GpuDraw {
+    draw: Draw,
+    bind: MatKey,
+}
+
+struct Geometry {
+    vbuf: wgpu::Buffer,
+    ibuf: wgpu::Buffer,
+    vcap: u64,
+    icap: u64,
+    draws: Vec<GpuDraw>,
+}
+
+/// Effects and other geometry rebuilt every frame, drawn with the scene.
+#[derive(Clone, Debug, Default)]
+pub struct Dynamic {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    pub draws: Vec<Draw>,
+}
+
+pub struct Renderer {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    shader: wgpu::ShaderModule,
+    frame_layout: wgpu::BindGroupLayout,
+    material_layout: wgpu::BindGroupLayout,
+    draw_layout: wgpu::BindGroupLayout,
+    world_layout: wgpu::PipelineLayout,
+    sky_layout: wgpu::PipelineLayout,
+    pipelines: HashMap<PipeKey, wgpu::RenderPipeline>,
+    frame_main: wgpu::Buffer,
+    frame_refl: wgpu::Buffer,
+    bind_main: wgpu::BindGroup,
+    bind_refl: wgpu::BindGroup,
+    views: Vec<wgpu::TextureView>,
+    kinds: Vec<TexKind>,
+    white_cube: usize,
+    flat_volume: usize,
+    wrap: wgpu::Sampler,
+    clamp: wgpu::Sampler,
+    materials: HashMap<MatKey, wgpu::BindGroup>,
+    stat: Geometry,
+    dynamic: Geometry,
+    draw_buf: wgpu::Buffer,
+    draw_bind: wgpu::BindGroup,
+    draw_cap: u64,
+    sky: Option<(wgpu::Buffer, wgpu::Buffer, u32, f32)>,
+    reflection: Option<(wgpu::TextureView, wgpu::TextureView)>,
+    fogmap: wgpu::Texture,
+    fogmap_view: wgpu::TextureView,
+    black_view: wgpu::TextureView,
+    fog: Option<[f32; 4]>,
+    depth: Option<(wgpu::TextureView, u32, u32)>,
+    /// Frame constants that come from the scene.
+    pub env: crate::env::Environment,
+    pub haze_rect: Option<[f32; 4]>,
+    pub water_altitude: f32,
+    global_env: usize,
+    /// Fog of war darkening (PS c12): amount and brightness under fog.
+    pub fog_amount: f32,
+    pub fog_brightness: f32,
+}
+
+fn tex_format(f: TexFormat) -> wgpu::TextureFormat {
+    match f {
+        TexFormat::Rgba8 => wgpu::TextureFormat::Rgba8Unorm,
+        TexFormat::Bc1 => wgpu::TextureFormat::Bc1RgbaUnorm,
+        TexFormat::Bc2 => wgpu::TextureFormat::Bc2RgbaUnorm,
+        TexFormat::Bc3 => wgpu::TextureFormat::Bc3RgbaUnorm,
+    }
+}
+
+/// Upload a texture of any kind with all its stored levels.
+pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, t: &TextureData) -> wgpu::TextureView {
+    let (bytes, edge) = t.format.block();
+    let (dimension, layers, view_dim) = match t.kind {
+        TexKind::D2 => (wgpu::TextureDimension::D2, 1, wgpu::TextureViewDimension::D2),
+        TexKind::Cube => (wgpu::TextureDimension::D2, 6, wgpu::TextureViewDimension::Cube),
+        TexKind::Volume { depth } => (wgpu::TextureDimension::D3, depth.max(1), wgpu::TextureViewDimension::D3),
+    };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(&t.name),
+        size: wgpu::Extent3d { width: t.width, height: t.height, depth_or_array_layers: layers },
+        mip_level_count: t.levels.max(1),
+        sample_count: 1,
+        dimension,
+        format: tex_format(t.format),
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let faces = if t.kind == TexKind::Cube { 6 } else { 1 };
+    for face in 0..faces {
+        for level in 0..t.levels {
+            let Some(data) = t.mips.get((face * t.levels + level) as usize) else { continue };
+            let (w, h) = ((t.width >> level).max(1), (t.height >> level).max(1));
+            let d = match t.kind {
+                TexKind::Volume { depth } => (depth >> level).max(1),
+                _ => 1,
+            };
+            let rows = h.div_ceil(edge);
+            let row = w.div_ceil(edge) * bytes as u32;
+            if (data.len() as u64) < row as u64 * rows as u64 * d as u64 {
+                continue;
+            }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: level,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: face },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(rows) },
+                wgpu::Extent3d { width: w.div_ceil(edge) * edge, height: rows * edge, depth_or_array_layers: d },
+            );
+        }
+    }
+    tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(view_dim), ..Default::default() })
+}
+
+/// The blend states of SetupBlend (render.dll 0x10019e10). Destination alpha
+/// is left alone, so frames stay opaque.
+fn blend_state(b: Blend) -> Option<wgpu::BlendState> {
+    use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as O};
+    let color = match b {
+        Blend::Blend => C { src_factor: F::SrcAlpha, dst_factor: F::OneMinusSrcAlpha, operation: O::Add },
+        Blend::Add => C { src_factor: F::One, dst_factor: F::OneMinusSrc, operation: O::Add },
+        Blend::Sub => C { src_factor: F::One, dst_factor: F::One, operation: O::ReverseSubtract },
+        Blend::Mod2x => C { src_factor: F::Dst, dst_factor: F::Src, operation: O::Add },
+        _ => return None,
+    };
+    Some(wgpu::BlendState { color, alpha: C { src_factor: F::Zero, dst_factor: F::One, operation: O::Add } })
+}
+
+fn entry(binding: u32, visibility: wgpu::ShaderStages, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None }
+}
+
+fn tex_entry(binding: u32, dim: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
+    entry(
+        binding,
+        wgpu::ShaderStages::FRAGMENT,
+        wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: dim, multisampled: false },
+    )
+}
+
+fn uniform_entry(binding: u32, dynamic: bool) -> wgpu::BindGroupLayoutEntry {
+    entry(
+        binding,
+        wgpu::ShaderStages::VERTEX_FRAGMENT,
+        wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: dynamic, min_binding_size: None },
+    )
+}
+
+fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    entry(binding, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering))
+}
+
+fn buffer(device: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor { label: None, size: size.max(16), usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+}
+
+fn target(device: &wgpu::Device, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+impl Renderer {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, scene: &Scene) -> Renderer {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("m2-render"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+        });
+        use wgpu::TextureViewDimension as Dim;
+        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("frame"),
+            entries: &[uniform_entry(0, false), tex_entry(1, Dim::D2), tex_entry(2, Dim::D2), tex_entry(3, Dim::Cube), sampler_entry(4)],
+        });
+        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("material"),
+            entries: &[
+                tex_entry(0, Dim::D2),
+                tex_entry(1, Dim::D2),
+                tex_entry(2, Dim::D2),
+                tex_entry(3, Dim::Cube),
+                tex_entry(4, Dim::D3),
+                sampler_entry(5),
+                sampler_entry(6),
+            ],
+        });
+        let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("draw"), entries: &[uniform_entry(0, true)] });
+        let world_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&frame_layout), Some(&material_layout), Some(&draw_layout)],
+            immediate_size: 0,
+        });
+        let sky_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&frame_layout)], immediate_size: 0 });
+        let sampler = |mode: wgpu::AddressMode| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: mode,
+                address_mode_v: mode,
+                address_mode_w: mode,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                ..Default::default()
+            })
+        };
+        let (wrap, clamp) = (sampler(wgpu::AddressMode::Repeat), sampler(wgpu::AddressMode::ClampToEdge));
+        let mut views: Vec<wgpu::TextureView> = Vec::with_capacity(scene.textures.len() + 3);
+        let mut kinds = Vec::new();
+        for t in &scene.textures {
+            let ok = match t.kind {
+                TexKind::Volume { .. } => t.format == TexFormat::Rgba8,
+                TexKind::Cube => t.width == t.height,
+                TexKind::D2 => true,
+            };
+            let t = if ok {
+                t.clone()
+            } else {
+                eprintln!("texture {}: unsupported layout, shown white", t.name);
+                match t.kind {
+                    TexKind::Cube => TextureData::solid_cube("white cube", [255; 4]),
+                    _ => TextureData::solid("white", [255; 4]),
+                }
+            };
+            views.push(upload(&device, &queue, &t));
+            kinds.push(t.kind);
+        }
+        let white_cube = views.len();
+        views.push(upload(&device, &queue, &TextureData::solid_cube("white cube", [255; 4])));
+        kinds.push(TexKind::Cube);
+        let flat_volume = views.len();
+        let mut flat = TextureData::solid("flat volume", [128, 128, 255, 255]);
+        flat.kind = TexKind::Volume { depth: 1 };
+        views.push(upload(&device, &queue, &flat));
+        kinds.push(flat.kind);
+        let black_view = upload(&device, &queue, &TextureData::solid("black", [0, 0, 0, 255]));
+        let fogmap = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fogmap"),
+            size: wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let fogmap_view = fogmap.create_view(&Default::default());
+        let frame_size = std::mem::size_of::<FrameU>() as u64;
+        let frame_main = buffer(&device, frame_size, wgpu::BufferUsages::UNIFORM);
+        let frame_refl = buffer(&device, frame_size, wgpu::BufferUsages::UNIFORM);
+        let global_env = scene.global_env.unwrap_or(white_cube);
+        let has_water_refl = scene.draws.iter().any(|d| d.material.flags & flags::REAL_REFL != 0);
+        let reflection = has_water_refl.then(|| {
+            let c = target(&device, REFLECTION_SIZE, REFLECTION_SIZE, TARGET_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+            let d = target(&device, REFLECTION_SIZE, REFLECTION_SIZE, DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+            (c.create_view(&Default::default()), d.create_view(&Default::default()))
+        });
+        let frame_bind = |buf: &wgpu::Buffer, refl: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &frame_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&fogmap_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(refl) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&views[global_env]) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&clamp) },
+                ],
+            })
+        };
+        let bind_main = frame_bind(&frame_main, reflection.as_ref().map_or(&black_view, |r| &r.0));
+        let bind_refl = frame_bind(&frame_refl, &black_view);
+        let geometry = |v: &[Vertex], i: &[u32]| {
+            let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: if v.is_empty() { &[0u8; 72] } else { bytemuck::cast_slice(v) },
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            });
+            let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: if i.is_empty() { &[0u8; 12] } else { bytemuck::cast_slice(i) },
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            });
+            Geometry { vcap: vbuf.size(), icap: ibuf.size(), vbuf, ibuf, draws: Vec::new() }
+        };
+        let stat = geometry(&scene.vertices, &scene.indices);
+        let dynamic = geometry(&[], &[]);
+        let draw_cap = (scene.draws.len() as u64 + 64).max(256);
+        let draw_buf = buffer(&device, draw_cap * DRAW_STRIDE, wgpu::BufferUsages::UNIFORM);
+        let draw_bind = Self::draw_bind_group(&device, &draw_layout, &draw_buf);
+        let sky = scene.sky.as_ref().map(|s| {
+            let v = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("sky"),
+                contents: bytemuck::cast_slice(&s.vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let i = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("sky"),
+                contents: bytemuck::cast_slice(&s.indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            (v, i, s.indices.len() as u32, s.scale)
+        });
+        let mut r = Renderer {
+            device,
+            queue,
+            shader,
+            frame_layout,
+            material_layout,
+            draw_layout,
+            world_layout,
+            sky_layout,
+            pipelines: HashMap::new(),
+            frame_main,
+            frame_refl,
+            bind_main,
+            bind_refl,
+            views,
+            kinds,
+            white_cube,
+            flat_volume,
+            wrap,
+            clamp,
+            materials: HashMap::new(),
+            stat,
+            dynamic,
+            draw_buf,
+            draw_bind,
+            draw_cap,
+            sky,
+            reflection,
+            fogmap,
+            fogmap_view,
+            black_view,
+            fog: None,
+            depth: None,
+            env: scene.env.clone(),
+            haze_rect: scene.haze_rect,
+            water_altitude: scene.water_altitude,
+            global_env,
+            fog_amount: 0.7,
+            fog_brightness: 0.0,
+        };
+        r.stat.draws = scene.draws.iter().map(|d| r.gpu_draw(d)).collect();
+        r
+    }
+
+    fn draw_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buf: &wgpu::Buffer) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: buf,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(std::mem::size_of::<DrawU>() as u64),
+                }),
+            }],
+        })
+    }
+
+    /// Add a texture after creation (effects load theirs lazily); returns
+    /// its index for [`Draw`] materials.
+    pub fn add_texture(&mut self, t: &TextureData) -> usize {
+        self.views.push(upload(&self.device, &self.queue, t));
+        self.kinds.push(t.kind);
+        self.views.len() - 1
+    }
+
+    fn view_of(&self, i: Option<usize>, kind: TexKind) -> usize {
+        match i {
+            Some(i) if i < self.views.len() && std::mem::discriminant(&self.kinds[i]) == std::mem::discriminant(&kind) => i,
+            _ => match kind {
+                TexKind::D2 => 0,
+                TexKind::Cube => self.global_env,
+                TexKind::Volume { .. } => self.flat_volume,
+            },
+        }
+    }
+
+    fn gpu_draw(&mut self, d: &Draw) -> GpuDraw {
+        let m = &d.material;
+        let key = MatKey {
+            t: [
+                self.view_of(m.textures[0], TexKind::D2),
+                self.view_of(m.textures[1].or(m.textures[0]), TexKind::D2),
+                self.view_of(m.textures[2], TexKind::D2),
+            ],
+            cube: self.view_of(m.cube, TexKind::Cube),
+            volume: self.view_of(m.volume, TexKind::Volume { depth: 0 }),
+            clamp: m.clamp,
+        };
+        if !self.materials.contains_key(&key) {
+            let v = &self.views;
+            let s0 = if key.clamp { &self.clamp } else { &self.wrap };
+            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.material_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&v[key.t[0]]) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&v[key.t[1]]) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&v[key.t[2]]) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&v[key.cube]) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&v[key.volume]) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(s0) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.wrap) },
+                ],
+            });
+            self.materials.insert(key, bind);
+        }
+        GpuDraw { draw: d.clone(), bind: key }
+    }
+
+    /// Replace the per-frame geometry.
+    pub fn set_dynamic(&mut self, d: &Dynamic) {
+        let vbytes = std::mem::size_of_val(d.vertices.as_slice()) as u64;
+        let ibytes = std::mem::size_of_val(d.indices.as_slice()) as u64;
+        if vbytes > self.dynamic.vcap {
+            self.dynamic.vcap = vbytes.next_power_of_two();
+            self.dynamic.vbuf = buffer(&self.device, self.dynamic.vcap, wgpu::BufferUsages::VERTEX);
+        }
+        if ibytes > self.dynamic.icap {
+            self.dynamic.icap = ibytes.next_power_of_two();
+            self.dynamic.ibuf = buffer(&self.device, self.dynamic.icap, wgpu::BufferUsages::INDEX);
+        }
+        if vbytes > 0 {
+            self.queue.write_buffer(&self.dynamic.vbuf, 0, bytemuck::cast_slice(&d.vertices));
+        }
+        if ibytes > 0 {
+            self.queue.write_buffer(&self.dynamic.ibuf, 0, bytemuck::cast_slice(&d.indices));
+        }
+        let draws: Vec<GpuDraw> = d.draws.iter().map(|x| self.gpu_draw(x)).collect();
+        self.dynamic.draws = draws;
+    }
+
+    /// Rewrite the scene's vertices (a posed skin).
+    pub fn update_vertices(&self, v: &[Vertex]) {
+        self.queue.write_buffer(&self.stat.vbuf, 0, bytemuck::cast_slice(v));
+    }
+
+    /// The fog of war map (256x256 RGBA, visibility in alpha) and its
+    /// placement: uv = (xy - xform.xy) * xform.zw. None turns fog off.
+    pub fn set_fog(&mut self, map: Option<(&[u8], [f32; 4])>) {
+        self.fog = map.map(|(bytes, xform)| {
+            self.queue.write_texture(
+                self.fogmap.as_image_copy(),
+                bytes,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256 * 4), rows_per_image: Some(256) },
+                wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
+            );
+            xform
+        });
+    }
+
+    fn pipeline(&mut self, key: PipeKey) {
+        if self.pipelines.contains_key(&key) {
+            return;
+        }
+        let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x4, 5 => Float32x4];
+        let (vs, fs, layout) = if key.sky { ("vs_sky", "fs_sky", &self.sky_layout) } else { ("vs_main", "fs_main", &self.world_layout) };
+        let p = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(if key.sky { "sky" } else { "world" }),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &self.shader,
+                entry_point: Some(vs),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &attrs,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                // D3D's front faces are clockwise; a mirrored view flips them.
+                front_face: if key.mirrored { wgpu::FrontFace::Ccw } else { wgpu::FrontFace::Cw },
+                cull_mode: match key.cull {
+                    Cull::None => None,
+                    Cull::Back => Some(wgpu::Face::Back),
+                },
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(key.z == 2),
+                depth_compare: Some(if key.z == 0 { wgpu::CompareFunction::Always } else { wgpu::CompareFunction::LessEqual }),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &self.shader,
+                entry_point: Some(fs),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: key.format, blend: blend_state(key.blend), write_mask: wgpu::ColorWrites::COLOR })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.pipelines.insert(key, p);
+    }
+
+    fn key(d: &Draw, mirrored: bool, format: wgpu::TextureFormat) -> PipeKey {
+        let blend = match d.material.blend {
+            Blend::Invalid | Blend::Test | Blend::TestEqual => Blend::None,
+            b => b,
+        };
+        PipeKey { blend, z: d.layer.z_mode(), cull: d.cull, mirrored, sky: false, format }
+    }
+
+    fn frame_constants(&self, view_proj: Mat4, main_view_proj: Mat4, v: &View, clip: Option<f32>) -> FrameU {
+        let sun = self.env.sun();
+        let haze = self.env.haze_range(v.distance);
+        let h = self.water_altitude;
+        let theta = sun.direction[1].atan2(sun.direction[0]);
+        let sky_scale = self.sky.as_ref().map_or(1.0, |s| s.3);
+        let sky_world = Mat4::from_translation(Vec3::new(v.eye.x, v.eye.y, h))
+            * Mat4::from_rotation_z(theta + std::f32::consts::PI)
+            * Mat4::from_scale(Vec3::splat(sky_scale))
+            * Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0));
+        let bound = self.haze_rect.unwrap_or([-1e9, -1e9, 1e9, 1e9]);
+        let wind = self.env.wind.amplitude * 0.05;
+        FrameU {
+            view_proj: view_proj.to_cols_array_2d(),
+            main_view_proj: main_view_proj.to_cols_array_2d(),
+            sky_world: sky_world.to_cols_array_2d(),
+            eye: [v.eye.x, v.eye.y, v.eye.z, v.time],
+            sun_dir: [sun.direction[0], sun.direction[1], sun.direction[2], 0.0],
+            sun_diffuse: sun.diffuse_intensity,
+            ambient: sun.ambient,
+            specular: sun.specular,
+            haze: match haze {
+                Some((s, e)) => [1.0 / (e - s), e, 25.0, 1.0],
+                None => [0.0, 1e9, 25.0, 0.0],
+            },
+            haze_color: rgba(self.env.haze.color),
+            haze_bound: bound,
+            fog: [self.fog_amount, self.fog_brightness, self.fog.is_some() as u32 as f32, 0.0],
+            fog_xform: self.fog.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+            wind: [WIND_DIR[0] * wind, WIND_DIR[1] * wind, std::f32::consts::TAU * (v.time * 0.25).fract(), 0.0],
+            clip: match clip {
+                Some(z) => [1.0, z, 0.0, 0.0],
+                None => [0.0; 4],
+            },
+            sky: [theta.cos(), theta.sin(), h, 0.0],
+        }
+    }
+
+    fn draw_uniform(&self, d: &Draw, time: f32) -> DrawU {
+        let m = &d.material;
+        let mut f = m.flags;
+        if d.layer != Layer::Background {
+            if self.env.haze.enable {
+                f |= flags::HAZE;
+            }
+            if self.fog.is_some() {
+                f |= flags::FOGMAP;
+            }
+        }
+        let phase = if m.period > 0.0 { (time / m.period).fract() } else { 0.0 };
+        DrawU {
+            mode: [m.kind as u32, f, m.alpharef as u32, 0],
+            luminosity: m.luminosity,
+            tfactor: m.tfactor,
+            color: m.color,
+            params: m.params,
+            uv_x: m.uv[0],
+            uv_y: m.uv[1],
+            misc: [-d.layer.bias() / 65535.0, phase, 0.0, 0.0],
+            pad: [0.0; 32],
+        }
+    }
+
+    /// Draw a frame into `target` (`w` x `h`, `format`).
+    pub fn render(&mut self, target_view: &wgpu::TextureView, format: wgpu::TextureFormat, w: u32, h: u32, v: &View) {
+        if self.depth.as_ref().is_none_or(|d| d.1 != w || d.2 != h) {
+            let t = target(&self.device, w, h, DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+            self.depth = Some((t.create_view(&Default::default()), w, h));
+        }
+        let vp = v.proj * v.view;
+        // The mirrored camera: same projection with near 0.5 and the haze end
+        // as far plane (eWaterReflection), mirrored through the water plane.
+        let far = self.env.haze_range(v.distance).map_or(4200.0, |r| r.1);
+        let refl_vp = with_depth_range(v.proj, 0.5, far.max(1.0)) * v.view * mirror_z(self.water_altitude);
+        let main_u = self.frame_constants(vp, vp, v, None);
+        let refl_u = self.frame_constants(refl_vp, vp, v, Some(self.water_altitude));
+        self.queue.write_buffer(&self.frame_main, 0, bytemuck::bytes_of(&main_u));
+        self.queue.write_buffer(&self.frame_refl, 0, bytemuck::bytes_of(&refl_u));
+
+        // Uniform slots: static draws first, then dynamic ones.
+        let n = (self.stat.draws.len() + self.dynamic.draws.len()) as u64;
+        if n > self.draw_cap {
+            self.draw_cap = n.next_power_of_two();
+            self.draw_buf = buffer(&self.device, self.draw_cap * DRAW_STRIDE, wgpu::BufferUsages::UNIFORM);
+            self.draw_bind = Self::draw_bind_group(&self.device, &self.draw_layout, &self.draw_buf);
+        }
+        let mut bytes: Vec<u8> = Vec::with_capacity((n * DRAW_STRIDE) as usize);
+        for d in self.stat.draws.iter().chain(&self.dynamic.draws) {
+            bytes.extend_from_slice(bytemuck::bytes_of(&self.draw_uniform(&d.draw, v.time)));
+        }
+        if !bytes.is_empty() {
+            self.queue.write_buffer(&self.draw_buf, 0, &bytes);
+        }
+
+        // Draw order: layers in turn; alpha back to front by distance.
+        let ns = self.stat.draws.len();
+        let mut order: Vec<(Layer, f32, bool, usize)> = Vec::with_capacity(n as usize);
+        for (k, d) in self.stat.draws.iter().map(|d| (false, d)).chain(self.dynamic.draws.iter().map(|d| (true, d))).enumerate() {
+            let (dynamic, d) = d;
+            let dist = (Vec3::from(d.draw.center) - v.eye).length();
+            let i = if dynamic { k - ns } else { k };
+            order.push((d.draw.layer, if d.draw.layer.sorted() { -dist } else { 0.0 }, dynamic, i));
+        }
+        order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+
+        let water_refl = self.reflection.is_some();
+        for &(layer, _, dynamic, i) in &order {
+            let d = if dynamic { &self.dynamic.draws[i].draw } else { &self.stat.draws[i].draw };
+            let k = Self::key(d, false, format);
+            let r = water_refl && layer.reflected();
+            let kr = Self::key(d, true, TARGET_FORMAT);
+            self.pipeline(k);
+            if r {
+                self.pipeline(kr);
+            }
+        }
+        let sky_key = |mirrored, format| PipeKey { blend: Blend::Blend, z: 0, cull: Cull::None, mirrored, sky: true, format };
+        if self.sky.is_some() {
+            self.pipeline(sky_key(false, format));
+            if water_refl {
+                self.pipeline(sky_key(true, TARGET_FORMAT));
+            }
+        }
+
+        let clear = {
+            let c = rgba(self.env.haze.color);
+            wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 }
+        };
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        let passes: Vec<(bool, &wgpu::TextureView, &wgpu::TextureView)> = {
+            let mut p = Vec::new();
+            if let Some((c, d)) = &self.reflection {
+                p.push((true, c, d));
+            }
+            p.push((false, target_view, &self.depth.as_ref().unwrap().0));
+            p
+        };
+        for (mirrored, color, depth) in passes {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(if mirrored { "water reflection" } else { "main" }),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let fmt = if mirrored { TARGET_FORMAT } else { format };
+            let frame_bind = if mirrored { &self.bind_refl } else { &self.bind_main };
+            pass.set_bind_group(0, frame_bind, &[]);
+            if let Some((vb, ib, count, _)) = &self.sky {
+                pass.set_pipeline(&self.pipelines[&sky_key(mirrored, fmt)]);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*count, 0, 0..1);
+            }
+            let mut bound: Option<bool> = None;
+            for &(layer, _, dynamic, i) in &order {
+                if mirrored && !layer.reflected() {
+                    continue;
+                }
+                let g = if dynamic { &self.dynamic } else { &self.stat };
+                let gd = &g.draws[i];
+                if bound != Some(dynamic) {
+                    pass.set_vertex_buffer(0, g.vbuf.slice(..));
+                    pass.set_index_buffer(g.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    bound = Some(dynamic);
+                }
+                let slot = if dynamic { ns + i } else { i } as u64;
+                pass.set_pipeline(&self.pipelines[&Self::key(&gd.draw, mirrored, fmt)]);
+                pass.set_bind_group(1, &self.materials[&gd.bind], &[]);
+                pass.set_bind_group(2, &self.draw_bind, &[(slot * DRAW_STRIDE) as u32]);
+                pass.draw_indexed(gd.draw.first_index..gd.draw.first_index + gd.draw.index_count, 0, 0..1);
+            }
+        }
+        self.queue.submit([enc.finish()]);
+    }
+
+    /// Render one frame off screen and read it back as RGBA rows.
+    pub fn capture(&mut self, w: u32, h: u32, v: &View) -> Result<Vec<u8>> {
+        let tex = target(&self.device, w, h, TARGET_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        self.render(&tex.create_view(&Default::default()), TARGET_FORMAT, w, h, v);
+        let row = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (row * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([enc.finish()]);
+        buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        self.device.poll(wgpu::PollType::wait_indefinitely())?;
+        let data = buf.slice(..).get_mapped_range()?.to_vec();
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h as usize {
+            out.extend_from_slice(&data[y * row as usize..y * row as usize + w as usize * 4]);
+        }
+        Ok(out)
+    }
+}
+
+/// Write RGBA rows as a PNG.
+pub fn save_png(path: &str, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
+    let file = std::fs::File::create(path).with_context(|| path.to_owned())?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()?.write_image_data(rgba)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn depth_range_keeps_the_field_of_view() {
+        let p = Mat4::perspective_lh(1.0, 1.5, 1.0, 100.0);
+        let q = with_depth_range(p, 0.5, 50.0);
+        assert_eq!(q, Mat4::perspective_lh(1.0, 1.5, 0.5, 50.0));
+        let m = mirror_z(2.0);
+        assert!((m.transform_point3(Vec3::new(1.0, 2.0, 5.0)) - Vec3::new(1.0, 2.0, -1.0)).length() < 1e-6);
+    }
+}
