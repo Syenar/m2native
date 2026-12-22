@@ -21,5 +21,6 @@ pub mod economy;
 pub mod install;
 pub mod passage;
 pub mod sdl;
+pub mod sort;
 pub mod targets;
 pub mod tasks;

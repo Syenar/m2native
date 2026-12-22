@@ -153,6 +153,27 @@ pub fn is_prize_recipient(c: &PrizeCandidate) -> bool {
     !c.is_dead_itself && c.hero && c.has_unit && !c.in_building && c.relation == RELATION_WAR && c.alive
 }
 
+/// The scene query behind 0x5975e0. `sphere` returns the entities whose
+/// area bounds meet the sphere around `centre` (the dead's +0x54/+0x58/+0x5c)
+/// with radius `m2Radius_PresentPrize` (read through 0x4e3080 and stored as
+/// f32 at 0x597605; eSphereGeneric 0x52b630), in the order of the scene's
+/// spatial index (`xSpatial::_IntersectMain(sphere, 1, dead)`). It is a test
+/// of 3D bounds against the sphere, not of the centre distance; the exact
+/// inclusion rule lives in scene.dll and is one of the recorded checks.
+pub trait PrizeQuery {
+    type Id: Copy;
+    fn sphere(&self, centre: [f32; 3], radius: f32) -> Vec<Self::Id>;
+    fn candidate(&self, dead: Self::Id, id: Self::Id) -> PrizeCandidate;
+}
+
+/// 0x5975e0 (relation argument 1): the prize recipients, in query order.
+pub fn prize_recipients<Q: PrizeQuery>(q: &Q, dead: Q::Id, centre: [f32; 3], radius_present_prize: f32) -> Vec<Q::Id> {
+    q.sphere(centre, radius_present_prize)
+        .into_iter()
+        .filter(|&id| is_prize_recipient(&q.candidate(dead, id)))
+        .collect()
+}
+
 /// 0x597280: nothing when `total <= 0` (NaN goes through); otherwise
 /// `share = f32(total / n)` given to each recipient in query order through
 /// `GiveMoney`. Returns the share.
@@ -688,5 +709,28 @@ mod tests {
         let chest = chests.iter().find(|c| c.0 == "chest.def").expect("chest.def treasures").1;
         assert!(chest.has(Kind::Money));
         assert_eq!(chest.get(Kind::Money), 50.0);
+    }
+
+    #[test]
+    fn prize_query_filters_in_order() {
+        struct W;
+        impl PrizeQuery for W {
+            type Id = u32;
+            fn sphere(&self, _c: [f32; 3], r: f32) -> Vec<u32> {
+                assert_eq!(r, 17.0);
+                vec![5, 1, 9, 3]
+            }
+            fn candidate(&self, dead: u32, id: u32) -> PrizeCandidate {
+                PrizeCandidate {
+                    is_dead_itself: id == dead,
+                    hero: id != 9,
+                    has_unit: true,
+                    in_building: false,
+                    relation: RELATION_WAR,
+                    alive: true,
+                }
+            }
+        }
+        assert_eq!(prize_recipients(&W, 1, [0.0; 3], 17.0), vec![5, 3]);
     }
 }

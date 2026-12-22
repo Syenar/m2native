@@ -25,4 +25,4 @@ pub mod purchase;
 pub mod safety;
 pub(crate) use crate::sdl;
 pub mod sensor;
-pub mod sort;
+pub(crate) use crate::sort;

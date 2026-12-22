@@ -171,6 +171,10 @@ pub struct HpUpdate {
     pub change: HpChange,
     /// Health percent as stored (f32).
     pub percent: f32,
+    /// The stored percent before this update (+0xc0). The rising and falling
+    /// handlers (0x547a30, 0x5485c0) run before +0xc0 is written and read
+    /// this value (the piece price +0xc4 = (P - last) / pieces, minimum 1e-7).
+    pub prev: f32,
     /// Health percent fell below 95 % from at or above 95 % (extra block 0x549d49, which needs has_static).
     pub crossed_below_95: bool,
     /// Construction finished in this update (0x544420): only for `Rising` with in_build and percent >= 100.
@@ -188,17 +192,32 @@ pub struct HpTracker {
 
 impl HpTracker {
     /// Runs the health-percent check of 0x549820 (per quant, `hit` = zero) or of the hit handler
-    /// 0x548fc0 (`hit` = hit direction). On a real change, 0x542f80 always runs: with a zero
-    /// `hit` it makes three synced draws (see [`piece_direction`]). The fire thresholds 0x547320
-    /// may draw more for effect variants (0x71bcc0); that is not modelled here.
-    pub fn update(&mut self, health: &ValueBounds, in_build: bool, hit: [f32; 3], rng: &mut Lcg) -> HpUpdate {
+    /// 0x548fc0 (`hit` = hit direction). On a real change the fire thresholds run first
+    /// (0x547320 with the stored and the new percent, 0x549c98 / 0x5490ff): crossing 25, 50 or
+    /// 75 % in either direction starts effects that make one synced draw per effect node with
+    /// variants (0x71bc50 -> 0x71bfb0 -> 0x71bcc0); the caller does that in `fire(last, pct, rng)`.
+    /// Then 0x542f80 always runs: with a zero `hit` it makes three synced draws (see
+    /// [`piece_direction`]). `reloaded`: Building +0x80 is set, so 0x546400 ran first and the
+    /// percent is re-read from its f32 store (0x549c43 / 0x5490ae) before the change test.
+    pub fn update(
+        &mut self,
+        health: &ValueBounds,
+        in_build: bool,
+        hit: [f32; 3],
+        reloaded: bool,
+        fire: &mut dyn FnMut(f32, f32, &mut Lcg),
+        rng: &mut Lcg,
+    ) -> HpUpdate {
         let p = health.percent();
         let pct = st(p);
-        let mut out = HpUpdate { change: HpChange::None, percent: pct, crossed_below_95: false, completed: false, impulse: hit };
+        let p = if reloaded { pct as f64 } else { p };
+        let prev = self.last;
+        let mut out = HpUpdate { change: HpChange::None, percent: pct, prev, crossed_below_95: false, completed: false, impulse: hit };
         let d = (self.last as f64 - p).abs();
         if d < 1e-6f32 as f64 {
             return out;
         }
+        fire(self.last, pct, rng);
         out.crossed_below_95 = (pct as f64) < 95.0 && self.last as f64 >= 95.0;
         out.impulse = piece_direction(hit, rng);
         if !(pct > 0.0) {
@@ -216,12 +235,17 @@ impl HpTracker {
     }
 }
 
-/// Direction for flying pieces (0x542f80). A non-zero `hit` is normalised. A zero `hit`
-/// makes three synced draws r1, r2, r3 (in that order) and uses
-/// `x = 5 - (r3>>8)%10`, `y = 5 - (r2>>8)%10`, `z = -5 - ((r1>>8)%10)%5`, normalised.
+/// geometry.dll `Vec3::K`, the unit z vector, used when a direction is too short to normalise.
+pub const VEC3_K: [f32; 3] = [0.0, 0.0, 1.0];
+
+/// Direction for flying pieces (0x542f80). A `hit` with `len² > 0` is normalised. Otherwise
+/// (zero or NaN, `test ah,5; jp` at 0x542ff6) three synced draws r1, r2, r3 (in that order) give
+/// `x = 5 - (r3>>8)%10`, `y = 5 - (r2>>8)%10`, `z = -5 - ((r1>>8)%10)%5`, normalised. A vector
+/// with `len² <= 1e-10` (f32 at 0x9b92c4; tests 0x542ff8, 0x54314d) is not normalised: the result
+/// is [`VEC3_K`] (0x54317d).
 pub fn piece_direction(hit: [f32; 3], rng: &mut Lcg) -> [f32; 3] {
     let len2 = hit[0] as f64 * hit[0] as f64 + hit[1] as f64 * hit[1] as f64 + hit[2] as f64 * hit[2] as f64;
-    let v = if len2 <= 0.0 {
+    let v = if !(len2 > 0.0) {
         let r1 = rng.next_raw();
         let r2 = rng.next_raw();
         let r3 = rng.next_raw();
@@ -234,8 +258,8 @@ pub fn piece_direction(hit: [f32; 3], rng: &mut Lcg) -> [f32; 3] {
         hit
     };
     let l2 = v[0] as f64 * v[0] as f64 + v[1] as f64 * v[1] as f64 + v[2] as f64 * v[2] as f64;
-    if l2 <= 0.0 {
-        return v;
+    if !(l2 > 1e-10f32 as f64) {
+        return VEC3_K;
     }
     let inv = 1.0 / l2.sqrt();
     [st(v[0] as f64 * inv), st(v[1] as f64 * inv), st(v[2] as f64 * inv)]
@@ -403,6 +427,11 @@ mod tests {
         let mut c = Lcg::new(1);
         let _ = piece_direction([3.0, 0.0, 4.0], &mut c);
         assert_eq!(c, Lcg::new(1));
+        // too short to normalise: the unit z vector, no draw; NaN draws
+        assert_eq!(piece_direction([1e-6, 0.0, 0.0], &mut c), VEC3_K);
+        assert_eq!(c, Lcg::new(1));
+        let _ = piece_direction([f32::NAN, 0.0, 0.0], &mut c);
+        assert_eq!(c.counter, Lcg::new(1).counter + 3);
     }
 
     #[test]
@@ -410,22 +439,28 @@ mod tests {
         let mut rng = Lcg::new(7);
         let mut t = HpTracker { last: 50.0 };
         let mut h = ValueBounds::bounded(500.0, 0.0, 1000.0);
-        let u = t.update(&h, true, [0.0; 3], &mut rng);
+        let mut fired = Vec::new();
+        let mut fire = |last: f32, pct: f32, _: &mut Lcg| fired.push((last, pct));
+        let u = t.update(&h, true, [0.0; 3], false, &mut fire, &mut rng);
         assert_eq!(u.change, HpChange::None);
         assert_eq!(rng, Lcg::new(7));
         h.value = 1000.0;
-        let u = t.update(&h, true, [0.0; 3], &mut rng);
+        let u = t.update(&h, true, [0.0; 3], false, &mut fire, &mut rng);
         assert_eq!(u.change, HpChange::Rising);
+        assert_eq!(u.prev, 50.0);
         assert!(u.completed);
         assert_eq!(rng.counter, Lcg::new(7).counter + 3);
         h.value = 900.0;
-        let u = t.update(&h, false, [1.0, 0.0, 0.0], &mut rng);
+        let u = t.update(&h, false, [1.0, 0.0, 0.0], false, &mut fire, &mut rng);
         assert_eq!(u.change, HpChange::Falling);
+        assert_eq!(u.prev, 100.0);
         assert!(u.crossed_below_95);
         h.value = 0.0;
-        let u = t.update(&h, false, [1.0, 0.0, 0.0], &mut rng);
+        let u = t.update(&h, false, [1.0, 0.0, 0.0], false, &mut fire, &mut rng);
         assert_eq!(u.change, HpChange::Destroyed);
         assert_eq!(t.last, 90.0);
+        drop(fire);
+        assert_eq!(fired, vec![(50.0, 100.0), (100.0, 90.0), (90.0, 0.0)]);
     }
 
     #[test]

@@ -1,11 +1,17 @@
 //! MSVC 8 `std::sort` (introsort) and its insertion sort, generic over a
 //! "comes before" predicate, so ties come out in the engine's order.
 //!
-//! Used by the engine for task candidates (0x427a70 driver, insertion sort
-//! 0x427990, partition 0x4276c0, heap helpers 0x427940/0x427a10; predicate
-//! "allure descending") and purchase needs (0x4ffb70 driver, insertion sort
-//! 0x4fe3e0). `_ISORT_MAX` is 32: ranges of 32 or fewer elements go straight
-//! to the stable insertion sort.
+//! Used by the engine for task candidates (driver 0x427a70, insertion sort
+//! 0x427990, partition 0x4276c0, median 0x4274c0 / 0x427430, heap helpers
+//! 0x427940 / 0x427a10 / 0x4278c0; predicate "allure descending", see
+//! [`crate::tasks::sort`]) and purchase needs (driver 0x4ffb70, insertion
+//! sort 0x4fe3e0). `_ISORT_MAX` is 32: ranges of 32 or fewer elements go
+//! straight to the stable insertion sort.
+//!
+//! Two ports written independently from the asm (task candidates and
+//! purchase needs) were compared before they were merged into this one:
+//! the same output on 24,000 random inputs of up to 399 elements with many
+//! ties, and the same heap fallback and partition on every size up to 299.
 
 /// Sort `v` like MSVC 8 `std::sort(first, last, pred)`.
 /// `before(a, b)` is the strict-weak "a goes before b" predicate.
@@ -87,7 +93,7 @@ fn median<T, F: Fn(&T, &T) -> bool>(v: &mut [T], first: usize, mid: usize, last:
 }
 
 /// MSVC 8 `_Unguarded_partition`: returns the equal range.
-fn unguarded_partition<T, F: Fn(&T, &T) -> bool>(v: &mut [T], first: usize, last: usize, lt: &F) -> (usize, usize) {
+pub(crate) fn unguarded_partition<T, F: Fn(&T, &T) -> bool>(v: &mut [T], first: usize, last: usize, lt: &F) -> (usize, usize) {
     let mid = first + (last - first) / 2;
     median(v, first, mid, last - 1, lt);
     let mut pfirst = mid;
@@ -150,7 +156,7 @@ fn unguarded_partition<T, F: Fn(&T, &T) -> bool>(v: &mut [T], first: usize, last
 
 /// `make_heap` + `sort_heap` (`_Push_heap`/`_Adjust_heap` with the hole
 /// method), reached only when the depth budget runs out.
-fn heap_sort<T: Clone, F: Fn(&T, &T) -> bool>(v: &mut [T], first: usize, last: usize, lt: &F) {
+pub(crate) fn heap_sort<T: Clone, F: Fn(&T, &T) -> bool>(v: &mut [T], first: usize, last: usize, lt: &F) {
     let n = last - first;
     // make_heap: for hole = n/2 down to 1: adjust(hole-1, n, val)
     let mut hole = n / 2;

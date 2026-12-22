@@ -134,16 +134,43 @@ pub fn first_deadline_secs(period: f32, r24: u32) -> f32 {
 pub const HERO_ASK_PERIOD: f32 = 30.0;
 pub const SAFETY_TIMER: f32 = 5.0;
 
+/// m2AIFix1 (0xabee0c), on by default and not set by the shipped scripts:
+/// the cadence then scales the update period by the scene's game speed.
+pub const AI_FIX1_DEFAULT: bool = true;
+
+/// What one behaviour quant asks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CadenceStep {
+    /// The elixir timer (+0x48) fired; the caller uses an elixir when the
+    /// unit's motive is work.
+    pub elixir: bool,
+    /// Run the behaviour update (0x4b6780) now.
+    pub update: bool,
+}
+
 impl BehaviourCadence {
-    /// One quant. Returns true when the behaviour should update now.
-    /// `speed` is the unit's speed factor, used only with `ai_fix1`.
-    pub fn quant(&mut self, current: i64, rng: &mut Lcg, ai_fix1: bool, speed: f32) -> bool {
+    /// One quant of `Behaviour::OnNotify` (NC 9, 0x4b69e6), after the
+    /// alive, game-mode and lock gates (the caller's), in the engine's
+    /// order: on the first quant the first-deadline draw; then the elixir
+    /// timer (its first poll draws); then the cadence 0x4b68a0 (one draw
+    /// when due or forced), all in the same quant. `speed` is the scene's
+    /// game speed (`eQuantControl::Speed`), used only with `ai_fix1`. The
+    /// whole quant, with the strategy start, is in m2-game
+    /// (`behaviour::Behaviour::on_quant`).
+    pub fn quant(&mut self, current: i64, rng: &mut Lcg, ai_fix1: bool, speed: f32) -> CadenceStep {
         if !self.started {
             self.started = true;
             let r24 = rng.next_raw() >> 8;
             self.next = set(current, first_deadline_secs(UPDATE_PERIOD, r24));
-            return false;
         }
+        let elixir = self.elixir.poll(current, ELIXIR_PERIOD, rng);
+        let update = self.cadence(current, rng, ai_fix1, speed);
+        CadenceStep { elixir, update }
+    }
+
+    /// 0x4b68a0: when due (or forced) one synced draw against
+    /// m2Behavoiur_UpdateFrequency, then the next deadline.
+    fn cadence(&mut self, current: i64, rng: &mut Lcg, ai_fix1: bool, speed: f32) -> bool {
         if !(self.forced || (self.next != 0 && current >= self.next)) {
             return false;
         }
@@ -201,15 +228,26 @@ mod tests {
     fn behaviour_cadence() {
         let mut rng = Lcg::new(1);
         let mut b = BehaviourCadence::default();
-        assert!(!b.quant(0, &mut rng, false, 1.0));
+        // First quant: the first-deadline draw, then the elixir timer's
+        // first poll (a draw, and it fires), and no update yet.
+        let mut two = Lcg::new(1);
+        two.next_raw();
+        two.next_raw();
+        assert_eq!(b.quant(0, &mut rng, false, 1.0), CadenceStep { elixir: true, update: false });
+        assert_eq!(rng.next_raw(), two.clone().next_raw());
+        let mut rng = two;
         assert!(b.next >= 240 && b.next <= 960);
         let c0 = rng.clone();
-        assert!(!b.quant(b.next - 1, &mut rng, false, 1.0));
+        assert!(!b.quant(b.next - 1, &mut rng, false, 1.0).update);
         assert_eq!(rng.next_raw(), c0.clone().next_raw()); // no draw before the deadline
         let mut rng2 = c0.clone();
         let t = b.next;
-        assert!(b.quant(t, &mut rng2, false, 1.0));
+        assert!(b.quant(t, &mut rng2, false, 1.0).update);
         assert_eq!(b.next, t + 100);
+        // Forced before the first quant: the update runs on the first quant.
+        let mut f = BehaviourCadence { forced: true, ..Default::default() };
+        assert!(f.quant(0, &mut Lcg::new(1), AI_FIX1_DEFAULT, 1.0).update);
+        assert_eq!(f.next, 100);
     }
 
     #[test]
