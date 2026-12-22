@@ -451,6 +451,7 @@ impl App {
             Screen::Game(g, _) => {
                 let (evs, over) = g.hud.input(input);
                 let acts: Vec<HudAction> = evs.iter().map(|e| g.hud.action(e)).collect();
+                let leave = acts.contains(&HudAction::Menu);
                 for a in acts {
                     match a {
                         HudAction::TogglePause => {
@@ -479,9 +480,26 @@ impl App {
                     g.click(x, y, w, h);
                 }
                 self.sounds(&evs);
+                // The in-game menu button: back to the main menu, as Escape.
+                if leave {
+                    self.leave_mission();
+                }
             }
             _ => {}
         }
+    }
+
+    /// Drop the mission and show the main menu, with a fresh sound engine so
+    /// the mission's music and ambience stop.
+    fn leave_mission(&mut self) {
+        if self.audio.is_some() {
+            self.audio = None;
+            self.audio = audio::Audio::new(self.vfs.clone());
+        }
+        self.screen = match self.open_menu() {
+            Some(m) => Screen::Menu(m),
+            None => Screen::Start,
+        };
     }
 
     fn redraw(&mut self) {
@@ -686,17 +704,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 match (&mut self.screen, &event.logical_key) {
-                    (Screen::Game(..), Key::Named(NamedKey::Escape)) => {
-                        // A fresh sound engine: the mission's music and ambience stop.
-                        if self.audio.is_some() {
-                            self.audio = None;
-                            self.audio = audio::Audio::new(self.vfs.clone());
-                        }
-                        self.screen = match self.open_menu() {
-                            Some(m) => Screen::Menu(m),
-                            None => Screen::Start,
-                        };
-                    }
+                    (Screen::Game(..), Key::Named(NamedKey::Escape)) => self.leave_mission(),
                     (Screen::Menu(m), Key::Named(NamedKey::Escape)) => {
                         if m.win.name.eq_ignore_ascii_case("MENU_MAIN") {
                             el.exit();

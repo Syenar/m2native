@@ -49,9 +49,10 @@ up during the game are drawn from their finished `NAME_l0` model.
 player's kingdom, the day, the advisor panel with the mission's messages, the
 selection panel (name, task, health, gold, level; a guild offers its hero for
 R), the minimap (`minimap.dds` of the map, with a dot per unit and building
-coloured by side and the camera's spot; clicking it moves the camera), and the
-pause button. Space pauses, + and - change the game speed. Left click selects
-the unit (or building) under the cursor.
+coloured by side and the camera's spot; clicking it moves the camera), the
+pause button and the in-game menu button (back to the main menu, as Escape).
+Space pauses, + and - change the game speed. Left click selects the unit (or
+building) under the cursor.
 
 **World** (`world/`). One deterministic tick (`World::quant`) on `m2-sim`'s
 `QuantControl`, in the game's order:
