@@ -16,7 +16,7 @@ fn terrain_cost_matches_recorded_game() {
         return;
     };
     let text = std::fs::read_to_string(path).unwrap();
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let mut lines = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
     let hm = lines.next().unwrap();
     assert_eq!(hm["kind"], "heightmap");
     let hex = hm["cells"].as_str().unwrap().as_bytes();

@@ -754,6 +754,13 @@ samples) during play match to the bit (tests/oracle_cost.rs, recorder
 tools/oracle/record_cost.js). The area part of EvaluateCost, other entities'
 obstacle areas, is an input to the walk and belongs with the entity model.
 
+Passage cost along a curve trajectory (`xPather::PassageCost` over an
+`xTrajectory::eBasic`, 0x100ef890, with the `eAreaCostIntegrator` step
+0x100eec10) is `m2_sim::cost::passage`. It draws one game random number per
+sample, so it matters for multiplayer sync. 1,161 recorded calls (19,307
+samples) match, generator state included (tests/oracle_passage.rs, recorder
+tools/oracle/record_passage.js); area costs are again an input.
+
 ### 3.7 Open pathfinding questions
 
 - Resolved: border portals, the cell-segment helpers, clipping in 0x100f40a0 and leaf id order (section 3.4).

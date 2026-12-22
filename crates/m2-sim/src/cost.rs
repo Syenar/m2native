@@ -151,3 +151,73 @@ pub fn evaluate(grid: &CostGrid, t: &CostTables, from: V2, to: V2, start: f32, k
     }
     (last, false, steps)
 }
+
+/// One step of `eAreaCostIntegrator` (0x100eec10): the terrain cost from
+/// `*from` to `to` (which becomes the new `*from`) and, unless that blocks,
+/// the area cost `area(old from, to)` on top. `area` returns what
+/// `xPather::PassageCost` over the met areas (0x100eeb30) returns.
+/// Returns the step cost (unrounded) and the terrain part as stored.
+pub fn area_step(grid: &CostGrid, t: &CostTables, from: &mut V2, to: V2, area: &mut impl FnMut(V2, V2) -> f64) -> (f64, f32) {
+    let old = *from;
+    let terrain = integrate(grid, t, from, to);
+    if terrain >= w(BLOCKED) {
+        return (terrain, st(terrain));
+    }
+    let a = area(old, to);
+    (a + w(st(terrain)), st(terrain))
+}
+
+/// One sample of [`passage`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sample {
+    pub t: f32,
+    pub p: V2,
+    pub terrain: f32,
+    pub acc: f32,
+}
+
+/// `xPather::PassageCost(eHandle, xTrajectory::eBasic, t0, t1, eBlockage*)`
+/// (0x100ef890): walks the trajectory from `t0` towards `t1` in random steps
+/// of half a metre on average (one draw of the game generator each), adding
+/// [`area_step`] costs, until the cost reaches 100000 or `t1` is passed.
+pub fn passage(
+    grid: &CostGrid,
+    tab: &CostTables,
+    traj: &crate::curve::Traj,
+    t0: f32,
+    t1: f32,
+    k: f32,
+    rng: &mut crate::num::Lcg,
+    mut area: impl FnMut(V2, V2) -> f64,
+) -> (f32, Vec<Sample>) {
+    let mut acc = 0.0f32;
+    let mut t = t0;
+    let mut from = traj.position(t0);
+    let mut out = Vec::new();
+    if !(t0 < t1) {
+        return (acc, out);
+    }
+    let mut total = w(acc);
+    while total < w(BLOCKED) {
+        let r = (rng.next_raw() >> 8) as f64;
+        let len = traj.len();
+        let div = if len <= 1e-5f32 { 1e-5f32 } else { len };
+        let tn = w(t) + (r * (1.0 / 16_777_216.0) + 0.5) / w(div) * w(k);
+        t = if tn < 0.0 {
+            0.0
+        } else if 1.0 < tn {
+            1.0
+        } else {
+            st(tn)
+        };
+        let p = traj.position(t);
+        let (c, terrain) = area_step(grid, tab, &mut from, p, &mut area);
+        total = c + w(acc);
+        acc = st(total);
+        out.push(Sample { t, p, terrain, acc });
+        if total >= w(BLOCKED) || !(t < t1) {
+            break;
+        }
+    }
+    (acc, out)
+}
