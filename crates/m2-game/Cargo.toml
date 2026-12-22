@@ -1,0 +1,14 @@
+[package]
+name = "m2-game"
+description = "Majesty 2 gameplay rules: AI decisions, buildings, economy and the data they read (traced from Majesty2.exe)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+m2-vfs.workspace = true
+m2-sdl.workspace = true
+m2-txml.workspace = true
+m2-def.workspace = true
+m2-sim.workspace = true
+thiserror.workspace = true
