@@ -264,7 +264,7 @@ if pending_deletes { PurgeDeletes() }
 - **Real-time subscribers:** UI only.
 
 **AI Behaviour cadence** (0x4b68a0, from `Behaviour::OnNotify` 0x4b6980 on NC 9, only when the owner is valid and `scene+0x504` GameMode is set):
-- **First quant:** `d44 = set(0.24 + 0.72*u01())` (one synced draw, 0x4b6aac-0x4b6b13), plus an elixir periodic timer `+0x48` at 10.0 s.
+- **First quant:** `d44 = set(s)` with one synced draw (0x4b6aac-0x4b6b13): `p = UpdatePeriod*4`, `s = f32(((p - -p)*r24*c - p*0.9f) + p*1.5)`, `c` = f32 5.3644179e-08 (0x88d7c8), `0.9f` = f32 0.9 (0x88ba54), in that x87 order. About `0.24 + 0.72*u01()`, but that shortcut is a millisecond off for 149 of the 2^24 draws (r24 = 0 gives 240 ms, not 239). Plus an elixir periodic timer `+0x48` at 10.0 s.
 - **Then:** proceed only if forced (`+0x31`), or `d44 != 0 && current >= d44`.
 - **Always draw** one synced LCG value: `u = (s>>8)*2^-24`. Continue only if `u <= m2Behavoiur_UpdateFrequency` (0xabed4c, default 1.0). With the default the gate always passes, but the draw is still consumed.
 - On pass: update, then `d44 = current + trunc((AIFix1 ? Speed() : 1.0) * 0.1 * 1000)`.

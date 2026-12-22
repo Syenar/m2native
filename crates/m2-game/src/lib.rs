@@ -3,5 +3,6 @@
 //! moves. Traced from Majesty2.exe; see docs/gameplay.md.
 
 pub mod consts;
+pub mod defs;
 pub mod install;
 pub mod sdl;

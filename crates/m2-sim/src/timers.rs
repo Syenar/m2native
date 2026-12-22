@@ -117,6 +117,20 @@ pub struct BehaviourCadence {
 
 pub const ELIXIR_PERIOD: f32 = 10.0;
 pub const UPDATE_FREQUENCY: f64 = 1.0; // m2Behavoiur_UpdateFrequency
+/// m2Behaviour_UpdatePeriod (0xabed1c), f32.
+pub const UPDATE_PERIOD: f32 = 0.1;
+
+/// First deadline after the first quant (Behaviour::OnNotify 0x4b6ab2..):
+/// with `p = period * 4`, `((p - -p) * r24 * c - p * 0.9f) + p * 1.5`
+/// evaluated in x87 order and stored as f32, where `c` is the f32
+/// constant 5.3644179e-08 (0x88d7c8, 0.9 * 2^-24 rounded) and `0.9f` the
+/// f32 0.9 (0x88ba54): about 0.24 + 0.72 * u seconds.
+pub fn first_deadline_secs(period: f32, r24: u32) -> f32 {
+    let p = period as f64 * 4.0;
+    let c = 5.364_417_887_676_609e-8_f32 as f64;
+    let k = 0.9_f32 as f64;
+    (((p - -p) * r24 as f64 * c) + (-p * k) + p * 1.5) as f32
+}
 pub const HERO_ASK_PERIOD: f32 = 30.0;
 pub const SAFETY_TIMER: f32 = 5.0;
 
@@ -126,8 +140,8 @@ impl BehaviourCadence {
     pub fn quant(&mut self, current: i64, rng: &mut Lcg, ai_fix1: bool, speed: f32) -> bool {
         if !self.started {
             self.started = true;
-            let u = rng.unit();
-            self.next = set(current, (0.24 + 0.72 * u) as f32);
+            let r24 = rng.next_raw() >> 8;
+            self.next = set(current, first_deadline_secs(UPDATE_PERIOD, r24));
             return false;
         }
         if !(self.forced || (self.next != 0 && current >= self.next)) {
@@ -139,8 +153,9 @@ impl BehaviourCadence {
             return false;
         }
         self.forced = false;
+        // fldcw with RC = truncate around the fistp (0x4b6944..0x4b696f).
         let k = if ai_fix1 { speed as f64 } else { 1.0 };
-        self.next = current + trunc0(k * 0.1 * 1000.0);
+        self.next = current - trunc0(k * UPDATE_PERIOD as f64 * -1000.0);
         true
     }
 }
@@ -195,5 +210,18 @@ mod tests {
         let t = b.next;
         assert!(b.quant(t, &mut rng2, false, 1.0));
         assert_eq!(b.next, t + 100);
+    }
+
+    #[test]
+    fn first_deadline_exact() {
+        // The x87 sequence differs from f32(0.24 + 0.72 u) for 3.8M of the
+        // 2^24 draws, and by a whole millisecond for 149 of them.
+        let ms = |r24| set(0, first_deadline_secs(UPDATE_PERIOD, r24));
+        assert_eq!(first_deadline_secs(UPDATE_PERIOD, 0), 0.240_000_01_f32);
+        assert_eq!(ms(0), 240);
+        assert_eq!(ms(139_810), 246);
+        assert_eq!(ms(279_620), 252);
+        assert_eq!(ms(302_922), 253);
+        assert_eq!(ms(0xff_ffff), 959);
     }
 }
