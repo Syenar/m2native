@@ -1132,6 +1132,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "m2"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam",
+ "m2-audio",
+ "m2-def",
+ "m2-game",
+ "m2-launch",
+ "m2-net",
+ "m2-render",
+ "m2-sdl",
+ "m2-sim",
+ "m2-terrain",
+ "m2-ui",
+ "m2-vfs",
+ "m2-video",
+ "m2-world",
+ "pollster",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "m2-anim"
 version = "0.1.0"
 dependencies = [

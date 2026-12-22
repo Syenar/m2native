@@ -64,6 +64,7 @@ crates/
   m2-video    Ogg demuxer, Theora decoder, movie player and playlists
   m2tool      command-line inspector and validator
   m2view      model and map viewer
+  m2          the game: front end, world tick, HUD (docs/play.md)
 ```
 
 Planned crates are listed in [MILESTONES.md](MILESTONES.md). Rules that hold

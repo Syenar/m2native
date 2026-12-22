@@ -1,0 +1,738 @@
+//! m2: Majesty 2 played on m2native, from the player's own install.
+//!
+//! The main menu (the game's interface over the menu movie, with its music
+//! and button sounds), Single Mission (or `--map`) loads a mission: the map
+//! as m2-render draws it, the HUD, and the world tick (m2-sim movement and
+//! clock, m2-game behaviour, tasks, spawning and economy) moving the
+//! units, drawn with their animated models.
+//!
+//! ```text
+//! m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]
+//! m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]] [--menu NAME] [--size WxH]
+//! m2 --map NAME --ticks N --headless      (the world tick alone; prints its state hash)
+//! ```
+//!
+//! Window: borderless fullscreen by default, Alt+Enter toggles windowed.
+//! In a mission: WASD or arrows scroll, the wheel zooms, the middle or
+//! right button rotates, left click selects, R recruits at a selected
+//! guild, Space pauses, + and - change the game speed, Home goes to the
+//! castle, Escape goes back to the menu.
+
+mod audio;
+mod game;
+mod hud;
+mod menu;
+mod models;
+mod painter;
+mod world;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use m2_render::{gpu, Renderer};
+use m2_ui::{Gui, Input, MouseButton as UiButton, Painter, UiEvent};
+use m2_vfs::{Edition, Vfs};
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{Fullscreen, Window, WindowId};
+
+use game::Game;
+use hud::HudAction;
+use menu::{Menu, MenuAction};
+use painter::UiPainter;
+use world::{Command, Event};
+
+const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]\n       \
+                     m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]] [--menu NAME] [--size WxH]\n       \
+                     m2 --map NAME --ticks N --headless";
+
+/// The mission Single Mission starts (there is no mission list yet).
+const DEFAULT_MAP: &str = "single_01";
+
+struct Opts {
+    game: Option<PathBuf>,
+    edition: Edition,
+    map: Option<String>,
+    shot: Option<String>,
+    ticks: u32,
+    size: (u32, u32),
+    fullscreen: bool,
+    menu: String,
+    mute: bool,
+    seed: u32,
+    select: Option<String>,
+    distance: Option<f32>,
+    headless: bool,
+}
+
+fn parse() -> Result<Opts> {
+    let mut o = Opts {
+        game: None,
+        edition: Edition::Base,
+        map: None,
+        shot: None,
+        ticks: 0,
+        size: (1280, 720),
+        fullscreen: true,
+        menu: "MENU_MAIN".into(),
+        mute: false,
+        seed: 1,
+        select: None,
+        distance: None,
+        headless: false,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--game" => o.game = Some(args.next().context("--game DIR")?.into()),
+            "--expansion" => o.edition = Edition::Expansion(args.next().context("--expansion N")?.parse()?),
+            "--map" => o.map = Some(args.next().context("--map NAME")?),
+            "--shot" => o.shot = Some(args.next().context("--shot OUT.png")?),
+            "--ticks" => o.ticks = args.next().context("--ticks N")?.parse()?,
+            "--menu" => o.menu = args.next().context("--menu NAME")?,
+            "--select" => o.select = Some(args.next().context("--select DEF")?),
+            "--distance" => o.distance = Some(args.next().context("--distance M")?.parse()?),
+            "--seed" => o.seed = args.next().context("--seed N")?.parse()?,
+            "--size" => {
+                let s = args.next().context("--size WxH")?;
+                let (w, h) = s.split_once('x').context("--size WxH")?;
+                o.size = (w.parse()?, h.parse()?);
+            }
+            "--fullscreen" => o.fullscreen = true,
+            "--windowed" => o.fullscreen = false,
+            "--mute" => o.mute = true,
+            "--headless" => o.headless = true,
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            other => anyhow::bail!("unknown argument {other}\n{USAGE}"),
+        }
+    }
+    Ok(o)
+}
+
+fn default_install() -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    if let Ok(p) = Vfs::find_install(&cwd) {
+        return Some(p);
+    }
+    m2_launch::default_install()
+}
+
+fn main() -> Result<()> {
+    let o = parse()?;
+    let game = o.game.clone().or_else(default_install).context("Majesty 2 install not found; pass --game DIR")?;
+    let vfs = Arc::new(Vfs::mount_install(&game, o.edition)?);
+    if o.headless {
+        return headless(vfs, &o);
+    }
+    if let Some(out) = o.shot.clone() {
+        return shot(vfs, &o, &out);
+    }
+    let gui = Gui::load(&vfs).context("loading the interface")?;
+    let audio = if o.mute { None } else { audio::Audio::new(vfs.clone()) };
+    let el = EventLoop::new()?;
+    let mut app = App {
+        instance: Some(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())),
+        gfx: None,
+        screen: Screen::Start,
+        fullscreen: o.fullscreen,
+        vfs,
+        gui,
+        audio,
+        opts: o,
+        cursor: (0.0, 0.0),
+        drag: None,
+        last: None,
+        keys: [false; 4],
+        modifiers: ModifiersState::empty(),
+        frame_at: std::time::Instant::now(),
+    };
+    el.run_app(&mut app)?;
+    Ok(())
+}
+
+/// The world tick alone: `ticks` lockstep ticks, then the state hash.
+fn headless(vfs: Arc<Vfs>, o: &Opts) -> Result<()> {
+    let dir = game::map_dir(&vfs, o.map.as_deref().unwrap_or(DEFAULT_MAP))?;
+    let water = m2_render::load(&vfs, &dir, None, &m2_render::LoadOptions { sky: false, real_reflection: false, fog: false, grass: false })?.water_altitude;
+    let mut w = world::World::load(vfs, &dir, water, o.seed)?;
+    let t0 = std::time::Instant::now();
+    for _ in 0..o.ticks {
+        w.quant(world::TICK_MS);
+    }
+    let units = w.ents.values().filter(|e| e.is_unit() && e.alive).count();
+    let buildings = w.ents.values().filter(|e| !e.is_unit()).count();
+    println!(
+        "{}: {} ticks ({:.1} game s) in {:.2} s: day {}, {units} units, {buildings} buildings, treasury {}, state hash {:016x}",
+        w.dir,
+        o.ticks,
+        w.now() as f32 / 1000.0,
+        t0.elapsed().as_secs_f32(),
+        w.days.day,
+        w.treasury(w.player),
+        w.hash()
+    );
+    let mut by: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for e in w.ents.values().filter(|e| e.is_unit() && e.alive) {
+        let t = e.unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| world::ai::label(t.kind)).unwrap_or("-");
+        by.entry(e.def.name.clone()).or_default().push(format!("{t} ({:.0}, {:.0})", e.pos.x, e.pos.y));
+    }
+    for (k, v) in by {
+        println!("  {k} x{}: {}", v.len(), v.join(", "));
+    }
+    Ok(())
+}
+
+/// Copy a rendered texture back to the CPU.
+fn readback(device: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture, w: u32, h: u32) -> Result<Vec<u8>> {
+    let row = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: (row * h) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    queue.submit([enc.finish()]);
+    buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::wait_indefinitely())?;
+    let data = buf.slice(..).get_mapped_range()?.to_vec();
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h as usize {
+        out.extend_from_slice(&data[y * row as usize..y * row as usize + w as usize * 4]);
+    }
+    Ok(out)
+}
+
+/// `--shot`: the menu, or a mission after `--ticks` quants, to a PNG.
+fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
+    let (w, h) = o.size;
+    let g = gpu::Gpu::headless()?;
+    let (device, queue) = (g.device.clone(), g.queue.clone());
+    let mut gui = Gui::load(&vfs).context("loading the interface")?;
+    let fmt = gpu::TARGET_FORMAT;
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("shot"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: fmt,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = tex.create_view(&Default::default());
+    let mut painter = UiPainter::new(device.clone(), queue.clone());
+    painter.size = (w, h);
+    if let Some(map) = &o.map {
+        let t0 = std::time::Instant::now();
+        let mut game = Game::load(vfs.clone(), &gui, map, o.seed, (w, h))?;
+        println!("loaded {} in {:.1} s", game.scene.title, t0.elapsed().as_secs_f32());
+        let mut r = Renderer::new(device.clone(), queue.clone(), &game.scene);
+        let t1 = std::time::Instant::now();
+        for _ in 0..o.ticks {
+            game.frame(world::TICK_MS);
+            for ev in std::mem::take(&mut game.events) {
+                if let Event::Message(m) = ev {
+                    let now = game.world.now();
+                    game.hud.advise(&gui, &m, now);
+                }
+            }
+        }
+        if let Some(def) = &o.select {
+            // The one nearest the camera (the castle at the start).
+            let t = game.cam.cam.target;
+            let id = game
+                .world
+                .ents
+                .values()
+                .filter(|e| e.def.name.eq_ignore_ascii_case(def) && e.alive)
+                .min_by(|a, b| {
+                    let da = (a.pos.x - t.x).powi(2) + (a.pos.y - t.y).powi(2);
+                    let db = (b.pos.x - t.x).powi(2) + (b.pos.y - t.y).powi(2);
+                    da.total_cmp(&db)
+                })
+                .map(|e| e.id);
+            game.sel = id;
+            game.focus(id);
+        }
+        if let Some(d) = o.distance {
+            let c = &mut game.cam.cam;
+            c.cfg.distance_min = c.cfg.distance_min.min(d);
+            c.distance = d;
+        }
+        game.cam.update(&game.scene, 50.0);
+        game.hud.update(&game.world, game.sel);
+        game.upload(&mut r);
+        r.render(&view, fmt, w, h, &game.view(w, h));
+        if let Some((img, _)) = &game.hud.minimap {
+            painter.update_image("minimap", img);
+        }
+        let list = game.hud_list(&mut gui);
+        painter.paint(&list, &gui.store);
+        let mut enc = device.create_command_encoder(&Default::default());
+        painter.render(&mut enc, &view, fmt, None);
+        queue.submit([enc.finish()]);
+        let units = game.world.ents.values().filter(|e| e.is_unit() && e.alive).count();
+        println!(
+            "{} ticks ({:.1} game s) in {:.2} s: day {}, {units} units, treasury {}, state hash {:016x}",
+            o.ticks,
+            game.world.now() as f32 / 1000.0,
+            t1.elapsed().as_secs_f32(),
+            game.world.days.day,
+            game.world.treasury(game.world.player),
+            game.world.hash()
+        );
+    } else {
+        let mut menu = Menu::new(&gui, &vfs, &o.menu, w as i32, h as i32)?;
+        for _ in 0..o.ticks.max(1) {
+            menu.advance(0.04);
+        }
+        if let Some(f) = menu.picture() {
+            painter.update_image("movie", f);
+        }
+        let list = menu.draw(&mut gui, &vfs);
+        painter.paint(&list, &gui.store);
+        let mut enc = device.create_command_encoder(&Default::default());
+        painter.render(&mut enc, &view, fmt, Some(wgpu::Color::BLACK));
+        queue.submit([enc.finish()]);
+    }
+    let px = readback(&device, &queue, &tex, w, h)?;
+    gpu::save_png(out, w, h, &px)?;
+    for m in gui.missing.iter().take(8) {
+        println!("  missing {m}");
+    }
+    println!("wrote {out}");
+    Ok(())
+}
+
+/// Fullscreen is borderless windowed (Alt+Tab is instant); Alt+Enter toggles it.
+fn display_mode(fullscreen: bool) -> Option<Fullscreen> {
+    fullscreen.then_some(Fullscreen::Borderless(None))
+}
+
+struct Gfx {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    painter: UiPainter,
+}
+
+enum Screen {
+    Start,
+    Menu(Menu),
+    /// Load this mission on the next frame (the menu stays on screen meanwhile).
+    Loading(Menu, String),
+    Game(Box<Game>, Box<Renderer>),
+}
+
+struct App {
+    instance: Option<wgpu::Instance>,
+    gfx: Option<Gfx>,
+    screen: Screen,
+    fullscreen: bool,
+    vfs: Arc<Vfs>,
+    gui: Gui,
+    audio: Option<audio::Audio>,
+    opts: Opts,
+    cursor: (f64, f64),
+    drag: Option<MouseButton>,
+    last: Option<(f64, f64)>,
+    keys: [bool; 4],
+    modifiers: ModifiersState,
+    frame_at: std::time::Instant,
+}
+
+fn ui_button(b: MouseButton) -> Option<UiButton> {
+    match b {
+        MouseButton::Left => Some(UiButton::Left),
+        MouseButton::Right => Some(UiButton::Right),
+        MouseButton::Middle => Some(UiButton::Middle),
+        _ => None,
+    }
+}
+
+impl App {
+    fn size(&self) -> (u32, u32) {
+        self.gfx.as_ref().map_or(self.opts.size, |g| (g.config.width, g.config.height))
+    }
+
+    fn open_menu(&mut self) -> Option<Menu> {
+        let (w, h) = self.size();
+        match Menu::new(&self.gui, &self.vfs, &self.opts.menu, w as i32, h as i32) {
+            Ok(m) => {
+                if let Some(a) = &self.audio {
+                    a.menu_music();
+                }
+                Some(m)
+            }
+            Err(e) => {
+                eprintln!("menu: {e:#}");
+                None
+            }
+        }
+    }
+
+    fn sounds(&self, evs: &[UiEvent]) {
+        if let Some(a) = &self.audio {
+            for e in evs {
+                if let UiEvent::Sound(s) = e {
+                    a.ui(s);
+                }
+            }
+        }
+    }
+
+    fn load_game(&mut self, map: &str) -> Option<Screen> {
+        let g = self.gfx.as_mut()?;
+        let (w, h) = (g.config.width, g.config.height);
+        let t0 = std::time::Instant::now();
+        match Game::load(self.vfs.clone(), &self.gui, map, self.opts.seed, (w, h)) {
+            Ok(game) => {
+                let r = Renderer::new(g.device.clone(), g.queue.clone(), &game.scene);
+                if let Some((img, _)) = &game.hud.minimap {
+                    g.painter.update_image("minimap", img);
+                }
+                println!("loaded {} in {:.1} s", game.scene.title, t0.elapsed().as_secs_f32());
+                if let Some(a) = &self.audio {
+                    a.stop_menu_music();
+                }
+                Some(Screen::Game(Box::new(game), Box::new(r)))
+            }
+            Err(e) => {
+                eprintln!("{e:#}");
+                None
+            }
+        }
+    }
+
+    fn mouse(&mut self, input: Input, world_click: Option<(f32, f32)>) {
+        let (w, h) = self.size();
+        match &mut self.screen {
+            Screen::Menu(m) => {
+                let evs = m.input(input);
+                let mut act = MenuAction::None;
+                for e in &evs {
+                    let a = m.action(&self.gui, &self.vfs, e);
+                    if a != MenuAction::None {
+                        act = a;
+                    }
+                }
+                self.sounds(&evs);
+                match act {
+                    MenuAction::Play => {
+                        let Screen::Menu(m) = std::mem::replace(&mut self.screen, Screen::Start) else { unreachable!() };
+                        let map = self.opts.map.clone().unwrap_or_else(|| DEFAULT_MAP.to_owned());
+                        self.screen = Screen::Loading(m, map);
+                    }
+                    MenuAction::Exit => self.screen = Screen::Start,
+                    MenuAction::None => {}
+                }
+            }
+            Screen::Game(g, _) => {
+                let (evs, over) = g.hud.input(input);
+                let acts: Vec<HudAction> = evs.iter().map(|e| g.hud.action(e)).collect();
+                for a in acts {
+                    match a {
+                        HudAction::TogglePause => {
+                            let p = g.world.clock.paused();
+                            g.command(Command::Pause(!p));
+                        }
+                        HudAction::Minimap => {
+                            let (x, y) = (self.cursor.0 as i32, self.cursor.1 as i32);
+                            if let Some((wx, wy)) = g.hud.minimap_to_world(x, y) {
+                                g.look_at(wx, wy);
+                            }
+                        }
+                        HudAction::FocusSelection => {
+                            let s = g.sel;
+                            g.focus(s);
+                        }
+                        HudAction::FocusCastle => {
+                            let c = g.castle();
+                            g.sel = c;
+                            g.focus(c);
+                        }
+                        HudAction::Menu | HudAction::None => {}
+                    }
+                }
+                if let (false, Some((x, y))) = (over, world_click) {
+                    g.click(x, y, w, h);
+                }
+                self.sounds(&evs);
+            }
+            _ => {}
+        }
+    }
+
+    fn redraw(&mut self) {
+        if let Screen::Loading(..) = &self.screen {
+            let Screen::Loading(m, map) = std::mem::replace(&mut self.screen, Screen::Start) else { unreachable!() };
+            self.screen = match self.load_game(&map) {
+                Some(s) => s,
+                None => Screen::Menu(m),
+            };
+            self.frame_at = std::time::Instant::now();
+        }
+        let now = std::time::Instant::now();
+        let ms = now.duration_since(self.frame_at).as_millis().min(1000) as u32;
+        self.frame_at = now;
+        let Some(g) = self.gfx.as_mut() else { return };
+        let frame = match g.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                g.surface.configure(&g.device, &g.config);
+                return;
+            }
+            _ => return,
+        };
+        let view = frame.texture.create_view(&Default::default());
+        let (w, h) = (g.config.width, g.config.height);
+        g.painter.size = (w, h);
+        match &mut self.screen {
+            Screen::Menu(m) | Screen::Loading(m, _) => {
+                if m.advance(ms as f64 / 1000.0) {
+                    if let Some(f) = m.picture() {
+                        g.painter.update_image("movie", f);
+                    }
+                }
+                let list = m.draw(&mut self.gui, &self.vfs);
+                g.painter.paint(&list, &self.gui.store);
+                let mut enc = g.device.create_command_encoder(&Default::default());
+                g.painter.render(&mut enc, &view, g.config.format, Some(wgpu::Color::BLACK));
+                g.queue.submit([enc.finish()]);
+            }
+            Screen::Game(gm, r) => {
+                gm.frame(ms.max(1));
+                for ev in std::mem::take(&mut gm.events) {
+                    match ev {
+                        Event::Message(key) => {
+                            let now = gm.world.now();
+                            gm.hud.advise(&self.gui, &key, now);
+                        }
+                        Event::Music { tracks, pause_min, pause_max } => {
+                            if let Some(a) = &self.audio {
+                                a.game_music(tracks, pause_min, pause_max);
+                            }
+                        }
+                        Event::Ambient(name) => {
+                            if let Some(a) = &self.audio {
+                                a.ambient(&name);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(a) = &self.audio {
+                    a.listener(gm.cam.cam.eye(), gm.cam.cam.target);
+                }
+                gm.hud.update(&gm.world, gm.sel);
+                gm.upload(r);
+                r.render(&view, g.config.format, w, h, &gm.view(w, h));
+                let list = gm.hud_list(&mut self.gui);
+                g.painter.paint(&list, &self.gui.store);
+                let mut enc = g.device.create_command_encoder(&Default::default());
+                g.painter.render(&mut enc, &view, g.config.format, None);
+                g.queue.submit([enc.finish()]);
+            }
+            Screen::Start => {}
+        }
+        if let Some(a) = &self.audio {
+            a.update(ms as f32 / 1000.0);
+        }
+        g.queue.present(frame);
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.gfx.is_some() {
+            return;
+        }
+        let Some(instance) = self.instance.take() else { return };
+        let (w, h) = self.opts.size;
+        let attrs = Window::default_attributes()
+            .with_title("Majesty 2 (m2native)")
+            .with_inner_size(winit::dpi::PhysicalSize::new(w, h))
+            .with_fullscreen(display_mode(self.fullscreen));
+        let window = Arc::new(el.create_window(attrs).expect("window"));
+        let surface = instance.create_surface(window.clone()).expect("surface");
+        let g = match pollster::block_on(gpu::Gpu::new(instance, Some(&surface))) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("{e:#}");
+                el.exit();
+                return;
+            }
+        };
+        let size = window.inner_size();
+        let mut config = surface.get_default_config(&g.adapter, size.width.max(1), size.height.max(1)).expect("surface config");
+        // Shading is in gamma space like the original: present without sRGB encoding.
+        let caps = surface.get_capabilities(&g.adapter);
+        if let Some(f) = caps.formats.iter().find(|f| f.remove_srgb_suffix() == **f) {
+            config.format = *f;
+        }
+        surface.configure(&g.device, &config);
+        let painter = UiPainter::new(g.device.clone(), g.queue.clone());
+        self.gfx = Some(Gfx { window, surface, config, device: g.device, queue: g.queue, painter });
+        let next = match self.opts.map.clone() {
+            // `--map` goes straight into the mission.
+            Some(map) => self.load_game(&map),
+            None => self.open_menu().map(Screen::Menu),
+        };
+        match next {
+            Some(s) => self.screen = s,
+            None => {
+                el.exit();
+                return;
+            }
+        }
+        self.frame_at = std::time::Instant::now();
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if matches!(self.screen, Screen::Start) && self.gfx.is_some() {
+            el.exit();
+            return;
+        }
+        match event {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Resized(s) => {
+                let Some(g) = self.gfx.as_mut() else { return };
+                g.config.width = s.width.max(1);
+                g.config.height = s.height.max(1);
+                g.surface.configure(&g.device, &g.config);
+                let (w, h) = (g.config.width as i32, g.config.height as i32);
+                match &mut self.screen {
+                    Screen::Menu(m) | Screen::Loading(m, _) => m.resize(w, h),
+                    Screen::Game(gm, _) => gm.hud.resize(w, h),
+                    Screen::Start => {}
+                }
+                g.window.request_redraw();
+            }
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::CursorMoved { position, .. } => {
+                if let (Some(MouseButton::Middle | MouseButton::Right), Some((lx, ly)), Screen::Game(g, _)) = (self.drag, self.last, &mut self.screen) {
+                    g.cam.cam.rotate_pixels((position.x - lx) as f32, (position.y - ly) as f32);
+                }
+                self.last = Some((position.x, position.y));
+                self.cursor = (position.x, position.y);
+                self.mouse(Input::Move { x: position.x as i32, y: position.y as i32 }, None);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let (x, y) = (self.cursor.0 as i32, self.cursor.1 as i32);
+                let down = state == ElementState::Pressed;
+                self.drag = down.then_some(button);
+                self.last = None;
+                if let Some(b) = ui_button(button) {
+                    let input = if down { Input::Down { x, y, button: b } } else { Input::Up { x, y, button: b } };
+                    let click = (down && button == MouseButton::Left).then_some((x as f32, y as f32));
+                    self.mouse(input, click);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.drag != Some(MouseButton::Middle) => {
+                if let Screen::Game(g, _) = &mut self.screen {
+                    let notches = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y.round() as i32,
+                        MouseScrollDelta::PixelDelta(p) => (p.y / 120.0).round() as i32,
+                    };
+                    g.cam.cam.zoom_wheel(notches, self.modifiers.control_key(), self.modifiers.shift_key());
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let down = event.state == ElementState::Pressed;
+                let key = match &event.logical_key {
+                    Key::Named(NamedKey::ArrowUp) => Some(0),
+                    Key::Named(NamedKey::ArrowDown) => Some(1),
+                    Key::Named(NamedKey::ArrowLeft) => Some(2),
+                    Key::Named(NamedKey::ArrowRight) => Some(3),
+                    Key::Character(c) => ["w", "s", "a", "d"].iter().position(|k| c.eq_ignore_ascii_case(k)),
+                    _ => None,
+                };
+                if let Some(k) = key {
+                    self.keys[k] = down;
+                    let [up, dn, lf, rt] = self.keys.map(i32::from);
+                    if let Screen::Game(g, _) = &mut self.screen {
+                        g.cam.cam.set_scroll_keys(up - dn, rt - lf);
+                    }
+                }
+                if !down {
+                    return;
+                }
+                if let (Key::Named(NamedKey::Enter), true, false) = (&event.logical_key, self.modifiers.alt_key(), event.repeat) {
+                    self.fullscreen = !self.fullscreen;
+                    if let Some(g) = &self.gfx {
+                        g.window.set_fullscreen(display_mode(self.fullscreen));
+                    }
+                    return;
+                }
+                match (&mut self.screen, &event.logical_key) {
+                    (Screen::Game(..), Key::Named(NamedKey::Escape)) => {
+                        self.screen = match self.open_menu() {
+                            Some(m) => Screen::Menu(m),
+                            None => Screen::Start,
+                        };
+                    }
+                    (Screen::Menu(m), Key::Named(NamedKey::Escape)) => {
+                        if m.win.name.eq_ignore_ascii_case("MENU_MAIN") {
+                            el.exit();
+                        } else if let Err(e) = m.open(&self.gui, &self.vfs, "MENU_MAIN") {
+                            eprintln!("{e:#}");
+                        }
+                    }
+                    (Screen::Game(g, _), Key::Named(NamedKey::Space)) => {
+                        let p = g.world.clock.paused();
+                        g.command(Command::Pause(!p));
+                    }
+                    (Screen::Game(g, _), Key::Named(NamedKey::Home)) => {
+                        let c = g.castle();
+                        g.sel = c;
+                        g.focus(c);
+                    }
+                    (Screen::Game(g, _), Key::Character(c)) => match c.as_str() {
+                        "r" | "R" => {
+                            if let Some(cmd) = g.recruit() {
+                                g.command(cmd);
+                            }
+                        }
+                        "+" | "=" => {
+                            let s = (g.world.clock.speed * 2.0).min(4.0);
+                            g.command(Command::Speed(s));
+                        }
+                        "-" => {
+                            let s = (g.world.clock.speed * 0.5).max(0.25);
+                            g.command(Command::Speed(s));
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            WindowEvent::RedrawRequested => self.redraw(),
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if matches!(self.screen, Screen::Start) && self.gfx.is_some() {
+            el.exit();
+            return;
+        }
+        if let Some(g) = &self.gfx {
+            g.window.request_redraw();
+        }
+    }
+}

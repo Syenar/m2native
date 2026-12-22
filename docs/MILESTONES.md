@@ -93,9 +93,21 @@ cadence; task selection and the tasks; target allure, bounty flags,
 purchases, sensors and the safety field; construction, repair, upgrades,
 guards, spawning, hiring and research; treasuries, taxes, income, rewards,
 shops and prices. Each loads its data from the install and is unit tested
-for its formulas and draw order. Still open: wiring these into one world
-tick with the entity model, the parts each section lists as not traced,
-and every check against the running game (gameplay.md section 8).
+for its formulas and draw order. Still open: the parts each section lists
+as not traced, and every check against the running game (gameplay.md
+section 8).
+
+* [x] One world tick with an entity model (`crates/m2`, [play.md](play.md)):
+  m2-game's behaviours, task state machines, spawners and place finder,
+  income and treasuries, behind the engine traits, with m2-sim's clock, path
+  network, path queries, curves and avoidance. On `single_01` the castle's
+  peasants, guards and taxers go about the town, houses and mills go up,
+  rogue hunters roam and fight, ogres and bears leave their lairs, and the
+  treasury grows with the days. Deterministic: same seed and inputs, same
+  state hash.
+* [ ] The rest of the trigger language, quests, spells, levels and
+  experience, damage to buildings, construction, the Sensor extender and the
+  safety field in place of fixed sight and danger distances.
 
 ## M5 Interface, audio, video
 
@@ -115,15 +127,23 @@ and every check against the running game (gameplay.md section 8).
 * [x] `m2-video`: Theora decoder bit-exact against `rk_theora.dll` on all
   37 shipped movies (27,277 frames), Vorbis through lewton, playlists and
   the player's timing. `m2tool videos`. See [video.md](video.md).
+* [x] `m2`: the interface on the GPU (`m2_ui::Painter` over wgpu), the
+  main and single-mission menus over the menu movie with their sounds and
+  music, the in-game HUD (treasury, day, selection panel, advisor messages,
+  a minimap from the map's `minimap.dds` with unit dots).
 * [ ] Behaviour of lists, scroll bars, edit boxes, progress bars, the
-  minimap and 3-D portraits. Effects, hints, dragging, keyboard input and
-  tab order. Runtime texts.
+  minimap's own drawing and 3-D portraits. Effects, hints, dragging,
+  keyboard input and tab order. Runtime texts.
 * [ ] Miles' mix loop, ramps and resampler are approximated, not traced.
   The per-frame music driver and the campaign movie flow remain.
 
 ## M6 Full game
 
 * Campaigns, single maps, the three expansions, save and load.
+* [x] `m2` starts a single mission from the menu (or `--map`) and plays it
+  in part (see [play.md](play.md)).
+* [ ] Mission list, campaign flow, victory and defeat, save and load, fog
+  of war that follows exploration, building and hiring panels.
 
 ## M7 Multiplayer
 
@@ -140,7 +160,9 @@ and every check against the running game (gameplay.md section 8).
   exchange with desync reports; `Simulation` trait and an in-memory network
   for `m2-sim` tests.
 * [x] `m2net`: STUN check, server browser, room chat, relay, local broker.
-* [ ] Drive `m2-sim`'s world tick through a session (needs M4's tick).
+* [x] The world tick implements `Simulation` (`crates/m2`): player
+  commands are encoded inputs applied at a tick, with a state hash.
+* [ ] Drive the world tick through a session from the game's lobby.
 * [ ] Hot-join with a state snapshot, reconnects, host migration.
 * [ ] Encrypt link traffic; rate limits.
 * [ ] Lobby and browser screens in the game (needs M5).

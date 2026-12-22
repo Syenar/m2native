@@ -1,0 +1,80 @@
+//! World tests. Those that need game data read the player's install
+//! (`M2_GAME`, else the usual Steam path) and skip without one.
+
+use std::sync::Arc;
+
+use m2_net::lockstep::{Frame, Simulation};
+
+use super::*;
+
+#[test]
+fn commands_survive_encoding() {
+    for c in [Command::Pause(true), Command::Pause(false), Command::Speed(2.0), Command::Recruit { guild: 0x593 }] {
+        assert_eq!(Command::decode(&c.encode()), Some(c));
+    }
+    assert_eq!(Command::decode(&[]), None);
+    assert_eq!(Command::decode(&[9, 1]), None);
+    assert_eq!(Command::decode(&[2, 0, 0]), None);
+}
+
+fn single_01(seed: u32) -> Option<World> {
+    let vfs = m2_game::install::vfs()?;
+    Some(World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, seed).expect("single_01 loads"))
+}
+
+fn frame(tick: u32, cmds: &[Command]) -> Frame {
+    let inputs = if cmds.is_empty() { Vec::new() } else { vec![(0, cmds.iter().map(Command::encode).collect())] };
+    Frame { tick, inputs, left: Vec::new() }
+}
+
+/// The world is a lockstep simulation: the same seed and the same inputs
+/// give the same state, tick for tick.
+#[test]
+fn install_same_inputs_same_world() {
+    let (Some(mut a), Some(mut b)) = (single_01(7), single_01(7)) else { return };
+    let script = |t: u32| match t {
+        100 => vec![Command::Speed(2.0)],
+        300 => vec![Command::Pause(true)],
+        320 => vec![Command::Pause(false), Command::Speed(1.0)],
+        _ => Vec::new(),
+    };
+    for t in 0..1200 {
+        let f = frame(t, &script(t));
+        a.run_tick(&f);
+        b.run_tick(&f);
+        if t % 100 == 99 {
+            assert_eq!(a.state_hash(), b.state_hash(), "diverged by tick {t}");
+        }
+    }
+    // A paused tick changes nothing.
+    let before = a.state_hash();
+    a.run_tick(&frame(1200, &[Command::Pause(true)]));
+    a.run_tick(&frame(1201, &[]));
+    assert_eq!(a.state_hash(), before);
+}
+
+/// single_01's opening: the castle's people walk about, the script brings
+/// the ogre in, days pass and the castle's income reaches the treasury.
+#[test]
+fn install_single_01_comes_alive() {
+    let Some(mut w) = single_01(1) else { return };
+    // The castle's people and the guards come out on the first quant.
+    w.quant(TICK_MS);
+    let start: Vec<(Id, V2)> = w.ents.values().filter(|e| e.is_unit()).map(|e| (e.id, e.pos)).collect();
+    assert!(!start.is_empty(), "nobody came out");
+    let gold = w.treasury(w.player);
+    for _ in 0..2000 {
+        w.quant(TICK_MS);
+    }
+    let moved = start.iter().filter(|(id, p)| w.ents.get(id).is_some_and(|e| nav::dist(e.pos, *p) > 2.0)).count();
+    assert!(moved > 0, "nobody moved");
+    assert!(w.ents.values().any(|e| e.def.name == "giant_ogre"), "the opening script spawns the ogre");
+    assert!(w.days.day >= 2, "day {}", w.days.day);
+    assert!(w.treasury(w.player) > gold, "the castle pays into the treasury");
+    let peasants = w.ents.values().filter(|e| e.alive && e.def.name.starts_with("peasant_")).count();
+    assert!(peasants > 0);
+    // Everyone stands on the map.
+    for e in w.ents.values().filter(|e| e.is_unit()) {
+        assert!(e.pos.x.is_finite() && e.pos.y.is_finite() && e.z.is_finite(), "{} at {:?}", e.def.name, e.pos);
+    }
+}
