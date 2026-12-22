@@ -1,7 +1,12 @@
 //! Majesty 2 audio, replacing audio.dll and the Miles Sound System
 //! (mss.dll / mss32.dll). Work in progress.
 
+pub mod defs;
+pub mod excel;
+pub mod miles;
 pub mod mp3;
+pub mod msvc_sort;
+pub mod rng;
 pub mod sound;
 pub mod wav;
 
