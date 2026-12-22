@@ -925,10 +925,10 @@ impl Decoder {
                 idct8x8(&dq, &mut res);
             }
             if mode == INTRA {
-                for r in 0..8 {
+                for (r, rr) in res.chunks_exact(8).enumerate() {
                     let o = pos + r * p.stride;
-                    for c in 0..8 {
-                        dst[o + c] = clamp255(res[r * 8 + c] as i32 + 128);
+                    for (d, &v) in dst[o..o + 8].iter_mut().zip(rr) {
+                        *d = clamp255(v as i32 + 128);
                     }
                 }
                 continue;
@@ -951,21 +951,22 @@ impl Decoder {
                 if yfrac {
                     o[(mvy >= 0) as usize] += stride;
                 }
-                for r in 0..8isize {
-                    let d = (base + r * stride) as usize;
-                    let s0 = (base + r * stride + o[0]) as usize;
-                    let s1 = (base + r * stride + o[1]) as usize;
-                    for c in 0..8 {
-                        let pr = (src[s0 + c] as i32 + src[s1 + c] as i32) >> 1;
-                        dst[d + c] = clamp255(pr + res[r as usize * 8 + c] as i32);
+                for (r, rr) in res.chunks_exact(8).enumerate() {
+                    let row = base + r as isize * stride;
+                    let d = row as usize;
+                    let (s0, s1) = ((row + o[0]) as usize, (row + o[1]) as usize);
+                    let (a, b) = (&src[s0..s0 + 8], &src[s1..s1 + 8]);
+                    for (c, dv) in dst[d..d + 8].iter_mut().enumerate() {
+                        let pr = (a[c] as i32 + b[c] as i32) >> 1;
+                        *dv = clamp255(pr + rr[c] as i32);
                     }
                 }
             } else {
-                for r in 0..8isize {
-                    let d = (base + r * stride) as usize;
-                    let s = (base + r * stride + off0) as usize;
-                    for c in 0..8 {
-                        dst[d + c] = clamp255(src[s + c] as i32 + res[r as usize * 8 + c] as i32);
+                for (r, rr) in res.chunks_exact(8).enumerate() {
+                    let row = base + r as isize * stride;
+                    let (d, s) = (row as usize, (row + off0) as usize);
+                    for ((dv, &sv), &v) in dst[d..d + 8].iter_mut().zip(&src[s..s + 8]).zip(rr) {
+                        *dv = clamp255(sv as i32 + v as i32);
                     }
                 }
             }

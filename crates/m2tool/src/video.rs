@@ -188,6 +188,27 @@ fn decode_all(m: &mut Movie) -> Decoded {
     d
 }
 
+/// `<s_video>`, `<s_videoINTRO>` and `<s_movie>` values of a campaign.xml.
+fn campaign_movies(text: &str) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for tag in ["s_video", "s_videoINTRO", "s_movie"] {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        let mut rest = text;
+        while let Some(i) = rest.find(&open) {
+            rest = &rest[i + open.len()..];
+            if let Some(j) = rest.find(&close) {
+                let v = rest[..j].trim();
+                if !v.is_empty() {
+                    out.push((tag, v.to_string()));
+                }
+                rest = &rest[j..];
+            }
+        }
+    }
+    out
+}
+
 /// Every movie of every edition, decoded; every playlist entry resolved.
 fn check(game: &Path) -> Result<()> {
     struct Item {
@@ -246,6 +267,16 @@ fn check(game: &Path) -> Result<()> {
                 playlist_entries += 1;
                 if !vfs.exists(&entry.path()) {
                     failures.push(format!("{}: {n} names {:?}, which is missing ({})", edition_label(e), entry.name, entry.path()));
+                }
+            }
+        }
+        // Movies named by campaigns: map background, intro and outro.
+        for n in names.iter().filter(|n| n.starts_with("map/") && n.ends_with("/campaign.xml")) {
+            let text = String::from_utf8_lossy(&vfs.read(n)?).into_owned();
+            for (tag, movie) in campaign_movies(&text) {
+                playlist_entries += 1;
+                if !vfs.exists(&playlist::video_path(&movie)) {
+                    failures.push(format!("{}: {n} <{tag}> names {movie:?}, which is missing", edition_label(e)));
                 }
             }
         }
@@ -346,7 +377,7 @@ fn check(game: &Path) -> Result<()> {
     }
     println!(
         "{} unique movies ({} MB) from {} names, {frames} frames and {samples} sound samples decoded in {:.1} s on {threads} threads; \
-         {playlist_entries} playlist entries checked",
+         {playlist_entries} playlist and campaign movie references checked",
         items.len(),
         bytes / 1_000_000,
         items.iter().map(|i| i.names.len()).sum::<usize>(),
@@ -568,7 +599,10 @@ fn ffmpeg() -> String {
 
 fn spawn_ffmpeg(input: &Path, args: &[&str]) -> Result<std::process::Child> {
     let mut cmd = Command::new(ffmpeg());
-    cmd.args(["-v", "error", "-nostdin", "-i"]).arg(input).args(args).arg("-");
+    // One decoding thread: with frame threads ffmpeg 8.1 got the chroma of a few
+    // frames of Exp02_Intro wrong (42 frames, off by one); single-threaded it
+    // agrees with libtheora and with rk_theora.dll.
+    cmd.args(["-v", "error", "-nostdin", "-threads", "1", "-i"]).arg(input).args(args).arg("-");
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
     cmd.spawn().with_context(|| format!("starting {} (set M2_FFMPEG)", ffmpeg()))
 }
