@@ -2,11 +2,13 @@
 //! (mss.dll / mss32.dll). Work in progress.
 
 pub mod defs;
+pub mod engine;
 pub mod excel;
 pub mod manager;
 pub mod miles;
 pub mod mixer;
 pub mod mp3;
+pub mod music;
 pub mod msvc_sort;
 pub mod rng;
 pub mod sound;
