@@ -48,7 +48,7 @@ fn path_queries_match_recorded_game() {
             built.insert(v["net"].as_str().unwrap().to_string(), net);
         }
     }
-    let (mut checked, mut skipped, mut with_gates, mut rebuilt) = (0, 0, 0, 0);
+    let (mut checked, mut skipped, mut with_gates, mut rebuilt, mut disabled) = (0, 0, 0, 0, 0);
     let mut stale: std::collections::HashSet<String> = Default::default();
     for (i, q) in queries.iter().enumerate() {
         let key = q["net"].as_str().unwrap().to_string();
@@ -67,6 +67,18 @@ fn path_queries_match_recorded_game() {
                 net.rebuild((at(0), at(1)), (at(2), at(3)), &mut rng);
                 continue;
             }
+            Some("disable") => {
+                let oi = q["obstacle"].as_i64().unwrap();
+                if oi >= 0 {
+                    built.get_mut(&key).unwrap().set_disabled(oi as usize, u(&q["on"]) != 0);
+                }
+                continue;
+            }
+            Some("disabled") => {
+                check_state(&built[&key], q, &format!("line {i} obstacle disable"));
+                disabled += 1;
+                continue;
+            }
             Some("rebuilt") => {
                 check_state(&built[&key], q, &format!("line {i} rebuild"));
                 rebuilt += 1;
@@ -76,10 +88,10 @@ fn path_queries_match_recorded_game() {
         }
         // Terrain changes (0x100fa1c0) only edit obstacles and block edge
         // lists and queue block rebuilds, which are recorded and replayed
-        // above. Recordings without rebuild lines can't be followed past
-        // an edit, and obstacle disables are not modelled yet.
+        // above, as are obstacle disables. Older recordings without those
+        // lines can't be followed past an edit.
         let replayed = q.get("terrain").is_some();
-        if u(&q["disables"]) != 0 || (!replayed && u(&q["rebuilds"]) != 0) {
+        if !replayed && (u(&q["rebuilds"]) != 0 || u(&q["disables"]) != 0) {
             stale.insert(key.clone());
         }
         if stale.contains(&key) {
@@ -118,6 +130,6 @@ fn path_queries_match_recorded_game() {
         }
         checked += 1;
     }
-    eprintln!("{rebuilt} block rebuilds and {checked} queries match ({with_gates} with paths); {skipped} after unmodelled network edits skipped");
+    eprintln!("{rebuilt} block rebuilds, {disabled} obstacle disables and {checked} queries match ({with_gates} with paths); {skipped} after unmodelled network edits skipped");
     assert!(checked > 0);
 }

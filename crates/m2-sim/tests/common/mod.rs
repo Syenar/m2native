@@ -25,6 +25,10 @@ pub fn obstacles(v: &Value) -> Vec<Obstacle> {
                 costs: arr(&o["costs"]).iter().map(f).collect(),
                 verts: vs.chunks(2).map(|c| V2::new(f(&c[0]), f(&c[1]))).collect(),
                 bbox: [f(&o["bbox"][0]), f(&o["bbox"][1]), f(&o["bbox"][2]), f(&o["bbox"][3])],
+                blocks: o.get("blocks").map_or([0; 4], |b| {
+                    let (a, c) = (u(&b[0]), u(&b[1]));
+                    [a as u16, (a >> 16) as u16, c as u16, (c >> 16) as u16]
+                }),
                 flags: o["flags"].as_u64().unwrap() as u8,
             }
         })

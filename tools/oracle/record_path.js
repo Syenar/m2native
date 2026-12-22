@@ -87,8 +87,7 @@ Interceptor.attach(scene.add(0x100130), {
 //    obstacles:[...as record_pnet "in"...], blocks:{"<index>": {obs, edges}}}
 //      before it runs (blocks in the rectangle only);
 //   {kind:"rebuilt", net, ...the record_pnet "out" fields...} after it.
-// Terrain rebuilds (0x100fa1c0) and obstacle disables (0x100f5c90) are
-// only counted.
+// Terrain rebuilds (0x100fa1c0) are only counted.
 const rngVar = Process.getModuleByName('gembase.dll').getExportByName('?randomizer@xRnd@@3PAVeRandomizer@1@A');
 function vec(obj, size) {
   const b = obj.add(4).readPointer(), e = obj.add(8).readPointer();
@@ -160,4 +159,18 @@ Interceptor.attach(scene.add(0xf9210), {
   },
 });
 Interceptor.attach(scene.add(0xfa1c0), { onEnter() { terrain++; } });
-Interceptor.attach(scene.add(0xf5c90), { onEnter() { disables++; } });
+// Obstacle disable/enable (0x100f5c90, thiscall on the network: (_, obstacle
+// index, on)): {kind:"disable", net, obstacle, on} before it runs, then a
+// {kind:"disabled", ...state} line after it.
+Interceptor.attach(scene.add(0xf5c90), {
+  onEnter(args) {
+    disables++;
+    this.net = this.context.ecx;
+    this.skip = args[1].toInt32() < 0;
+    out.write(JSON.stringify({ kind: 'disable', net: this.net.toString(), obstacle: args[1].toInt32(), on: args[2].toInt32() & 0xff }) + '\n');
+  },
+  onLeave() {
+    if (!this.skip) out.write(JSON.stringify(state(this.net, 'disabled')) + '\n');
+    out.flush();
+  },
+});

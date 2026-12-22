@@ -142,10 +142,16 @@ pub struct Obstacle {
     pub verts: Vec<V2>,
     /// min x, min y, max x, max y.
     pub bbox: [f32; 4],
+    /// Blocks covered (+0x48): first x, first y, last x, last y.
+    pub blocks: [u16; 4],
     pub flags: u8,
 }
 
 impl Obstacle {
+    /// Disabled for path searches (+0x52 bit 2).
+    pub fn disabled(&self) -> bool {
+        self.flags & 4 != 0
+    }
     /// Owned by a unit (+0x52 bit 1).
     pub fn unit(&self) -> bool {
         self.flags & 2 != 0
@@ -323,6 +329,49 @@ impl Network {
         }
         blocks(&mut |x, y| self.finalise(x, y));
         blocks(&mut |x, y| self.block_costs(x, y));
+    }
+
+    /// `0x100f5c90`: set obstacle `oi`'s disabled flag, then for every node
+    /// in its blocks whose centre it contains, recompute the factors over
+    /// the block's enabled obstacles containing the centre (stopping once
+    /// every slot is at the cap) and recompute all the node's portal costs.
+    /// Trees, centres and the unit-blocked flag stay as they were.
+    pub fn set_disabled(&mut self, oi: usize, on: bool) {
+        let o = &mut self.obstacles[oi];
+        o.flags = (o.flags & !4) | if on { 4 } else { 0 };
+        let [x0, y0, x1, y1] = o.blocks;
+        for y in y0 as usize..=y1 as usize {
+            for x in x0 as usize..=x1 as usize {
+                let bi = self.block_index(x, y);
+                for k in 0..self.blocks[bi].nodes.len() {
+                    let n = self.blocks[bi].nodes[k] as usize;
+                    let c = self.nodes[n].center;
+                    if !self.obstacles[oi].contains(c) {
+                        continue;
+                    }
+                    let mut f = [1.0f32; 8];
+                    for &bo in &self.blocks[bi].obstacles {
+                        let o = &self.obstacles[bo];
+                        if !o.contains(c) || o.disabled() {
+                            continue;
+                        }
+                        for s in 0..self.slots {
+                            let v = w(f[s]) + w(o.costs[s]);
+                            f[s] = if w(CAP) < v { CAP } else { st(v) };
+                        }
+                        let min = f[..self.slots].iter().fold(CAP, |m, &v| if v < m { v } else { m });
+                        if self.slots == 0 || CAP <= min {
+                            break;
+                        }
+                    }
+                    self.nodes[n].factors = f[..self.slots].to_vec();
+                    for j in 0..self.nodes[n].portals.len() {
+                        let p = self.nodes[n].portals[j] as usize;
+                        self.portal_cost(p);
+                    }
+                }
+            }
+        }
     }
 
     /// 0x100f5a70: remove from the nodes of block (x, y) the portals to
