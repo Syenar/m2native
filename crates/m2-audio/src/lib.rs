@@ -3,11 +3,14 @@
 
 pub mod defs;
 pub mod excel;
+pub mod manager;
 pub mod miles;
+pub mod mixer;
 pub mod mp3;
 pub mod msvc_sort;
 pub mod rng;
 pub mod sound;
+pub mod stream;
 pub mod wav;
 
 pub use sound::{Samples, Sound};
