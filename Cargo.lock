@@ -936,6 +936,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "m2-fx"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "m2-sdl",
+ "m2-vfs",
+]
+
+[[package]]
 name = "m2-game"
 version = "0.1.0"
 dependencies = [
@@ -974,6 +983,26 @@ dependencies = [
  "getrandom 0.4.4",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "m2-render"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "ddsfile",
+ "glam",
+ "m2-anim",
+ "m2-fx",
+ "m2-mesh",
+ "m2-sdl",
+ "m2-terrain",
+ "m2-vfs",
+ "m2-world",
+ "png",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]
@@ -1029,8 +1058,10 @@ dependencies = [
  "anyhow",
  "m2-anim",
  "m2-def",
+ "m2-fx",
  "m2-launch",
  "m2-mesh",
+ "m2-render",
  "m2-sdl",
  "m2-terrain",
  "m2-txml",
@@ -1043,17 +1074,10 @@ name = "m2view"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "bytemuck",
- "ddsfile",
  "glam",
- "m2-anim",
  "m2-launch",
- "m2-mesh",
- "m2-sdl",
- "m2-terrain",
+ "m2-render",
  "m2-vfs",
- "m2-world",
- "png",
  "pollster",
  "wgpu",
  "winit",

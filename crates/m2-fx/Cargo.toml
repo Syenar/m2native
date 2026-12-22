@@ -1,0 +1,11 @@
+[package]
+name = "m2-fx"
+description = "Majesty 2 effects (particle_flow, sprite views) simulated on the CPU"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+m2-vfs.workspace = true
+m2-sdl.workspace = true

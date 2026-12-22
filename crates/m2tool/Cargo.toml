@@ -16,3 +16,5 @@ m2-world.workspace = true
 m2-txml.workspace = true
 m2-def.workspace = true
 m2-launch.workspace = true
+m2-render.workspace = true
+m2-fx.workspace = true

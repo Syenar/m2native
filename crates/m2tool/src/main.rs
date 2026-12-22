@@ -10,6 +10,10 @@
 //!   m2tool [--game DIR] anims               (parse every .anm file)
 //!   m2tool [--game DIR] terrain             (parse every .heightmap and .grass file)
 //!   m2tool [--game DIR] textures            (tally texture file formats)
+//!   m2tool [--game DIR] materials           (parse every .material library)
+//!   m2tool [--game DIR] envs                (parse every environment preset)
+//!   m2tool [--game DIR] fx                  (load every {fx} entity definition and its sprites)
+//!   m2tool [--game DIR] sdlkeys EXT [PREFIX] (tally key paths of SDL files, with an example value)
 //!   m2tool [--game DIR] mesh NAME           (describe one .mesh)
 //!   m2tool [--game DIR] obj NAME            (first mesh of a .mesh as Wavefront OBJ on stdout)
 //!   m2tool [--game DIR] verify              (read every file in every pak, checking CRCs)
@@ -112,6 +116,14 @@ fn main() -> Result<()> {
         "animcheck" => animcheck(&vfs, args.get(1).context("animcheck DIR ANIM")?, args.get(2).context("animcheck DIR ANIM")?),
         "skincheck" => skincheck(&vfs, args.get(1).context("skincheck DIR")?),
         "textures" => textures(&vfs),
+        "materials" => materials(&vfs),
+        "envs" => envs(&vfs),
+        "fx" => {
+            let r = m2_fx::check_install(&vfs);
+            println!("{r}");
+            Ok(())
+        }
+        "sdlkeys" => sdlkeys(&vfs, args.get(1).context("sdlkeys EXT [PREFIX]")?, args.get(2).map(String::as_str).unwrap_or("")),
         "mesh" => mesh_info(&vfs, args.get(1).context("mesh needs a resource name")?),
         "obj" => mesh_obj(&vfs, args.get(1).context("obj needs a resource name")?),
         "grep" => {
@@ -417,6 +429,89 @@ fn terrain(vfs: &Vfs) -> Result<()> {
     }
     if !failed.is_empty() {
         std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// Tally the node paths of every SDL file with extension `ext` (under
+/// `prefix`): how often each `root/child/...` path occurs, with an example
+/// of its values. Shows every key a format uses across the install.
+fn sdlkeys(vfs: &Vfs, ext_name: &str, prefix: &str) -> Result<()> {
+    fn walk(n: &m2_sdl::Node, path: &str, out: &mut BTreeMap<String, (usize, String)>) {
+        let p = if path.is_empty() { n.name.to_ascii_lowercase() } else { format!("{path}/{}", n.name.to_ascii_lowercase()) };
+        let e = out.entry(p.clone()).or_insert_with(|| (0, String::new()));
+        e.0 += 1;
+        if e.1.is_empty() {
+            e.1 = n.values().take(6).map(|v| format!("{v:?}")).collect::<Vec<_>>().join(" ");
+        }
+        for c in n.children() {
+            walk(c, &p, out);
+        }
+    }
+    let prefix = m2_vfs::normalize(prefix);
+    let mut out = BTreeMap::new();
+    let (mut files, mut failed) = (0usize, 0usize);
+    for n in vfs.names().into_iter().filter(|n| n.starts_with(&prefix) && ext(n).eq_ignore_ascii_case(ext_name)) {
+        match m2_sdl::parse(&vfs.read(n)?) {
+            Ok(doc) => {
+                files += 1;
+                for node in doc.nodes() {
+                    walk(node, "", &mut out);
+                }
+            }
+            Err(_) => failed += 1,
+        }
+    }
+    println!("{files} .{ext_name} files ({failed} failed to parse)");
+    for (p, (c, ex)) in &out {
+        println!("{c:7} {p}  {}", ex.chars().take(100).collect::<String>());
+    }
+    Ok(())
+}
+
+/// Parse every `.material` library with the renderer's material reader.
+fn materials(vfs: &Vfs) -> Result<()> {
+    let r = m2_render::material::check_install(vfs);
+    println!("{} material files", r.files);
+    println!("classes: {:?}", r.classes);
+    println!("blend modes: {:?}", r.blends);
+    for f in r.failed.iter().take(20) {
+        println!("failed: {f}");
+    }
+    if !r.failed.is_empty() {
+        bail!("{} failures", r.failed.len());
+    }
+    Ok(())
+}
+
+/// Parse every environment preset (`set/environment/*.set`).
+fn envs(vfs: &Vfs) -> Result<()> {
+    let all = m2_render::env::check_install(vfs);
+    let mut bad = 0;
+    for (name, r) in &all {
+        match r {
+            Ok(e) => println!(
+                "{name:32} haze {} {:08x} {}..{}  sun ({:.2} {:.2} {:.2}) x{}  sky {:?}  wind {}",
+                if e.haze.enable { "on " } else { "off" },
+                e.haze.color,
+                e.haze.start,
+                e.haze.end,
+                e.light.direction[0],
+                e.light.direction[1],
+                e.light.direction[2],
+                e.light.global_intensity,
+                e.sky.global_environment,
+                e.wind.amplitude
+            ),
+            Err(err) => {
+                bad += 1;
+                println!("{name}: {err:#}");
+            }
+        }
+    }
+    println!("{} presets, {bad} failed", all.len());
+    if bad > 0 {
+        bail!("{bad} presets failed");
     }
     Ok(())
 }

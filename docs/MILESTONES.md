@@ -41,15 +41,40 @@ real install. Every step starts by mapping the original behaviour with REA.
 * [x] Skinned models and animation playback in `m2view` (`--anim CLIP`).
 * [ ] Animation frame rate, blending (`blend`/`pose` in `anim.inc`) and the
   `.anm` key flags 0x04/0x08/0x10.
+* [x] Effects (`m2-fx`: particle flows, sprite views, lights; all 584 fx
+  defs load) and ground decals (`m2-render`).
 * [ ] Building piece and upgrade visibility from the game logic (provisional
-  rule in the viewer), effects and decals, `.tuv` atlases.
+  rule in the renderer).
+* `.tuv` files are font and GUI atlases: moved to M5.
 * `m2view`: a wgpu window that shows any model with its animation, and any
   map's terrain with its objects.
 
 ## M3 Renderer
 
-* Terrain, water, grass, models, materials, particles (`.fx`), fog of war,
-  camera matching the original.
+`m2-render` (wgpu), used by `m2view`; see [rendering.md](rendering.md) and the
+traced evidence in `docs/render/`.
+
+* [x] Layers in the game's order with their Z modes, depth bias and sorting;
+  blend states and alpha test as SetupBlend sets them.
+* [x] Materials of every `.material` library (simple, blend, multiply, morph,
+  vertex colour, envmap, bump with specular, water); `m2tool materials`.
+* [x] Environment presets (sun, ambient, haze with boundary haze, sky, wind);
+  `m2tool envs`.
+* [x] Terrain: the land mesh with its two-texture blend, lit, boundary haze.
+* [x] Water: bump volume, Fresnel, real reflection of the opaque entity layers.
+* [x] Sky dome with the preset's cube.
+* [x] Grass from `.grass` with wind and the transparent-mip fade.
+* [x] Ground decals projected onto the land.
+* [x] Particles and sprite effects (`m2-fx`), drawn per frame.
+* [x] Fog of war at mission start (visors, render map, entity rules).
+* [x] Sun shadow map (depth-map type, high quality).
+* [x] Game camera: M2 controller, zoom and pitch limits, projection, z range,
+  reflection camera.
+* [x] Bloom (0.14 at a quarter of the viewport).
+* [ ] Glow post-processing; local lights.
+* [ ] Animated UVs (water scroll), skeleton-shape particles, refraction.
+* [ ] Fog of war updates and fades while the game runs (needs M4).
+* [ ] Frame captures of the original to confirm colours, bias and filtering.
 
 ## M4 Simulation (in progress)
 

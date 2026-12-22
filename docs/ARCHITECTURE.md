@@ -12,11 +12,12 @@ with REA from the Steam *Majesty 2 Collection* build:
 | `Majesty2.exe` | Game logic: launcher, entities, heroes, AI, campaign, pak key handling (`FileSystem::Crypt`) | `m2-game` (planned), `m2-vfs` (crypto) |
 | `io.dll` | Streams, `xRepository` mount table, ZIP mounting (minizip 1.01 + zlib 1.2.3), SDL reader (`xIo::xSdl`) | `m2-vfs`, `m2-sdl` |
 | `base.dll` | Core types, MD5 (`xCrypt::eMD5`), formatting, debug | std + small helpers |
-| `scene.dll`, `render.dll`, `geometry.dll` | Scene graph, Direct3D 9 renderer, meshes | `m2-render` (planned, wgpu) |
-| `features.dll`, `ps.dll`, `advanced.dll` | Terrain, water, grass, particles, effects | `m2-render` |
+| `scene.dll`, `render.dll`, `geometry.dll` | Scene graph (land, grass, water, sky, views, decals, fog of war layer), Direct3D 9 renderer, meshes | `m2-render` (wgpu; see [rendering.md](rendering.md)) |
+| `pf.dll` | Particle flows (`xParticleFlow`) of `{fx}` entities | `m2-fx` |
+| `features.dll`, `ps.dll`, `advanced.dll` | Entity features; `ps.dll` is the older `particle_system`, used once in the data | `m2-render`, `m2-fx` |
 | `script.dll` | Interpreter for `.es` scripts (SDL syntax, read by `xScript::eModule::Load`); used for small entity effects | `m2-script` (planned) |
 | `ui.dll` | GUI from XML layouts | `m2-ui` (planned) |
-| `dda.dll`, `pf.dll`, `traceable.dll` | Decision/AI helpers, path finding, tracing | `m2-game` |
+| `dda.dll`, `traceable.dll` | Decision/AI helpers, tracing | `m2-game` |
 | `audio.dll` | Sound via Miles (`mss32.dll`) | `m2-audio` (planned) |
 | `video.dll`, `rk_theora.dll` | Theora `.ogg` movies | `m2-video` (planned) |
 | `net.dll`, `Multiplayer.dll` | LAN/online multiplayer over Winsock | `m2-net` (from m2online: rooms, hole punching, relay, lockstep) |
@@ -41,11 +42,23 @@ with REA from the Steam *Majesty 2 Collection* build:
 
 ```
 crates/
-  m2-vfs   ZIP reader, pak decryption, the game's mount table
-  m2-sdl   SDL text parser
-  m2tool   command-line inspector and validator
-  m2-net   multiplayer: rooms over MQTT, STUN, hole punching, relay, lockstep (docs/net.md)
-  m2-launch  launcher: install discovery, settings, updater, join links (docs/distribution.md)
+  m2-vfs      ZIP reader, pak decryption, the game's mount table
+  m2-sdl      SDL text parser
+  m2-txml     binary TXML documents (gamedata tables)
+  m2-def      typed entity definitions
+  m2-mesh     .mesh models and map geometry
+  m2-anim     .anm bone animations
+  m2-terrain  .heightmap and .grass
+  m2-world    map instances (.mi, map) and .mdl skeletons
+  m2-fx       {fx} effects: particle flows, sprite views, lights
+  m2-render   wgpu renderer: materials, land, grass, water, sky, decals,
+              fog of war, shadows, game camera (docs/rendering.md)
+  m2-sim      simulation: clock, movement, combat, pathfinding
+  m2-game     gameplay logic: decisions, tasks, buildings, economy (docs/gameplay.md)
+  m2-net      multiplayer: rooms over MQTT, STUN, hole punching, relay, lockstep (docs/net.md)
+  m2-launch   launcher: install discovery, settings, updater, join links (docs/distribution.md)
+  m2tool      command-line inspector and validator
+  m2view      model and map viewer
 ```
 
 Planned crates are listed in [MILESTONES.md](MILESTONES.md). Rules that hold
