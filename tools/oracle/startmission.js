@@ -10,7 +10,7 @@
 //      loads that location and moves on to the level. Sent without step 2
 //      it dereferences an empty location and the game crashes.
 // Each step runs on the main thread from the message loop, some frames
-// after the previous one. Log: <tmp>/m2oracle-start.log.
+// after the previous one. Log: <tmp>/m2oracle-<pid>-start.log.
 'use strict';
 const LOCATION = 'single_missions/single_01:single_01';
 
@@ -58,5 +58,5 @@ Interceptor.replace(gm, new NativeCallback(function (msg, hwnd, lo, hi) {
   }
   return gmOrig(msg, hwnd, lo, hi);
 }, 'int', ['pointer', 'pointer', 'uint', 'uint'], 'stdcall'));
-const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-start.log', 'w');
+const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-' + Process.id + '-start.log', 'w');
 setInterval(() => { if (log.length) { f.write(log.splice(0).join('\n') + '\n'); f.flush(); } }, 1000);

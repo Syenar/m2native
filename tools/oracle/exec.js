@@ -28,5 +28,5 @@ Interceptor.replace(gm, new NativeCallback(function (msg, hwnd, lo, hi) {
   running = false;
   return gmOrig(msg, hwnd, lo, hi);
 }, 'int', ['pointer', 'pointer', 'uint', 'uint'], 'stdcall'));
-const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-exec.log', 'w');
+const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-' + Process.id + '-exec.log', 'w');
 setInterval(() => { if (log.length) { f.write(log.splice(0).join('\n') + '\n'); f.flush(); } }, 1000);

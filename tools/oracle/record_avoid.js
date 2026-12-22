@@ -1,6 +1,6 @@
 // Record avoidance calls (0x41f760) once a map runs.
 //
-// Each line of <tmp>/m2oracle-avoid.jsonl is one call:
+// Each line of <tmp>/m2oracle-<pid>-avoid.jsonl is one call:
 //   {t, e, rs, dt, old:[x,y], new:[x,y], off0:[x,y], off1:[x,y],
 //    nb:[{e, pos:[x,y], r, moving}], pushed:[{e, pos:[x,y,z]}]}
 // e is the moving entity, rs its profile radius (read at 0x41f799), dt the
@@ -15,7 +15,7 @@
 'use strict';
 const MAX = 20000;
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
-const out = new File(dir + '/m2oracle-avoid.jsonl', 'w');
+const out = new File(dir + '/m2oracle-' + Process.id + '-avoid.jsonl', 'w');
 const delta = Process.getModuleByName('gembase.dll').getExportByName('?delta@eQuantImpl@@1MA');
 const DEFAULT_R = ptr(0x882e2c).readFloat();
 const v2 = (p) => [p.readFloat(), p.add(4).readFloat()];

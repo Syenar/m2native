@@ -74,9 +74,12 @@ fn path_queries_match_recorded_game() {
             }
             _ => {}
         }
-        // Terrain rebuilds and obstacle disables are not modelled yet.
-        let terrain = q.get("terrain").map_or(u(&q["rebuilds"]), u);
-        if u(&q["disables"]) != 0 || terrain != 0 {
+        // Terrain changes (0x100fa1c0) only edit obstacles and block edge
+        // lists and queue block rebuilds, which are recorded and replayed
+        // above. Recordings without rebuild lines can't be followed past
+        // an edit, and obstacle disables are not modelled yet.
+        let replayed = q.get("terrain").is_some();
+        if u(&q["disables"]) != 0 || (!replayed && u(&q["rebuilds"]) != 0) {
             stale.insert(key.clone());
         }
         if stale.contains(&key) {

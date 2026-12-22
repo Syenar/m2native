@@ -25,5 +25,5 @@ Interceptor.replace(gm, new NativeCallback(function (msg, hwnd, lo, hi) {
   try { const ev = Memory.alloc(0x40); eventCtor(ev, id, Memory.alloc(16)); eventSend(ev); log.push('sent ' + id.toString(16)); } catch (e) { log.push('send ' + id.toString(16) + ' threw ' + e); }
   return gmOrig(msg, hwnd, lo, hi);
 }, 'int', ['pointer', 'pointer', 'uint', 'uint'], 'stdcall'));
-const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-events.log', 'w');
+const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-' + Process.id + '-events.log', 'w');
 setInterval(() => { if (log.length) { f.write(log.splice(0).join('\n') + '\n'); f.flush(); } }, 1000);

@@ -1,6 +1,6 @@
 // Record FollowPath steps (Majesty2.exe 0x4baa50) once a map runs.
 //
-// Each line of <tmp>/m2oracle-follow.jsonl is one step:
+// Each line of <tmp>/m2oracle-<pid>-follow.jsonl is one step:
 //   {t, h, dt, v, n:[x,y,z], fwd:[x,y], side:[x,y], pos0:[x,y,z], off0:[x,y],
 //    c0:[seg,t,dist,total], d, P:[x,y], tan:[x,y], turn,
 //    c1, pos1, fwd1, off1, rc, segs?}
@@ -14,7 +14,7 @@
 'use strict';
 const MAX = 30000;
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
-const out = new File(dir + '/m2oracle-follow.jsonl', 'w');
+const out = new File(dir + '/m2oracle-' + Process.id + '-follow.jsonl', 'w');
 const scene = Process.getModuleByName('scene.dll').base;
 const LINE_VT = scene.add(0x1265b0), ARC_VT = scene.add(0x1265cc);
 const delta = Process.getModuleByName('gembase.dll').getExportByName('?delta@eQuantImpl@@1MA');

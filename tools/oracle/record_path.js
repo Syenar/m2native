@@ -4,7 +4,7 @@
 //
 // Load together with record_pnet.js before the mission starts, so the
 // networks the queries run on are recorded too (they are matched by the
-// `net` pointer). Writes one line per query to <tmp>/m2oracle-path.jsonl,
+// `net` pointer). Writes one line per query to <tmp>/m2oracle-<pid>-path.jsonl,
 // floats as raw u32 bits:
 //   {net, slot, from:[x,y], to:[x,y], fromC:[x,y], toC:[x,y],
 //    rect:[x0,y0,x1,y1], radius, partial, smooth, taskFlag, maxCost,
@@ -19,7 +19,7 @@
 // Only reads memory.
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
-const out = new File(dir + '/m2oracle-path.jsonl', 'w');
+const out = new File(dir + '/m2oracle-' + Process.id + '-path.jsonl', 'w');
 const scene = Process.getModuleByName('scene.dll').base;
 const SMOOTH = scene.add(0x1b2164);
 const GATES = scene.add(0x1b2358);

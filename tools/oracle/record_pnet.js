@@ -1,7 +1,7 @@
 // Record path network builds (scene.dll pp_network Build 0x100faee0).
 //
 // Load before the mission starts. For each network built, writes two lines
-// to <tmp>/m2oracle-pnet.jsonl, all floats as raw u32 bits:
+// to <tmp>/m2oracle-<pid>-pnet.jsonl, all floats as raw u32 bits:
 //   {kind:"in", net, S, origin:[x,y], nx, ny, slots, r, rng:[state,count],
 //    obstacles:[{costs, verts:[x,y,...], bbox:[x0,y0,x1,y1], id, flags}],
 //    blocks:[{obs:[i...], edges:[[px,py,dx,dy,owner]...]}]}
@@ -14,7 +14,7 @@
 // Only reads memory.
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
-const out = new File(dir + '/m2oracle-pnet.jsonl', 'w');
+const out = new File(dir + '/m2oracle-' + Process.id + '-pnet.jsonl', 'w');
 const scene = Process.getModuleByName('scene.dll').base;
 const S_PTR = scene.add(0x1b2294);
 const rngVar = Process.getModuleByName('gembase.dll').getExportByName('?randomizer@xRnd@@3PAVeRandomizer@1@A');

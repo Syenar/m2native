@@ -1,6 +1,6 @@
 // Record FootMover ticks (0x4ebb90) and combat hits once a map runs.
 //
-// Each line of <tmp>/m2oracle-movement2.jsonl is one tick of one mover:
+// Each line of <tmp>/m2oracle-<pid>-movement2.jsonl is one tick of one mover:
 //   {t, m, o, a0, dt, before:[x,y,z], after:[x,y,z], speeds:[w,r,s], speed,
 //    mode, angleSpeed, rMin, R, step, moving}
 // t is the tick index, m the FootMover, o its owner entity (+0x14), a0 the
@@ -8,13 +8,13 @@
 // eQuantImpl::delta); positions are owner+0x54..+0x5c. Fields are
 // read before the tick except `after` and `moving` (+0x90, after).
 //
-// Combat lines in <tmp>/m2oracle-combat.jsonl: ComputeHit (0x4d2730) entry
+// Combat lines in <tmp>/m2oracle-<pid>-combat.jsonl: ComputeHit (0x4d2730) entry
 // arguments and result, and Health::SetValue (0x56d260) calls.
 'use strict';
 const MAX = 50000;
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
-const mv = new File(dir + '/m2oracle-movement2.jsonl', 'w');
-const cb = new File(dir + '/m2oracle-combat.jsonl', 'w');
+const mv = new File(dir + '/m2oracle-' + Process.id + '-movement2.jsonl', 'w');
+const cb = new File(dir + '/m2oracle-' + Process.id + '-combat.jsonl', 'w');
 let n = 0, hits = 0, buf = [], cbuf = [];
 const dumped = new Set();
 const delta = Process.getModuleByName('gembase.dll').getExportByName('?delta@eQuantImpl@@1MA');

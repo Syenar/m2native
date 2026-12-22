@@ -6,7 +6,10 @@ oracle practice). They need no screen control, and the game can stay behind
 other windows.
 
 1. `pwsh start.ps1` starts `Majesty2.exe` minimized without activating it
-   and prints its pid. The game waits at its launcher.
+   and prints its pid. The game waits at its launcher. `start.ps1 -Multi`
+   adds the game's `-multi_run` switch so several copies can run at once.
+   Every script writes to `<tmp>/m2oracle-<pid>-<name>`, so the copies'
+   logs and recordings stay apart.
 2. Attach Frida, for example with REA `start_frida_session` (attach, pid),
    and load the scripts with `load_frida_script`:
    * `background.js` (first): answers the launcher with Majesty 2, creates

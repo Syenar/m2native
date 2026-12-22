@@ -17,7 +17,7 @@
 //
 // Engine errors raised while a load runs are logged and swallowed, so the
 // game stays usable for the next attempt. The log goes to
-// <tmp>/m2oracle-loadmap.log.
+// <tmp>/m2oracle-<pid>-loadmap.log.
 //
 // Edit MAP and MISSION below, load after background.js.
 'use strict';
@@ -154,7 +154,7 @@ for (const [n, args] of [['GetMessageA', 4], ['GetMessageW', 4], ['PeekMessageA'
   }, 'int', types, 'stdcall'));
 }
 
-const LOG_FILE = (Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-loadmap.log';
+const LOG_FILE = (Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-' + Process.id + '-loadmap.log';
 let logFile = null;
 try { logFile = new File(LOG_FILE, 'w'); } catch (e) {}
 setInterval(() => {

@@ -1,7 +1,7 @@
 // Log the game state machine's active state whenever it changes
 // (GameStateManager::GetActiveStateName 0x7ee9d0 on the app's manager at
 // app+0x20; app from 0x4010d0), polled on the main thread every 8 frames.
-// Log: <tmp>/m2oracle-state.log.
+// Log: <tmp>/m2oracle-<pid>-state.log.
 'use strict';
 const scn = Process.getModuleByName('scene.dll');
 const getApp = new NativeFunction(ptr(0x4010d0), 'pointer', [], 'mscdecl');
@@ -19,5 +19,5 @@ Interceptor.attach(Process.getModuleByName('user32.dll').getExportByName('GetMes
     if (name !== last) { log.push(new Date().toISOString() + ' ' + name); last = name; }
   } catch (e) { if (last !== 'error') { log.push('error ' + e); last = 'error'; } }
 } });
-const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-state.log', 'w');
+const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-' + Process.id + '-state.log', 'w');
 setInterval(() => { if (log.length) { f.write(log.splice(0).join('\n') + '\n'); f.flush(); } }, 1000);

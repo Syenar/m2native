@@ -2,7 +2,7 @@
 // scene.dll eCurveBuilder: BuildRotors, CleanRotors, CheckPassability, then
 // ePath::Create and ePath::Build).
 //
-// Each line of <tmp>/m2oracle-curve.jsonl is one curve:
+// Each line of <tmp>/m2oracle-<pid>-curve.jsonl is one curve:
 //   {t, pts:[[x,y]...], rmin, R, step, start:[x,y]|null, end:[x,y]|null,
 //    built, clean, final: rotors as 15 raw u32 each (0x3c bytes),
 //    segs:[{flags, toStop, kind:'line'|'arc'|vtable, traj: 10 raw u32}]}
@@ -13,7 +13,7 @@
 'use strict';
 const MAX = 3000;
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
-const out = new File(dir + '/m2oracle-curve.jsonl', 'w');
+const out = new File(dir + '/m2oracle-' + Process.id + '-curve.jsonl', 'w');
 const scene = Process.getModuleByName('scene.dll').base;
 const at = (rva) => scene.add(rva);
 const LINE_VT = at(0x1265b0), ARC_VT = at(0x1265cc);
