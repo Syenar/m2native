@@ -10,13 +10,15 @@ use crate::stream::{Mp3Stream, PcmStream};
 use crate::AudioError;
 
 /// Normalise a music name as the game writes it (`/music/a.mp3`).
+/// The exe also names tracks without the extension
+/// (`/music/main_menu_music`); those are MP3 files.
 pub fn music_path(name: &str) -> String {
     let n = name.trim().trim_start_matches(['/', '\\']).replace('\\', "/").to_ascii_lowercase();
-    if n.contains('/') {
-        n
-    } else {
-        format!("music/{n}")
+    let mut n = if n.contains('/') { n } else { format!("music/{n}") };
+    if !n.rsplit('/').next().unwrap_or("").contains('.') {
+        n.push_str(".mp3");
     }
+    n
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -251,6 +253,19 @@ impl MusicManager {
     }
 }
 
+/// A track name as the mission actions and the sequencer use it: the
+/// extension is dropped (`xIo::GetItem(name, 3)`, exe 0x6e8120) and `.mp3`
+/// appended when the track starts (exe 0x495200). So the two missions that
+/// name `.ogg` ambience still play the MP3 files.
+pub fn track_path(name: &str) -> String {
+    let p = music_path(name);
+    let stem = match p.rfind('.') {
+        Some(i) if !p[i..].contains('/') => &p[..i],
+        _ => &p,
+    };
+    format!("{stem}.mp3")
+}
+
 /// A mission's "Play music" action, or the menu playlist.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MusicRequest {
@@ -379,9 +394,9 @@ impl MusicPlayer {
                 self.phase = self.target;
                 self.waiting = false;
                 if self.index > 0 && self.current.is_none() {
-                    let name = req.tracks[(self.index - 1) as usize].clone();
+                    let name = track_path(&req.tracks[(self.index - 1) as usize]);
                     match mm.play(drv, &self.channel, &name, false, req.fade_in) {
-                        Ok(()) => self.current = Some(music_path(&name)),
+                        Ok(()) => self.current = Some(name),
                         Err(_) => self.advance(rng, &req),
                     }
                 }
@@ -484,5 +499,8 @@ mod tests {
     fn paths() {
         assert_eq!(music_path("/Music/A.mp3"), "music/a.mp3");
         assert_eq!(music_path("b.mp3"), "music/b.mp3");
+        assert_eq!(music_path("/music/main_menu_music"), "music/main_menu_music.mp3");
+        assert_eq!(track_path("/music/ambient/amb_mixed1.ogg"), "music/ambient/amb_mixed1.mp3");
+        assert_eq!(track_path("/music/ge1.mp3"), "music/ge1.mp3");
     }
 }

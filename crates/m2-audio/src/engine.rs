@@ -216,7 +216,7 @@ impl Engine {
 
     /// Looping ambience ("Play ambient"); replaces the previous one.
     pub fn play_ambient(&mut self, name: &str, fade: f32) -> Result<(), AudioError> {
-        let path = crate::music::music_path(name);
+        let path = crate::music::track_path(name);
         if self.ambient.as_deref() == Some(path.as_str()) {
             return Ok(());
         }

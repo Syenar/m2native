@@ -9,10 +9,13 @@ pub mod miles;
 pub mod mixer;
 pub mod mp3;
 pub mod music;
+#[cfg(feature = "output")]
+pub mod output;
 pub mod msvc_sort;
 pub mod rng;
 pub mod sound;
 pub mod stream;
+pub mod validate;
 pub mod wav;
 
 pub use sound::{Samples, Sound};
