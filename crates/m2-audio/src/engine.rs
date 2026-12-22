@@ -52,6 +52,7 @@ impl Engine {
         let mut sound = SoundManager::new(defs.clone(), loader.clone(), cfg);
         let music = MusicManager::new(&defs.music_channels, loader);
         let ducking = defs.ducking.clone().map(|t| Ducking::new(t, defs.console.duck_in, defs.console.duck_out));
+        sound.configure_driver(&mut driver);
         sound.set_listener(&mut driver, [0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
         let mut e = Engine {
             driver,
@@ -354,6 +355,21 @@ mod tests {
         assert!(r > l, "right louder: {l} {r}");
         // sfx at 0.5: the louder side is 8192 * 0.5
         assert!((r - 4096).abs() <= 2, "{r}");
+    }
+
+    #[test]
+    fn rolloff_is_snd_rolloff() {
+        let mut e = engine();
+        // 30 m ahead, folder min 15: Miles gives 15 / ((30 - 15) * 5 + 15)
+        let h = e.play_3d("world/boom", [30.0, 0.0, 0.0], false);
+        assert_ne!(h, INVALID);
+        e.update(0.016);
+        let mut lv = [0f32; 2];
+        e.driver.listener.levels([30.0, 0.0, 0.0], 15.0, 1e38, &mut lv);
+        let ahead = lv[0] / (15.0 / 90.0);
+        assert!((ahead - 0.9617).abs() < 1e-3, "{ahead}");
+        let g = e.driver.gains(0);
+        assert_eq!(g[0], crate::miles::gain_q11(lv[0] as f64 * 0.5));
     }
 
     #[test]

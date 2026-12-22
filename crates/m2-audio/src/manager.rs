@@ -264,6 +264,14 @@ impl SoundManager {
         &self.defs
     }
 
+    /// What `Init` (0x1000c970) sets on the provider: distance factor 1
+    /// (provider +0x18, `AIL_set_3D_distance_factor`) and rolloff
+    /// `snd_rolloff` (provider +0x1c, `AIL_set_3D_rolloff_factor`).
+    pub fn configure_driver(&self, drv: &mut Driver) {
+        drv.listener.distance_factor = 1.0;
+        drv.listener.rolloff = self.config.rolloff;
+    }
+
     pub fn set_audibility(&mut self, h: Option<Audibility>) {
         self.audibility = h;
     }
