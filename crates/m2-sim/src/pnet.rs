@@ -199,6 +199,34 @@ pub struct Block {
     pub nodes: Vec<u32>,
 }
 
+/// An obstacle shape as registered with a network (geometry.dll shapes
+/// inside `eBoundingTemplate`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shape {
+    /// `eBox2`: min and max corners.
+    Box { min: V2, max: V2 },
+    /// `ePolygon2`: radius, and per vertex its position and the unit
+    /// direction stored at +0x30 of the 0x3c-byte vertex record.
+    Polygon { radius: f32, verts: Vec<(V2, V2)> },
+}
+
+impl Shape {
+    /// The `eBox2` the geometry virtual constructor makes of the shape.
+    fn bounds(&self) -> (V2, V2) {
+        match self {
+            Shape::Box { min, max } => (*min, *max),
+            Shape::Polygon { verts, .. } => {
+                let (mut lo, mut hi) = (verts[0].0, verts[0].0);
+                for (v, _) in verts {
+                    lo = V2::new(lo.x.min(v.x), lo.y.min(v.y));
+                    hi = V2::new(hi.x.max(v.x), hi.y.max(v.y));
+                }
+                (lo, hi)
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Network {
     /// `g_pnetGridSize`.
@@ -211,6 +239,12 @@ pub struct Network {
     pub blocks: Vec<Block>,
     pub nodes: Vec<Node>,
     pub portals: Vec<Portal>,
+    /// +0x20: margin added to a shape's bounding box for its block range.
+    pub margin: f32,
+    /// +0x24: inflation radius (largest profile radius + 0.005).
+    pub inflate: f32,
+    /// Freed obstacle slots (+0xb8), reused last first.
+    pub obstacle_free: Vec<u32>,
     /// Freed node and portal slots (+0x70, +0x94), reused last first.
     pub node_free: Vec<u32>,
     pub portal_free: Vec<u32>,
@@ -371,6 +405,135 @@ impl Network {
                     }
                 }
             }
+        }
+    }
+
+    /// 0x100f3e40 then 0x100f3f40: the block holding `p`, clamped to the
+    /// grid.
+    fn block_of(&self, p: V2) -> (i64, i64) {
+        let t = |v: f32, o: f32| st((w(v) - w(o)) / w(self.size)).trunc() as i64;
+        let (x, y) = (t(p.x, self.origin.x), t(p.y, self.origin.y));
+        (x.clamp(0, self.nx as i64 - 1).max(0), y.clamp(0, self.ny as i64 - 1).max(0))
+    }
+
+    /// `0x100f96f0`: inflate `shape` (0x100f7170) and register it as an
+    /// obstacle with `costs` (8 slots), its edges going to every block they
+    /// cross. `owned` is the caller's flag (terrain regions pass 1), kept
+    /// in flag bits 0 and 3. Returns the obstacle index, or `None` when
+    /// inflation gives no vertices.
+    pub fn insert_shape(&mut self, shape: &Shape, costs: &[f32; 8], owned: bool) -> Option<usize> {
+        let verts = self.inflate_shape(shape);
+        if verts.is_empty() {
+            return None;
+        }
+        let (lo, hi) = shape.bounds();
+        let m = w(self.margin);
+        let b0 = self.block_of(V2::new(st(w(lo.x) - m), st(w(lo.y) - m)));
+        let b1 = self.block_of(V2::new(st(m + w(hi.x)), st(m + w(hi.y))));
+        let o = Obstacle {
+            costs: costs[..self.slots].to_vec(),
+            verts: verts.clone(),
+            bbox: [verts[0].x, verts[0].y, verts[0].x, verts[0].y],
+            blocks: [b0.0 as u16, b0.1 as u16, b1.0 as u16, b1.1 as u16],
+            flags: if owned { 9 } else { 0 },
+        };
+        let idx = match self.obstacle_free.pop() {
+            Some(i) => {
+                self.obstacles[i as usize] = o;
+                i as usize
+            }
+            None => {
+                self.obstacles.push(o);
+                self.obstacles.len() - 1
+            }
+        };
+        let n = verts.len();
+        for i in 0..n {
+            let (p, q) = (verts[i], verts[(i + 1) % n]);
+            let d = V2::new(st(w(q.x) - w(p.x)), st(w(q.y) - w(p.y)));
+            self.register_edge(idx, Seg::new(p, d, idx as i32));
+            let b = &mut self.obstacles[idx].bbox;
+            if b[0] <= p.x {
+                if b[2] < p.x {
+                    b[2] = p.x;
+                }
+            } else {
+                b[0] = p.x;
+            }
+            if b[1] <= p.y {
+                if b[3] < p.y {
+                    b[3] = p.y;
+                }
+            } else {
+                b[1] = p.y;
+            }
+        }
+        let [x0, y0, x1, y1] = self.obstacles[idx].blocks;
+        for y in y0 as usize..=y1 as usize {
+            for x in x0 as usize..=x1 as usize {
+                let bi = self.block_index(x, y);
+                self.blocks[bi].obstacles.push(idx);
+            }
+        }
+        Some(idx)
+    }
+
+    /// 0x100f6fa0: add obstacle `oi`'s edge `e` to every block its end
+    /// points span, clipped to each, widening the obstacle's block range.
+    fn register_edge(&mut self, oi: usize, e: Seg) {
+        let end = V2::new(st(w(e.d.x) + w(e.p.x)), st(w(e.d.y) + w(e.p.y)));
+        let (a, b) = (self.block_of_raw(e.p), self.block_of_raw(end));
+        let (mut x0, mut x1) = (a.0, b.0);
+        let (mut y0, mut y1) = (a.1, b.1);
+        if x1 < x0 {
+            std::mem::swap(&mut x0, &mut x1);
+        }
+        if y1 < y0 {
+            std::mem::swap(&mut y0, &mut y1);
+        }
+        let clampx = |v: i64| v.clamp(0, self.nx as i64 - 1).max(0);
+        let clampy = |v: i64| v.clamp(0, self.ny as i64 - 1).max(0);
+        let (x0, x1, y0, y1) = (clampx(x0), clampx(x1), clampy(y0), clampy(y1));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let mut s = e;
+                self.clip_to_block(&mut s, x as usize, y as usize);
+                if s.d.x != 0.0 || s.d.y != 0.0 {
+                    let bi = self.block_index(x as usize, y as usize);
+                    self.blocks[bi].edges.push(Seg::new(s.p, s.d, oi as i32));
+                    let r = &mut self.obstacles[oi].blocks;
+                    let (ux, uy) = (x as u16, y as u16);
+                    if ux < r[0] {
+                        r[0] = ux;
+                    } else if r[2] < ux {
+                        r[2] = ux;
+                    }
+                    if uy < r[1] {
+                        r[1] = uy;
+                    } else if r[3] < uy {
+                        r[3] = uy;
+                    }
+                }
+            }
+        }
+    }
+
+    /// 0x100f3e40 without the clamp.
+    fn block_of_raw(&self, p: V2) -> (i64, i64) {
+        let t = |v: f32, o: f32| st((w(v) - w(o)) / w(self.size)).trunc() as i64;
+        (t(p.x, self.origin.x), t(p.y, self.origin.y))
+    }
+
+    /// 0x100f7170: the shape's polygon grown by the inflation radius.
+    fn inflate_shape(&self, shape: &Shape) -> Vec<V2> {
+        let r = w(self.inflate);
+        match shape {
+            Shape::Box { min, max } => {
+                let (x0, y0) = (st(w(min.x) - r), st(w(min.y) - r));
+                let (x1, y1) = (st(r + w(max.x)), st(r + w(max.y)));
+                vec![V2::new(x0, y0), V2::new(x1, y0), V2::new(x1, y1), V2::new(x0, y1)]
+            }
+            Shape::Polygon { radius, verts } => inflate_polygon(verts, st(r + w(*radius))),
         }
     }
 
@@ -713,6 +876,47 @@ impl Network {
         }
         self.portals[pi].costs = costs;
     }
+}
+
+/// The polygon branch of 0x100f7170: per vertex, a mitred corner when the
+/// half-angle cosine between the neighbouring edge directions is at least
+/// 0.6, else a bevel of two points.
+fn inflate_polygon(verts: &[(V2, V2)], r: f32) -> Vec<V2> {
+    let n = verts.len();
+    let mut out = Vec::new();
+    for i in 0..n {
+        let (p, a) = verts[i];
+        let b = verts[(n - 1 + i) % n].1;
+        let dot = w(a.x) * w(b.x) + w(a.y) * w(b.y);
+        let half = (dot.clamp(-1.0, 1.0).acos() * 0.5).cos();
+        if 0.6 <= half {
+            let (sx, sy) = (w(a.x) + w(b.x), w(a.y) + w(b.y));
+            let l2 = sx * sx + sy * sy;
+            let (mx, my) = if l2 <= TINY {
+                (1.0, 0.0)
+            } else {
+                let k = w(r) / half / l2.sqrt();
+                (k * sx, sy * k)
+            };
+            out.push(V2::new(st(mx + w(p.x)), st(my + w(p.y))));
+        } else {
+            let (sx, sy) = (w(st(w(a.x) + w(b.x))), w(st(w(a.y) + w(b.y))));
+            let l2 = w(st(sx * sx + sy * sy));
+            let (nx, ny) = if l2 <= TINY { (1.0f32, 0.0f32) } else {
+                let k = st(1.0 / l2.sqrt());
+                (st(w(k) * sx), st(w(k) * sy))
+            };
+            let base = V2::new(st(w(nx) * w(r) + w(p.x)), st(w(ny) * w(r) + w(p.y)));
+            let pb = V2::new(st(w(b.x) * w(r) + w(p.x)), st(w(b.y) * w(r) + w(p.y)));
+            let pa = V2::new(st(w(a.x) * w(r) + w(p.x)), st(w(r) * w(a.y) + w(p.y)));
+            let tang = V2::new(ny, -nx);
+            let (t1, _) = intersecting_lines(base, tang, pb, V2::new(b.y, -b.x));
+            out.push(V2::new(st(w(ny) * w(t1) + w(base.x)), st(w(t1) * w(-nx) + w(base.y))));
+            let (t2, _) = intersecting_lines(base, tang, pa, V2::new(a.y, -a.x));
+            out.push(V2::new(st(w(ny) * w(t2) + w(base.x)), st(w(t2) * w(-nx) + w(base.y))));
+        }
+    }
+    out
 }
 
 /// geometry.dll `IntersectingLines` (0x1001e890): parameters along both

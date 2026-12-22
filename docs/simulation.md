@@ -739,6 +739,14 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
   It returns INF for blockers. Otherwise it returns `ObstacleCost`.
 - **Implemented** in `m2-sim::pquery` (clip, point lookup, A*, `IsReached`, partial result, `BuildPath` with relaxation, costs and shortcut). `tests/oracle_path.rs` checks it against path queries recorded on single_01 (tools/oracle/record_path.js): every query made before the first network edit matches bit for bit (clipped ends, found node, best distance, every gate's node, segment, `t` and cost). Block rebuilds after obstacle and terrain changes (`Network::rebuild`, 0x100f9210, with node and portal free lists reused last first) are implemented and match too: a 5-minute recording replays 4 rebuilds (whole network state compared after each) and all 141 queries. Obstacle disables (0x100f5c90) are not modelled yet.
 
+Obstacle insertion (0x100f96f0 with inflation 0x100f7170 and edge
+registration 0x100f6fa0) is implemented as `Network::insert_shape` for the
+box and polygon shapes the map loader uses. Replaying all 40,390 inserts of a
+map load into empty networks gives the same obstacles, block edges and block
+obstacle lists as the game, and the seven resulting networks equal the
+recorded build input (tests/oracle_obstacles.rs, recorder
+tools/oracle/record_obstacles.js).
+
 ### 3.7 Open pathfinding questions
 
 - Resolved: border portals, the cell-segment helpers, clipping in 0x100f40a0 and leaf id order (section 3.4).

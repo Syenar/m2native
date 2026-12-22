@@ -99,6 +99,9 @@ pub fn network(inp: &Value) -> (Network, Lcg) {
         blocks,
         nodes: Vec::new(),
         portals: Vec::new(),
+        margin: f(&inp["r"][0]),
+        inflate: f(&inp["r"][1]),
+        obstacle_free: Vec::new(),
         node_free: Vec::new(),
         portal_free: Vec::new(),
     };
