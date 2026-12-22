@@ -17,13 +17,16 @@ The traced behaviour, with addresses, is in `docs/render/`:
 | Fog of war | [render/fog.md](render/fog.md) | `fog.rs` |
 | Sun shadows | [render/shadows.md](render/shadows.md) | `shadow.rs`, `gpu.rs`, `shader.wgsl` |
 | Effects: particle flows, sprites, decals, lights | [render/effects.md](render/effects.md) | `crates/m2-fx`, `effects.rs` |
+| Building pieces: which parts show at load, under construction and when damaged; bone link placement | [render/buildings.md](render/buildings.md) | `crates/m2-world/src/pieces.rs`, `buildings.rs`, `scene.rs` |
 
 ## Conventions
 
 * Z is up. The game uses D3D9 row vectors; glam matrices are their transposes.
   The camera is `LookAtLH` with +Z up and a left-handed projection with depth 0..1.
 * Every asset is stored mirrored in y and placed through a y mirror, so front faces
-  are clockwise on screen: wgpu `FrontFace::Cw`, D3DCULL_CCW is `Face::Back`.
+  are clockwise on screen: wgpu `FrontFace::Cw`, D3DCULL_CCW is `Face::Back`. An entity
+  linked to a bone takes the bone's world matrix with row 1 negated
+  (`scene: eLinker::UpdatePosition` 0x1008b9f0), so it goes through one mirror too.
 * Shading happens in gamma space as on the original: textures and targets are UNORM,
   never sRGB.
 * The game's fixed constants (vertical field of view, haze boundary width, depth bias
@@ -57,8 +60,9 @@ Lighting is the sun pass only; local lights are not drawn yet.
 
 * the land mesh with its two-texture materials, the heightmap for placement;
 * every entity of `map` and the `.mi`, placed through bone links and constrain
-  modes, with its layers, materials and cull states; building pieces with a
-  provisional visibility rule;
+  modes, with its layers, materials and cull states; of the building pieces those the
+  game's building logic shows (static meshes for whole buildings, parts for damaged
+  ones and ones under construction, scaffolds while building);
 * ground decals projected onto the land triangles;
 * grass clusters from `.grass`, one draw per cluster and texture;
 * the fog of war at mission start, which also hides entities in unexplored cells;
@@ -73,6 +77,9 @@ into per-frame draws; `camera::GameCamera` is the game's camera controller.
 castle door with the game camera, its zoom and pitch limits. `--shot OUT.png`
 renders off screen; `--time`, `--at`, `--yaw`, `--pitch`, `--size`, `--no-fog`,
 `--no-grass`, `--no-fx`, `--no-sky` and `--cube-reflection` change what is shown.
+`--building-health PCT` moves every building's health to PCT (pieces break off or are
+built as in the game) and `--construct PCT` shows every building bought fresh and built
+to PCT.
 
 ## Not done yet
 
@@ -80,9 +87,8 @@ renders off screen; `--time`, `--at`, `--yaw`, `--pitch`, `--size`, `--no-fog`,
 * Local lights (fx lights, building lights) and their additive passes.
 * Animated UVs (`{animation {uv "run" ...}}`, the water scroll), skeleton-shape
   particles, particle lights and the refraction target.
-* Building piece and upgrade visibility from the game logic: the provisional rule
-  shows every `{built 1}` piece, which on mp_01 leaves scaffolding and unfinished
-  wall edges on the castle.
+* Transient building piece looks: broken pieces falling and fading, built and
+  appearing pieces fading in, scaffolds fading out; upgrades in progress.
 * Fades of the fog of war, its updates while units move, distance culling bands of
   shadows, grass removal under buildings.
 * Comparison with the running game: everything here is read statically from the

@@ -1,6 +1,7 @@
 //! m2-render: a wgpu renderer that draws Majesty 2 maps and models the way
 //! the original GEM engine (render.dll, scene.dll) does. See docs/rendering.md.
 
+pub mod buildings;
 pub mod camera;
 pub mod decal;
 pub mod effects;

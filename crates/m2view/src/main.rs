@@ -4,14 +4,18 @@
 //!   m2view [--game DIR] [--expansion N] NAME [--anim CLIP] [--frame N]
 //!          [--at X Y Z DIST] [--yaw DEG] [--pitch DEG] [--time SECONDS]
 //!          [--size WxH] [--no-sky] [--no-fog] [--no-grass] [--no-fx]
-//!          [--cube-reflection] [--fullscreen | --windowed] [--shot OUT.png]
+//!          [--cube-reflection] [--building-health PCT | --construct PCT]
+//!          [--fullscreen | --windowed] [--shot OUT.png]
 //!
 //! NAME is a `.mesh` file, a folder that holds one (`entity/units/citizens/caravan`),
 //! or a map folder (`map/multiplayer_missions/mp_01`). Maps open on the game's
 //! start view (the castle door) with the game camera, its zoom and pitch
 //! limits; `--at`, `--yaw` or `--pitch` place the camera freely. With `--shot`
 //! the view is rendered once off screen to a PNG; `--time` sets the moment
-//! shown (water, wind, effects).
+//! shown (water, wind, effects). `--building-health` moves every building's
+//! health from its map value to PCT (pieces break off or are built as in the
+//! game); `--construct` shows every building as freshly placed and built up
+//! to PCT.
 //!
 //! Controls as in the game: middle drag turns, the wheel zooms (Ctrl and
 //! Shift for steps of 7.5 and 0.5), arrows or WASD scroll. Left drag also
@@ -24,6 +28,7 @@ use anyhow::{Context, Result};
 use glam::Vec3;
 use m2_render::camera::{CameraConfig, GameCamera, ZRange};
 use m2_render::effects::{Effects, SceneWorld};
+use m2_render::buildings::PieceView;
 use m2_render::{gpu, LoadOptions, Renderer, Scene, View};
 use m2_vfs::{Edition, Vfs};
 use winit::application::ApplicationHandler;
@@ -274,7 +279,8 @@ fn default_install() -> Option<PathBuf> {
 }
 
 const USAGE: &str = "usage: m2view [--game DIR] [--expansion N] NAME [--anim CLIP] [--frame N] [--at X Y Z DIST] [--yaw DEG] [--pitch DEG] \
-                     [--time S] [--size WxH] [--no-sky] [--no-fog] [--no-grass] [--no-fx] [--cube-reflection] [--fullscreen | --windowed] [--shot OUT.png]";
+                     [--time S] [--size WxH] [--no-sky] [--no-fog] [--no-grass] [--no-fx] [--cube-reflection] \
+                     [--building-health PCT | --construct PCT] [--fullscreen | --windowed] [--shot OUT.png]";
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -301,6 +307,8 @@ fn main() -> Result<()> {
             "--no-grass" => opts.grass = false,
             "--no-fx" => fx = false,
             "--cube-reflection" => opts.real_reflection = false,
+            "--building-health" => opts.pieces = PieceView::Health(args.next().context("--building-health PCT")?.parse()?),
+            "--construct" => opts.pieces = PieceView::Construct(args.next().context("--construct PCT")?.parse()?),
             "--size" => {
                 let s = args.next().context("--size WxH")?;
                 let (w, h) = s.split_once('x').context("--size WxH")?;

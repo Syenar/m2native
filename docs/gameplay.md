@@ -1609,7 +1609,9 @@ upgrade 0x543a40 = Upgrades+0x208. [O]
    `f32(delta * m2MagicRepair_Speed)` to its own health. This happens whether it is being
    built, upgraded or repaired. [O]
 5. **Pieces**: when health percent rises, 0x547a30 makes building pieces appear, spreading
-   the 95 % band over the piece count (cosmetic). [O, details not modelled]
+   the 95 % band over the piece count (cosmetic). Which pieces show, how they are built and
+   broken, and the static meshes of whole buildings are in
+   [render/buildings.md](render/buildings.md) (`m2_world::pieces`). [O]
 6. **Completion** (0x547a30 -> 0x544420): when in_build is set and health percent is
    >= 100, the scaffold pieces are removed, in_build is cleared, event 0x6ad110 (building
    finished; the jailer listens) is raised, bit 0x2 of an extender's +0x28 is cleared (index
@@ -1638,9 +1640,10 @@ states 1 and 4 (0x5431f0). `building::building_state`.
   0x71bfb0 -> 0x71bcc0, which makes one synced draw per effect node with a non-empty variant
   list (`(s>>8) % n`, drawn even when n = 1) [O]. These draws come before the piece draws; the
   caller supplies them through `fire(last, pct, rng)`, since the effect data is not modelled.
-- If `pct < 95 <= last`, has_static is set and +0x81 is set, an extra block runs (0x549d49;
-  it calls 0x53faa0 or 0x53f980 on an extender) [O, meaning U]. The other branch conditions
-  at 0x549cdf..0x549d1b are always true for real numbers (dead code).
+- If `pct < 95 <= last`, has_static is set and +0x81 is set, the building leaves static
+  mode (0x549d49): +0x81 is cleared, its static pieces are hidden (0x53faa0) and the others
+  shown (0x53f980), see [render/buildings.md](render/buildings.md) [O]. The other branch
+  conditions at 0x549cdf..0x549d1b are always true for real numbers (dead code).
 - 0x542f80 always runs next. With a zero hit vector (always the case on the per-quant path)
   it makes **three synced draws** r1, r2, r3 and builds the piece direction
   `x = 5 - (r3>>8)%10`, `y = 5 - (r2>>8)%10`, `z = -5 - ((r1>>8)%10)%5`, normalised. A NaN

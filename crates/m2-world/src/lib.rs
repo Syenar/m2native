@@ -11,6 +11,8 @@
 
 use m2_sdl::{Node, Value};
 
+pub mod pieces;
+
 /// A 3x4 matrix in the game's layout: three rotation rows, then the
 /// translation row. Points are row vectors: `p' = p * R + T`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -193,6 +195,10 @@ pub struct Entity {
     pub player: Option<i64>,
     /// `{"upgrades" {currentupgrade N}}` of a building.
     pub upgrade: Option<i64>,
+    /// `{"health" {value_new {current V}}}`: stored only below the maximum (store 0x56ced0).
+    pub health_current: Option<f32>,
+    /// `{"health" {value_new {max M}}}`: stored when it differs from the def's.
+    pub health_max: Option<f32>,
 }
 
 impl Entity {
@@ -226,13 +232,30 @@ pub struct Link {
 }
 
 /// `{extenders ID {"buildingpiece" {built 1} {ownerbuilding OWNER} {placename "bone"}}}`:
-/// a part of a building, shown as construction progresses.
+/// a part of a building (see [`pieces`]). Only keys that differ from the
+/// piece's def are stored.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Piece {
     pub id: i64,
     pub owner: Option<i64>,
     pub place: String,
-    pub built: bool,
+    pub keys: pieces::PieceKeys,
+}
+
+/// `{extenders ID {"building" ...}}`: what a map stores of a Building
+/// extender that decides its pieces (loader 0x548100, store 0x543280).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BuildingRecord {
+    /// `in_build` (+0x74): under construction or being upgraded, so reaching
+    /// 100 % health completes it (0x544420).
+    pub in_build: bool,
+    /// `lastupdatedhealthpercent` (+0xc0): the health percent when the
+    /// building was last updated. The first building quant (0x546400)
+    /// replaces it with the current percent.
+    pub last_percent: Option<f32>,
+    /// `onepiecebuildhealthpercentprice` (+0xc4): health percent per piece
+    /// built, negative until the next rise computes it (0x547a30).
+    pub price: f32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -240,6 +263,8 @@ pub struct Instances {
     pub entities: Vec<Entity>,
     pub links: Vec<Link>,
     pub pieces: Vec<Piece>,
+    /// Stored Building extenders by entity id.
+    pub buildings: std::collections::HashMap<i64, BuildingRecord>,
 }
 
 impl Instances {
@@ -250,13 +275,25 @@ impl Instances {
                 out.entities.push(parse_entity(n));
             } else if n.name.eq_ignore_ascii_case("extenders") {
                 let Some(id) = n.value(0).and_then(Value::as_i64) else { continue };
+                if let Some(b) = n.child("building") {
+                    let num = |k: &str| b.child(k).and_then(|c| c.value(0)).and_then(Value::as_f64);
+                    out.buildings.insert(
+                        id,
+                        BuildingRecord {
+                            in_build: num("in_build").is_some_and(|v| v != 0.0),
+                            last_percent: num("lastupdatedhealthpercent").map(|v| v as f32),
+                            // Ctor 0x546c90: -1.
+                            price: num("onepiecebuildhealthpercentprice").map_or(-1.0, |v| v as f32),
+                        },
+                    );
+                }
                 if let Some(b) = n.child("buildingpiece") {
                     let num = |k: &str| b.child(k).and_then(|c| c.value(0)).and_then(Value::as_i64);
                     out.pieces.push(Piece {
                         id,
                         owner: num("ownerbuilding"),
                         place: b.child("placename").and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("").to_owned(),
-                        built: num("built").unwrap_or(0) != 0,
+                        keys: pieces::PieceKeys::parse(b),
                     });
                 }
             } else if n.name.eq_ignore_ascii_case("link") {
@@ -288,6 +325,8 @@ fn parse_entity(n: &Node) -> Entity {
         constrain: None,
         player: None,
         upgrade: None,
+        health_current: None,
+        health_max: None,
     };
     for c in n.children() {
         match c.name.to_ascii_lowercase().as_str() {
@@ -317,6 +356,13 @@ fn parse_entity(n: &Node) -> Entity {
             "constrain" => e.constrain = c.value(0).and_then(Value::as_str).map(str::to_owned),
             "player" => e.player = c.value(0).and_then(Value::as_i64),
             "upgrades" => e.upgrade = c.child("currentupgrade").and_then(|u| u.value(0)).and_then(Value::as_i64),
+            "health" => {
+                if let Some(v) = c.child("value_new") {
+                    let f = |k: &str| v.child(k).and_then(|n| n.value(0)).and_then(Value::as_f64).map(|x| x as f32);
+                    e.health_current = f("current");
+                    e.health_max = f("max");
+                }
+            }
             _ => {}
         }
     }
