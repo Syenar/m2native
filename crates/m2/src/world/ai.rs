@@ -1,0 +1,850 @@
+//! The behaviour's engine side: the task, unit and party ports of one unit,
+//! and the tasks they start.
+//!
+//! The behaviour code (m2-game `Behaviour` and its classes) decides which
+//! task to start; the tasks here run it. Roaming uses m2-game's own task
+//! state machines (`RandomWalkTask`, `WaitingTask`, `HuntingTask`,
+//! `SearchAdventureTask`, `GuardPoint` routes) over a [`Mover`] that drives
+//! the unit's path handle. Visits (taxes, shopping, rest, hiding) and
+//! fights are short engine-side versions of the game's tasks: walk to the
+//! door, spend the time inside, settle the gold; walk into reach, hit at
+//! the def's damage rate. Tasks the world cannot run yet (quests, spells,
+//! buffs, healing others, repairs, waypoints) never evaluate, so the
+//! behaviour falls through to the ones it can.
+//!
+//! Task internals draw from `World::task_rng`: the behaviour's own
+//! generator is borrowed by its `Ctx` for the whole quant, so the two
+//! cannot be the same object here (the game draws both from one
+//! generator; the order of draws is the same, the stream is not).
+
+use m2_game::behaviour::ids::{notify, Ask, ElixirType, EntityId, ModeTag, Strategy, TaskKind, TaskStatus};
+use m2_game::behaviour::ports::{DynamicParams, PartyPort, TaskParams, TaskPort, UnitPort};
+use m2_game::economy::trading::CommodityType;
+use m2_game::tasks::framework::Status;
+use m2_game::tasks::geom::P2;
+use m2_game::tasks::misc::{guard_route, GuardPoint};
+use m2_game::tasks::movement::{MoveHandle, Mover, WalkParams, WalkTask};
+use m2_game::tasks::wander::{Attempt, HuntingTask, RandomWalkTask, SearchAdventureTask, WaitingTask};
+use m2_sim::loco::V2;
+use m2_sim::num::Lcg;
+
+use super::nav::{dist, Motion, Nav};
+use super::{Id, Kind, World};
+
+/// How far a unit sees enemies (no Sensor extender yet).
+pub const SIGHT: f32 = 18.0;
+/// A peasant or taxer hides from enemies this close.
+pub const DANGER: f32 = 12.0;
+/// Peasants wander around a centre at most this far from home (their
+/// RandomWalk centre is their own position, which drifts without a bound).
+const HOME_LEASH: f32 = 35.0;
+/// Seconds between two hits of a fight.
+const HIT_PERIOD_MS: i64 = 1000;
+
+pub fn eid(id: Id) -> EntityId {
+    EntityId(id as u16)
+}
+
+pub fn uid(e: EntityId) -> Id {
+    e.0 as Id
+}
+
+fn p2(v: V2) -> P2 {
+    (v.x, v.y)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Safety,
+    Purchase,
+    Treatment,
+    Collect,
+    Pay,
+}
+
+#[derive(Debug, Clone)]
+pub enum Body {
+    Idle,
+    RandomWalk(RandomWalkTask),
+    Waiting(WaitingTask),
+    Hunting(HuntingTask),
+    Search(SearchAdventureTask),
+    Patrol { route: Vec<P2>, i: usize, walk: Option<WalkTask>, until: i64 },
+    Visit { purpose: Purpose, walk: Option<WalkTask>, until: i64 },
+    Attack,
+    Sleep { until: i64 },
+}
+
+/// A fight: the target and the chase.
+#[derive(Debug, Clone)]
+pub struct Fight {
+    pub target: Id,
+    pub walk: Option<WalkTask>,
+    pub next_hit: i64,
+    pub repath: i64,
+    pub give_up: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Task {
+    pub kind: TaskKind,
+    pub params: TaskParams,
+    pub target: Option<Id>,
+    pub body: Body,
+    pub fight: Option<Fight>,
+    pub started: bool,
+    pub ok: bool,
+}
+
+impl Task {
+    fn new(kind: TaskKind, params: TaskParams, target: Option<Id>) -> Task {
+        Task { kind, params, target, body: Body::Idle, fight: None, started: false, ok: false }
+    }
+}
+
+/// The label the selection panel shows.
+pub fn label(kind: TaskKind) -> &'static str {
+    use TaskKind as K;
+    match kind {
+        K::RandomWalk => "Walking",
+        K::Waiting => "Waiting",
+        K::Hunting => "Hunting",
+        K::SearchAdventure => "Looking for adventure",
+        K::Patrol => "Patrolling",
+        K::AttackEntity | K::AttackEntityInZone | K::StationaryAttack => "Fighting",
+        K::GoSafetyBuilding | K::GoSafetyBuildingFear => "Hiding",
+        K::GoHome => "Going home",
+        K::Purchase => "Shopping",
+        K::UndergoTreatment => "Resting",
+        K::CollectDuty => "Collecting taxes",
+        K::PayDuty => "Paying taxes",
+        K::Sleep => "Sleeping",
+        _ => "Busy",
+    }
+}
+
+/// The unit's mover: path handles on the world's network.
+pub struct WMover<'a> {
+    nav: &'a Nav,
+    hm: &'a m2_terrain::Heightmap,
+    water: f32,
+    m: &'a mut Motion,
+    pos: V2,
+    fwd: V2,
+}
+
+impl Mover for WMover<'_> {
+    fn walk(&mut self, point: P2, distance: f32) -> MoveHandle {
+        let dest = V2::new(point.0, point.1);
+        let r = self.nav.rect;
+        let ok = dest.x > r[0] && dest.y > r[1] && dest.x < r[2] && dest.y < r[3] && self.hm.ground(dest.x, dest.y) > self.water - 0.25;
+        self.m.walk(self.nav, self.pos, self.fwd, dest, distance, ok)
+    }
+    fn rotate(&mut self, point: P2) -> MoveHandle {
+        self.m.rotate(V2::new(point.0, point.1))
+    }
+    fn status(&self, h: MoveHandle) -> u32 {
+        self.m.status(h)
+    }
+    fn stop(&mut self, h: MoveHandle) {
+        self.m.stop(h)
+    }
+}
+
+/// Run `f` with the unit's mover and the task generator.
+fn with_mover<R>(w: &mut World, id: Id, f: impl FnOnce(&mut WMover<'_>, &mut Lcg) -> R) -> Option<R> {
+    let World { nav, ents, heightmap, water, task_rng, .. } = w;
+    let e = ents.get_mut(&id)?;
+    let (pos, fwd) = (e.pos, e.fwd);
+    let m = &mut e.unit.as_mut()?.motion;
+    let mut mv = WMover { nav, hm: heightmap, water: *water, m, pos, fwd };
+    Some(f(&mut mv, task_rng))
+}
+
+/// The diplomacy table says these two kingdoms are at war.
+pub fn at_war(w: &World, a: Option<usize>, b: Option<usize>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) if a != b => w.war.get(a).and_then(|r| r.get(b)).copied().unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// The nearest living, visible enemy unit within `r`.
+pub fn find_enemy(w: &World, id: Id, r: f32) -> Option<Id> {
+    let me = w.ents.get(&id)?;
+    let mut best: Option<(f32, Id)> = None;
+    for e in w.ents.values() {
+        if e.id == id || !e.alive || !e.is_unit() || !e.visible() || !at_war(w, me.kingdom, e.kingdom) {
+            continue;
+        }
+        let d = dist(me.pos, e.pos);
+        if d <= r && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, e.id));
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// The nearest living building of the unit's kingdom that passes `f`.
+fn nearest_building(w: &World, id: Id, f: impl Fn(&super::Ent) -> bool) -> Option<Id> {
+    let me = w.ents.get(&id)?;
+    let mut best: Option<(f32, Id)> = None;
+    for e in w.ents.values() {
+        if e.kind != Kind::Building || !e.alive || e.kingdom.is_none() || e.kingdom != me.kingdom || !f(e) {
+            continue;
+        }
+        let d = dist(me.pos, e.pos);
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, e.id));
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Shops heroes buy from (potions, weapons, armour, elixirs).
+fn sells_to_heroes(w: &World, def: &str) -> Option<f32> {
+    let shop = w.shops.by_entity(def)?;
+    [CommodityType::Potions, CommodityType::Weapon, CommodityType::Armour, CommodityType::Elixir]
+        .iter()
+        .flat_map(|&t| shop.list(t).iter())
+        .map(|c| c.money())
+        .filter(|&m| m > 0.0)
+        .reduce(f32::min)
+}
+
+/// Evaluate: can `kind` run now, and on which target.
+pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Option<Option<Id>> {
+    use TaskKind as K;
+    let me = w.ents.get(&id)?;
+    let u = me.unit.as_ref()?;
+    let k = me.kingdom.and_then(|k| w.kingdoms.list.get(k));
+    match kind {
+        K::RandomWalk | K::Waiting | K::Hunting | K::SearchAdventure | K::Sleep | K::Patrol => Some(None),
+        K::AttackEntity => {
+            if let TaskParams::ReactAttack { target, .. } = params {
+                let t = uid(*target);
+                return w.ents.get(&t).filter(|t| t.alive && at_war(w, me.kingdom, t.kingdom)).map(|_| Some(t));
+            }
+            if !(me.has_class("hero") || me.has_class("monster") || u.class == Some(m2_game::tasks::framework::BehaviourClass::HeroMonster)) {
+                return None;
+            }
+            find_enemy(w, id, SIGHT).map(Some)
+        }
+        K::GoSafetyBuilding | K::GoSafetyBuildingFear => {
+            // The fear task runs when a reflex put the unit into safety mode.
+            let homeless = matches!(params, TaskParams::GoSafety { homeless: true, .. }) || kind == K::GoSafetyBuildingFear;
+            if !homeless && find_enemy(w, id, DANGER).is_none() {
+                return None;
+            }
+            if me.has_class("hero") && !homeless {
+                return None;
+            }
+            let home = me.home.filter(|h| w.ents.get(h).is_some_and(|b| b.alive));
+            home.or_else(|| nearest_building(w, id, |b| b.door.is_some())).map(Some)
+        }
+        K::Purchase => {
+            let shop = nearest_building(w, id, |b| sells_to_heroes(w, &b.def.name).is_some_and(|p| me.gold >= p))?;
+            Some(Some(shop))
+        }
+        K::UndergoTreatment => {
+            let pct = me.hp / me.max_hp * 100.0;
+            if pct >= w.task_set.undergo_treatment_percent_health {
+                return None;
+            }
+            me.home.filter(|h| w.ents.get(h).is_some_and(|b| b.alive)).map(Some)
+        }
+        K::CollectDuty => {
+            let min = k.map_or(100.0, |k| k.min_collect_money);
+            nearest_building(w, id, |b| b.gold >= min && !b.has_class("castle")).map(Some)
+        }
+        K::PayDuty => {
+            let TaskParams::PayDuty { tags, .. } = params else { return None };
+            let min = k.map_or(100.0, |k| k.min_duty_money);
+            if me.gold < min {
+                return None;
+            }
+            nearest_building(w, id, |b| tags.iter().any(|t| b.has_class(t))).map(Some)
+        }
+        _ => None,
+    }
+}
+
+/// OnStart.
+fn start(w: &mut World, id: Id, t: &mut Task) {
+    use TaskKind as K;
+    t.started = true;
+    let now = w.now();
+    let Some(e) = w.ents.get(&id) else { return };
+    let (pos, home) = (e.pos, e.home.and_then(|h| w.ents.get(&h)).map(|h| h.approach.unwrap_or(h.pos)));
+    match t.kind {
+        K::RandomWalk => {
+            let (min, max) = match t.params {
+                TaskParams::RandomWalk { min, max } => (min, max),
+                _ => (10.0, 15.0),
+            };
+            let peasant = w.ents[&id].unit.as_ref().and_then(|u| u.class) == Some(m2_game::tasks::framework::BehaviourClass::Peasant);
+            let center = match home {
+                Some(h) if peasant && dist(h, pos) > HOME_LEASH => h,
+                _ => pos,
+            };
+            let mut rw = RandomWalkTask { min, max, ..Default::default() };
+            with_mover(w, id, |mv, rng| rw.on_start(p2(center), rng, mv));
+            t.body = Body::RandomWalk(rw);
+        }
+        K::Waiting => {
+            let secs = match t.params {
+                TaskParams::Waiting { secs } => secs,
+                _ => 2.0,
+            };
+            let mut wt = WaitingTask { time: secs, deadline: 0 };
+            wt.on_start(now);
+            t.body = Body::Waiting(wt);
+        }
+        K::Hunting => {
+            let mut h = HuntingTask::default();
+            let (min, max) = (w.task_set.hunting_min_distance, w.task_set.hunting_max_distance);
+            with_mover(w, id, |mv, rng| h.on_start(p2(pos), min, max, rng, mv));
+            t.body = Body::Hunting(h);
+        }
+        K::SearchAdventure => {
+            let mut s = SearchAdventureTask::default();
+            let radii = w.ents[&id].unit.as_ref().and_then(|u| u.class).and_then(|c| c.random_walk_radii()).unwrap_or((10.0, 15.0));
+            with_mover(w, id, |mv, rng| s.on_start(p2(pos), radii, rng, mv));
+            t.body = Body::Search(s);
+        }
+        K::Patrol => {
+            let post = home.unwrap_or(pos);
+            let mut rng = w.task_rng;
+            let route = {
+                let u = w.ents.get_mut(&id).unwrap().unit.as_mut().unwrap();
+                guard_route(&mut u.guard_point, p2(post), &mut rng)
+            };
+            w.task_rng = rng;
+            t.body = Body::Patrol { route, i: 0, walk: None, until: 0 };
+        }
+        K::Sleep => {
+            let secs = w.task_set.sleep_stand_time + w.task_set.sleep_sleep_time;
+            t.body = Body::Sleep { until: now + (secs.max(1.0) * 1000.0) as i64 };
+        }
+        K::AttackEntity => {
+            let target = t.target.or_else(|| find_enemy(w, id, SIGHT));
+            match target {
+                Some(target) => {
+                    t.fight = Some(Fight { target, walk: None, next_hit: now, repath: 0, give_up: now + 30_000 });
+                    t.body = Body::Attack;
+                }
+                None => t.body = Body::Idle,
+            }
+        }
+        K::GoSafetyBuilding | K::GoSafetyBuildingFear | K::Purchase | K::UndergoTreatment | K::CollectDuty | K::PayDuty => {
+            let purpose = match t.kind {
+                K::Purchase => Purpose::Purchase,
+                K::UndergoTreatment => Purpose::Treatment,
+                K::CollectDuty => Purpose::Collect,
+                K::PayDuty => Purpose::Pay,
+                _ => Purpose::Safety,
+            };
+            let at = t.target.and_then(|b| w.ents.get(&b)).map(|b| b.approach.or(b.door).unwrap_or(b.pos));
+            let walk = at.and_then(|at| {
+                let mut wk = WalkTask::new(WalkParams { point: p2(at), distance: 1.0, stop_at_end: true });
+                with_mover(w, id, |mv, _| wk.on_start(mv))?;
+                Some(wk)
+            });
+            t.body = Body::Visit { purpose, walk, until: 0 };
+        }
+        _ => t.body = Body::Idle,
+    }
+}
+
+/// The building's door, or nothing when the unit is too far from it.
+fn at_door(w: &World, id: Id, b: Id) -> bool {
+    let (Some(e), Some(b)) = (w.ents.get(&id), w.ents.get(&b)) else { return false };
+    let door = b.approach.or(b.door).unwrap_or(b.pos);
+    dist(e.pos, door) < 4.0 || dist(e.pos, b.pos) < b.def.radius + 3.0
+}
+
+fn walk_status(w: &mut World, id: Id, wk: &WalkTask) -> Status {
+    with_mover(w, id, |mv, _| wk.process(mv)).unwrap_or(Status::Failed)
+}
+
+fn stop_walk(w: &mut World, id: Id, wk: &mut WalkTask) {
+    with_mover(w, id, |mv, _| wk.on_stop(mv));
+}
+
+fn enter(w: &mut World, id: Id, b: Id) {
+    if let Some(e) = w.ents.get_mut(&id) {
+        e.inside = Some(b);
+        if let Some(u) = e.unit.as_mut() {
+            u.motion.cur = None;
+        }
+    }
+}
+
+pub fn leave(w: &mut World, id: Id) {
+    let Some(b) = w.ents.get(&id).and_then(|e| e.inside) else { return };
+    let at = w.ents.get(&b).map(|b| b.approach.or(b.door).unwrap_or(b.pos));
+    if let Some(e) = w.ents.get_mut(&id) {
+        e.inside = None;
+        if let Some(at) = at {
+            e.pos = at;
+        }
+    }
+}
+
+/// Settle a visit once the time inside is over.
+fn settle(w: &mut World, id: Id, purpose: Purpose, b: Id) {
+    let Some(k) = w.ents.get(&id).and_then(|e| e.kingdom) else { return };
+    match purpose {
+        Purpose::Collect => {
+            let gold = w.ents.get_mut(&b).map_or(0.0, |b| std::mem::take(&mut b.gold));
+            if let Some(e) = w.ents.get_mut(&id) {
+                e.gold += gold;
+            }
+        }
+        Purpose::Pay => {
+            let gold = w.ents.get_mut(&id).map_or(0.0, |e| std::mem::take(&mut e.gold));
+            if let Some(king) = w.kingdoms.list.get_mut(k) {
+                let _ = m2_game::economy::treasure::Keeper::add(king, m2_game::economy::treasure::Kind::Money, gold);
+            }
+        }
+        Purpose::Purchase => {
+            let price = w.ents.get(&b).and_then(|b| sells_to_heroes(w, &b.def.name)).unwrap_or(0.0);
+            let paid = w.ents.get_mut(&id).map_or(0.0, |e| {
+                let p = price.min(e.gold);
+                e.gold -= p;
+                p
+            });
+            if let Some(king) = w.kingdoms.list.get_mut(k) {
+                let _ = m2_game::economy::treasure::Keeper::add(king, m2_game::economy::treasure::Kind::Money, paid);
+            }
+        }
+        Purpose::Treatment => {
+            if let Some(e) = w.ents.get_mut(&id) {
+                e.hp = e.max_hp;
+            }
+        }
+        Purpose::Safety => {}
+    }
+}
+
+/// One fight step: chase into reach, then hit.
+fn fight(w: &mut World, id: Id, f: &mut Fight) -> Status {
+    let now = w.now();
+    let Some(t) = w.ents.get(&f.target) else { return Status::Done };
+    if !t.alive || !t.visible() {
+        return Status::Done;
+    }
+    let tp = t.pos;
+    let t_radius = t.def.radius.min(1.0);
+    let me = &w.ents[&id];
+    let reach = me.def.reach.max(1.2) + t_radius;
+    let d = dist(me.pos, tp);
+    let dmg = me.def.dps.max(1.0);
+    if d > SIGHT * 2.0 || now > f.give_up {
+        if let Some(mut wk) = f.walk.take() {
+            stop_walk(w, id, &mut wk);
+        }
+        return Status::Failed;
+    }
+    if d > reach {
+        if f.walk.is_none() || now >= f.repath {
+            if let Some(mut wk) = f.walk.take() {
+                stop_walk(w, id, &mut wk);
+            }
+            let mut wk = WalkTask::new(WalkParams { point: p2(tp), distance: reach * 0.8, stop_at_end: true });
+            with_mover(w, id, |mv, _| wk.on_start(mv));
+            f.walk = Some(wk);
+            f.repath = now + 700;
+        }
+        return Status::Working;
+    }
+    if let Some(mut wk) = f.walk.take() {
+        stop_walk(w, id, &mut wk);
+        let h = with_mover(w, id, |mv, _| mv.rotate(p2(tp)));
+        let _ = h;
+    }
+    if now >= f.next_hit {
+        f.next_hit = now + HIT_PERIOD_MS;
+        let killed = {
+            let t = w.ents.get_mut(&f.target).unwrap();
+            t.hp -= dmg;
+            t.hp <= 0.0
+        };
+        w.hits.push((f.target, id, dmg));
+        if killed {
+            w.kill(f.target, Some(id));
+            return Status::Done;
+        }
+    }
+    Status::Working
+}
+
+/// Process: one step of the current task.
+fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
+    if !t.started {
+        start(w, id, t);
+    }
+    let now = w.now();
+    if let Some(mut f) = t.fight.take() {
+        let s = fight(w, id, &mut f);
+        if s == Status::Working {
+            t.fight = Some(f);
+            return s;
+        }
+        // The fight was a sub-task of a roam: the roam ends with it.
+        t.ok = s == Status::Done;
+        return s;
+    }
+    let mut body = std::mem::replace(&mut t.body, Body::Idle);
+    let s = match &mut body {
+        Body::Idle => Status::Failed,
+        Body::RandomWalk(rw) => with_mover(w, id, |mv, _| rw.process(mv)).unwrap_or(Status::Failed),
+        Body::Waiting(wt) => wt.process(now, Status::Working),
+        Body::Hunting(h) => {
+            let enemy = find_enemy(w, id, SIGHT);
+            let period = w.task_set.hunting_update_time;
+            let mut rng = w.task_rng;
+            let r = h.update(period, now, &mut rng, |a| a == Attempt::AttackEntity && enemy.is_some());
+            w.task_rng = rng;
+            roam(w, id, t, r, enemy, &mut h.sub)
+        }
+        Body::Search(s) => {
+            let enemy = find_enemy(w, id, SIGHT);
+            let period = w.task_set.search_adventure_update_time;
+            let mut rng = w.task_rng;
+            let r = s.update(period, now, &mut rng, |a| a == Attempt::AttackEntity && enemy.is_some());
+            w.task_rng = rng;
+            roam(w, id, t, r, enemy, &mut s.sub)
+        }
+        Body::Patrol { route, i, walk, until } => {
+            if let Some(wk) = walk {
+                match walk_status(w, id, wk) {
+                    Status::Working => Status::Working,
+                    _ => {
+                        *walk = None;
+                        *until = now + 2000;
+                        *i += 1;
+                        Status::Working
+                    }
+                }
+            } else if *until != 0 && now < *until {
+                Status::Working
+            } else if *i >= route.len() {
+                Status::Done
+            } else {
+                let mut wk = WalkTask::new(WalkParams::to(route[*i]));
+                with_mover(w, id, |mv, _| wk.on_start(mv));
+                *walk = Some(wk);
+                Status::Working
+            }
+        }
+        Body::Visit { purpose, walk, until } => {
+            let Some(b) = t.target else { return Status::Failed };
+            if !w.ents.get(&b).is_some_and(|b| b.alive) {
+                leave(w, id);
+                Status::Failed
+            } else if let Some(wk) = walk {
+                match walk_status(w, id, wk) {
+                    Status::Working => Status::Working,
+                    st => {
+                        stop_walk(w, id, wk);
+                        *walk = None;
+                        if st == Status::Failed && !at_door(w, id, b) {
+                            Status::Failed
+                        } else {
+                            let secs = match purpose {
+                                Purpose::Purchase => w.task_set.purchase_buying_time,
+                                Purpose::Treatment => 10.0,
+                                Purpose::Safety => 8.0,
+                                Purpose::Collect | Purpose::Pay => 1.5,
+                            };
+                            enter(w, id, b);
+                            *until = now + (secs * 1000.0) as i64;
+                            Status::Working
+                        }
+                    }
+                }
+            } else if now < *until {
+                // Hiding lasts while the danger does.
+                if *purpose == Purpose::Safety && find_enemy(w, id, DANGER * 1.5).is_some() {
+                    *until = now + 2000;
+                }
+                Status::Working
+            } else {
+                settle(w, id, *purpose, b);
+                leave(w, id);
+                Status::Done
+            }
+        }
+        Body::Attack => Status::Done,
+        Body::Sleep { until } => {
+            if now >= *until {
+                Status::Done
+            } else {
+                Status::Working
+            }
+        }
+    };
+    t.body = body;
+    if s == Status::Done {
+        t.ok = true;
+    }
+    s
+}
+
+/// A roaming task's step: the sub-task it started, or its walk.
+fn roam(w: &mut World, id: Id, t: &mut Task, started: Option<Attempt>, enemy: Option<Id>, sub: &mut Option<m2_game::tasks::wander::RoamSub>) -> Status {
+    use m2_game::tasks::wander::RoamSub;
+    if started == Some(Attempt::AttackEntity) {
+        if let Some(target) = enemy {
+            if let Some(RoamSub::Walk(_)) = sub {
+                with_mover(w, id, |mv, _| {
+                    if let Some(h) = mv.m.cur.as_ref().map(|m| m.handle) {
+                        mv.stop(h)
+                    }
+                });
+            }
+            let now = w.now();
+            t.fight = Some(Fight { target, walk: None, next_hit: now, repath: 0, give_up: now + 30_000 });
+            return Status::Working;
+        }
+    }
+    match sub {
+        Some(RoamSub::Walk(wk)) => walk_status(w, id, wk),
+        _ => Status::Done,
+    }
+}
+
+/// The ports of one unit for its behaviour's quant.
+pub struct UnitEnv<'a> {
+    pub w: &'a mut World,
+    pub id: Id,
+}
+
+impl UnitEnv<'_> {
+    fn unit(&self) -> Option<&super::Unit> {
+        self.w.ents.get(&self.id)?.unit.as_deref()
+    }
+    fn unit_mut(&mut self) -> Option<&mut super::Unit> {
+        self.w.ents.get_mut(&self.id)?.unit.as_deref_mut()
+    }
+    fn ent(&self) -> Option<&super::Ent> {
+        self.w.ents.get(&self.id)
+    }
+    /// Stop a task: its walk, its fight, the building it is in.
+    fn halt(&mut self, mut t: Task) {
+        let id = self.id;
+        if let Some(mut f) = t.fight.take() {
+            if let Some(mut wk) = f.walk.take() {
+                stop_walk(self.w, id, &mut wk);
+            }
+        }
+        match &mut t.body {
+            Body::RandomWalk(rw) => stop_walk(self.w, id, &mut rw.walk),
+            Body::Visit { walk: Some(wk), .. } | Body::Patrol { walk: Some(wk), .. } => stop_walk(self.w, id, wk),
+            Body::Hunting(HuntingTask { sub: Some(m2_game::tasks::wander::RoamSub::Walk(wk)), .. })
+            | Body::Search(SearchAdventureTask { sub: Some(m2_game::tasks::wander::RoamSub::Walk(wk)), .. }) => stop_walk(self.w, id, wk),
+            _ => {}
+        }
+        leave(self.w, id);
+    }
+}
+
+impl TaskPort for UnitEnv<'_> {
+    fn has_group(&self, s: Strategy) -> bool {
+        s != Strategy::None && self.unit().is_some()
+    }
+    fn current(&self) -> Option<TaskKind> {
+        self.unit()?.task.as_ref().map(|t| t.kind)
+    }
+    fn can_stop(&mut self) -> bool {
+        // A purchase or a treatment in progress finishes first.
+        !self.unit().and_then(|u| u.task.as_ref()).is_some_and(|t| {
+            matches!(t.body, Body::Visit { purpose: Purpose::Purchase | Purpose::Treatment, walk: None, .. })
+        })
+    }
+    fn process(&mut self) -> TaskStatus {
+        let Some(mut t) = self.unit_mut().and_then(|u| u.task.take()) else { return TaskStatus::Idle };
+        let s = process(self.w, self.id, &mut t);
+        if let Some(u) = self.unit_mut() {
+            if u.task.is_none() {
+                u.task = Some(t);
+            }
+        }
+        match s {
+            Status::Idle => TaskStatus::Idle,
+            Status::Working => TaskStatus::Working,
+            Status::Done => TaskStatus::Done,
+            Status::Failed => TaskStatus::Failed,
+        }
+    }
+    fn succeeded(&mut self) -> bool {
+        self.unit().and_then(|u| u.task.as_ref()).is_some_and(|t| t.ok)
+    }
+    fn handles_react(&mut self, _e: Option<EntityId>) -> bool {
+        self.current() == Some(TaskKind::AttackEntity) || self.unit().and_then(|u| u.task.as_ref()).is_some_and(|t| t.fight.is_some())
+    }
+    fn label(&self) -> String {
+        self.current().map(|k| label(k).to_owned()).unwrap_or_default()
+    }
+    fn stop(&mut self) {
+        if let Some(t) = self.unit_mut().and_then(|u| u.task.take()) {
+            self.halt(t);
+        }
+    }
+    fn try_start(&mut self, kind: TaskKind, params: &TaskParams) -> bool {
+        match evaluate(self.w, self.id, kind, params) {
+            Some(target) => {
+                if let Some(u) = self.unit_mut() {
+                    u.pending = Some(Task::new(kind, params.clone(), target));
+                }
+                true
+            }
+            None => false,
+        }
+    }
+    fn init(&mut self, kind: TaskKind, params: &TaskParams) {
+        let target = match params {
+            TaskParams::ReactAttack { target, .. } => Some(uid(*target)),
+            TaskParams::Chosen => self.unit().and_then(|u| u.chosen),
+            _ => None,
+        };
+        if let Some(u) = self.unit_mut() {
+            u.pending = Some(Task::new(kind, params.clone(), target));
+        }
+    }
+    fn set_current(&mut self, kind: TaskKind) {
+        let Some(u) = self.unit_mut() else { return };
+        let t = match u.pending.take() {
+            Some(t) if t.kind == kind => t,
+            _ => Task::new(kind, TaskParams::None, None),
+        };
+        if let Some(old) = u.task.take() {
+            self.halt(old);
+        }
+        let mut t = t;
+        start(self.w, self.id, &mut t);
+        if let Some(u) = self.unit_mut() {
+            u.task = Some(t);
+        }
+    }
+    fn set_dynamic(&mut self, _kind: TaskKind, _params: DynamicParams) {}
+    fn choose_best(&mut self, list: &[TaskKind]) -> Option<TaskKind> {
+        if !list.contains(&TaskKind::AttackEntity) {
+            return None;
+        }
+        let e = find_enemy(self.w, self.id, SIGHT)?;
+        if let Some(u) = self.unit_mut() {
+            u.chosen = Some(e);
+        }
+        Some(TaskKind::AttackEntity)
+    }
+    fn evaluate(&mut self, kind: TaskKind, params: &TaskParams) -> Option<Option<EntityId>> {
+        evaluate(self.w, self.id, kind, params).map(|t| t.map(eid))
+    }
+    fn execute_order(&mut self) {}
+}
+
+impl UnitPort for UnitEnv<'_> {
+    fn alive(&self) -> bool {
+        self.ent().is_some_and(|e| e.alive)
+    }
+    fn game_mode(&self) -> bool {
+        true
+    }
+    fn lock_ready(&self) -> bool {
+        true
+    }
+    fn unlocked(&mut self) {}
+    fn is_hero(&self) -> bool {
+        self.ent().is_some_and(|e| e.has_class("hero"))
+    }
+    fn is_healer(&self) -> bool {
+        self.ent().is_some_and(|e| e.has_class("healer"))
+    }
+    fn health(&self) -> (f32, f32) {
+        self.ent().map_or((0.0, 1.0), |e| (e.hp, e.max_hp))
+    }
+    fn mana(&self) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+    fn has_health_potion(&self) -> bool {
+        false
+    }
+    fn use_elixir(&mut self, _types: &[ElixirType]) -> bool {
+        false
+    }
+    fn drink_potion(&mut self, _health: bool) -> bool {
+        false
+    }
+    fn ask(&mut self, _ask: Ask) {}
+    fn home(&self) -> Option<EntityId> {
+        self.ent()?.home.map(eid)
+    }
+    fn is_dead(&self, e: EntityId) -> bool {
+        self.w.ents.get(&uid(e)).is_none_or(|x| !x.alive)
+    }
+    fn home_override(&mut self) -> bool {
+        false
+    }
+    fn sos_chance(&self) -> Option<f32> {
+        None
+    }
+    fn in_building(&self) -> bool {
+        self.ent().is_some_and(|e| e.inside.is_some())
+    }
+    fn fearless(&self) -> bool {
+        false
+    }
+    fn is_safe(&self) -> bool {
+        find_enemy(self.w, self.id, DANGER).is_none()
+    }
+    fn send_mode(&mut self, _tag: ModeTag) {}
+    fn notify_owner(&mut self, id: u32) {
+        match id {
+            notify::DISABLE => {
+                if let Some(u) = self.unit_mut() {
+                    u.disabled = true;
+                }
+            }
+            notify::DEATH | notify::DEATH2 => self.w.kill(self.id, None),
+            _ => {}
+        }
+    }
+    fn mover_reset(&mut self) {
+        if let Some(u) = self.unit_mut() {
+            u.motion.cur = None;
+        }
+    }
+    fn mover_mode(&mut self, _arg: bool) {}
+    fn quant_enabled(&mut self, _on: bool) {}
+    fn can_attack(&mut self, e: EntityId) -> bool {
+        let Some(me) = self.ent() else { return false };
+        self.w.ents.get(&uid(e)).is_some_and(|t| t.alive && t.visible() && at_war(self.w, me.kingdom, t.kingdom))
+    }
+    fn task_label_changed(&mut self) {}
+    fn adopt_home(&mut self, target: EntityId) {
+        let id = self.id;
+        if let Some(e) = self.w.ents.get_mut(&id) {
+            e.home = Some(uid(target));
+        }
+    }
+    fn claim_repair(&mut self, _target: EntityId) {}
+    fn tower_active(&self) -> bool {
+        true
+    }
+    fn tower_sensor_setup(&mut self) {}
+}
+
+impl PartyPort for UnitEnv<'_> {
+    fn broadcast_react(&mut self, _party: i32, _a: bool, _e: EntityId) {}
+    fn leave(&mut self, _party: i32) {}
+    fn rejoin(&mut self, _party: i32) {}
+    fn disabled(&mut self, _party: i32) {}
+    fn revived(&mut self, _party: i32) {}
+}
+
+/// GuardPoint state lives with the unit (the game keeps it on the post).
+pub fn guard_point() -> GuardPoint {
+    GuardPoint::default()
+}

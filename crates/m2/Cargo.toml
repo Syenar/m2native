@@ -1,0 +1,32 @@
+[package]
+name = "m2"
+description = "Majesty 2 on m2native: main menu, single missions and the world tick, played on the player's own install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "m2"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+m2-vfs.workspace = true
+m2-sdl.workspace = true
+m2-def.workspace = true
+m2-world.workspace = true
+m2-terrain.workspace = true
+m2-render.workspace = true
+m2-ui.workspace = true
+m2-video.workspace = true
+# The sound card output is turned on for this binary only.
+m2-audio = { workspace = true, features = ["output"] }
+m2-sim.workspace = true
+m2-game.workspace = true
+m2-net.workspace = true
+m2-launch.workspace = true
+wgpu = "31"
+winit = "0.30"
+glam = { version = "0.30", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"

@@ -1,0 +1,237 @@
+//! A mission being played: the map scene, the world tick, the units'
+//! models, the game camera and the HUD.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use glam::{Vec3, Vec4};
+use m2_render::camera::{CameraConfig, GameCamera, ZRange};
+use m2_render::effects::{Effects, SceneWorld};
+use m2_render::gpu::Dynamic;
+use m2_render::{Renderer, Scene, View};
+use m2_ui::Gui;
+use m2_vfs::Vfs;
+
+use crate::hud::Hud;
+use crate::models::Models;
+use crate::world::{Command, Event, Id, Kind, World};
+
+/// The game camera and what it needs from the scene (as m2view's).
+pub struct Cam {
+    pub cam: GameCamera,
+    pub home: GameCamera,
+    heights: ZRange,
+    bounds: Option<[f32; 4]>,
+    water: f32,
+}
+
+impl Cam {
+    pub fn new(scene: &Scene, cfg: CameraConfig) -> Cam {
+        let mut heights = ZRange::default();
+        if let Some(hm) = &scene.heightmap {
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            for y in 0..hm.height as usize {
+                for x in 0..hm.width as usize {
+                    let h = hm.height_m(x, y);
+                    lo = lo.min(h);
+                    hi = hi.max(h);
+                }
+            }
+            heights.include_heightmap(lo, hi);
+        }
+        let mut cam = GameCamera::new(cfg);
+        match scene.castle {
+            Some((castle, door)) => cam.start_at(castle, door),
+            None => {
+                cam.target = (scene.min + scene.max) * 0.5;
+                cam.target.z = 0.0;
+                cam.distance = 43.6;
+            }
+        }
+        let mut c = Cam { home: cam.clone(), cam, heights, bounds: scene.camera_rect, water: scene.water_altitude };
+        c.update(scene, 1.0);
+        c.update(scene, 1.0);
+        c.home = c.cam.clone();
+        c
+    }
+
+    pub fn update(&mut self, scene: &Scene, dt_cs: f32) {
+        let water = self.water;
+        let ground = |x: f32, y: f32| scene.heightmap.as_ref().map_or(0.0, |h| h.ground(x, y).max(water));
+        self.cam.update(dt_cs, &ground, self.bounds);
+    }
+
+    pub fn view(&self, scene: &Scene, w: u32, h: u32, time: f32) -> View {
+        let mut z = self.heights;
+        z.haze_end = scene.env.haze_range(self.cam.distance).map(|r| r.1);
+        let (proj, _, _) = self.cam.projection(w, h, &z);
+        let (rproj, _, _) = self.cam.reflection_projection(w, h, &z, self.water);
+        View {
+            view: self.cam.view(),
+            proj,
+            eye: self.cam.eye(),
+            distance: self.cam.distance,
+            time,
+            reflection: Some((self.cam.reflected_view(self.water), rproj)),
+            target: self.cam.target,
+            heights: [z.min_height, z.max_height],
+        }
+    }
+}
+
+pub struct Game {
+    pub vfs: Arc<Vfs>,
+    pub scene: Scene,
+    pub cam: Cam,
+    pub fx: Option<Effects>,
+    pub world: World,
+    pub models: Models,
+    pub hud: Hud,
+    pub sel: Option<Id>,
+    /// Seconds of wall-clock time shown (water, wind).
+    pub time: f32,
+    /// World events for the presentation (sounds, music, messages).
+    pub events: Vec<Event>,
+    /// Player commands for the next quant, encoded as lockstep inputs: the
+    /// world changes only through these and the clock.
+    inputs: Vec<Vec<u8>>,
+}
+
+/// `single_01` → `map/single_missions/single_01`; a path stays a path.
+pub fn map_dir(vfs: &Vfs, name: &str) -> Result<String> {
+    let n = m2_vfs::normalize(name).trim_end_matches('/').to_owned();
+    for d in [n.clone(), format!("map/single_missions/{n}"), format!("map/{n}"), format!("map/multiplayer/{n}")] {
+        if vfs.exists(&format!("{d}/.heightmap")) {
+            return Ok(d);
+        }
+    }
+    anyhow::bail!("no map {name} (try single_01, or a folder such as map/single_missions/single_01)")
+}
+
+impl Game {
+    pub fn load(vfs: Arc<Vfs>, gui: &Gui, map: &str, seed: u32, size: (u32, u32)) -> Result<Game> {
+        let dir = map_dir(&vfs, map)?;
+        // The fog of war is off: m2-render bakes the mission-start fog into
+        // which entities it draws, and does not yet reveal them as units explore.
+        let opts = m2_render::LoadOptions { fog: false, ..Default::default() };
+        let scene = m2_render::load(&vfs, &dir, None, &opts).with_context(|| format!("loading {dir}"))?;
+        let world = World::load(vfs.clone(), &dir, scene.water_altitude, seed)?;
+        let cam = Cam::new(&scene, CameraConfig::load(&vfs));
+        let fx = (!scene.fx.is_empty()).then(|| Effects::new(&vfs, &scene.fx));
+        let mut hud = Hud::new(gui, &vfs, size.0 as i32, size.1 as i32)?;
+        if let Some(h) = &scene.heightmap {
+            let cell = h.cell_size_cm as f32 / 100.0;
+            let (x0, y0) = (-h.params[0], -h.params[1]);
+            hud.load_minimap(&vfs, &dir, [x0, y0, x0 + h.width as f32 * cell, y0 + h.height as f32 * cell]);
+        }
+        Ok(Game { vfs, scene, cam, fx, world, models: Models::default(), hud, sel: None, time: 0.0, events: Vec::new(), inputs: Vec::new() })
+    }
+
+    /// One rendered frame of `ms` real milliseconds: one world quant (the
+    /// game's QuantControl clamps the frame), the camera and the effects.
+    pub fn frame(&mut self, ms: u32) {
+        for b in std::mem::take(&mut self.inputs) {
+            if let Some(c) = Command::decode(&b) {
+                self.world.command(&c);
+            }
+        }
+        self.world.quant(ms);
+        self.after_quant();
+        self.cam.update(&self.scene, (ms as f32 * 0.1).min(50.0));
+        self.time += ms as f32 / 1000.0;
+        if let Some(fx) = &mut self.fx {
+            let world = SceneWorld { heightmap: self.scene.heightmap.as_ref(), water: self.scene.water_altitude, wind: self.scene.env.wind.speed };
+            fx.advance(ms, 50, &world);
+        }
+    }
+
+    /// Queue a player command (pause, speed, recruit) for the next quant.
+    pub fn command(&mut self, c: Command) {
+        self.inputs.push(c.encode());
+    }
+
+    fn after_quant(&mut self) {
+        self.events.append(&mut self.world.events);
+        if self.sel.is_some_and(|s| !self.world.ents.contains_key(&s)) {
+            self.sel = None;
+        }
+    }
+
+    /// Upload the frame's dynamic geometry: effects and units.
+    pub fn upload(&mut self, r: &mut Renderer) {
+        let mut d = match &mut self.fx {
+            Some(fx) => fx.build(&self.vfs, r, self.cam.cam.eye(), self.cam.cam.target),
+            None => Dynamic::default(),
+        };
+        self.models.build(&self.vfs, r, &self.world, &mut d);
+        r.set_dynamic(&d);
+    }
+
+    pub fn view(&self, w: u32, h: u32) -> View {
+        self.cam.view(&self.scene, w, h, self.time)
+    }
+
+    /// Screen position of a world point, if in front of the camera.
+    fn project(v: &View, p: Vec3, w: u32, h: u32) -> Option<(f32, f32)> {
+        let c = v.proj * v.view * Vec4::new(p.x, p.y, p.z, 1.0);
+        if c.w <= 0.01 {
+            return None;
+        }
+        let (x, y) = (c.x / c.w, c.y / c.w);
+        Some(((x * 0.5 + 0.5) * w as f32, (0.5 - y * 0.5) * h as f32))
+    }
+
+    /// Left click in the world: select the unit or building under the cursor.
+    pub fn click(&mut self, x: f32, y: f32, w: u32, h: u32) {
+        let v = self.view(w, h);
+        let mut best: Option<(f32, Id)> = None;
+        for e in self.world.ents.values() {
+            if !e.visible() {
+                continue;
+            }
+            let (lift, reach) = match e.kind {
+                Kind::Unit => (self.models.height(&e.def.name) * 0.5, 28.0),
+                Kind::Building => (2.0, 18.0 + e.def.radius * 6.0),
+            };
+            let Some((sx, sy)) = Self::project(&v, Vec3::new(e.pos.x, e.pos.y, e.z + lift), w, h) else { continue };
+            let d = ((sx - x).powi(2) + (sy - y).powi(2)).sqrt();
+            // Units win over the buildings behind them.
+            let score = if e.kind == Kind::Unit { d } else { d + 20.0 };
+            if d <= reach && best.is_none_or(|(b, _)| score < b) {
+                best = Some((score, e.id));
+            }
+        }
+        self.sel = best.map(|b| b.1);
+    }
+
+    /// The HUD over the frame.
+    pub fn hud_list(&mut self, gui: &mut Gui) -> m2_ui::DrawList {
+        let t = self.cam.cam.target;
+        self.hud.draw(gui, &self.vfs, &self.world, self.sel, (t.x, t.y))
+    }
+
+    /// Look at a world position (a minimap click).
+    pub fn look_at(&mut self, x: f32, y: f32) {
+        self.cam.cam.target.x = x;
+        self.cam.cam.target.y = y;
+    }
+
+    /// Centre the camera on the selection.
+    pub fn focus(&mut self, id: Option<Id>) {
+        if let Some(e) = id.and_then(|i| self.world.ents.get(&i)) {
+            self.cam.cam.target = Vec3::new(e.pos.x, e.pos.y, e.z);
+        }
+    }
+
+    /// The player's castle.
+    pub fn castle(&self) -> Option<Id> {
+        self.world.ents.values().find(|e| e.kingdom == self.world.player && e.has_class("castle")).map(|e| e.id)
+    }
+
+    /// Recruit at the selected guild (R).
+    pub fn recruit(&mut self) -> Option<Command> {
+        let g = self.sel?;
+        let e = self.world.ents.get(&g)?;
+        (e.kingdom == self.world.player && self.world.guild_hero(g).is_some()).then_some(Command::Recruit { guild: g })
+    }
+}

@@ -8,8 +8,30 @@ owned copy of *Majesty 2* (for example the *Majesty 2 Collection* on Steam or
 GOG), read from your install folder at run time. Nothing from the game is
 copied into this repository or its releases.
 
-Status: early. The data layer works on the whole Collection; see
-[docs/MILESTONES.md](docs/MILESTONES.md) for the plan.
+Status: early. The data layer works on the whole Collection, and `m2` plays
+the first single mission in part; see [docs/MILESTONES.md](docs/MILESTONES.md)
+for the plan.
+
+## Play
+
+```
+cargo build --release
+target/release/m2                      # the main menu; Single Mission, Quick Mission
+target/release/m2 --map single_01      # straight into a mission
+target/release/m2 --game "D:/Games/Majesty 2 Collection" --windowed
+```
+
+`m2` finds your install like the launcher does (or takes `--game DIR`) and
+opens borderless fullscreen; Alt+Enter switches to a window. In a mission:
+WASD or the arrow keys scroll, the wheel zooms, the middle or right button
+rotates, left click selects, R recruits at a selected guild of yours, Space
+pauses, + and - set the speed, Home goes to your castle, Escape returns to the
+menu. What runs and what does not yet is in [docs/play.md](docs/play.md):
+the menu over its movie with music and sounds, the map with the HUD, treasury
+and minimap, and a deterministic world tick in which peasants and taxers walk
+the town, the castle raises houses, heroes look for adventure and fight, and
+monsters come out of their lairs. `m2 --map single_01 --ticks 2400 --shot
+out.png` saves a picture instead of opening a window.
 
 ## What works today
 

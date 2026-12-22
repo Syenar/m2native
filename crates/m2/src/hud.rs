@@ -1,0 +1,274 @@
+//! The in-game interface: the game's `GAME_WINDOW` layout with the
+//! treasury, the day, the selection panel and the advisor's messages.
+
+use anyhow::Result;
+use m2_ui::{DrawCmd, DrawList, Gui, Image, Input, Rect, UiEvent, Value, Window};
+use m2_vfs::Vfs;
+
+use crate::world::{ai, Id, World};
+
+/// Panels the HUD keeps hidden: ones whose content the game fills from
+/// systems this build does not run (the entity card, hints, the graveyard).
+const HIDDEN: [&str; 6] = ["ENTITY_CARD", "PANEL_hint", "GRAVEYARD", "FLAG_LIST", "panel_party_manager", "Lord_selection"];
+
+pub struct Hud {
+    pub win: Window,
+    size: (i32, i32),
+    /// The advisor message and when it goes away (game ms).
+    message: Option<(String, i64)>,
+    /// The map's `minimap.dds` and the world rectangle it covers
+    /// (x0, y0, x1, y1): the terrain, centred in the square image.
+    pub minimap: Option<(Image, [f32; 4])>,
+}
+
+/// What a click on the HUD asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HudAction {
+    TogglePause,
+    /// A click on the minimap (the cursor position says where).
+    Minimap,
+    FocusSelection,
+    FocusCastle,
+    Menu,
+    None,
+}
+
+fn set_caption(win: &mut Window, name: &str, text: &str) {
+    if let Some(c) = win.root.find_mut(name) {
+        c.props.set("caption", Value::Str(text.to_owned()));
+    }
+}
+
+fn set_visible(win: &mut Window, name: &str, on: bool) {
+    if let Some(c) = win.root.find_mut(name) {
+        c.props.set("visible", Value::Bool(on));
+    }
+}
+
+/// A top-level panel by name (names repeat deeper in the tree: the party
+/// manager has its own `panel_hint`).
+fn set_panel_visible(win: &mut Window, name: &str, on: bool) {
+    match win.root.children.iter_mut().find(|c| c.name.eq_ignore_ascii_case(name)) {
+        Some(c) => c.props.set("visible", Value::Bool(on)),
+        None => set_visible(win, name, on),
+    }
+}
+
+/// `hero_hunter` → `Hero hunter`.
+pub fn pretty(def: &str) -> String {
+    let s = def.replace('_', " ");
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => s,
+    }
+}
+
+impl Hud {
+    pub fn new(gui: &Gui, vfs: &Vfs, w: i32, h: i32) -> Result<Hud> {
+        let mut win = gui.window(vfs, "GAME_WINDOW")?;
+        for n in HIDDEN {
+            set_panel_visible(&mut win, n, false);
+        }
+        set_panel_visible(&mut win, "panel_sel_obj", false);
+        set_caption(&mut win, "advisor_msg_header_txt", "");
+        set_caption(&mut win, "LABEL_flags_counter", "0");
+        win.layout(w, h);
+        Ok(Hud { win, size: (w, h), message: None, minimap: None })
+    }
+
+    /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
+    pub fn load_minimap(&mut self, vfs: &Vfs, dir: &str, terrain: [f32; 4]) {
+        let Ok(data) = vfs.read(&format!("{dir}/minimap.dds")) else { return };
+        let Ok(img) = Image::decode(&data) else { return };
+        // The image is square; the terrain keeps its aspect, centred.
+        let (w, h) = (terrain[2] - terrain[0], terrain[3] - terrain[1]);
+        let side = w.max(h);
+        let (cx, cy) = ((terrain[0] + terrain[2]) * 0.5, (terrain[1] + terrain[3]) * 0.5);
+        let rect = [cx - side * 0.5, cy - side * 0.5, cx + side * 0.5, cy + side * 0.5];
+        self.minimap = Some((img, rect));
+    }
+
+    /// The minimap's screen rectangle.
+    fn minimap_rect(&self) -> Option<Rect> {
+        self.minimap.as_ref()?;
+        self.win.root.find("PANEL_minimap").map(|c| c.frame)
+    }
+
+    /// World position under a minimap pixel.
+    pub fn minimap_to_world(&self, x: i32, y: i32) -> Option<(f32, f32)> {
+        let r = self.minimap_rect()?;
+        let (_, m) = self.minimap.as_ref()?;
+        let u = (x - r.x) as f32 / r.w.max(1) as f32;
+        let v = (y - r.y) as f32 / r.h.max(1) as f32;
+        ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then(|| (m[0] + u * (m[2] - m[0]), m[1] + v * (m[3] - m[1])))
+    }
+
+    pub fn resize(&mut self, w: i32, h: i32) {
+        if self.size != (w, h) {
+            self.size = (w, h);
+            self.win.layout(w, h);
+        }
+    }
+
+    /// Show an advisor message (a loc key such as `#sg01_D1_Hero_text1`).
+    pub fn advise(&mut self, gui: &Gui, key: &str, now: i64) {
+        let text = gui.loc.resolve(key).to_owned();
+        self.message = Some((text, now + 20_000));
+    }
+
+    /// Refresh every label from the world.
+    pub fn update(&mut self, w: &World, sel: Option<Id>) {
+        let now = w.now();
+        let win = &mut self.win;
+        set_caption(win, "player_gold_text", &format!("{}", w.treasury(w.player) as i64));
+        set_caption(win, "game_day_text", &format!("{}", w.days.day.max(1)));
+        if self.message.as_ref().is_some_and(|m| now >= m.1) {
+            self.message = None;
+        }
+        match &self.message {
+            Some((text, _)) => {
+                set_caption(win, "advisor_msg_txt", text);
+                set_panel_visible(win, "PANEL_advisor_msg", true);
+            }
+            None => set_panel_visible(win, "PANEL_advisor_msg", false),
+        }
+        let e = sel.and_then(|id| w.ents.get(&id));
+        set_panel_visible(win, "panel_sel_obj", e.is_some());
+        if let Some(e) = e {
+            set_caption(win, "sel_obj_name", &pretty(&e.def.name));
+            set_caption(win, "obj_hp_text", &format!("{}/{}", e.hp.max(0.0).round() as i64, e.max_hp.round() as i64));
+            set_visible(win, "panel_obj_mana", false);
+            set_visible(win, "panel_target", false);
+            set_visible(win, "marker_lord_status", false);
+            set_visible(win, "marker_leader_status", false);
+            set_caption(win, "obj_gold_text", &format!("{}", e.gold as i64));
+            let task = if !e.alive {
+                "Dead".to_owned()
+            } else if let Some(u) = &e.unit {
+                if e.inside.is_some() {
+                    "In a building".to_owned()
+                } else {
+                    u.task.as_ref().map(|t| ai::label(t.kind).to_owned()).unwrap_or_default()
+                }
+            } else {
+                let k = e.kingdom.and_then(|k| w.kingdoms.list.get(k)).map(|k| k.name.clone()).unwrap_or_default();
+                match w.guild_hero(e.id) {
+                    Some((hero, price)) if e.kingdom == w.player => format!("Recruit {} for {} (R)", pretty(&hero), price as i64),
+                    _ => k,
+                }
+            };
+            set_caption(win, "obj_task_text", &task);
+            let lvl = if e.is_unit() { e.level } else { e.upgrade.unwrap_or(0) + 1 };
+            set_caption(win, "obj_lvl_text", &format!("Level {lvl}"));
+        }
+    }
+
+    /// The draw list: the minimap (with a dot for every unit and building
+    /// and the camera's spot) under the interface, and the health bar of the
+    /// selection.
+    pub fn draw(&mut self, gui: &mut Gui, vfs: &Vfs, w: &World, sel: Option<Id>, camera: (f32, f32)) -> DrawList {
+        let mut list = gui.draw(vfs, &self.win, self.size);
+        if let (Some(r), Some((_, m))) = (self.minimap_rect(), self.minimap.as_ref()) {
+            let clip = r;
+            let to = |x: f32, y: f32| (r.x as f32 + (x - m[0]) / (m[2] - m[0]) * r.w as f32, r.y as f32 + (y - m[1]) / (m[3] - m[1]) * r.h as f32);
+            let mut under = vec![DrawCmd::Image { key: "minimap".into(), dst: [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32], clip }];
+            for e in w.ents.values().filter(|e| e.visible()) {
+                let (sx, sy) = to(e.pos.x, e.pos.y);
+                let mine = e.kingdom.is_some() && e.kingdom == w.player;
+                let enemy = match (e.kingdom, w.player) {
+                    (Some(a), Some(b)) => w.war.get(a).and_then(|r| r.get(b)).copied().unwrap_or(false),
+                    _ => false,
+                };
+                let color = if mine { 0xff30_60ff } else if enemy { 0xffe0_2020 } else { 0xffe0_c040 };
+                let s = if e.is_unit() { 1.5 } else { 3.0 };
+                under.push(DrawCmd::Fill { dst: [sx - s, sy - s, sx + s, sy + s], color, clip });
+            }
+            let (cx, cy) = to(camera.0, camera.1);
+            for d in [[cx - 6.0, cy - 6.0, cx + 6.0, cy - 5.0], [cx - 6.0, cy + 5.0, cx + 6.0, cy + 6.0], [cx - 6.0, cy - 6.0, cx - 5.0, cy + 6.0], [cx + 5.0, cy - 6.0, cx + 6.0, cy + 6.0]] {
+                under.push(DrawCmd::Fill { dst: d, color: 0xffff_ffff, clip });
+            }
+            list.cmds.splice(0..0, under);
+        }
+        if let (Some(e), Some(bar)) = (sel.and_then(|id| w.ents.get(&id)), self.win.root.find("obj_hp_prog")) {
+            if self.win.root.find("panel_sel_obj").is_some_and(|c| c.visible()) {
+                let r = bar.client;
+                let f = (e.hp / e.max_hp).clamp(0.0, 1.0);
+                let dst = [r.x as f32 + 4.0, r.y as f32 + 4.0, r.x as f32 + 4.0 + (r.w as f32 - 8.0) * f, (r.y + r.h) as f32 - 4.0];
+                let full = Rect { x: 0, y: 0, w: self.size.0, h: self.size.1 };
+                list.cmds.push(DrawCmd::Fill { dst, color: 0x6020_c040, clip: full });
+            }
+        }
+        list
+    }
+
+    /// Route a mouse event; returns the UI events and whether the HUD took
+    /// the click (false: it falls through to the world).
+    pub fn input(&mut self, input: Input) -> (Vec<UiEvent>, bool) {
+        let (x, y) = match input {
+            Input::Move { x, y } | Input::Down { x, y, .. } | Input::Up { x, y, .. } => (x, y),
+        };
+        let over = self.win.hit(x, y).is_some_and(|p| !p.is_empty());
+        let ev = self.win.handle(input);
+        (ev, over)
+    }
+
+    /// What the events ask for.
+    pub fn action(&mut self, ev: &UiEvent) -> HudAction {
+        let UiEvent::Message { action: Some(a), message, .. } = ev else { return HudAction::None };
+        if !message.eq_ignore_ascii_case("MT_MOUSELCLICK") {
+            return HudAction::None;
+        }
+        match a.as_str() {
+            "ToggleGamePauseAction" => HudAction::TogglePause,
+            "MinimapClickAction" => HudAction::Minimap,
+            "FocusCameraOnSelectionAction" => HudAction::FocusSelection,
+            "SelectMyCastleAction" => HudAction::FocusCastle,
+            "OpenIngameMenuAction" => HudAction::Menu,
+            "AdvisorPanelClick" => {
+                self.message = None;
+                HudAction::None
+            }
+            _ => HudAction::None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use m2_ui::MouseButton;
+
+    /// The HUD's pause button and minimap answer clicks; the open map does
+    /// not belong to the HUD, so a click there falls through to the world.
+    #[test]
+    fn install_hud_clicks() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+        hud.load_minimap(&vfs, "map/single_missions/single_01", [-150.5, -200.5, 150.5, 200.5]);
+        assert!(hud.minimap.is_some());
+        let press = |hud: &mut Hud, x: i32, y: i32| {
+            let mut acts = Vec::new();
+            let mut over = false;
+            for i in [Input::Move { x, y }, Input::Down { x, y, button: MouseButton::Left }, Input::Up { x, y, button: MouseButton::Left }] {
+                let (evs, o) = hud.input(i);
+                over |= o;
+                acts.extend(evs.iter().map(|e| hud.action(e)).filter(|a| *a != HudAction::None));
+            }
+            (acts, over)
+        };
+        let r = hud.win.root.find("BUT_pause_big").unwrap().frame;
+        let (acts, over) = press(&mut hud, r.x + r.w / 2, r.y + r.h / 2);
+        assert!(over);
+        assert_eq!(acts, [HudAction::TogglePause]);
+        let r = hud.win.root.find("PANEL_minimap").unwrap().frame;
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 3);
+        let (acts, _) = press(&mut hud, x, y);
+        assert_eq!(acts, [HudAction::Minimap]);
+        let (wx, wy) = hud.minimap_to_world(x, y).unwrap();
+        assert!(wx.abs() < 2.0 && (-80.0..-50.0).contains(&wy), "({wx}, {wy})");
+        let (acts, over) = press(&mut hud, 640, 300);
+        assert!(!over && acts.is_empty());
+    }
+}

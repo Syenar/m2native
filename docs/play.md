@@ -1,0 +1,123 @@
+# m2: the playable program
+
+`m2` (crate `crates/m2`) puts the subsystems together into one program: the
+front end, a mission's world tick and its presentation. It reads everything
+from the player's install at run time, like every other part of m2native.
+
+```
+m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]
+m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]] [--menu NAME] [--size WxH]
+m2 --map NAME --ticks N --headless
+```
+
+With no arguments it opens the main menu, borderless fullscreen (Alt+Enter
+toggles a window). The launcher's `m2native://join` links start it the same
+way. `--map single_01` (or a folder such as `map/single_missions/single_01`)
+goes straight into a mission. `--shot` renders off screen: the menu over its
+movie, or with `--map` the mission after `--ticks` world ticks of 50 ms, with
+the HUD, `--select DEF` selecting the unit of that def nearest the castle.
+`--headless` runs the world tick alone and prints its state hash and every
+unit's task.
+
+## What runs
+
+**Front end** (`menu.rs`). `MENU_MAIN` and `MENU_SINGLE` from the game's own
+layouts, drawn by `m2-ui` over the main menu movie (`video/mainmenu.playlist`,
+`m2-video`), with the interface sounds the layouts name and the menu music
+(`m2-audio`, cpal output). Single Mission, then Quick Mission (or Continue or
+Load) starts `single_01`, or the `--map` mission; there is no mission list or
+save game yet. Exit and Escape leave.
+
+**Drawing** (`painter.rs`). `m2_ui::Painter` on the GPU: the draw list as
+textured quads in one small wgpu pass, matching `m2_ui::Canvas` (the CPU
+reference): straight-alpha blending, the colour tint, bilinear filtering and
+each clip rectangle as a scissor. Textures and movie frames are uploaded when
+they first appear or change. The world is drawn first by `m2-render`, the
+interface over it in the same frame.
+
+**Mission** (`game.rs`). The map as `m2-render` loads it (land, water, sky,
+grass, scenery, buildings, effects) with the game camera of `camera.rs`
+(WASD or arrows scroll, the wheel zooms, the middle or right button rotates,
+Home goes to the castle). Units are drawn every frame from their own skinned
+models (`models.rs`): the def's mesh posed on the CPU with the clip of what it
+is doing (idle, walk, attack, sleep, death), placed at its position and
+facing (the model's +X axis, as `FollowPath` keeps the forward vector in row 0
+of the matrix) and handed to the renderer as dynamic geometry. Buildings put
+up during the game are drawn from their finished `NAME_l0` model.
+
+**HUD** (`hud.rs`). The game's `GAME_WINDOW` layout: the treasury of the
+player's kingdom, the day, the advisor panel with the mission's messages, the
+selection panel (name, task, health, gold, level; a guild offers its hero for
+R), the minimap (`minimap.dds` of the map, with a dot per unit and building
+coloured by side and the camera's spot; clicking it moves the camera), the
+pause button and the in-game menu button (back to the main menu, as Escape).
+Space pauses, + and - change the game speed. Left click selects the unit (or
+building) under the cursor.
+
+**World** (`world/`). One deterministic tick (`World::quant`) on `m2-sim`'s
+`QuantControl`, in the game's order:
+
+1. the day counter (`m2LongDay` 45 s) and its income: the castle's
+   `TreasuresGenerator` pays into the kingdom's treasury, other buildings fill
+   their own account for the taxers;
+2. the mission's `Mission start` trigger (`world/script.rs`): music, ambience,
+   advisor messages, delays (`delay`, `delay_days`), zone spawns with
+   nationality and tag, spawn programs (`Set spawn prog`, `Update spawner`),
+   `Go safety building`, gold changes;
+3. spawners: `m2-game`'s `SpawnerExtender` per building with the lair and city
+   executors and the place finder, behind `SpawnWorld`/`PlaceWorld`
+   (`world/spawn.rs`). The castle raises peasants, guards and taxers and puts
+   up houses and mills; lairs release ogres and bears; the rogue houses send
+   hunters;
+4. every unit: its `Behaviour` (motivator, reflexes, the class's task choice)
+   through the `TaskPort`/`UnitPort`/`PartyPort` of `world/ai.rs`. Roaming
+   runs `m2-game`'s own task state machines (`RandomWalkTask`, `WaitingTask`,
+   `HuntingTask`, `SearchAdventureTask`, guard routes) over a `Mover` on the
+   unit's path handle; visits (taxes, shopping, rest, hiding) and fights are
+   short engine-side tasks;
+5. movement: paths on the map's path network (`m2-sim` `pnet` with the
+   obstacle polygons of the placed entities, `pquery` A* with the recorded
+   query parameters), curves from `curve::CurveBuilder` followed with
+   `curve::follow_step` at the FootMover's speed, then unit avoidance
+   (`m2-sim` `avoid`).
+
+Health follows the game's unit class (Majesty2.exe 0x66ca40): stamina plus
+`maxHealth` of `rpg_params.xml`, times (level + 2) x 1.2 for heroes (the
+factor a static initialiser stores at 0xad0510; the class tag is `hero`),
+times 1 for everyone else.
+
+The world changes only through its clock and `Command`s (pause, speed,
+recruit). The program queues the player's commands as encoded lockstep
+inputs and applies them at the next quant; `World` implements
+`m2_net::lockstep::Simulation` (`run_tick` at the session's 50 ms, the state
+hash over the clock, the generators, the treasuries and every entity), and a
+test runs two worlds from the same seed and inputs and compares their hashes
+every 100 ticks.
+
+## Not yet, or simplified
+
+* No mission list, campaign, save or load; Single Mission plays `single_01`.
+* Fog of war is off: `m2-render` decides at load which entities the
+  mission-start fog hides and does not reveal them as units explore.
+* Only the `Mission start` trigger runs; later triggers, quests, waypoints
+  and victory conditions do not. `Set spawn prog` on a building without a
+  spawner gives it one ([I]: the rogue houses' hunters need it).
+* Sight (18 m) and danger (12 m) are fixed distances, checked every half
+  second per unit, in place of the Sensor extender and the safety field.
+  Peasants roam within 35 m of home.
+* Fights: walk into the def's reach and deal its `rpg_params` damage per
+  second; no attack animation timing, projectiles, defence, spells, levels or
+  experience. Buildings cannot be damaged.
+* Tasks the world cannot run (quests, spells, buffs, healing, repairs,
+  waypoints) never evaluate, so the behaviour picks among the others.
+* Task internals draw from a generator of their own (`World::task_rng`); the
+  game draws behaviour and task decisions from one generator.
+* Buildings raised in the game appear finished at once and are not obstacles
+  for the path network; construction, upgrades and the building panels are
+  not shown. Recruiting is R on a selected guild of the player's.
+* The path network holds the placed entities' obstacles, not the terrain
+  regions the game also inserts (water, steep slopes); water is kept out of
+  destinations instead.
+* Unit models are drawn without shadows and without the selection circle.
+* The windowed path (event loop, surface, input) shares all drawing and
+  world code with `--shot`, which is what the tests and the pictures exercise.

@@ -571,6 +571,20 @@ pub struct Skin {
     pub fps: f32,
 }
 
+/// An animation clip bound to a [`Skin`]'s skeleton ([`Skin::load_clip`]).
+pub struct SkinClip {
+    clip: m2_anim::Clip,
+    track: Vec<Option<usize>>,
+    /// Frames per second: 50 times the clip's `anim.inc` speed.
+    pub fps: f32,
+}
+
+impl SkinClip {
+    pub fn frame_count(&self) -> u32 {
+        self.clip.frame_count
+    }
+}
+
 /// One vertex's bind-pose position, normal and tangent (model space) and up
 /// to three bone influences.
 struct SkinVert {
@@ -588,8 +602,27 @@ impl Skin {
 
     /// Pose the model at `frame` of its clip and write the vertices.
     pub fn pose(&self, frame: f32, out: &mut [Vertex]) {
+        self.pose_track(self.clip.as_ref().map(|(c, t)| (c, t.as_slice())), frame, out);
+    }
+
+    /// Bind clip `name` (`<dir>/<name>.anm`, speed from `anim.inc`) to this
+    /// skin's skeleton, for models that switch clips (units walking and
+    /// standing).
+    pub fn load_clip(&self, vfs: &Vfs, dir: &str, name: &str) -> Result<SkinClip> {
+        let path = format!("{dir}/{name}.anm");
+        let clip = m2_anim::Clip::new(&m2_anim::parse(&vfs.read(&path)?).with_context(|| path.clone())?);
+        let track = self.skeleton.bones.iter().map(|b| clip.bones.iter().position(|n| n.eq_ignore_ascii_case(&b.name))).collect();
+        Ok(SkinClip { clip, track, fps: 50.0 * clip_speed(vfs, dir, name) })
+    }
+
+    /// Pose the model at `frame` of `clip` (None: the bind pose).
+    pub fn pose_clip(&self, clip: Option<&SkinClip>, frame: f32, out: &mut [Vertex]) {
+        self.pose_track(clip.map(|c| (&c.clip, c.track.as_slice())), frame, out);
+    }
+
+    fn pose_track(&self, clip: Option<(&m2_anim::Clip, &[Option<usize>])>, frame: f32, out: &mut [Vertex]) {
         let mut locals: Vec<Matrix34> = self.skeleton.bones.iter().map(|b| b.local).collect();
-        if let Some((clip, track)) = &self.clip {
+        if let Some((clip, track)) = clip {
             for (b, l) in locals.iter_mut().enumerate() {
                 let Some(t) = track[b] else { continue };
                 let (tr, rot) = clip.sample(t, frame);

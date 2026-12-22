@@ -1,0 +1,974 @@
+//! The world: every live entity of a mission and one deterministic tick.
+//!
+//! The tick (`World::quant`) runs the game's per-quant order on m2-sim's
+//! clock: the day counter and its income, the mission's start script,
+//! spawners (m2-game `SpawnerExtender` with the lair and city executors and
+//! the place finder), then every unit's behaviour (m2-game `Behaviour`, its
+//! Motivator and reflexes) and tasks, then movement (path handles on the
+//! map's network, `curve::follow_step`). Everything it reads is the map,
+//! the definitions and the commands it is given, and every random draw
+//! comes from the world's synced generators, so two worlds fed the same
+//! commands stay identical: `m2_net::Simulation` drives it in lockstep.
+//!
+//! Engine services m2-game asks for through traits are implemented here:
+//! `SpawnWorld`/`PlaceWorld` in [`spawn`], the behaviour `Env` (tasks,
+//! unit, party ports) in [`ai`].
+
+pub mod ai;
+pub mod defs;
+pub mod nav;
+pub mod script;
+pub mod spawn;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+
+use anyhow::{Context, Result};
+use m2_game::behaviour::behaviour::{Behaviour, Ctx};
+use m2_game::behaviour::modifiers::{ModifierExtender, ReflexGate, ReflexQuery};
+use m2_game::behaviour::ports::UnitPort;
+use m2_game::behaviour::motivator::Motivator;
+use m2_game::behaviour::settings::Settings;
+use m2_game::buildings::spawn::data::ProgramDb;
+use m2_game::buildings::spawn::exec::{ExecRef, SpawnCtx, SpawnerExtender};
+use m2_game::buildings::spawn::finder::{FinderSettings, PlaceFinder};
+use m2_game::economy::income::{DaysCounter, TreasuresGenerator};
+use m2_game::economy::kingdom::{Kingdoms, LoadContext};
+use m2_game::economy::trading::{CommodityKind, CommodityType, Shops};
+use m2_game::economy::treasure::{Keeper, Kind as Treasure};
+use m2_game::tasks::framework::BehaviourClass as TaskClass;
+use m2_sdl::{Node, Value};
+use m2_sim::clock::QuantControl;
+use m2_sim::avoid::Neighbour;
+use m2_sim::loco::{FootMover, V2};
+use m2_sim::num::Lcg;
+use m2_vfs::Vfs;
+
+use defs::{DefData, Defs};
+use nav::{Motion, Nav, Outline};
+
+pub type Id = u32;
+
+/// `m2LongDay`, shipped 45 s.
+pub const LONG_DAY: f32 = 45.0;
+/// Fixed tick of a lockstep session (m2-net's default 50 ms).
+pub const TICK_MS: u32 = 50;
+/// Dead units are removed this long after dying.
+const CORPSE_MS: i64 = 8000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Building,
+    Unit,
+}
+
+/// One unit's brain and legs.
+pub struct Unit {
+    pub behaviour: Option<Behaviour>,
+    pub motivator: Option<Motivator>,
+    pub modifiers: Option<ModifierExtender>,
+    pub class: Option<TaskClass>,
+    pub task: Option<ai::Task>,
+    /// A task initialised but not yet current (TryStart/Init before SetCurrentTask).
+    pub pending: Option<ai::Task>,
+    /// Notify 0x4f: the behaviour stopped (a homeless unit with nowhere to go).
+    pub disabled: bool,
+    pub guard_point: m2_game::tasks::misc::GuardPoint,
+    pub motion: Motion,
+    /// The spawn program's `AI task` (none, attack_in_zone, protect, ...).
+    pub ai_task: String,
+    pub ai_zone: Option<String>,
+    /// A target picked by ChooseBest, handed to the task's Init.
+    pub chosen: Option<Id>,
+    /// Game ms when the unit died.
+    pub died: Option<i64>,
+    /// Animation clock (ms of the current clip).
+    pub anim_ms: u32,
+    pub anim_moving: bool,
+}
+
+pub struct Ent {
+    pub id: Id,
+    pub def: Rc<DefData>,
+    pub kind: Kind,
+    /// Index into `World::kingdoms`.
+    pub kingdom: Option<usize>,
+    pub pos: V2,
+    pub z: f32,
+    /// Facing (unit length, z up).
+    pub fwd: V2,
+    pub alive: bool,
+    pub hp: f32,
+    pub max_hp: f32,
+    /// Gold carried (units) or held in the building's account.
+    pub gold: f32,
+    pub tags: Vec<String>,
+    pub level: i64,
+    pub upgrade: Option<i64>,
+    /// Home building (units).
+    pub home: Option<Id>,
+    /// Door point and a free spot in front of it (buildings).
+    pub door: Option<V2>,
+    pub approach: Option<V2>,
+    pub spawner: Option<SpawnerExtender>,
+    pub spawner_on: bool,
+    pub generator: Option<TreasuresGenerator>,
+    pub unit: Option<Box<Unit>>,
+    /// The building a unit is inside (hidden).
+    pub inside: Option<Id>,
+    /// World matrix of a placed building (rows, pos), for spawned buildings' models.
+    pub spawned: bool,
+}
+
+impl Ent {
+    pub fn is_unit(&self) -> bool {
+        self.kind == Kind::Unit
+    }
+    pub fn has_class(&self, c: &str) -> bool {
+        self.def.has_class(c)
+    }
+    pub fn visible(&self) -> bool {
+        self.inside.is_none()
+    }
+}
+
+/// What the player (or a remote peer) asks the world to do. Commands are
+/// the only inputs of the tick; `encode`/`decode` carry them in lockstep
+/// frames.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    Pause(bool),
+    /// Game speed factor (1.0 normal).
+    Speed(f32),
+    /// Recruit the hero a guild sells, paid from its kingdom's treasury.
+    Recruit { guild: Id },
+}
+
+impl Command {
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Command::Pause(p) => vec![1, *p as u8],
+            Command::Speed(s) => {
+                let mut v = vec![2];
+                v.extend_from_slice(&s.to_le_bytes());
+                v
+            }
+            Command::Recruit { guild } => {
+                let mut v = vec![3];
+                v.extend_from_slice(&guild.to_le_bytes());
+                v
+            }
+        }
+    }
+    pub fn decode(b: &[u8]) -> Option<Command> {
+        match b.split_first()? {
+            (1, [p]) => Some(Command::Pause(*p != 0)),
+            (2, r) if r.len() == 4 => Some(Command::Speed(f32::from_le_bytes(r.try_into().ok()?))),
+            (3, r) if r.len() == 4 => Some(Command::Recruit { guild: u32::from_le_bytes(r.try_into().ok()?) }),
+            _ => None,
+        }
+    }
+}
+
+/// Things the presentation reacts to (sounds, music, messages).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Music { tracks: Vec<String>, pause_min: f32, pause_max: f32 },
+    Ambient(String),
+    Spawned(Id),
+    Died(Id),
+    NewDay(i32),
+    Message(String),
+}
+
+/// A circle zone of the mission (`helper/zones`).
+#[derive(Debug, Clone, Copy)]
+pub struct Zone {
+    pub center: V2,
+    pub radius: f32,
+}
+
+pub struct World {
+    pub vfs: std::sync::Arc<Vfs>,
+    pub dir: String,
+    pub clock: QuantControl,
+    /// Synced generator of behaviours, spawners and the place finder.
+    pub rng: Lcg,
+    /// `xRnd::std`.
+    pub rng_std: Lcg,
+    /// Task internals (destinations); see `ai`.
+    pub task_rng: Lcg,
+    pub ents: BTreeMap<Id, Ent>,
+    next_id: Id,
+    pub kingdoms: Kingdoms,
+    /// The kingdom the local player runs.
+    pub player: Option<usize>,
+    pub days: DaysCounter,
+    pub defs: Defs,
+    pub globals: ProgramDb,
+    pub locals: ProgramDb,
+    pub finder: PlaceFinder<ExecRef>,
+    pub finder_settings: FinderSettings,
+    pub nav: Nav,
+    pub heightmap: m2_terrain::Heightmap,
+    pub water: f32,
+    /// World clipper (min x, min y, max x, max y).
+    pub clip_world: [f32; 4],
+    pub zones: HashMap<String, Zone>,
+    pub shops: Shops,
+    pub behaviour_set: Settings,
+    pub task_set: m2_game::tasks::consts::Settings,
+    /// Diplomacy: `war[a][b]` (relation 1 in the mission's table).
+    pub war: Vec<Vec<bool>>,
+    /// Hits of this quant, delivered to the target's behaviour next quant:
+    /// (target, attacker, damage).
+    pub hits: Vec<(Id, Id, f32)>,
+    pub script: script::Script,
+    pub events: Vec<Event>,
+    /// Quants run.
+    pub quants: u64,
+}
+
+fn floats(n: &Node) -> Vec<f32> {
+    n.values().filter_map(Value::as_f64).map(|v| v as f32).collect()
+}
+
+fn rect_of(n: Option<&Node>) -> Option<[f32; 4]> {
+    let f = floats(n?);
+    (f.len() >= 4).then(|| [f[0], f[1], f[2], f[3]])
+}
+
+/// Per-entity data of the mission file that `m2_world::Instances` leaves out.
+#[derive(Default, Clone)]
+struct Extra {
+    nationality: Option<String>,
+    /// `{"zones" {areadisable "obstacle_l1_1"} ...}`: obstacles of other upgrade levels.
+    disabled: Vec<String>,
+    generator: Option<TreasuresGenerator>,
+    tags: Vec<String>,
+}
+
+impl World {
+    /// Load the mission in map folder `dir` (`map/single_missions/single_01`).
+    /// `water` is the map's water altitude.
+    pub fn load(vfs: std::sync::Arc<Vfs>, dir: &str, water: f32, seed: u32) -> Result<World> {
+        let dir = m2_vfs::normalize(dir).trim_end_matches('/').to_owned();
+        let mission = dir.rsplit('/').next().unwrap_or("").to_owned();
+        let mut docs = Vec::new();
+        for f in [format!("{dir}/map"), format!("{dir}/{mission}.mi")] {
+            if vfs.exists(&f) {
+                docs.push(m2_sdl::parse(&vfs.read(&f)?).map_err(|e| anyhow::anyhow!("{f}: {e:?}"))?);
+            }
+        }
+        let heightmap = m2_terrain::parse_heightmap(&vfs.read(&format!("{dir}/.heightmap"))?).context("heightmap")?;
+        let (mut clip_world, mut clip_pather) = (None, None);
+        let mut kingdoms = Kingdoms::default();
+        let mut extra: HashMap<i64, Extra> = HashMap::new();
+        let mut zones = HashMap::new();
+        let mut locals = ProgramDb::default();
+        let mut script_nodes = Vec::new();
+        let mut days = DaysCounter::default();
+        let mut diplomacy: Option<(Vec<String>, Vec<i64>)> = None;
+        for doc in &docs {
+            for n in doc.nodes() {
+                let name = n.name.to_ascii_lowercase();
+                match name.as_str() {
+                    "clippers" => {
+                        if let Some(a) = n.child("[auto]") {
+                            clip_world = clip_world.or(rect_of(a.child("world")));
+                            clip_pather = clip_pather.or(rect_of(a.child("pather")));
+                        }
+                    }
+                    "kingdoms" if kingdoms.list.is_empty() => {
+                        kingdoms = Kingdoms::load(n, &LoadContext::default()).map_err(|e| anyhow::anyhow!("kingdoms: {e:?}"))?;
+                    }
+                    "days_counter" => days.load(n, 0),
+                    "diplomacy" => {
+                        let names = n
+                            .children()
+                            .filter(|c| c.name.eq_ignore_ascii_case("kingdom"))
+                            .filter_map(|c| c.child("kingdomdescriptor").and_then(|d| d.value(0)).and_then(Value::as_str).map(str::to_owned))
+                            .collect();
+                        let rel = n
+                            .child("relations")
+                            .map(|r| r.children().filter_map(|c| c.value(0).and_then(Value::as_i64)).collect())
+                            .unwrap_or_default();
+                        diplomacy = Some((names, rel));
+                    }
+                    "tags" => {
+                        let vals: Vec<&Value> = n.values().collect();
+                        if let Some(id) = vals.last().and_then(|v| v.as_i64()) {
+                            let e = extra.entry(id).or_default();
+                            e.tags.extend(vals[..vals.len() - 1].iter().filter_map(|v| v.as_str()).map(str::to_owned));
+                        }
+                    }
+                    "entity" => {
+                        let Some(id) = n.value(1).and_then(Value::as_i64) else { continue };
+                        let e = extra.entry(id).or_default();
+                        if let Some(k) = n
+                            .child("entitynationality")
+                            .and_then(|c| c.child("fatherland"))
+                            .and_then(|c| c.child("kingdomdescriptor"))
+                            .and_then(|c| c.value(0))
+                            .and_then(Value::as_str)
+                        {
+                            e.nationality = Some(k.to_owned());
+                        }
+                        if let Some(z) = n.child("zones") {
+                            e.disabled.extend(
+                                z.children()
+                                    .filter(|c| c.name.eq_ignore_ascii_case("areadisable"))
+                                    .filter_map(|c| c.value(0).and_then(Value::as_str))
+                                    .map(|s| s.to_ascii_lowercase()),
+                            );
+                        }
+                        if let Some(g) = n.child("treasuresgenerator") {
+                            let mut t = TreasuresGenerator::default();
+                            t.load(g);
+                            e.generator = Some(t);
+                        }
+                    }
+                    "helper/zones" => {
+                        for z in n.children().filter(|c| c.name.eq_ignore_ascii_case("circle")) {
+                            let p = z.child("position").map(floats).unwrap_or_default();
+                            let id = z.child("id").and_then(|c| c.value(0)).and_then(Value::as_str);
+                            let r = z.child("radius").and_then(|c| c.value(0)).and_then(Value::as_f64);
+                            if let (Some(id), Some(r), true) = (id, r, p.len() >= 2) {
+                                zones.insert(id.trim().to_owned(), Zone { center: V2::new(p[0], p[1]), radius: r as f32 });
+                            }
+                        }
+                    }
+                    "helper/spawn_program_collection" => {
+                        locals.programs.extend(n.children().map(m2_game::buildings::spawn::data::SpawnProgram::parse));
+                    }
+                    "helper/triggers" => script_nodes.extend(n.children().cloned()),
+                    _ => {}
+                }
+            }
+        }
+        let clip_world = clip_world.unwrap_or([-150.0, -150.0, 150.0, 150.0]);
+        let clip_pather = clip_pather.unwrap_or(clip_world);
+        let mut defs = Defs::new(&vfs);
+        let mut all = m2_world::Instances::default();
+        for doc in &docs {
+            let i = m2_world::Instances::parse(doc);
+            all.entities.extend(i.entities);
+            all.links.extend(i.links);
+        }
+        let linked: std::collections::HashSet<i64> = all.links.iter().map(|l| l.child).collect();
+        let mut ents = BTreeMap::new();
+        let mut outlines = Vec::new();
+        let mut max_id = 0i64;
+        for e in &all.entities {
+            max_id = max_id.max(e.id.unwrap_or(0));
+            let (Some(id), Some([x, y])) = (e.id, e.xy) else { continue };
+            if linked.contains(&id) {
+                continue;
+            }
+            let Some(d) = defs.get(&vfs, &e.def) else { continue };
+            let ground = heightmap.ground(x, y);
+            let m = e.matrix(if e.constrain.as_deref() == Some("water") { water } else { ground });
+            let x0 = extra.get(&id).cloned().unwrap_or_default();
+            for o in d.obstacles.iter().filter(|o| !x0.disabled.contains(&o.name.to_ascii_lowercase())) {
+                let verts = o.verts.iter().map(|v| {
+                    let p = m.transform([v.x, v.y, 0.0]);
+                    V2::new(p[0], p[1])
+                });
+                outlines.push(Outline { name: o.name.clone(), radius: o.radius, verts: verts.collect() });
+            }
+            let gameplay = d.is_building() && (d.spawner.is_some() || x0.nationality.is_some() || d.generator.is_some());
+            if !(gameplay || d.is_unit() && d.behaviour.is_some()) {
+                continue;
+            }
+            let kingdom = x0.nationality.as_deref().and_then(|k| kingdoms.find(k));
+            let fwd = {
+                let r = m.rows[0];
+                let l = (r[0] * r[0] + r[1] * r[1]).sqrt().max(1e-6);
+                V2::new(r[0] / l, r[1] / l)
+            };
+            let door = d.door.map(|p| {
+                let w = m.transform(p);
+                V2::new(w[0], w[1])
+            });
+            let mut ent = Ent {
+                id: id as Id,
+                def: d.clone(),
+                kind: if d.is_unit() { Kind::Unit } else { Kind::Building },
+                kingdom,
+                pos: V2::new(x, y),
+                z: m.pos[2],
+                fwd,
+                alive: true,
+                hp: d.max_health,
+                max_hp: d.max_health,
+                gold: 0.0,
+                tags: x0.tags.clone(),
+                level: 1,
+                upgrade: e.upgrade,
+                home: None,
+                door,
+                approach: None,
+                spawner: d.spawner.as_ref().map(|(l, g)| SpawnerExtender::new(l, g)),
+                spawner_on: true,
+                generator: x0.generator.or(d.generator),
+                unit: None,
+                inside: None,
+                spawned: false,
+            };
+            if ent.is_unit() {
+                ent.unit = Some(Box::new(new_unit(&d, None)));
+            }
+            ents.insert(id as Id, ent);
+        }
+        let mut nav_rng = Lcg::new(seed ^ 0x5eed_0001);
+        let t0 = std::time::Instant::now();
+        let nav = Nav::build(clip_world, clip_pather, &outlines, &mut nav_rng);
+        eprintln!(
+            "world: {} entities ({} with gameplay), {} obstacles in the path network ({:.1} s)",
+            all.entities.len(),
+            ents.len(),
+            nav.obstacles,
+            t0.elapsed().as_secs_f32()
+        );
+        // Relations are the lower triangle row by row, (1,0), (2,0), (2,1), ...
+        // (Majesty2.exe 0x557310, m2_render::fog::Diplomacy); 1 is Enemy.
+        let nk = kingdoms.list.len();
+        let mut war = vec![vec![false; nk]; nk];
+        if let Some((names, rel)) = &diplomacy {
+            let idx: Vec<Option<usize>> = names.iter().map(|n| kingdoms.find(n)).collect();
+            for row in 1..names.len() {
+                for col in 0..row {
+                    let v = rel.get(row * (row - 1) / 2 + col).copied().unwrap_or(0);
+                    if let (Some(a), Some(b)) = (idx[row], idx[col]) {
+                        war[a][b] = v == 1;
+                        war[b][a] = v == 1;
+                    }
+                }
+            }
+        }
+        let globals = ProgramDb::load(&vfs).map_err(|e| anyhow::anyhow!("spawn programs: {e:?}"))?;
+        let shops = Shops::load(&vfs).unwrap_or_default();
+        let player = kingdoms.list.iter().position(|k| k.human);
+        let script = script::Script::new(&script_nodes);
+        let mut w = World {
+            vfs,
+            dir,
+            clock: QuantControl::default(),
+            rng: Lcg::new(seed),
+            rng_std: Lcg::new(seed.rotate_left(13) ^ 0x9e37_79b9),
+            task_rng: Lcg::new(seed.rotate_left(7) ^ 0x7f4a_7c15),
+            ents,
+            // Behaviour ports carry 16-bit object ids, as the game's do.
+            next_id: (max_id as Id).saturating_add(1),
+            kingdoms,
+            player,
+            days,
+            defs,
+            globals,
+            locals,
+            finder: PlaceFinder::new(),
+            finder_settings: FinderSettings::default(),
+            nav,
+            heightmap,
+            water,
+            clip_world,
+            zones,
+            shops,
+            behaviour_set: Settings::shipped(),
+            task_set: m2_game::tasks::consts::Settings::shipped(),
+            war,
+            hits: Vec::new(),
+            script,
+            events: Vec::new(),
+            quants: 0,
+        };
+        let ids: Vec<Id> = w.ents.keys().copied().collect();
+        for id in ids {
+            w.place_approach(id);
+        }
+        Ok(w)
+    }
+
+    /// A walkable spot in front of a building's door.
+    fn place_approach(&mut self, id: Id) {
+        let Some(e) = self.ents.get(&id) else { return };
+        if e.is_unit() {
+            return;
+        }
+        let door = e.door.unwrap_or(e.pos);
+        let mut dir = V2::new(door.x - e.pos.x, door.y - e.pos.y);
+        let l = (dir.x * dir.x + dir.y * dir.y).sqrt();
+        dir = if l > 1e-3 { V2::new(dir.x / l, dir.y / l) } else { e.fwd };
+        let mut p = door;
+        for k in 0..40 {
+            p = V2::new(door.x + dir.x * k as f32 * 0.5, door.y + dir.y * k as f32 * 0.5);
+            if !self.nav.blocked(p) {
+                break;
+            }
+        }
+        self.ents.get_mut(&id).unwrap().approach = Some(p);
+    }
+
+    pub fn now(&self) -> i64 {
+        self.clock.time_ms as i64
+    }
+
+    pub fn ground(&self, p: V2) -> f32 {
+        self.heightmap.ground(p.x, p.y)
+    }
+
+    /// The land normal's x, y under a point (central differences).
+    pub fn normal(&self, p: V2) -> (f32, f32) {
+        let e = 0.5;
+        let dx = self.ground(V2::new(p.x + e, p.y)) - self.ground(V2::new(p.x - e, p.y));
+        let dy = self.ground(V2::new(p.x, p.y + e)) - self.ground(V2::new(p.x, p.y - e));
+        let n = glam::Vec3::new(-dx, -dy, 2.0 * e).normalize();
+        (n.x, n.y)
+    }
+
+    /// Dry land inside the pather clipper and outside obstacles.
+    pub fn walkable(&self, p: V2) -> bool {
+        let r = self.nav.rect;
+        p.x > r[0] + 1.0 && p.y > r[1] + 1.0 && p.x < r[2] - 1.0 && p.y < r[3] - 1.0 && self.ground(p) > self.water - 0.25 && !self.nav.blocked(p)
+    }
+
+    pub fn alloc_id(&mut self) -> Id {
+        let id = self.next_id;
+        self.next_id = (self.next_id + 1).min(0xfffe);
+        id
+    }
+
+    /// Create a unit of def `raw` at `pos` for `kingdom`.
+    pub fn spawn_unit_at(&mut self, raw: &str, pos: V2, kingdom: Option<usize>, home: Option<Id>) -> Option<Id> {
+        let vfs = self.vfs.clone();
+        let d = self.defs.get(&vfs, raw)?;
+        let id = self.alloc_id();
+        let mut pos = pos;
+        if self.nav.blocked(pos) {
+            if let Some(a) = home.and_then(|h| self.ents.get(&h)).and_then(|h| h.approach) {
+                pos = a;
+            }
+        }
+        let fwd = home
+            .and_then(|h| self.ents.get(&h))
+            .map(|h| V2::new(pos.x - h.pos.x, pos.y - h.pos.y))
+            .filter(|v| v.x * v.x + v.y * v.y > 1e-4)
+            .map(|v| {
+                let l = (v.x * v.x + v.y * v.y).sqrt();
+                V2::new(v.x / l, v.y / l)
+            })
+            .unwrap_or(V2::new(1.0, 0.0));
+        let unit = new_unit(&d, None);
+        let e = Ent {
+            id,
+            def: d.clone(),
+            kind: Kind::Unit,
+            kingdom,
+            pos,
+            z: self.ground(pos),
+            fwd,
+            alive: true,
+            hp: d.max_health,
+            max_hp: d.max_health,
+            gold: 0.0,
+            tags: Vec::new(),
+            level: 1,
+            upgrade: None,
+            home,
+            door: None,
+            approach: None,
+            spawner: None,
+            spawner_on: false,
+            generator: None,
+            unit: Some(Box::new(unit)),
+            inside: None,
+            spawned: true,
+        };
+        self.ents.insert(id, e);
+        self.events.push(Event::Spawned(id));
+        Some(id)
+    }
+
+    /// Apply one command.
+    pub fn command(&mut self, c: &Command) {
+        match c {
+            Command::Pause(true) => self.clock.begin_pause(1),
+            Command::Pause(false) => self.clock.end_pause(1),
+            Command::Speed(s) => {
+                let s = s.clamp(0.25, 4.0);
+                self.clock.stack.clear();
+                self.clock.speed = s;
+            }
+            Command::Recruit { guild } => {
+                self.recruit(*guild);
+            }
+        }
+    }
+
+    /// The hero a guild sells and its price.
+    pub fn guild_hero(&self, guild: Id) -> Option<(String, f32)> {
+        let g = self.ents.get(&guild)?;
+        let shop = self.shops.by_entity(&g.def.name)?;
+        shop.list(CommodityType::Units).iter().find_map(|c| match &c.kind {
+            CommodityKind::Unit { entity, .. } => Some((entity.clone(), c.money())),
+            _ => None,
+        })
+    }
+
+    /// Recruit at a guild: the kingdom pays the shop price and the hero
+    /// steps out of the door with the guild as home.
+    pub fn recruit(&mut self, guild: Id) -> Option<Id> {
+        let (raw, price) = self.guild_hero(guild)?;
+        let g = self.ents.get(&guild)?;
+        if !g.alive {
+            return None;
+        }
+        let k = g.kingdom?;
+        let at = g.approach.or(g.door).unwrap_or(g.pos);
+        let king = self.kingdoms.list.get_mut(k)?;
+        if king.money() < price {
+            self.events.push(Event::Message(format!("not enough gold for {raw} ({price})")));
+            return None;
+        }
+        king.add(Treasure::Money, -price).ok()?;
+        self.spawn_unit_at(&raw, at, Some(k), Some(guild))
+    }
+
+    /// Kingdom money (the HUD's treasury).
+    pub fn treasury(&self, k: Option<usize>) -> f32 {
+        k.and_then(|k| self.kingdoms.list.get(k)).map_or(0.0, |k| k.money())
+    }
+
+    /// Run one quant of `real_ms` (clamped as the game clamps a frame).
+    pub fn quant(&mut self, real_ms: u32) {
+        let adv = self.clock.frame(real_ms as f64);
+        if self.clock.paused() || adv == 0 {
+            return;
+        }
+        self.quants += 1;
+        let now = self.now();
+        let delta = self.clock.delta;
+        if let Some(day) = self.days.quant(now, true, LONG_DAY) {
+            self.new_day(day);
+        }
+        script::run(self, now);
+        self.spawners(delta);
+        self.units(now, delta);
+        self.reap(now);
+    }
+
+    fn new_day(&mut self, day: i32) {
+        self.events.push(Event::NewDay(day));
+        // TreasuresGenerator::Pay: the castle's income lands in its kingdom's
+        // treasury; other buildings fill their own account (collected by taxers).
+        let ids: Vec<Id> = self.ents.keys().copied().collect();
+        for id in ids {
+            let e = &self.ents[&id];
+            let (Some(g), true) = (e.generator, e.alive) else { continue };
+            let money = g.per_day[0];
+            if money <= 0.0 {
+                continue;
+            }
+            if e.has_class("castle") {
+                if let Some(k) = e.kingdom.and_then(|k| self.kingdoms.list.get_mut(k)) {
+                    let _ = k.add(Treasure::Money, money);
+                }
+            } else {
+                self.ents.get_mut(&id).unwrap().gold += money;
+            }
+        }
+    }
+
+    fn spawners(&mut self, delta: f32) {
+        let ids: Vec<Id> = self.ents.iter().filter(|(_, e)| e.spawner.is_some() && e.spawner_on && e.alive).map(|(i, _)| *i).collect();
+        let globals = std::mem::take(&mut self.globals);
+        let locals = std::mem::take(&mut self.locals);
+        let mut finder = std::mem::replace(&mut self.finder, PlaceFinder::new());
+        let (mut rng, mut rng_std) = (self.rng, self.rng_std);
+        let fs = self.finder_settings;
+        for id in &ids {
+            let Some(mut sp) = self.ents.get_mut(id).and_then(|e| e.spawner.take()) else { continue };
+            {
+                let mut sw = spawn::SpawnAdapter { w: self };
+                let mut ctx = SpawnCtx { world: &mut sw, globals: &globals, locals: &locals, rng: &mut rng, rng_std: &mut rng_std, finder: &mut finder, finder_settings: fs, delta };
+                sp.tick(*id, &mut ctx);
+            }
+            if let Some(e) = self.ents.get_mut(id) {
+                e.spawner = Some(sp);
+            }
+        }
+        // The place finder delivers at most one found place a quant.
+        let delivery = {
+            let mut sw = spawn::SpawnAdapter { w: self };
+            finder.quant(&fs, &mut sw)
+        };
+        if let Some(d) = delivery {
+            let owner = d.callback.owner;
+            if let Some(mut sp) = self.ents.get_mut(&owner).and_then(|e| e.spawner.take()) {
+                {
+                    let mut sw = spawn::SpawnAdapter { w: self };
+                    let mut ctx = SpawnCtx { world: &mut sw, globals: &globals, locals: &locals, rng: &mut rng, rng_std: &mut rng_std, finder: &mut finder, finder_settings: fs, delta };
+                    sp.on_place_found(&d, &mut ctx);
+                }
+                if let Some(e) = self.ents.get_mut(&owner) {
+                    e.spawner = Some(sp);
+                }
+            }
+        }
+        self.rng = rng;
+        self.rng_std = rng_std;
+        self.finder = finder;
+        self.globals = globals;
+        self.locals = locals;
+    }
+
+    fn units(&mut self, now: i64, delta: f32) {
+        let ids: Vec<Id> = self.ents.iter().filter(|(_, e)| e.unit.is_some() && e.alive).map(|(i, _)| *i).collect();
+        let set = self.behaviour_set;
+        let speed = self.clock.speed;
+        let hits = std::mem::take(&mut self.hits);
+        for &id in &ids {
+            let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) else { continue };
+            if u.disabled {
+                continue;
+            }
+            let mut b = u.behaviour.take();
+            let mut mot = u.motivator.take();
+            let mods = u.modifiers.take();
+            if let Some(m) = mot.as_mut() {
+                m.check();
+            }
+            if let Some(b) = b.as_mut() {
+                // What the unit's sensor and the safety field would report.
+                let sense = self.sensor_due(id, now);
+                let enemy = if sense { ai::find_enemy(self, id, ai::SIGHT) } else { None };
+                let danger = sense && ai::find_enemy(self, id, ai::DANGER).is_some();
+                let fights = matches!(
+                    self.ents[&id].unit.as_ref().and_then(|u| u.class),
+                    Some(TaskClass::Hero | TaskClass::HeroMonster | TaskClass::SecurityGuardMonster)
+                ) || self.ents[&id].def.has_class("guard");
+                let busy = self.ents[&id].unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.fight.is_some() || t.kind == m2_game::behaviour::ids::TaskKind::AttackEntity);
+                let mut rng = self.rng;
+                {
+                    let mut env = ai::UnitEnv { w: self, id };
+                    let mut cx = Ctx { now, speed, rng: &mut rng, set: &set, motivator: mot.as_mut(), modifiers: mods.as_ref(), env: &mut env };
+                    let gate = |b: &Behaviour, cx: &Ctx<ai::UnitEnv>| ReflexGate {
+                        game_mode: true,
+                        in_safety_mode: b.is_safety_mode,
+                        alive: cx.env.alive(),
+                        in_building: cx.env.in_building(),
+                        no_party: b.party_id() == -1,
+                    };
+                    for &(t, a, dmg) in &hits {
+                        if t == id {
+                            let pct = dmg / cx.env.health().1.max(1.0) * 100.0;
+                            b.on_hit(Some(ai::eid(a)), pct, &mut cx);
+                            // Event 0x6ad122 for the owner: HealthReflex.
+                            let (c, m) = cx.env.health();
+                            let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe: !danger };
+                            if mods.as_ref().is_some_and(|mm| mm.on_health_event(true, &q, gate(b, &cx))) {
+                                b.enter_safety(&mut cx);
+                            }
+                        }
+                    }
+                    if sense {
+                        // Event 0x6ad096 (the safety field was updated): SafetyReflex.
+                        let (c, m) = cx.env.health();
+                        let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe: !danger };
+                        if mods.as_ref().is_some_and(|mm| mm.on_safety_event(&q, gate(b, &cx))) {
+                            b.enter_safety(&mut cx);
+                        } else if let (true, false, Some(e)) = (fights, busy, enemy) {
+                            // Notify 0x4a from the sensor: an enemy came into sight.
+                            b.on_react(Some(ai::eid(e)), &mut cx);
+                        }
+                    }
+                    b.on_quant(&mut cx);
+                }
+                self.rng = rng;
+            }
+            if let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
+                u.behaviour = b;
+                u.motivator = mot;
+                u.modifiers = mods;
+            }
+        }
+        // Movement, after every behaviour has thought.
+        for &id in &ids {
+            let Some(e) = self.ents.get(&id) else { continue };
+            if e.inside.is_some() || !e.alive {
+                continue;
+            }
+            let (pos, fwd) = (e.pos, e.fwd);
+            let normal = self.normal(pos);
+            let (p, f, moving, radius, offset) = {
+                let u = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).unwrap();
+                let (p, f) = u.motion.step(pos, fwd, delta, normal);
+                let moving = u.motion.moving;
+                if moving != u.anim_moving {
+                    u.anim_moving = moving;
+                    u.anim_ms = 0;
+                } else {
+                    u.anim_ms = u.anim_ms.wrapping_add((delta * 1000.0) as u32);
+                }
+                (p, f, moving, u.motion.radius, u.motion.offset)
+            };
+            let z = self.heightmap.ground(p.x, p.y).max(self.water - 0.6);
+            let e = self.ents.get_mut(&id).unwrap();
+            e.pos = p;
+            e.fwd = f;
+            e.z = z;
+            if moving {
+                self.avoid(id, radius, pos, p, offset, delta);
+            }
+        }
+    }
+
+    /// Unit avoidance after a step (m2-sim `avoid`, Majesty2.exe 0x41f760):
+    /// the movers within 2 m push the unit's path offset aside, and standing
+    /// ones it walks into step out of the way.
+    fn avoid(&mut self, id: Id, radius: f32, old: V2, new: V2, offset: V2, delta: f32) {
+        let near: Vec<(Id, Neighbour)> = self
+            .ents
+            .values()
+            .filter(|o| o.id != id && o.alive && o.inside.is_none() && nav::dist(o.pos, new) <= 2.0)
+            .filter_map(|o| o.unit.as_ref().map(|u| (o.id, Neighbour { pos: o.pos, radius: u.motion.radius, moving: u.motion.moving })))
+            .collect();
+        let ns: Vec<Neighbour> = near.iter().map(|n| n.1).collect();
+        let r = m2_sim::avoid::avoid(radius, old, new, offset, &ns, delta, |q| !self.walkable(q));
+        if let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
+            u.motion.offset = r.offset;
+        }
+        for (i, p) in r.pushed {
+            let z = self.heightmap.ground(p.x, p.y).max(self.water - 0.6);
+            if let Some(o) = self.ents.get_mut(&near[i].0) {
+                o.pos = p;
+                o.z = z;
+            }
+        }
+    }
+
+    /// The unit's sensor and the safety field report every half second,
+    /// staggered by id.
+    fn sensor_due(&self, id: Id, now: i64) -> bool {
+        let period = 500;
+        let phase = (id as i64 * 37) % period;
+        let prev = now - (self.clock.delta * 1000.0) as i64;
+        (now - phase).div_euclid(period) != (prev - phase).div_euclid(period)
+    }
+
+    /// Kill an entity (health reached 0).
+    pub fn kill(&mut self, id: Id, killer: Option<Id>) {
+        let now = self.now();
+        let Some(e) = self.ents.get_mut(&id) else { return };
+        if !e.alive {
+            return;
+        }
+        e.alive = false;
+        e.hp = 0.0;
+        let loot = std::mem::take(&mut e.gold);
+        if let Some(u) = e.unit.as_mut() {
+            u.died = Some(now);
+            u.task = None;
+            u.motion.cur = None;
+            u.anim_ms = 0;
+        }
+        self.events.push(Event::Died(id));
+        if let Some(k) = killer.and_then(|k| self.ents.get_mut(&k)) {
+            if k.has_class("hero") {
+                k.gold += loot;
+            }
+        }
+    }
+
+    fn reap(&mut self, now: i64) {
+        let gone: Vec<Id> = self
+            .ents
+            .iter()
+            .filter(|(_, e)| e.unit.as_ref().and_then(|u| u.died).is_some_and(|t| now - t > CORPSE_MS))
+            .map(|(i, _)| *i)
+            .collect();
+        for id in gone {
+            self.ents.remove(&id);
+        }
+    }
+
+    /// Hash of everything the tick owns, for the lockstep desync check.
+    pub fn hash(&self) -> u64 {
+        let mut h = m2_net::hash::StateHasher::new();
+        h.u32(self.clock.time_ms);
+        h.u32(self.rng.state);
+        h.u32(self.task_rng.state);
+        for k in &self.kingdoms.list {
+            h.u32(k.money().to_bits());
+        }
+        for (id, e) in &self.ents {
+            h.u32(*id);
+            h.u32(e.pos.x.to_bits());
+            h.u32(e.pos.y.to_bits());
+            h.u32(e.fwd.x.to_bits());
+            h.u32(e.hp.to_bits());
+            h.u32(e.gold.to_bits());
+            h.u8(e.alive as u8);
+        }
+        h.finish()
+    }
+}
+
+/// What a reflex reads: health percent and the safety field's verdict.
+struct Reflex {
+    hp: f64,
+    safe: bool,
+}
+
+impl ReflexQuery for Reflex {
+    fn health_percent(&self) -> f64 {
+        self.hp
+    }
+    fn is_safe(&self) -> bool {
+        self.safe
+    }
+}
+
+/// A unit's behaviour, motivator, reflexes and mover from its def.
+fn new_unit(d: &DefData, _home: Option<Id>) -> Unit {
+    let b = d.behaviour.as_ref();
+    let foot = d.mover.map_or_else(FootMover::default, |m| FootMover::new(m.speed, m.angle_speed, m.step_length, true));
+    let class = b.and_then(|b| b.behaviour.as_ref()).and_then(|bd| TaskClass::from_component(bd.class.component()));
+    Unit {
+        behaviour: b.and_then(|b| b.behaviour.as_ref()).map(Behaviour::new),
+        motivator: b.and_then(|b| b.motivator.as_ref()).map(Motivator::from_def),
+        modifiers: b.and_then(|b| b.modifiers.as_ref()).map(ModifierExtender::from_def),
+        class,
+        task: None,
+        pending: None,
+        disabled: false,
+        guard_point: ai::guard_point(),
+        motion: Motion::new(foot),
+        ai_task: String::new(),
+        ai_zone: None,
+        chosen: None,
+        died: None,
+        anim_ms: 0,
+        anim_moving: false,
+    }
+}
+
+/// `m2_net::Simulation`: a lockstep frame is the commands of every player
+/// for one tick, applied in slot order, then one quant of [`TICK_MS`].
+impl m2_net::lockstep::Simulation for World {
+    fn run_tick(&mut self, frame: &m2_net::lockstep::Frame) {
+        for (_, inputs) in &frame.inputs {
+            for b in inputs {
+                if let Some(c) = Command::decode(b) {
+                    self.command(&c);
+                }
+            }
+        }
+        self.quant(TICK_MS);
+    }
+    fn state_hash(&self) -> u64 {
+        self.hash()
+    }
+}
