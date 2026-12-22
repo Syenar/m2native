@@ -566,14 +566,8 @@ fn default_install() -> Option<PathBuf> {
     if let Ok(p) = Vfs::find_install(&cwd) {
         return Some(p);
     }
-    [
-        r"C:\Program Files (x86)\Steam\steamapps\common\Majesty 2 Collection",
-        r"D:\SteamLibrary\steamapps\common\Majesty 2 Collection",
-        r"C:\GOG Games\Majesty 2 Collection",
-    ]
-    .iter()
-    .map(PathBuf::from)
-    .find(|p| p.join("Majesty2.exe").is_file())
+    // The configured install, else the best Steam/GOG install found on this system.
+    m2_launch::default_install()
 }
 
 fn main() -> Result<()> {

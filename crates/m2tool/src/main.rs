@@ -15,7 +15,8 @@
 //!   m2tool [--game DIR] verify              (read every file in every pak, checking CRCs)
 //!
 //! With no --game, the current folder and its parents are searched for
-//! Majesty2.exe, then the default Steam library paths.
+//! Majesty2.exe, then the install set in m2native.ini, then the Steam and GOG
+//! installs found on this system (see `m2launch find`).
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -32,12 +33,8 @@ fn default_install() -> Option<PathBuf> {
     if let Ok(p) = Vfs::find_install(&cwd) {
         return Some(p);
     }
-    let candidates = [
-        r"C:\Program Files (x86)\Steam\steamapps\common\Majesty 2 Collection",
-        r"D:\SteamLibrary\steamapps\common\Majesty 2 Collection",
-        r"C:\GOG Games\Majesty 2 Collection",
-    ];
-    candidates.iter().map(PathBuf::from).find(|p| p.join("Majesty2.exe").is_file())
+    // The configured install, else the best Steam/GOG install found on this system.
+    m2_launch::default_install()
 }
 
 fn main() -> Result<()> {
