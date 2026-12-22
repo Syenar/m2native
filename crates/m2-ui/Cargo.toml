@@ -1,0 +1,12 @@
+[package]
+name = "m2-ui"
+description = "Majesty 2 interface: enGUIne XML layouts, textures, bitmap fonts, localization and input routing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+m2-vfs.workspace = true
+m2-txml.workspace = true
+thiserror.workspace = true
+flate2.workspace = true

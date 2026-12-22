@@ -18,3 +18,6 @@ m2-def.workspace = true
 m2-launch.workspace = true
 m2-render.workspace = true
 m2-fx.workspace = true
+m2-audio.workspace = true
+m2-video.workspace = true
+m2-ui.workspace = true

@@ -17,10 +17,17 @@
 //!   m2tool [--game DIR] mesh NAME           (describe one .mesh)
 //!   m2tool [--game DIR] obj NAME            (first mesh of a .mesh as Wavefront OBJ on stdout)
 //!   m2tool [--game DIR] verify              (read every file in every pak, checking CRCs)
+//!   m2tool [--game DIR] sounds ...          (m2-audio: sound definitions, decoding, mixing; see audio.rs)
+//!   m2tool [--game DIR] videos ...          (m2-video: movies and playlists; see video.rs)
+//!   m2tool [--game DIR] ui ...              (m2-ui: layouts, fonts, localization, off-screen renders; see ui.rs)
 //!
 //! With no --game, the current folder and its parents are searched for
 //! Majesty2.exe, then the install set in m2native.ini, then the Steam and GOG
 //! installs found on this system (see `m2launch find`).
+
+mod audio;
+mod ui;
+mod video;
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -124,6 +131,9 @@ fn main() -> Result<()> {
             Ok(())
         }
         "sdlkeys" => sdlkeys(&vfs, args.get(1).context("sdlkeys EXT [PREFIX]")?, args.get(2).map(String::as_str).unwrap_or("")),
+        "sounds" => audio::run(&vfs, &game, &args[1..]),
+        "videos" => video::run(&vfs, &game, &args[1..]),
+        "ui" => ui::run(&vfs, &game, &args[1..]),
         "mesh" => mesh_info(&vfs, args.get(1).context("mesh needs a resource name")?),
         "obj" => mesh_obj(&vfs, args.get(1).context("obj needs a resource name")?),
         "grep" => {

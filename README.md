@@ -40,6 +40,15 @@ target/release/m2tool --expansion 3 verify
   to save a picture instead of opening a window). `--fullscreen` starts it
   fullscreen; fullscreen is always borderless windowed, and Alt+Enter switches
   between fullscreen and a window.
+* `m2-ui` builds the game's interface from its own layouts, skins, fonts and
+  string table, lays it out with the rules traced from the executable,
+  routes mouse input and draws it. `m2tool ui shot MENU_MAIN menu.png`
+  renders the main menu over its background movie; `m2tool ui check`
+  validates every layout of every edition.
+* `m2-audio` replaces Miles: sound definitions, 3-D falloff, mixing and music
+  playlists. `m2tool sounds` decodes every referenced sound.
+* `m2-video` decodes the Theora movies (bit-exact against the game's own
+  decoder). `m2tool videos` checks every movie and playlist.
 * `m2tool` lists, extracts and validates resources, and exports a mesh as OBJ.
 
 ## How it is built

@@ -1,0 +1,12 @@
+[package]
+name = "m2-video"
+description = "Majesty 2 movies: Ogg Theora video and Vorbis sound decoded to RGBA frames and PCM, and the video playlists"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+m2-vfs.workspace = true
+thiserror.workspace = true
+flate2.workspace = true
+lewton = { version = "0.10.2", default-features = false }

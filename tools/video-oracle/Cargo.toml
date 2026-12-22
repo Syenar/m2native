@@ -1,0 +1,13 @@
+[package]
+name = "video-oracle"
+description = "Checks m2-video's Theora decoder against the game's own rk_theora.dll (32-bit only)"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Built on its own, for i686-pc-windows-msvc; not a member of the main workspace.
+[workspace]
+
+[dependencies]
+m2-video = { path = "../../crates/m2-video" }
