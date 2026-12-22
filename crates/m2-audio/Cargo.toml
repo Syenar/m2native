@@ -5,8 +5,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+# Real-time output through cpal. Off by default: tests and the validator
+# render to buffers and WAV files only and never open an audio device.
+output = ["dep:cpal"]
+
 [dependencies]
 m2-vfs.workspace = true
 m2-sdl.workspace = true
 m2-txml.workspace = true
 thiserror.workspace = true
+# MP3 (MPEG layer III) decoding. Symphonia is MPL-2.0 (file-level copyleft),
+# used unmodified as a library dependency.
+symphonia = { version = "0.5.4", default-features = false, features = ["mp3"] }
+cpal = { version = "0.15", optional = true }
