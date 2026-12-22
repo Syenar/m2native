@@ -1,0 +1,12 @@
+[package]
+name = "m2-audio"
+description = "Majesty 2 audio: sound definitions, categories, 3-D falloff and music, replacing the Miles Sound System"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+m2-vfs.workspace = true
+m2-sdl.workspace = true
+m2-txml.workspace = true
+thiserror.workspace = true

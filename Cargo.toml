@@ -1,7 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/m2-vfs", "crates/m2-sdl", "crates/m2-mesh", "crates/m2-anim", "crates/m2-terrain", "crates/m2-world",
-    "crates/m2-txml", "crates/m2-def", "crates/m2-sim", "crates/m2tool", "crates/m2view"]
+    "crates/m2-txml", "crates/m2-def", "crates/m2-sim", "crates/m2-audio", "crates/m2-video", "crates/m2-ui",
+    "crates/m2tool", "crates/m2view"]
 
 [workspace.package]
 version = "0.1.0"
@@ -24,6 +25,9 @@ m2-world = { path = "crates/m2-world" }
 m2-txml = { path = "crates/m2-txml" }
 m2-def = { path = "crates/m2-def" }
 m2-sim = { path = "crates/m2-sim" }
+m2-audio = { path = "crates/m2-audio" }
+m2-video = { path = "crates/m2-video" }
+m2-ui = { path = "crates/m2-ui" }
 
 [profile.release]
 debug = 1

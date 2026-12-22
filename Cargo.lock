@@ -879,6 +879,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "m2-audio"
+version = "0.1.0"
+dependencies = [
+ "m2-sdl",
+ "m2-txml",
+ "m2-vfs",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "m2-def"
 version = "0.1.0"
 dependencies = [
@@ -925,12 +935,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "m2-ui"
+version = "0.1.0"
+dependencies = [
+ "m2-sdl",
+ "m2-vfs",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "m2-vfs"
 version = "0.1.0"
 dependencies = [
  "aes",
  "flate2",
  "md-5",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "m2-video"
+version = "0.1.0"
+dependencies = [
+ "m2-vfs",
  "thiserror 2.0.21",
 ]
 
@@ -947,12 +974,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "m2-anim",
+ "m2-audio",
  "m2-def",
  "m2-mesh",
  "m2-sdl",
  "m2-terrain",
  "m2-txml",
+ "m2-ui",
  "m2-vfs",
+ "m2-video",
  "m2-world",
 ]
 
