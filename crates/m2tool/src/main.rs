@@ -12,6 +12,7 @@
 //!   m2tool [--game DIR] textures            (tally texture file formats)
 //!   m2tool [--game DIR] materials           (parse every .material library)
 //!   m2tool [--game DIR] envs                (parse every environment preset)
+//!   m2tool [--game DIR] fx                  (load every {fx} entity definition and its sprites)
 //!   m2tool [--game DIR] sdlkeys EXT [PREFIX] (tally key paths of SDL files, with an example value)
 //!   m2tool [--game DIR] mesh NAME           (describe one .mesh)
 //!   m2tool [--game DIR] obj NAME            (first mesh of a .mesh as Wavefront OBJ on stdout)
@@ -120,6 +121,11 @@ fn main() -> Result<()> {
         "textures" => textures(&vfs),
         "materials" => materials(&vfs),
         "envs" => envs(&vfs),
+        "fx" => {
+            let r = m2_fx::check_install(&vfs);
+            println!("{r}");
+            Ok(())
+        }
         "sdlkeys" => sdlkeys(&vfs, args.get(1).context("sdlkeys EXT [PREFIX]")?, args.get(2).map(String::as_str).unwrap_or("")),
         "mesh" => mesh_info(&vfs, args.get(1).context("mesh needs a resource name")?),
         "obj" => mesh_obj(&vfs, args.get(1).context("obj needs a resource name")?),

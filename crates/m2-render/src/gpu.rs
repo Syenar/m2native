@@ -232,6 +232,9 @@ pub struct Renderer {
     /// shipped "high" option. Type none turns shadows off.
     pub shadow_settings: ShadowSettings,
     depth: Option<(wgpu::TextureView, u32, u32)>,
+    bloom: Option<crate::post::Bloom>,
+    /// The video options' bloom amount (0.14); 0 turns bloom off.
+    pub bloom_amount: f32,
     /// Frame constants that come from the scene.
     pub env: crate::env::Environment,
     pub haze_rect: Option<[f32; 4]>,
@@ -609,6 +612,8 @@ impl Renderer {
             scene_top,
             shadow_settings,
             depth: None,
+            bloom: None,
+            bloom_amount: crate::post::BLOOM_AMOUNT,
             env: scene.env.clone(),
             haze_rect: scene.haze_rect,
             water_altitude: scene.water_altitude,
@@ -1071,12 +1076,18 @@ impl Renderer {
                 pass.draw_indexed(gd.draw.first_index..gd.draw.first_index + gd.draw.index_count, 0, 0..1);
             }
         }
+        if self.bloom_amount > 0.0
+            && self.bloom.as_ref().is_none_or(|b| b.width != w || b.height != h || b.format != format || b.amount != self.bloom_amount)
+        {
+            self.bloom = Some(crate::post::Bloom::new(&self.device, w, h, format, self.bloom_amount));
+        }
+        let bloom = self.bloom.as_ref().filter(|_| self.bloom_amount > 0.0);
         let passes: Vec<(bool, &wgpu::TextureView, &wgpu::TextureView)> = {
             let mut p = Vec::new();
             if let Some((c, d)) = &self.reflection {
                 p.push((true, c, d));
             }
-            p.push((false, target_view, &self.depth.as_ref().unwrap().0));
+            p.push((false, bloom.map_or(target_view, |b| b.frame()), &self.depth.as_ref().unwrap().0));
             p
         };
         for (mirrored, color, depth) in passes {
@@ -1124,6 +1135,9 @@ impl Renderer {
                 pass.set_bind_group(2, &self.draw_bind, &[(slot * DRAW_STRIDE) as u32]);
                 pass.draw_indexed(gd.draw.first_index..gd.draw.first_index + gd.draw.index_count, 0, 0..1);
             }
+        }
+        if let Some(b) = bloom {
+            b.encode(&mut enc, target_view);
         }
         self.queue.submit([enc.finish()]);
     }

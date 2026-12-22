@@ -9,6 +9,7 @@ pub mod fog;
 pub mod gpu;
 pub mod grass;
 pub mod material;
+pub mod post;
 pub mod scene;
 pub mod shadow;
 pub mod texture;
