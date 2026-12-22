@@ -45,7 +45,12 @@ impl Gpu {
             bail!("the graphics adapter has no BC (DXT) texture support");
         }
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor { required_features: wgpu::Features::TEXTURE_COMPRESSION_BC, ..Default::default() })
+            .request_device(&wgpu::DeviceDescriptor {
+                required_features: wgpu::Features::TEXTURE_COMPRESSION_BC,
+                // Maps with grass need vertex buffers past the 256 MiB default.
+                required_limits: adapter.limits(),
+                ..Default::default()
+            })
             .await?;
         Ok(Gpu { instance, adapter, device, queue })
     }
@@ -69,6 +74,10 @@ pub struct View {
     pub distance: f32,
     /// Seconds since the scene started.
     pub time: f32,
+    /// The water reflection camera (view, projection), as
+    /// `GameCamera::reflected_view` and `reflection_projection` give it;
+    /// None derives it from the main camera.
+    pub reflection: Option<(Mat4, Mat4)>,
 }
 
 /// Replace a left-handed perspective's depth range (glam `perspective_lh`
@@ -358,6 +367,8 @@ impl Renderer {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                // Video options: trilinear with 4x anisotropy (default_options.set).
+                anisotropy_clamp: 4,
                 ..Default::default()
             })
         };
@@ -397,7 +408,9 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            // eLayerFogmap keeps A8R8G8B8 targets and the scene reads alpha;
+            // one channel holds the same bytes.
+            format: wgpu::TextureFormat::R8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
             texture_binding_view_dimension: None,
@@ -500,6 +513,9 @@ impl Renderer {
             fog_brightness: 0.0,
         };
         r.stat.draws = scene.draws.iter().map(|d| r.gpu_draw(d)).collect();
+        if let Some(f) = &scene.fog {
+            r.set_fog(Some((&f.pixels, f.uv)));
+        }
         r
     }
 
@@ -597,14 +613,15 @@ impl Renderer {
         self.queue.write_buffer(&self.stat.vbuf, 0, bytemuck::cast_slice(v));
     }
 
-    /// The fog of war map (256x256 RGBA, visibility in alpha) and its
-    /// placement: uv = (xy - xform.xy) * xform.zw. None turns fog off.
+    /// The fog of war map (256x256 bytes, 255 = seen, rows from min y; see
+    /// `fog::FogOfWar::texture`) and its placement: uv = (xy - xform.xy) *
+    /// xform.zw. None turns fog off.
     pub fn set_fog(&mut self, map: Option<(&[u8], [f32; 4])>) {
         self.fog = map.map(|(bytes, xform)| {
             self.queue.write_texture(
                 self.fogmap.as_image_copy(),
                 bytes,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256 * 4), rows_per_image: Some(256) },
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(256) },
                 wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
             );
             xform
@@ -697,9 +714,10 @@ impl Renderer {
             fog: [self.fog_amount, self.fog_brightness, self.fog.is_some() as u32 as f32, 0.0],
             fog_xform: self.fog.unwrap_or([0.0, 0.0, 1.0, 1.0]),
             wind: [WIND_DIR[0] * wind, WIND_DIR[1] * wind, std::f32::consts::TAU * (v.time * 0.25).fract(), 0.0],
+            // The reflection pass draws with bias 0 (render.dll 0x100477d0).
             clip: match clip {
                 Some(z) => [1.0, z, 0.0, 0.0],
-                None => [0.0; 4],
+                None => [0.0, 0.0, 1.0, 0.0],
             },
             sky: [theta.cos(), theta.sin(), h, 0.0],
         }
@@ -708,13 +726,10 @@ impl Renderer {
     fn draw_uniform(&self, d: &Draw, time: f32) -> DrawU {
         let m = &d.material;
         let mut f = m.flags;
-        if d.layer != Layer::Background {
-            if self.env.haze.enable {
-                f |= flags::HAZE;
-            }
-            if self.fog.is_some() {
-                f |= flags::FOGMAP;
-            }
+        // FOGMAP comes from the scene: the land, decals, grass and effects
+        // always, entities only where UsingFog holds.
+        if d.layer != Layer::Background && self.env.haze.enable {
+            f |= flags::HAZE;
         }
         let phase = if m.period > 0.0 { (time / m.period).fract() } else { 0.0 };
         DrawU {
@@ -739,8 +754,13 @@ impl Renderer {
         let vp = v.proj * v.view;
         // The mirrored camera: same projection with near 0.5 and the haze end
         // as far plane (eWaterReflection), mirrored through the water plane.
-        let far = self.env.haze_range(v.distance).map_or(4200.0, |r| r.1);
-        let refl_vp = with_depth_range(v.proj, 0.5, far.max(1.0)) * v.view * mirror_z(self.water_altitude);
+        let refl_vp = match v.reflection {
+            Some((view, proj)) => proj * view,
+            None => {
+                let far = self.env.haze_range(v.distance).map_or(4200.0, |r| r.1);
+                with_depth_range(v.proj, 0.5, far.max(1.0)) * v.view * mirror_z(self.water_altitude)
+            }
+        };
         let main_u = self.frame_constants(vp, vp, v, None);
         let refl_u = self.frame_constants(refl_vp, vp, v, Some(self.water_altitude));
         self.queue.write_buffer(&self.frame_main, 0, bytemuck::bytes_of(&main_u));
@@ -783,12 +803,10 @@ impl Renderer {
                 self.pipeline(kr);
             }
         }
-        let sky_key = |mirrored, format| PipeKey { blend: Blend::Blend, z: 0, cull: Cull::None, mirrored, sky: true, format };
+        // The dome is an ePolyMesh culled like the rest; its inner faces are front faces.
+        let sky_key = |mirrored, format| PipeKey { blend: Blend::Blend, z: 0, cull: Cull::Back, mirrored, sky: true, format };
         if self.sky.is_some() {
             self.pipeline(sky_key(false, format));
-            if water_refl {
-                self.pipeline(sky_key(true, TARGET_FORMAT));
-            }
         }
 
         let clear = {
@@ -825,7 +843,7 @@ impl Renderer {
             let fmt = if mirrored { TARGET_FORMAT } else { format };
             let frame_bind = if mirrored { &self.bind_refl } else { &self.bind_main };
             pass.set_bind_group(0, frame_bind, &[]);
-            if let Some((vb, ib, count, _)) = &self.sky {
+            if let Some((vb, ib, count, _)) = self.sky.as_ref().filter(|_| !mirrored) {
                 pass.set_pipeline(&self.pipelines[&sky_key(mirrored, fmt)]);
                 pass.set_vertex_buffer(0, vb.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);

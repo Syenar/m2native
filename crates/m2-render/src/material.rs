@@ -176,7 +176,14 @@ impl Material {
     /// Parse one `{CLASS "name" ...}` node.
     pub fn parse(node: &Node) -> Option<Material> {
         let name = node.value(0)?.as_str()?;
-        let mut m = Material::new(name, Class::parse(&node.name));
+        Material::parse_as(&node.name, name, node)
+    }
+
+    /// Parse the keys of `node` as a material of class `class`: the inline
+    /// `{material CLASS {diffuse ..} ..}` of a sprite (xSprite::Load
+    /// render.dll 0x10012c50).
+    pub fn parse_as(class: &str, name: &str, node: &Node) -> Option<Material> {
+        let mut m = Material::new(name, Class::parse(class));
         for c in node.children() {
             let key = c.name.to_ascii_lowercase();
             let text = || c.value(0).and_then(Value::as_str).map(str::to_owned);

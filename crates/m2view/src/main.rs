@@ -3,19 +3,27 @@
 //!
 //!   m2view [--game DIR] [--expansion N] NAME [--anim CLIP] [--frame N]
 //!          [--at X Y Z DIST] [--yaw DEG] [--pitch DEG] [--time SECONDS]
-//!          [--size WxH] [--fullscreen | --windowed] [--shot OUT.png]
+//!          [--size WxH] [--no-sky] [--no-fog] [--no-grass] [--no-fx]
+//!          [--cube-reflection] [--fullscreen | --windowed] [--shot OUT.png]
 //!
 //! NAME is a `.mesh` file, a folder that holds one (`entity/units/citizens/caravan`),
-//! or a map folder (`map/multiplayer_missions/mp_01`). With `--shot` the view is
-//! rendered once off screen and written to a PNG instead of opening a window.
+//! or a map folder (`map/multiplayer_missions/mp_01`). Maps open on the game's
+//! start view (the castle door) with the game camera, its zoom and pitch
+//! limits; `--at`, `--yaw` or `--pitch` place the camera freely. With `--shot`
+//! the view is rendered once off screen to a PNG; `--time` sets the moment
+//! shown (water, wind, effects).
 //!
-//! Controls: left drag rotates, right drag pans, wheel zooms, R resets.
+//! Controls as in the game: middle drag turns, the wheel zooms (Ctrl and
+//! Shift for steps of 7.5 and 0.5), arrows or WASD scroll. Left drag also
+//! turns; R resets the view.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use glam::{Mat4, Vec3};
+use glam::Vec3;
+use m2_render::camera::{CameraConfig, GameCamera, ZRange};
+use m2_render::effects::{Effects, SceneWorld};
 use m2_render::{gpu, LoadOptions, Renderer, Scene, View};
 use m2_vfs::{Edition, Vfs};
 use winit::application::ApplicationHandler;
@@ -24,56 +32,87 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
-/// The game camera's field of view (65 degrees, horizontal at 4:3).
-const FOV: f32 = 1.134_464;
-
-/// An orbit camera with the game's eye formula and projection.
-#[derive(Clone, Copy, Debug)]
+/// The game camera and what it needs from the scene: the heights that
+/// bound its near and far planes, the ground under it and the map's
+/// camera rect.
 struct Cam {
-    target: Vec3,
-    yaw: f32,
-    pitch: f32,
-    dist: f32,
+    cam: GameCamera,
+    home: GameCamera,
+    heights: ZRange,
+    bounds: Option<[f32; 4]>,
+    water: f32,
 }
 
 impl Cam {
-    /// Frame a model's bounds.
-    fn framing(s: &Scene) -> Cam {
-        let center = (s.min + s.max) * 0.5;
-        let radius = ((s.max - s.min).length() * 0.5).max(0.1);
-        Cam { target: center, yaw: 0.8, pitch: 0.5, dist: radius * 2.6 }
+    fn new(scene: &Scene, cfg: CameraConfig, free: bool) -> Cam {
+        let mut heights = ZRange::default();
+        if let Some(hm) = &scene.heightmap {
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            for y in 0..hm.height as usize {
+                for x in 0..hm.width as usize {
+                    let h = hm.height_m(x, y);
+                    lo = lo.min(h);
+                    hi = hi.max(h);
+                }
+            }
+            heights.include_heightmap(lo, hi);
+        }
+        let mut cam = GameCamera::new(cfg);
+        // A free camera has no distance, pitch or map limits (cam_clip 0).
+        cam.cfg.clip &= !free && scene.heightmap.is_some();
+        match scene.castle {
+            Some((castle, door)) => cam.start_at(castle, door),
+            None if scene.heightmap.is_some() => {
+                cam.target = (scene.min + scene.max) * 0.5;
+                cam.target.z = 0.0;
+                cam.distance = 43.6;
+            }
+            None => {
+                // A lone model: frame its bounds.
+                cam.target = (scene.min + scene.max) * 0.5;
+                cam.distance = ((scene.max - scene.min).length() * 0.5).max(0.1) * 2.6;
+                cam.pitch = 0.5;
+                cam.yaw = 0.8;
+            }
+        }
+        let mut c = Cam { home: cam.clone(), cam, heights, bounds: scene.camera_rect, water: scene.water_altitude };
+        // The start settles on the first update; the lift follows one frame behind.
+        c.update(scene, 1.0);
+        c.update(scene, 1.0);
+        c.home = c.cam.clone();
+        c
     }
 
-    /// The game's start view of a map: the castle seen from its door side
-    /// at distance 43.6, pitch 0.76.
-    fn game_start(s: &Scene) -> Option<Cam> {
-        let (castle, door) = s.castle?;
-        let d = door.map_or(Vec3::new(0.0, -1.0, 0.0), |d| d - castle);
-        let yaw = d.x.atan2(d.y);
-        Some(Cam { target: castle, yaw, pitch: 0.76, dist: 43.6 })
+    fn update(&mut self, scene: &Scene, dt_cs: f32) {
+        let water = self.water;
+        // Waterize(LandAltitude): the camera rides on the water surface.
+        let ground = |x: f32, y: f32| scene.heightmap.as_ref().map_or(0.0, |h| h.ground(x, y).max(water));
+        self.cam.update(dt_cs, &ground, self.bounds);
     }
 
-    fn eye(&self) -> Vec3 {
-        let (sy, cy) = self.yaw.sin_cos();
-        let (sp, cp) = self.pitch.sin_cos();
-        self.target + Vec3::new(sy * cp, cy * cp, sp) * self.dist
-    }
-
-    fn view(&self, w: u32, h: u32, time: f32) -> View {
-        let aspect = w as f32 / h.max(1) as f32;
-        // m11 = 1 / (0.75 tan(FOV/2)) whatever the aspect; m00 = m11 / aspect.
-        let fov_y = 2.0 * (0.75 * (FOV * 0.5).tan()).atan();
-        let near = if self.dist < 25.0 || self.pitch < 0.1745 { 0.4 } else { 1.0 };
-        let far = (self.dist + 5000.0).max(near + 1.0);
-        let eye = self.eye();
+    fn view(&self, scene: &Scene, w: u32, h: u32, time: f32) -> View {
+        let mut z = self.heights;
+        z.haze_end = scene.env.haze_range(self.cam.distance).map(|r| r.1);
+        let (proj, _, _) = self.cam.projection(w, h, &z);
+        let (rproj, _, _) = self.cam.reflection_projection(w, h, &z, self.water);
         View {
-            view: Mat4::look_at_lh(eye, self.target, Vec3::Z),
-            proj: Mat4::perspective_lh(fov_y, aspect, near, far),
-            eye,
-            distance: self.dist,
+            view: self.cam.view(),
+            proj,
+            eye: self.cam.eye(),
+            distance: self.cam.distance,
             time,
+            reflection: Some((self.cam.reflected_view(self.water), rproj)),
         }
     }
+}
+
+/// Tick the effects by `ms` and upload this frame's sprites.
+fn effects_frame(fx: &mut Effects, vfs: &Vfs, scene: &Scene, r: &mut Renderer, cam: &GameCamera, ms: u32) {
+    // The preset's wind velocity drives force.wind.
+    let world = SceneWorld { heightmap: scene.heightmap.as_ref(), water: scene.water_altitude, wind: scene.env.wind.speed };
+    fx.advance(ms, 50, &world);
+    let d = fx.build(vfs, r, cam.eye(), cam.target);
+    r.set_dynamic(&d);
 }
 
 /// Fullscreen is borderless windowed: a window covering the monitor, so
@@ -87,10 +126,13 @@ struct App {
     instance: Option<wgpu::Instance>,
     state: Option<(Arc<Window>, wgpu::Surface<'static>, wgpu::SurfaceConfiguration, Renderer)>,
     cam: Cam,
-    home: Cam,
+    vfs: Vfs,
+    fx: Option<Effects>,
     drag: Option<MouseButton>,
     last: Option<(f64, f64)>,
+    keys: [bool; 4],
     start: std::time::Instant,
+    frame_at: std::time::Instant,
     fullscreen: bool,
     modifiers: ModifiersState,
 }
@@ -126,6 +168,7 @@ impl ApplicationHandler for App {
         surface.configure(&g.device, &config);
         let r = Renderer::new(g.device, g.queue, &self.scene);
         self.state = Some((window, surface, config, r));
+        self.frame_at = std::time::Instant::now();
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -143,47 +186,48 @@ impl ApplicationHandler for App {
                 self.last = None;
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if let (Some(b), Some((lx, ly))) = (self.drag, self.last) {
-                    let (dx, dy) = ((position.x - lx) as f32, (position.y - ly) as f32);
-                    match b {
-                        MouseButton::Left | MouseButton::Middle => {
-                            // The game turns 0.2 degrees per pixel.
-                            self.cam.yaw += dx * 0.003_490_658_5;
-                            self.cam.pitch = (self.cam.pitch + dy * 0.003_490_658_5).clamp(-1.5, 1.5);
-                        }
-                        _ => {
-                            let fwd = (self.cam.target - self.cam.eye()).normalize();
-                            let right = Vec3::Z.cross(fwd).normalize_or_zero();
-                            let up = fwd.cross(right);
-                            let k = self.cam.dist * 0.0015;
-                            self.cam.target += (-right * dx + up * dy) * k;
-                        }
-                    }
-                    window.request_redraw();
+                if let (Some(MouseButton::Middle | MouseButton::Left), Some((lx, ly))) = (self.drag, self.last) {
+                    self.cam.cam.rotate_pixels((position.x - lx) as f32, (position.y - ly) as f32);
                 }
                 self.last = Some((position.x, position.y));
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let y = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+            // The game ignores the wheel while the middle button is held.
+            WindowEvent::MouseWheel { delta, .. } if self.drag != Some(MouseButton::Middle) => {
+                let notches = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y.round() as i32,
+                    MouseScrollDelta::PixelDelta(p) => (p.y / 120.0).round() as i32,
                 };
-                self.cam.dist = (self.cam.dist * 0.9f32.powf(y)).max(0.05);
-                window.request_redraw();
+                self.cam.cam.zoom_wheel(notches, self.modifiers.control_key(), self.modifiers.shift_key());
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => match event.logical_key {
-                Key::Named(NamedKey::Enter) if self.modifiers.alt_key() && !event.repeat => {
-                    self.fullscreen = !self.fullscreen;
-                    window.set_fullscreen(display_mode(self.fullscreen));
+            WindowEvent::KeyboardInput { event, .. } => {
+                let down = event.state == ElementState::Pressed;
+                let key = match &event.logical_key {
+                    Key::Named(NamedKey::ArrowUp) => Some(0),
+                    Key::Named(NamedKey::ArrowDown) => Some(1),
+                    Key::Named(NamedKey::ArrowLeft) => Some(2),
+                    Key::Named(NamedKey::ArrowRight) => Some(3),
+                    Key::Character(c) => ["w", "s", "a", "d"].iter().position(|k| c.eq_ignore_ascii_case(k)),
+                    _ => None,
+                };
+                if let Some(k) = key {
+                    self.keys[k] = down;
+                    let [up, dn, lf, rt] = self.keys.map(i32::from);
+                    self.cam.cam.set_scroll_keys(up - dn, rt - lf);
                 }
-                Key::Named(NamedKey::Escape) => el.exit(),
-                Key::Character(c) if c.eq_ignore_ascii_case("r") => {
-                    self.cam = self.home;
-                    window.request_redraw();
+                if !down {
+                    return;
                 }
-                _ => {}
-            },
+                match event.logical_key {
+                    Key::Named(NamedKey::Enter) if self.modifiers.alt_key() && !event.repeat => {
+                        self.fullscreen = !self.fullscreen;
+                        window.set_fullscreen(display_mode(self.fullscreen));
+                    }
+                    Key::Named(NamedKey::Escape) => el.exit(),
+                    Key::Character(c) if c.eq_ignore_ascii_case("r") => self.cam.cam = self.cam.home.clone(),
+                    _ => {}
+                }
+            }
             WindowEvent::RedrawRequested => {
                 let frame = match surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -194,15 +238,23 @@ impl ApplicationHandler for App {
                     }
                     _ => return,
                 };
+                let now = std::time::Instant::now();
+                let ms = now.duration_since(self.frame_at).as_millis().min(1000) as u32;
+                self.frame_at = now;
+                // The controller runs on wall-clock centiseconds, at most 50 a frame.
+                self.cam.update(&self.scene, (ms as f32 * 0.1).min(50.0));
                 let t = self.start.elapsed().as_secs_f32();
                 if let Some(skin) = self.scene.skin.as_ref().filter(|s| s.frame_count() > 1) {
                     skin.pose((t * skin.fps) % (skin.frame_count() - 1) as f32, &mut self.scene.vertices);
                     r.update_vertices(&self.scene.vertices);
                 }
+                if let Some(fx) = &mut self.fx {
+                    effects_frame(fx, &self.vfs, &self.scene, r, &self.cam.cam, ms);
+                }
                 let view = frame.texture.create_view(&Default::default());
-                r.render(&view, config.format, config.width, config.height, &self.cam.view(config.width, config.height, t));
+                r.render(&view, config.format, config.width, config.height, &self.cam.view(&self.scene, config.width, config.height, t));
                 r.queue.present(frame);
-                // Water, wind and animations move: keep drawing.
+                // Water, wind, effects and the camera move: keep drawing.
                 window.request_redraw();
             }
             _ => {}
@@ -226,7 +278,7 @@ fn default_install() -> Option<PathBuf> {
 }
 
 const USAGE: &str = "usage: m2view [--game DIR] [--expansion N] NAME [--anim CLIP] [--frame N] [--at X Y Z DIST] [--yaw DEG] [--pitch DEG] \
-                     [--time S] [--size WxH] [--fullscreen | --windowed] [--shot OUT.png]";
+                     [--time S] [--size WxH] [--no-sky] [--no-fog] [--no-grass] [--no-fx] [--cube-reflection] [--fullscreen | --windowed] [--shot OUT.png]";
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -234,7 +286,7 @@ fn main() -> Result<()> {
     let (mut anim, mut frame, mut time) = (None, 0f32, 2f32);
     let (mut at, mut yaw, mut pitch): (Option<[f32; 4]>, Option<f32>, Option<f32>) = (None, None, None);
     let mut size = (1280u32, 720u32);
-    let mut fullscreen = false;
+    let (mut fullscreen, mut fx) = (false, true);
     let mut opts = LoadOptions::default();
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -249,6 +301,9 @@ fn main() -> Result<()> {
             "--yaw" => yaw = Some(args.next().context("--yaw DEG")?.parse::<f32>()?.to_radians()),
             "--pitch" => pitch = Some(args.next().context("--pitch DEG")?.parse::<f32>()?.to_radians()),
             "--no-sky" => opts.sky = false,
+            "--no-fog" => opts.fog = false,
+            "--no-grass" => opts.grass = false,
+            "--no-fx" => fx = false,
             "--cube-reflection" => opts.real_reflection = false,
             "--size" => {
                 let s = args.next().context("--size WxH")?;
@@ -283,35 +338,58 @@ fn main() -> Result<()> {
         scene.textures.len() - 1,
         scene.env.name
     );
-    let mut cam = Cam::game_start(&scene).unwrap_or_else(|| Cam::framing(&scene));
-    if let Some([x, y, z, d]) = at {
-        cam.target = Vec3::new(x, y, z);
-        cam.dist = d;
+    let free = at.is_some() || yaw.is_some() || pitch.is_some();
+    let mut cam = Cam::new(&scene, CameraConfig::load(&vfs), free);
+    if free {
+        if let Some([x, y, z, d]) = at {
+            cam.cam.target = Vec3::new(x, y, z);
+            cam.cam.distance = d;
+        }
+        if let Some(y) = yaw {
+            cam.cam.yaw = y;
+        }
+        if let Some(p) = pitch {
+            cam.cam.pitch = p;
+        }
+        cam.home = cam.cam.clone();
     }
-    if let Some(y) = yaw {
-        cam.yaw = y;
+    if std::env::var_os("M2VIEW_DEBUG").is_some() {
+        for p in &scene.fx {
+            eprintln!("fx {} at {:?}", p.def_path, p.matrix.pos);
+        }
     }
-    if let Some(p) = pitch {
-        cam.pitch = p;
+    let mut fx = (fx && !scene.fx.is_empty()).then(|| Effects::new(&vfs, &scene.fx));
+    if let Some(f) = &fx {
+        for (p, e) in f.failed.iter().take(5) {
+            eprintln!("effect {p}: {e}");
+        }
     }
     if let Some(out) = shot {
         let g = gpu::Gpu::headless()?;
         let mut r = Renderer::new(g.device, g.queue, &scene);
-        let pixels = r.capture(size.0, size.1, &cam.view(size.0, size.1, time))?;
+        if let Some(f) = &mut fx {
+            effects_frame(f, &vfs, &scene, &mut r, &cam.cam, (time * 1000.0) as u32);
+            println!("{} effects, {} particles", f.len(), f.particle_count());
+        }
+        let pixels = r.capture(size.0, size.1, &cam.view(&scene, size.0, size.1, time))?;
         gpu::save_png(&out, size.0, size.1, &pixels)?;
         println!("wrote {out}");
         return Ok(());
     }
     let el = EventLoop::new()?;
+    let now = std::time::Instant::now();
     let mut app = App {
         scene,
         instance: Some(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())),
         state: None,
         cam,
-        home: cam,
+        vfs,
+        fx,
         drag: None,
         last: None,
-        start: std::time::Instant::now(),
+        keys: [false; 4],
+        start: now,
+        frame_at: now,
         fullscreen,
         modifiers: ModifiersState::empty(),
     };

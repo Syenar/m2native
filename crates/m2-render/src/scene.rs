@@ -4,7 +4,9 @@
 //! entity's model views, water, decals, grass and the sky; a model folder
 //! becomes one posed (optionally animated) model.
 
+use crate::decal::{DecalDef, LandTriangles};
 use crate::env::Environment;
+use crate::fog::{entity_fog, EntityFog, FogFlags, FogOfWar};
 use crate::material::{rgba, texture_path, Blend, Class, Library, Material};
 use crate::texture::{decode_dds, TexKind, TextureData};
 use crate::vertex::Vertex;
@@ -54,13 +56,16 @@ pub enum Layer {
     GroundStatic,
     GroundDecal,
     GroundDynamic,
+    /// `groundshadow` (L_SHADOW, render.dll 0x100a5b6c; description
+    /// 0x100470f0): Z test, bias 1, not lit or fogged.
+    Shadow,
     Water,
     Alpha,
     AlphaZWrite,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 11] = [
+    pub const ALL: [Layer; 12] = [
         Layer::Background,
         Layer::EntityOpaque,
         Layer::EntityOpaqueBiased,
@@ -69,6 +74,7 @@ impl Layer {
         Layer::GroundStatic,
         Layer::GroundDecal,
         Layer::GroundDynamic,
+        Layer::Shadow,
         Layer::Water,
         Layer::Alpha,
         Layer::AlphaZWrite,
@@ -79,7 +85,7 @@ impl Layer {
     pub fn z_mode(self) -> u8 {
         match self {
             Layer::Background => 0,
-            Layer::GroundStatic | Layer::GroundDecal | Layer::GroundDynamic | Layer::Water | Layer::Alpha => 1,
+            Layer::GroundStatic | Layer::GroundDecal | Layer::GroundDynamic | Layer::Shadow | Layer::Water | Layer::Alpha => 1,
             _ => 2,
         }
     }
@@ -88,19 +94,22 @@ impl Layer {
     pub fn bias(self) -> f32 {
         match self {
             Layer::EntityOpaqueBiased => 0.2,
-            Layer::GroundStatic | Layer::GroundDecal | Layer::GroundDynamic | Layer::Alpha => 1.0,
+            Layer::GroundStatic | Layer::GroundDecal | Layer::GroundDynamic | Layer::Shadow | Layer::Alpha => 1.0,
             _ => 0.0,
         }
     }
 
     /// OPF_LIGHTING.
     pub fn lighting(self) -> bool {
-        self != Layer::Background
+        !matches!(self, Layer::Background | Layer::Shadow)
     }
 
-    /// OPF_WATER_REFLECTION: copied into the water reflection.
+    /// OPF_WATER_REFLECTION: copied into the water reflection by
+    /// xWater::AddPrimitive (render.dll 0x10047980). Only the opaque entity
+    /// layers carry it; ground, alpha-tested, blended and sky draws are not
+    /// reflected.
     pub fn reflected(self) -> bool {
-        self != Layer::Water
+        matches!(self, Layer::EntityOpaque | Layer::EntityOpaqueBiased)
     }
 
     /// Drawn back to front.
@@ -118,7 +127,8 @@ impl Layer {
             "entity" | "entity_alphatest" => ViewLayer::Entity,
             "groundstatic" => ViewLayer::Fixed(Layer::GroundStatic),
             "grounddecal" => ViewLayer::Fixed(Layer::GroundDecal),
-            "grounddynamic" | "groundshadow" => ViewLayer::Fixed(Layer::GroundDynamic),
+            "grounddynamic" => ViewLayer::Fixed(Layer::GroundDynamic),
+            "groundshadow" | "shadow" => ViewLayer::Fixed(Layer::Shadow),
             "water" => ViewLayer::Fixed(Layer::Water),
             "alpha" | "halo" | "glow" | "refraction" => ViewLayer::Fixed(Layer::Alpha),
             "alphazwrite" => ViewLayer::AlphaZWrite,
@@ -216,7 +226,7 @@ impl DrawMaterial {
 
     /// Alpha test as SetupBlend sets it: TEST/TEST_EQUAL against alpharef,
     /// BLEND/ADD/SUB against 0; NONE and MOD2X test nothing.
-    fn set_blend(&mut self, blend: Blend, alpharef: u8) {
+    pub fn set_blend(&mut self, blend: Blend, alpharef: u8) {
         self.blend = blend;
         self.flags &= !(flags::TEST | flags::TEST_EQUAL | flags::HAZE_BLACK);
         match blend {
@@ -292,7 +302,25 @@ pub struct Scene {
     pub castle: Option<(Vec3, Option<Vec3>)>,
     pub skin: Option<Skin>,
     pub fx: Vec<FxPlacement>,
+    /// The fog of war at mission start, seen as the human player.
+    pub fog: Option<FogMap>,
     texture_names: HashMap<String, Option<usize>>,
+}
+
+/// The render fog map (`merged`, 256 x 256 bytes, rows from min y) and its
+/// placement: `uv = (xy - uv.xy) * uv.zw`.
+#[derive(Clone, Debug)]
+pub struct FogMap {
+    pub pixels: Vec<u8>,
+    pub uv: [f32; 4],
+}
+
+/// The land's triangles in world space, for decals.
+#[derive(Default)]
+struct LandGeo {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    indices: Vec<u32>,
 }
 
 /// What to build besides the land and models.
@@ -302,11 +330,15 @@ pub struct LoadOptions {
     /// Water uses the real (rendered) reflection, the shipped default; off
     /// gives the cube-map reflection.
     pub real_reflection: bool,
+    /// Fog of war as at mission start (the game turns it on for every mission).
+    pub fog: bool,
+    /// The map's `.grass`.
+    pub grass: bool,
 }
 
 impl Default for LoadOptions {
     fn default() -> Self {
-        LoadOptions { sky: true, real_reflection: true }
+        LoadOptions { sky: true, real_reflection: true, fog: true, grass: true }
     }
 }
 
@@ -330,6 +362,7 @@ impl Scene {
             castle: None,
             skin: None,
             fx: Vec::new(),
+            fog: None,
             texture_names: HashMap::new(),
         }
     }
@@ -598,7 +631,7 @@ pub fn load(vfs: &Vfs, name: &str, anim: Option<&str>, opts: &LoadOptions) -> Re
     let file = m2_mesh::parse(&vfs.read(&mesh)?).with_context(|| mesh.clone())?;
     let m = file.meshes.first().context("empty mesh file")?;
     let mats = Library::load(vfs, &dir);
-    add_mesh(vfs, &mut s, m, &mats, &dir, &Matrix34::IDENTITY, None, opts);
+    add_mesh(vfs, &mut s, m, &mats, &dir, &Matrix34::IDENTITY, None, 0, opts);
     Ok(s)
 }
 
@@ -644,6 +677,7 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
         s.global_env = s.texture(vfs, &path).filter(|&i| s.textures[i].kind == TexKind::Cube);
     }
     let hm = m2_terrain::parse_heightmap(&vfs.read(&format!("{dir}/.heightmap"))?)?;
+    let mut land = LandGeo::default();
     let mesh = format!("{dir}/.mesh");
     if vfs.exists(&mesh) {
         let file = m2_mesh::parse(&vfs.read(&mesh)?)?;
@@ -651,7 +685,7 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
         // The land bone "map" is mirrored in y (set/landscape/startup/land.set).
         let mirror = Matrix34 { rows: [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]], pos: [0.0; 3] };
         for m in &file.meshes {
-            add_land(vfs, &mut s, m, &mats, dir, &mirror, opts);
+            add_land(vfs, &mut s, m, &mats, dir, &mirror, &mut land, opts);
         }
     } else {
         add_heightmap_grid(&mut s, &hm);
@@ -692,31 +726,61 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
         })
         .map(|p| p.id)
         .collect();
-    let (mut placed, mut missing) = (0usize, HashMap::<String, usize>::new());
+    // Fog of war at mission start, as the first human kingdom sees it.
+    let fow = if opts.fog { mission_fog(vfs, dir, &s, &all, &defs) } else { None };
+    if let Some((f, _)) = &fow {
+        s.fog = Some(FogMap { pixels: f.texture().to_vec(), uv: f.uv_transform() });
+    }
+    let land_tris = LandTriangles::new(&land.positions, &land.normals, &land.indices);
+    let mut decals: HashMap<String, Option<DecalDef>> = HashMap::new();
+    let (mut placed, mut missing, mut fogged, mut stamped) = (0usize, HashMap::<String, usize>::new(), 0usize, 0usize);
     for (i, e) in all.entities.iter().enumerate() {
         let Some(w) = world[i] else { continue };
         if e.id.is_some_and(|id| hidden.contains(&id)) {
             continue;
         }
         let key = e.def.to_ascii_lowercase();
-        if let Some(info) = infos.get(&key) {
+        let info = infos.get(&key);
+        // UsingFog / VisibleByUser (Majesty2.exe 0x59bba0, 0x59ba70) with fades settled.
+        let ef = match &fow {
+            Some((f, player)) => {
+                let flags = info.map_or(FogFlags::default(), |i| FogFlags::from_flags(&i.flags));
+                entity_fog(flags, f.fogged(*player, w.pos[0], w.pos[1]))
+            }
+            None => EntityFog { draw: true, shade: false },
+        };
+        if !ef.draw {
+            fogged += 1;
+            continue;
+        }
+        let extra = if ef.shade { flags::FOGMAP } else { 0 };
+        if let Some(info) = info {
             if info.fx {
                 if let Some(p) = &info.path {
                     s.fx.push(FxPlacement { def_path: p.clone(), matrix: w });
                 }
                 continue;
             }
+            if let Some(p) = &info.path {
+                let dd = decals.entry(p.clone()).or_insert_with(|| crate::decal::from_def(vfs, p));
+                if let Some(dd) = dd {
+                    stamped += add_decal(vfs, &mut s, &land_tris, dd, &w, opts) as usize;
+                }
+            }
         }
         let Some(Some(model)) = models.get(&key) else {
-            *missing.entry(key).or_default() += 1;
+            if !decals.get(info.and_then(|i| i.path.as_deref()).unwrap_or("")).is_some_and(Option::is_some) {
+                *missing.entry(key).or_default() += 1;
+            }
             continue;
         };
         if key == "castle" && s.castle.is_none() {
             let door = model.skeleton.find("door_p").map(|b| Vec3::from(model.skeleton.world()[b].then(&w).pos));
             s.castle = Some((Vec3::from(w.pos), door));
         }
-        placed += add_model(vfs, &mut s, model, &w, opts) as usize;
+        placed += add_model(vfs, &mut s, model, &w, extra, opts) as usize;
     }
+    let grass_draws = if opts.grass { add_grass(vfs, &mut s, dir, &hm) } else { 0 };
     s.min = lmin;
     s.max = lmax;
     if opts.sky && s.env.sky.enable {
@@ -728,12 +792,105 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
     let mut miss: Vec<_> = missing.into_iter().collect();
     miss.sort_by(|a, b| b.1.cmp(&a.1));
     eprintln!(
-        "{} entities, {placed} drawn, {} effects; without a model: {:?}",
+        "{} entities, {placed} drawn, {stamped} decals, {} effects, {fogged} hidden by fog, {grass_draws} grass batches; without a model: {:?}",
         all.entities.len(),
         s.fx.len(),
         &miss[..miss.len().min(12)]
     );
     Ok(s)
+}
+
+/// The fog of war of a mission at start: the haze rect, the `.mi`
+/// diplomacy and the FogVisors of the first human kingdom and its allies,
+/// one frame drawn (docs/render/fog.md). Returns the map and the player.
+fn mission_fog(vfs: &Vfs, dir: &str, s: &Scene, all: &Instances, defs: &DefIndex) -> Option<(FogOfWar, usize)> {
+    let r = s.haze_rect?;
+    let rect = crate::fog::Rect::new([r[0], r[1]], [r[2], r[3]])?;
+    let dip = crate::fog::Diplomacy::load(vfs, dir).ok()?;
+    let player = dip.human()?;
+    let visors = match crate::fog::mission_visors(vfs, dir, all, &|n| defs.path(n).map(str::to_owned), &dip, player) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("fog of war: {e:#}");
+            return None;
+        }
+    };
+    let mut f = FogOfWar::new(rect, dip, player);
+    for v in &visors {
+        f.visor(v);
+    }
+    f.frame();
+    Some((f, player))
+}
+
+/// Project a ground decal onto the land under its owner (eDecalView::Cast
+/// scene.dll 0x1002d1d0 with the static builder 0x1002cb40): the decal's
+/// own material, its colour factor in the vertex colours, the layer it
+/// names (grounddecal by default), lit, boundary haze and fog of war.
+fn add_decal(vfs: &Vfs, s: &mut Scene, land: &LandTriangles, dd: &DecalDef, w: &Matrix34, opts: &LoadOptions) -> bool {
+    let Some(t) = s.texture(vfs, &dd.texture) else { return false };
+    let size = [s.textures[t].width, s.textures[t].height];
+    let (mut verts, idx) = crate::decal::project(land, dd, w, size);
+    if idx.is_empty() {
+        return false;
+    }
+    let tf = dd.tfactor();
+    for v in &mut verts {
+        v.color = tf;
+    }
+    let dir = dd.path.rsplit_once('/').map_or("", |p| p.0);
+    let m = Material::parse_as(&dd.class, "decal", &dd.material);
+    let mut d = s.material(vfs, m.as_ref(), dir, true, opts);
+    if d.textures[0].is_none() {
+        d.textures[0] = Some(t);
+    }
+    let layer = layer_for(dd.layer.as_deref().and_then(Layer::parse).or(Some(ViewLayer::Fixed(Layer::GroundDecal))), d.blend);
+    if layer.lighting() && !d.blend.unlit() {
+        d.flags |= flags::LIT;
+    }
+    d.flags |= flags::VCOLOR | flags::BOUNDARY | flags::FOGMAP;
+    s.push(&verts, &idx, layer, Cull::Back, d);
+    true
+}
+
+/// The map's grass (docs/render/land.md): one draw per (cluster, texture)
+/// in layer alpha, BLEND with the alpha test > 0, no culling, the simple
+/// shader lit by the land normal without the x2, vertex colour, global
+/// wind, boundary haze and fog of war. Texture levels from
+/// `r_grassTransparentMIP` on are transparent, the distance fade.
+fn add_grass(vfs: &Vfs, s: &mut Scene, dir: &str, hm: &m2_terrain::Heightmap) -> usize {
+    let batches = match crate::grass::build_grass(vfs, dir, hm) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("grass: {e:#}");
+            return 0;
+        }
+    };
+    let mut n = 0;
+    for b in batches {
+        let key = format!("grass:{}", b.texture);
+        let t = match s.texture_names.get(&key) {
+            Some(&t) => t,
+            None => {
+                let t = vfs.read(&b.texture).ok().and_then(|d| decode_dds(&b.texture, &d).ok()).map(|mut t| {
+                    t.transparent_from(crate::grass::TRANSPARENT_MIP);
+                    s.textures.push(t);
+                    s.textures.len() - 1
+                });
+                s.texture_names.insert(key, t);
+                t
+            }
+        };
+        let Some(t) = t else { continue };
+        let mut d = DrawMaterial::simple(Some(t));
+        d.set_blend(if b.alpha_blend { Blend::Blend } else { Blend::Test }, 127);
+        d.flags |= flags::LIT | flags::VCOLOR | flags::BOUNDARY | flags::FOGMAP | flags::WIND;
+        let layer = if b.alpha_blend { Layer::Alpha } else { Layer::EntityAlphaTest };
+        let base = s.add_vertices(&b.vertices);
+        s.add_draw(base, &b.indices, layer, Cull::None, d);
+        n += 1;
+    }
+    n
 }
 
 /// The sky dome mesh, with eSky's scale.
@@ -782,12 +939,12 @@ fn read_vertex(m: &Mesh, l: &VertexLayout, i: usize, xf: &Matrix34) -> Vertex {
 /// The land mesh: blend materials in the ground layer, always back-face
 /// culled, with vertex colour, boundary haze (scene.dll pool render
 /// FUN_10040490).
-fn add_land(vfs: &Vfs, s: &mut Scene, m: &Mesh, mats: &Library, dir: &str, xf: &Matrix34, opts: &LoadOptions) {
+fn add_land(vfs: &Vfs, s: &mut Scene, m: &Mesh, mats: &Library, dir: &str, xf: &Matrix34, land: &mut LandGeo, opts: &LoadOptions) {
     // Map meshes give every submesh the whole vertex buffer: copy it once.
-    let mut copied: HashMap<(u32, u32, u16), u32> = HashMap::new();
+    let mut copied: HashMap<(u32, u32, u16), (u32, u32)> = HashMap::new();
     for sm in &m.submeshes {
         let key = (sm.first_vertex, sm.vertex_count, sm.format);
-        let base = match copied.get(&key) {
+        let (base, land_base) = match copied.get(&key) {
             Some(&b) => b,
             None => {
                 let l = VertexLayout::from_format(sm.format);
@@ -796,19 +953,24 @@ fn add_land(vfs: &Vfs, s: &mut Scene, m: &Mesh, mats: &Library, dir: &str, xf: &
                 for v in &verts {
                     s.grow(v.pos);
                 }
-                let b = s.add_vertices(&verts);
+                let lb = land.positions.len() as u32;
+                land.positions.extend(verts.iter().map(|v| v.pos));
+                land.normals.extend(verts.iter().map(|v| v.normal));
+                let b = (s.add_vertices(&verts), lb);
                 copied.insert(key, b);
                 b
             }
         };
         let idx: Vec<u32> = m.triangles(sm).flatten().map(|i| i - sm.first_vertex).collect();
+        land.indices.extend(idx.iter().map(|i| land_base + i));
         let mat = mats.get(&sm.material);
         let mut d = s.material(vfs, mat, dir, true, opts);
         if mat.is_none() {
             // LoadFromLibrary falls back to a vertex_color material.
             d = DrawMaterial::simple(None);
         }
-        d.flags |= flags::LIT | flags::VCOLOR | flags::BOUNDARY;
+        // The land always samples the fog of war (xBigMesh pool render 0x10040490).
+        d.flags |= flags::LIT | flags::VCOLOR | flags::BOUNDARY | flags::FOGMAP;
         s.add_draw(base, &idx, Layer::Ground, Cull::Back, d);
     }
 }
@@ -857,7 +1019,9 @@ fn add_heightmap_grid(s: &mut Scene, h: &m2_terrain::Heightmap) {
 
 /// Draw every LOD-0 view of `model` placed at `w`. Returns whether anything
 /// was drawn.
-fn add_model(vfs: &Vfs, s: &mut Scene, model: &Model, w: &Matrix34, opts: &LoadOptions) -> bool {
+/// Add a placed model; `extra` flags go on every draw (FOGMAP for entities
+/// shaded by the fog of war).
+fn add_model(vfs: &Vfs, s: &mut Scene, model: &Model, w: &Matrix34, extra: u32, opts: &LoadOptions) -> bool {
     let bw = model.skeleton.world();
     let mut drew = false;
     for (b, bone) in model.skeleton.bones.iter().enumerate() {
@@ -867,7 +1031,7 @@ fn add_model(vfs: &Vfs, s: &mut Scene, model: &Model, w: &Matrix34, opts: &LoadO
             }
             if let Some(m) = model.file.meshes.iter().find(|m| m.name.eq_ignore_ascii_case(mesh)) {
                 let layer = model.layers.get(&mesh.to_ascii_lowercase()).copied();
-                add_mesh(vfs, s, m, &model.mats, &model.dir, &bw[b].then(w), layer, opts);
+                add_mesh(vfs, s, m, &model.mats, &model.dir, &bw[b].then(w), layer, extra, opts);
                 drew = true;
             }
         }
@@ -878,7 +1042,17 @@ fn add_model(vfs: &Vfs, s: &mut Scene, model: &Model, w: &Matrix34, opts: &LoadO
 /// Add a model mesh, one draw per submesh; submeshes sharing a vertex range
 /// share the copied vertices.
 #[allow(clippy::too_many_arguments)]
-fn add_mesh(vfs: &Vfs, s: &mut Scene, m: &Mesh, mats: &Library, dir: &str, xf: &Matrix34, layer: Option<ViewLayer>, opts: &LoadOptions) {
+fn add_mesh(
+    vfs: &Vfs,
+    s: &mut Scene,
+    m: &Mesh,
+    mats: &Library,
+    dir: &str,
+    xf: &Matrix34,
+    layer: Option<ViewLayer>,
+    extra: u32,
+    opts: &LoadOptions,
+) {
     let mut copied: HashMap<(u32, u32, u16), u32> = HashMap::new();
     for sm in &m.submeshes {
         let l = VertexLayout::from_format(sm.format);
@@ -914,7 +1088,7 @@ fn add_mesh(vfs: &Vfs, s: &mut Scene, m: &Mesh, mats: &Library, dir: &str, xf: &
         if !layer.lighting() {
             d.flags &= !flags::LIT;
         }
-        d.flags |= flags::BOUNDARY;
+        d.flags |= flags::BOUNDARY | extra;
         if l.texcoords.1 > 1 {
             d.flags |= flags::UV1;
         }
@@ -973,7 +1147,7 @@ fn load_unit(vfs: &Vfs, model: Model, anim: Option<&str>, opts: &LoadOptions) ->
             let Some(m) = model.file.meshes.iter().find(|m| m.name.eq_ignore_ascii_case(mesh)).filter(|_| *lod == 0) else { continue };
             let start = s.vertices.len();
             let layer = model.layers.get(&mesh.to_ascii_lowercase()).copied();
-            add_mesh(vfs, &mut s, m, &model.mats, &model.dir, &bind[b], layer, opts);
+            add_mesh(vfs, &mut s, m, &model.mats, &model.dir, &bind[b], layer, 0, opts);
             let inf = influences(m, sk, b);
             for (v, (bones, weights)) in s.vertices[start..].iter().zip(inf) {
                 verts.push(SkinVert { pos: v.pos, normal: v.normal, tangent: [v.tangent[0], v.tangent[1], v.tangent[2]], bones, weights });

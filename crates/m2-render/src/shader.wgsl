@@ -28,7 +28,8 @@ struct Frame {
     fog_xform: vec4<f32>,
     // xy wind direction * amplitude * 0.05, z phase in radians (VS c16, global).
     wind: vec4<f32>,
-    // x > 0.5: drop fragments below z = y (water reflection clip plane).
+    // x > 0.5: drop fragments below z = y (water reflection clip plane);
+    // z scales the layer depth bias (0 in the reflection pass).
     clip: vec4<f32>,
     // x cos, y sin of the sun azimuth (sky env matrix rows), z water height.
     sky: vec4<f32>,
@@ -130,7 +131,7 @@ fn vs_main(v: VIn) -> VOut {
     var o: VOut;
     var clip = frame.view_proj * vec4<f32>(p, 1.0);
     // Layer depth bias: the projection post-multiplied by a z translation.
-    clip.z = clip.z + d.misc.x * clip.w;
+    clip.z = clip.z + d.misc.x * frame.clip.z * clip.w;
     o.clip = clip;
     o.world = p;
     let n = normalize(v.normal);
@@ -318,7 +319,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     }
     // FOGMAP_APPLY
     let fuv = (i.world.xy - frame.fog_xform.xy) * frame.fog_xform.zw;
-    let fog_k = textureSample(fogmap, s_clamp, fuv).a;
+    let fog_k = textureSample(fogmap, s_clamp, fuv).r;
     if has(F_FOGMAP) && frame.fog.z > 0.5 {
         let lum_k = 1.0 - min(fog_k + frame.fog.x, 1.0);
         c = vec4<f32>(mix(c.rgb, vec3<f32>(luminance(c.rgb)), lum_k) * mix(frame.fog.y, 1.0, fog_k), c.a);
