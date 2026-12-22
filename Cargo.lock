@@ -1178,6 +1178,7 @@ dependencies = [
  "m2-sim",
  "m2-txml",
  "m2-vfs",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

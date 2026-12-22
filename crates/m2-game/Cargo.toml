@@ -12,3 +12,6 @@ m2-txml.workspace = true
 m2-def.workspace = true
 m2-sim.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

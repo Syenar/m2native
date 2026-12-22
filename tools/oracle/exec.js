@@ -3,7 +3,14 @@
 // M2_Debug.log (Documents/majesty2); console writer output is logged. Load after loadmap.js (it silences
 // OutputDebugString, which native calls from Frida cannot survive).
 'use strict';
-const COMMANDS = ['m2SpawnCrowd "beast_rat" "bad_rough" 12'];
+// The commands: <tmp>/m2oracle-<pid>-commands.txt (one per line) when it
+// exists, else the default below.
+let COMMANDS = ['m2SpawnCrowd "beast_rat" "bad_rough" 12'];
+try {
+  const t = File.readAllText((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-' + Process.id + '-commands.txt');
+  const c = t.split(/\r?\n/).map((s) => s.trim()).filter((s) => s.length);
+  if (c.length) COMMANDS = c;
+} catch (e) {}
 const gb = Process.getModuleByName('gembase.dll');
 const scn = Process.getModuleByName('scene.dll');
 const msvcp = Process.getModuleByName('MSVCP80.dll');

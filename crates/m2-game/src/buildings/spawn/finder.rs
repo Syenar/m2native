@@ -204,7 +204,10 @@ impl<C: Clone> PlaceFinder<C> {
     /// 0x6852a0: queue a search; a full queue (16) drops it with no draws.
     /// Builds the probe (turned by +rand_turn, hidden), the table if needed,
     /// reshuffles it (queue A: synced `rng`, 1932 draws with the defaults;
-    /// queue B: `rng_std`), and the box from the clipper.
+    /// queue B: `rng_std`), and the box from the clipper. Making the probe
+    /// (0x545010, [`PlaceWorld::probe_create`]) can itself draw `xRnd::std`
+    /// before the reshuffle (seen at run time, tests/oracle_finder.rs); it
+    /// never drew the synced generator.
     pub fn add<W: PlaceWorld + ?Sized>(&mut self, a: PlaceArgs<'_, C>, s: &FinderSettings, rng: &mut Lcg, rng_std: &mut Lcg, world: &mut W) -> bool {
         let len = if a.alt { self.queue_b.len() } else { self.queue_a.len() };
         if len >= QUEUE_CAP {
