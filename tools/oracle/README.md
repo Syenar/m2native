@@ -48,6 +48,11 @@ other windows.
   * `record_pnet.js`: records each path network build at map load (input
     obstacles, block edges and randomizer state; output trees, nodes and
     portals). Load it together with `background.js`, before the map loads.
+  * `record_behaviour.js`, `record_targets.js`: drafts that have **not been
+    run yet**. They read memory only and record the AI behaviour cadence,
+    draws and motive counts, and target scores, bounty payouts, purchase
+    needs, safety-field emissions and sensor lists (docs/gameplay.md
+    sections 8.1 and 8.3 give the hooks and the predicted values).
 
 Scripts log to files in the temp folder (`m2oracle-*.log`, `*.jsonl`).
 Calls into the game run from the main thread's message loop (`GetMessageA`

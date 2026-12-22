@@ -889,6 +889,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "m2-game"
+version = "0.1.0"
+dependencies = [
+ "m2-def",
+ "m2-sdl",
+ "m2-sim",
+ "m2-txml",
+ "m2-vfs",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "m2-mesh"
 version = "0.1.0"
 dependencies = [
