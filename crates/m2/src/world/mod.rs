@@ -84,8 +84,12 @@ pub fn mission_file(vfs: &Vfs, dir: &str) -> String {
 pub const LONG_DAY: f32 = 45.0;
 /// Fixed tick of a lockstep session (m2-net's default 50 ms).
 pub const TICK_MS: u32 = 50;
-/// Dead units are removed this long after dying.
-const CORPSE_MS: i64 = 8000;
+/// A destroyed building leaves the world this long after its health
+/// reached 0: the destroyed handler 0x547eb0 [O] hands it to the
+/// SoftDeleter (0x745080) with 6 s; [R] single_03 houses and the castle
+/// left the scene 14.0 s after their health hit 0. A city spawner counts
+/// it until then (0x68fd30 drops gone entries).
+pub const BUILDING_GONE_MS: i64 = 14_000;
 /// How long a destroyed building's ruin stays: BuildingDeath's destroyed
 /// handler 0x547eb0 hands it to the SoftDeleter (0x744ff0) with 6 s
 /// (0x40c00000).
@@ -953,13 +957,22 @@ impl World {
         let door = e.door.unwrap_or(e.pos);
         let mut dir = V2::new(door.x - e.pos.x, door.y - e.pos.y);
         let l = (dir.x * dir.x + dir.y * dir.y).sqrt();
-        dir = if l > 1e-3 { V2::new(dir.x / l, dir.y / l) } else { e.fwd };
+        // Without a door bone the game puts the units out on the model's
+        // side axis (rows[1]: fwd turned +90 degrees), at least the
+        // obstacles' bounding radius out [R: single_02's wolf, skeleton,
+        // vampire, ogre and dragon lairs and single_03's lairs spawned
+        // there, within 0.3 m].
+        dir = if l > 1e-3 { V2::new(dir.x / l, dir.y / l) } else { V2::new(-e.fwd.y, e.fwd.x) };
+        let min = if l > 1e-3 { 0.0 } else { e.def.radius };
         let mut p = door;
         for k in 0..40 {
             p = V2::new(door.x + dir.x * k as f32 * 0.5, door.y + dir.y * k as f32 * 0.5);
             if !self.nav.blocked(p) {
                 break;
             }
+        }
+        if min > 0.0 && nav::dist(p, door) < min {
+            p = V2::new(door.x + dir.x * min, door.y + dir.y * min);
         }
         self.ents.get_mut(&id).unwrap().approach = Some(p);
     }
@@ -1028,7 +1041,7 @@ impl World {
             fighter: Fighter::new(&d),
             gold: 0.0,
             tags: Vec::new(),
-            level: 1,
+            level: d.level.level as i64,
             upgrade: None,
             home,
             door: None,
@@ -1495,7 +1508,7 @@ impl World {
         let gone: Vec<Id> = self
             .ents
             .iter()
-            .filter(|(_, e)| e.unit.as_ref().and_then(|u| u.died).is_some_and(|t| now - t > CORPSE_MS))
+            .filter(|(_, e)| e.unit.as_ref().and_then(|u| u.died).is_some_and(|t| now - t > e.def.corpse_ms) || e.unit.is_none() && e.ruined.is_some_and(|t| now - t > BUILDING_GONE_MS))
             .map(|(i, _)| *i)
             .collect();
         for id in gone {

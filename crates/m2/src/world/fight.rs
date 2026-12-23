@@ -343,6 +343,26 @@ impl World {
     pub fn add_experience(&mut self, id: Id, exp: f32) {
         let Some(e) = self.ents.get_mut(&id) else { return };
         let Some(lvl) = e.fighter.level.add_experience(exp) else { return };
+        self.level_changed(id, lvl);
+    }
+
+    /// Level::SetLevel (0x56a820, through 0x56ab00 from the unit spawn
+    /// 0x681220): nothing while locked or unless `1 < level < MaxLevel`;
+    /// else experience 0, the level set and notify 0x35 as for a level up.
+    /// A spawn program's `level 0` keeps the def's CurrentLevel [O].
+    pub fn set_level(&mut self, id: Id, level: i64) {
+        let Some(e) = self.ents.get_mut(&id) else { return };
+        let l = &mut e.fighter.level;
+        if l.locked || level <= 1 || level >= l.max as i64 {
+            return;
+        }
+        l.exp = 0.0;
+        l.level = level as u32;
+        self.level_changed(id, level as u32);
+    }
+
+    fn level_changed(&mut self, id: Id, lvl: u32) {
+        let Some(e) = self.ents.get_mut(&id) else { return };
         e.level = lvl as i64;
         if let Some(r) = e.fighter.rpg.as_mut() {
             r.level = lvl;

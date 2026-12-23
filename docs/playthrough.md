@@ -138,9 +138,26 @@ errors, no `Event::Unsupported`.
 
 **Every mission can be won with assist** (58/58): no script is
 uncompletable in the port. The fair bot wins 6 (11_tutorial, 21_gasterbaters,
-pp01, single_04, exp3 02 and 08; an earlier 60-minute run won 7, with 14,
-single_03 and single_06); it mostly loses its castle between
-11 and 80 minutes or times out with the quest open.
+pp01, single_04, exp3 02 and 08; an earlier 60-minute run won 7:
+11_tutorial, 14_ratking, 21_gasterbaters, pp01, single_03, single_04 and
+single_06); it mostly loses its castle between 11 and 80 minutes or times
+out with the quest open. These numbers predate the siege fixes below.
+
+## Why castles fell: the siege recordings
+
+Part of "heroes die faster than the bot replaces them, the castle is
+destroyed" was the port. Real-game runs of single_03 and single_02 with no
+player action (`tools/oracle/record_siege.js`, docs/missions.md §8.1)
+against `m2 --headless --siege` showed seven port bugs, now fixed:
+spawned monsters at level 1 instead of their def's level; peasants hiding
+in the castle while any enemy was near (repairs stopped); destroyed
+buildings never leaving the world (houses not rebuilt); one 8 s corpse
+time for every unit (lairs refilled 20 s early); lair units placed on the
+wrong side of door-less lairs; a city value of 1 per building (extra houses
+and mills); and zone attackers that ignored the guards hitting them. The
+game's castles fall at 813 s and 833 s; the port's held 418 s / 562 s
+before and now hold the full 15 minutes. The bot's numbers above have not
+been rerun since.
 
 ## Port fixes found by the playthrough
 

@@ -1527,8 +1527,12 @@ fn install_dead_hero_is_resurrected() {
     let gy = raise(&mut w, "graveyard", c, k);
     assert!(w.ents[&gy].def.grave);
     let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 12.0), Some(k), Some(guild)).expect("a warrior");
+    // UnitDeath's phases with a grave (death clip, putrefaction, grave
+    // alive / putrefaction / resurrection): about 30 s.
+    let corpse = w.ents[&hero].def.corpse_ms;
+    assert!((25_000..35_000).contains(&corpse), "hero corpse {corpse} ms");
     w.kill(hero, None);
-    for _ in 0..(10_000 / TICK_MS) {
+    for _ in 0..((corpse + 1000) as u32 / TICK_MS) {
         w.quant(TICK_MS);
     }
     assert!(!w.ents.contains_key(&hero), "the corpse left the map");
