@@ -13,8 +13,8 @@ use super::{Id, World};
 /// Purchase type indices (`TYPE_NAMES`, 0x9b0d40).
 const T_ARMOUR: usize = 1;
 const T_WEAPON: usize = 2;
-const T_POTION_MANA: usize = 9;
-const T_POTION_HEALTH: usize = 10;
+pub(super) const T_POTION_MANA: usize = 9;
+pub(super) const T_POTION_HEALTH: usize = 10;
 
 impl World {
     /// Has kingdom `k` researched `name`?

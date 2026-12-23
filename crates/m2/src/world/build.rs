@@ -52,7 +52,7 @@ pub struct OfferState {
 
 impl OfferState {
     pub const HIDDEN: OfferState = OfferState { offer: Offer::Hidden, cost: None };
-    fn of(ok: bool, cost: f32) -> OfferState {
+    pub fn of(ok: bool, cost: f32) -> OfferState {
         OfferState { offer: if ok { Offer::Active } else { Offer::Inactive }, cost: Some(cost) }
     }
 }

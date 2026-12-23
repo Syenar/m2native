@@ -95,6 +95,7 @@ other windows.
     | `record_spells.js` | The spell table (0xac0ce0); casts it drives from `<tmp>/m2oracle-<pid>-casts.txt` through the sender's own calls (cooldown 0x65bba0, multiplier 0x4de790, SpellCastUserAction 0x5ad4a0 + ApplyUserAction): candidates with defence, cooldown fraction before/after, price inputs, money; health changes 0x47ed40, filter 0x481ef0, cooldown clock 0x65ba10 | `oracle_spells` in m2-game (`M2_SPELLS_RECORDING`, files of one run joined by `;`) |
     | `record_mana.js` | Game::Mana first sighting, level notify 0x35/7, regen 0x442fe0, set 0x5694d0; Inventor 0x478300, Laboratory 0x642b50, InventUserAction 0x635000 | `oracle_mana` in m2-game (`M2_MANA_RECORDING`) |
     | `record_abilities.js` | guard tower gathers (0x51fd90) and targets, HealEntity / BuffEntity hand-overs (0x52bf90 in OnStart) with the fellow list, UnitAction::Execute with the caster's mana, the steal 0x4d2fd0 with its GiveMoney, Theft MakeOffer | `oracle_abilities` in m2-game (`M2_ABILITIES_RECORDING`, `;`) |
+    | `record_heroes.js` | loot chests: RandomizerLootPickUpStrategy draws with the item function called and the gold given, LootPickup Open/PickUp times; resurrections, party casting ends, party shuffles, party speed factor changes | `oracle_heroes` in m2-game (`M2_HEROES_RECORDING`, `;`) |
 
     `record_spells.js` casts one line every 40 frames: `<spell> <unit name
     substring|self>` (the target nearest the first hero), `!<console

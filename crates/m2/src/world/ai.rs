@@ -94,6 +94,12 @@ pub enum Body {
     /// A golem order: Waypoint, ProtectEntity, AttackEntity(InZone)
     /// given by the mission script or a spawn program (`orders`).
     Scripted(super::orders::Run),
+    /// CollectLootTask (0x528ca0): pursue the chest, open it, pick it up
+    /// 1 s later (`heroes`).
+    Loot { loot: Id, walk: Option<WalkTask>, deadline: i64 },
+    /// CastingTask: wait by the casting tavern until the party is made or
+    /// the casting ends (`heroes`).
+    Casting { tavern: Id, walk: Option<WalkTask> },
 }
 
 /// A fight: the target and the chase.
@@ -267,6 +273,13 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
         K::HealEntity => super::ability::heal_target(w, id).map(Some),
         K::BuffEntity => super::ability::buff_target(w, id).map(Some),
         K::Theft => super::ability::theft_target(w, id).map(Some),
+        K::CollectLoot => super::ability::best_offer(w, id, kind).flatten().map(|(_, t)| Some(t)),
+        K::Casting => {
+            if let TaskParams::Chosen = params {
+                return u.chosen.map(Some);
+            }
+            super::ability::best_offer(w, id, kind).flatten().map(|(_, t)| Some(t))
+        }
         K::GoSafetyBuilding | K::GoSafetyBuildingFear => {
             // The fear task runs when a reflex put the unit into safety mode.
             let homeless = matches!(params, TaskParams::GoSafety { homeless: true, .. }) || kind == K::GoSafetyBuildingFear;
@@ -331,9 +344,9 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
 /// the attack and protect quests 0x5066d0 / 0x5031c0, SearchAdventure
 /// 0x51dbd0 0xad0a70, Purchase 0x518e60 0xad0a5c, UndergoTreatment 0x5215a0
 /// 0xad0a80, RepairBuilding 0x51ba60 0xad0a54, 0x511910 0xad0a64 "lazy",
-/// 0x5129f0 "fear"). [I] Theft, CollectLoot, AttackEntity, PayDuty and
-/// CollectDuty voice later in the original (when stealing 0x4d2fd0, at the
-/// loot 0x528ca0, when the attack begins 0x50c790, at the duty cards
+/// 0x5129f0 "fear"). [I] Theft, AttackEntity, PayDuty and
+/// CollectDuty voice later in the original (when stealing 0x4d2fd0,
+/// when the attack begins 0x50c790, at the duty cards
 /// 0x428ff0 / 0x428850); the port voices them as they start.
 pub fn start_ask(kind: TaskKind) -> Option<&'static str> {
     use TaskKind as K;
@@ -348,7 +361,6 @@ pub fn start_ask(kind: TaskKind) -> Option<&'static str> {
         K::GoSafetyBuilding => "go_safety_building_lazy",
         K::GoSafetyBuildingFear => "go_safety_building_fear",
         K::Theft => "theft",
-        K::CollectLoot => "collect_loot",
         K::AttackEntity => "fight",
         K::PayDuty => "pay_duty",
         K::CollectDuty => "collect_duty",
@@ -472,6 +484,24 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
                 None => Body::Idle,
             };
         }
+        K::CollectLoot => {
+            t.body = match t.target {
+                Some(loot) => {
+                    super::heroes::loot_start(w, loot);
+                    Body::Loot { loot, walk: None, deadline: 0 }
+                }
+                None => Body::Idle,
+            };
+        }
+        K::Casting => {
+            t.body = match t.target {
+                Some(tavern) => {
+                    super::heroes::casting_start(w, id, tavern);
+                    Body::Casting { tavern, walk: None }
+                }
+                None => Body::Idle,
+            };
+        }
         K::RepairBuilding => {
             let at = t.target.and_then(|b| w.ents.get(&b)).map(|b| site_point(b, pos));
             let walk = at.and_then(|at| {
@@ -507,6 +537,7 @@ pub(super) fn enter(w: &mut World, id: Id, b: Id) {
             u.motion.cur = None;
         }
     }
+    w.party_entered(id, b);
 }
 
 pub fn leave(w: &mut World, id: Id) {
@@ -518,6 +549,7 @@ pub fn leave(w: &mut World, id: Id) {
             e.pos = at;
         }
     }
+    w.party_left(id);
 }
 
 /// Settle a visit once the time inside is over.
@@ -839,6 +871,8 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
         Body::Attack => Status::Done,
         Body::Cast { target, buff, cast: c, walk, repath } => cast(w, id, *target, *buff, c, walk, repath),
         Body::Theft { victim, walk } => theft(w, id, *victim, walk),
+        Body::Loot { loot, walk, deadline } => super::heroes::loot_process(w, id, *loot, walk, deadline),
+        Body::Casting { tavern, walk } => super::heroes::casting_process(w, id, *tavern, walk),
         Body::Sleep { until } => {
             if now >= *until {
                 Status::Done
@@ -1009,6 +1043,11 @@ impl UnitEnv<'_> {
         if matches!(t.kind, TaskKind::AttackQuest | TaskKind::ProtectQuest | TaskKind::ExploreQuest) {
             super::quest::remove_hero(self.w, id);
         }
+        match &t.body {
+            Body::Loot { loot, .. } => super::heroes::loot_stop(self.w, *loot),
+            Body::Casting { tavern, .. } => super::heroes::casting_stop(self.w, id, *tavern),
+            _ => {}
+        }
         match &mut t.body {
             Body::RandomWalk(rw) => stop_walk(self.w, id, &mut rw.walk),
             Body::Visit { walk: Some(wk), .. }
@@ -1016,7 +1055,9 @@ impl UnitEnv<'_> {
             | Body::Guard { walk: Some(wk) }
             | Body::Explore { walk: Some(wk) }
             | Body::Cast { walk: Some(wk), .. }
-            | Body::Theft { walk: Some(wk), .. } => stop_walk(self.w, id, wk),
+            | Body::Theft { walk: Some(wk), .. }
+            | Body::Loot { walk: Some(wk), .. }
+            | Body::Casting { walk: Some(wk), .. } => stop_walk(self.w, id, wk),
             Body::Scripted(r) => super::orders::halt(self.w, id, r),
             Body::Hunting(HuntingTask { sub: Some(m2_game::tasks::wander::RoamSub::Walk(wk)), .. })
             | Body::Search(SearchAdventureTask { sub: Some(m2_game::tasks::wander::RoamSub::Walk(wk)), .. }) => stop_walk(self.w, id, wk),
@@ -1236,11 +1277,33 @@ impl UnitPort for UnitEnv<'_> {
 }
 
 impl PartyPort for UnitEnv<'_> {
-    fn broadcast_react(&mut self, _party: i32, _a: bool, _e: EntityId) {}
-    fn leave(&mut self, _party: i32) {}
+    /// 0x4b4280: relay a reaction to the other members (`heroes`).
+    fn broadcast_react(&mut self, _party: i32, a: bool, e: EntityId) {
+        self.w.heroes.relays.push((self.id, a, uid(e)));
+    }
+    /// Notify 0x32: out of the party (0x4f2f20), id and rank −1.
+    fn leave(&mut self, _party: i32) {
+        self.w.party_member_gone(self.id);
+        if let Some(b) = self.unit_mut().and_then(|u| u.behaviour.as_mut()) {
+            b.class.set_party(-1, -1);
+        }
+    }
     fn rejoin(&mut self, _party: i32) {}
+    /// Death (0x4d / 0x50) is handled by `World::kill`.
     fn disabled(&mut self, _party: i32) {}
+    /// Notify 0x4e is handled by `World::resurrect`.
     fn revived(&mut self, _party: i32) {}
+}
+
+/// End the unit's task (its behaviour picks the next one).
+pub(super) fn end_task(w: &mut World, id: Id) {
+    let mut env = UnitEnv { w, id };
+    if let Some(old) = env.unit_mut().and_then(|u| u.task.take()) {
+        env.halt(old);
+    }
+    if let Some(u) = env.unit_mut() {
+        u.pending = None;
+    }
 }
 
 /// GuardPoint state lives with the unit (the game keeps it on the post).

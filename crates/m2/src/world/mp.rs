@@ -129,7 +129,15 @@ impl World {
             Command::Upgrade { building } | Command::Invent { building, .. } => owns(self, building),
             Command::Flag { .. } => self.flag_room(k),
             Command::RaiseFlag { flag, .. } | Command::DeleteFlag { flag } => self.flags.iter().any(|f| f.id == *flag && f.kingdom == k),
-            Command::Cast { kingdom, .. } => *kingdom as usize == k,
+            Command::Cast { kingdom, .. } | Command::DisbandParty { kingdom, .. } => *kingdom as usize == k,
+            Command::Resurrect { graveyard, kingdom, .. } => owns(self, graveyard) && *kingdom as usize == k,
+            Command::GatherParty { tavern }
+            | Command::AddPartyMember { tavern, .. }
+            | Command::RemovePartyMember { tavern, .. }
+            | Command::ClearParty { tavern }
+            | Command::RandomFillParty { tavern }
+            | Command::ApproveParty { tavern, .. } => owns(self, tavern),
+            Command::SummonLord { hall, .. } => owns(self, hall),
         };
         if !ok {
             return;

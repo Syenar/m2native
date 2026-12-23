@@ -1040,7 +1040,16 @@ impl App {
                             g.command(cmd);
                         }
                     }
-                    // The graveyard window is not carried out.
+                    B::Graveyard => {
+                        // [I] no graveyard window: raise the cheapest dead
+                        // hero at the player's first graveyard.
+                        let gy = g.world.ents.values().find(|e| e.alive && e.def.grave && e.kingdom.is_some() && e.kingdom == g.world.player).map(|e| e.id);
+                        if let Some(gy) = gy {
+                            for c in crate::game::building_commands(&g.world, "GraveyardResurrectAction", gy) {
+                                g.command(c);
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1193,7 +1202,7 @@ impl App {
                             g.sel = c;
                             g.focus(c);
                         }
-                        HudAction::Build { .. } | HudAction::CancelBuild | HudAction::CreateFlag(_) | HudAction::Command(_) | HudAction::BeginSpell(_) => g.hud_action(&a),
+                        HudAction::Build { .. } | HudAction::CancelBuild | HudAction::CreateFlag(_) | HudAction::Command(_) | HudAction::Building { .. } | HudAction::BeginSpell(_) => g.hud_action(&a),
                         HudAction::Select { id, focus } => {
                             g.sel = Some(id);
                             if focus {
