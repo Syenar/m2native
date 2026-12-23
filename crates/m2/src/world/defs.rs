@@ -49,6 +49,12 @@ pub struct DefData {
     pub fog: m2_render::fog::FogDef,
     /// The `Upgrades` extender (levels, their cost and health).
     pub upgrades: Option<m2_game::buildings::upgrades::UpgradesDef>,
+    /// `HeroTargetManager` of the behaviour (allure class factors).
+    pub target_manager: Option<m2_game::targets::allure::HeroTargetManager>,
+    /// `EntityPrimeCost` (`{Cost ..}`, 0 without one).
+    pub prime_cost: f32,
+    /// `safety_emitter` extender.
+    pub safety_emitter: Option<m2_game::targets::safety::SafetyEmitter>,
 }
 
 impl DefData {
@@ -115,6 +121,19 @@ fn zone_obstacles(doc: &m2_sdl::Document) -> Vec<Outline> {
         }
     }
     out
+}
+
+/// The first node named `name` at any depth, in file order.
+fn find_node<'a>(nodes: &'a [Node], name: &str) -> Option<&'a Node> {
+    for n in nodes {
+        if n.name.eq_ignore_ascii_case(name) {
+            return Some(n);
+        }
+        if let Some(f) = n.children().find_map(|c| find_node(std::slice::from_ref(c), name)) {
+            return Some(f);
+        }
+    }
+    None
 }
 
 impl Defs {
@@ -198,6 +217,14 @@ impl Defs {
             radius,
             fog: m2_render::fog::FogDef::load(vfs, Some(&path)),
             upgrades: def.component("Upgrades").map(m2_game::buildings::upgrades::UpgradesDef::from_node),
+            target_manager: m2_game::targets::data::hero_target_manager(&def),
+            prime_cost: find_node(&def.nodes, "entityprimecost")
+                .map_or(0.0, |n| {
+                    let mut p = m2_game::economy::rewards::EntityPrimeCost::default();
+                    p.load(n);
+                    p.cost
+                }),
+            safety_emitter: m2_game::targets::data::safety_emitter(&def),
         })
     }
 }

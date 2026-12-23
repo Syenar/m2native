@@ -16,7 +16,7 @@ use m2_sim::timers::Periodic;
 /// The map's grid settings (`{"safety_field" {widthresolution ..}
 /// {heightresolution ..} {widthcellspacing ..} {heightcellspacing ..}}` in
 /// the .mi, loader 0x4ffef0). The cell spacings are replaced at init.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SafetyFieldDef {
     /// +0x1c `widthresolution` (ctor 32.0)
     pub nx: f32,
@@ -37,7 +37,7 @@ impl Default for SafetyFieldDef {
 /// The field. Grids are kept in the order their kingdoms were added
 /// (event 0x6ad079 add 0x500d60, 0x6ad07a remove 0x500bf0); each is
 /// `trunc(nx)` columns of `trunc(ny)` cells, indexed `[ix][iy]`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SafetyField<K> {
     pub def: SafetyFieldDef,
     /// +0x2c map width (clip x1 - x0), set at init; the ctor 0x500c40

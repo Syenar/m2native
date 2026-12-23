@@ -300,6 +300,8 @@ fn install_save_and_load_continue_identically() {
         1595 => vec![Command::Upgrade { building: guild }],
         1560 => vec![Command::Flag { kind: 0, x: epos.x, y: epos.y, target: Some(enemy), reward: 100.0 }],
         1570 => vec![Command::Flag { kind: 3, x: cpos.x + 40.0, y: cpos.y + 40.0, target: None, reward: 50.0 }],
+        1575 => vec![Command::Flag { kind: 2, x: cpos.x - 20.0, y: cpos.y, target: None, reward: 60.0 }],
+        1580 => vec![Command::Flag { kind: 1, x: cpos.x, y: cpos.y, target: Some(castle), reward: 80.0 }],
         1590 => vec![Command::Hire { guild, raw: "hero_warrior".into() }],
         _ => Vec::new(),
     };
@@ -316,7 +318,7 @@ fn install_save_and_load_continue_identically() {
     assert!(a.owned(k, "market").any(|m| m.in_build), "a market under construction is saved");
     assert!(a.ents[&guild].in_build, "the guild's upgrade is saved");
     assert!(!a.ents[&guild].hire.is_empty(), "the guild's hire queue is saved");
-    assert!(!a.flags.is_empty(), "the flags are saved");
+    assert!(a.flags.len() >= 3, "the flags are saved: {:?}", a.flags);
     let saved = a.state().expect("save");
     let mut b = World::restore(vfs.clone(), 0.0, &saved).expect("load");
     assert_eq!(b.state_hash(), a.state_hash(), "loaded world differs");
@@ -402,32 +404,235 @@ fn install_buy_and_build_a_market() {
     assert!(!w.ents[&m].in_build);
 }
 
-/// Flags: the reward leaves the treasury, a raise adds to it, and the
-/// hero who kills an attack flag's target takes the prize.
+/// A walkable spot within `r` of `p`.
+fn near_spot(w: &World, p: V2, r: f32) -> V2 {
+    for ring in 1..20 {
+        for k in 0..16 {
+            let a = k as f32 * std::f32::consts::TAU / 16.0;
+            let d = (ring as f32 * 1.0).min(r);
+            let q = V2::new(p.x + a.cos() * d, p.y + a.sin() * d);
+            if w.walkable(q) {
+                return q;
+            }
+        }
+    }
+    p
+}
+
+/// Flags: the reward leaves the treasury, a raise adds to it, and when an
+/// attack flag's target dies the pooled prize is split among the enemy
+/// heroes present (0x5984e0); the flag goes.
 #[test]
-fn install_attack_flag_pays_the_killer() {
+fn install_attack_flag_pays_the_heroes_present() {
     let Some(mut w) = single_01(5) else { return };
     w.quant(TICK_MS);
     let k = w.player.unwrap();
     w.kingdoms.list[k].add(Treasure::Money, 1000.0).unwrap();
     let gold = w.treasury(Some(k));
-    let enemy = w.ents.values().find(|e| e.alive && ai::at_war(&w, Some(k), e.kingdom)).map(|e| e.id).expect("an enemy");
+    let enemy = w.ents.values().find(|e| e.alive && e.is_unit() && ai::at_war(&w, Some(k), e.kingdom)).map(|e| e.id).expect("an enemy");
     let pos = w.ents[&enemy].pos;
     w.run_tick(&frame(1, &[Command::Flag { kind: 0, x: pos.x, y: pos.y, target: Some(enemy), reward: 150.7 }]));
     assert_eq!(w.flags.len(), 1);
     assert_eq!(w.flags[0].reward, 150.0);
+    assert_eq!(w.flags[0].days, i32::MAX, "attack orders never expire");
     let f = w.flags[0].id;
     w.run_tick(&frame(2, &[Command::RaiseFlag { flag: f, by: 100.0 }]));
     assert_eq!(w.treasury(Some(k)), gold - 250.0);
     // A second attack order on the same target is refused.
     w.run_tick(&frame(3, &[Command::Flag { kind: 0, x: pos.x, y: pos.y, target: Some(enemy), reward: 100.0 }]));
     assert_eq!(w.flags.len(), 1);
-    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).unwrap();
-    let hero = w.spawn_unit_at("hero_warrior", pos, Some(k), Some(guild)).unwrap();
-    let before = w.ents[&hero].gold;
-    w.kill(enemy, Some(hero));
+    let pos = w.ents[&enemy].pos;
+    let a = w.spawn_unit_at("hero_warrior", near_spot(&w, pos, 5.0), Some(k), None).unwrap();
+    let b = w.spawn_unit_at("hero_warrior", near_spot(&w, pos, 8.0), Some(k), None).unwrap();
+    // A hero far away gets nothing.
+    let far = w.spawn_unit_at("hero_warrior", near_spot(&w, V2::new(pos.x + 60.0, pos.y), 5.0), Some(k), None).unwrap();
+    assert!(nav::dist(w.ents[&far].pos, pos) > w.target_set.radius_present_prize);
+    let (ga, gb, gf) = (w.ents[&a].gold, w.ents[&b].gold, w.ents[&far].gold);
+    w.ents.get_mut(&enemy).unwrap().gold = 0.0;
+    w.kill(enemy, Some(a));
     assert!(w.flags.is_empty());
-    assert!(w.ents[&hero].gold >= before + 250.0);
+    assert!(w.events.iter().any(|e| matches!(e, Event::FlagGone(x) if *x == f)));
+    assert_eq!(w.ents[&a].gold, ga + 125.0);
+    assert_eq!(w.ents[&b].gold, gb + 125.0);
+    assert_eq!(w.ents[&far].gold, gf);
+}
+
+/// A hero picks the attack flag over roaming: ChooseBest scores the bounty
+/// (`HeroTargetManager`), the hero joins the order (AddHero), walks to the
+/// target and fights it.
+#[test]
+fn install_heroes_take_an_attack_flag() {
+    let Some(mut w) = single_01(7) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    w.kingdoms.list[k].add(Treasure::Money, 5000.0).unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let cpos = w.ents[&castle].pos;
+    // The nearest enemy house.
+    let target = w
+        .ents
+        .values()
+        .filter(|e| e.alive && e.kind == Kind::Building && ai::at_war(&w, Some(k), e.kingdom) && e.fighter.can_attack)
+        .min_by(|a, b| nav::dist(a.pos, cpos).total_cmp(&nav::dist(b.pos, cpos)))
+        .map(|e| e.id)
+        .expect("an enemy building");
+    let tpos = w.ents[&target].pos;
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, cpos, 12.0), Some(k), Some(guild)).unwrap();
+    // No flag: nothing to choose but enemies in sight.
+    assert!(quest::best_of(&w, hero, m2_game::behaviour::ids::TaskKind::AttackQuest).is_none());
+    w.run_tick(&frame(1, &[Command::Flag { kind: 0, x: tpos.x, y: tpos.y, target: Some(target), reward: 2000.0 }]));
+    let (allure, t) = quest::best_of(&w, hero, m2_game::behaviour::ids::TaskKind::AttackQuest).expect("the flag scores");
+    assert_eq!(t, target);
+    assert!(allure > 0.0, "{allure}");
+    // The reward term divides by the heroes already on the order plus one
+    // (0x4c4780): with one more hero on it the bounty is worth less.
+    w.flags[0].heroes.push(9999);
+    let (shared, _) = quest::best_of(&w, hero, m2_game::behaviour::ids::TaskKind::AttackQuest).expect("still scores");
+    w.flags[0].heroes.clear();
+    assert!(shared < allure, "{shared} {allure}");
+    let mut joined = false;
+    let mut hit = false;
+    for _ in 0..20_000 {
+        w.quant(TICK_MS);
+        joined |= w.flags.iter().any(|f| f.heroes.contains(&hero));
+        hit |= w.ents.get(&target).is_some_and(|e| e.hp < e.max_hp);
+        if hit {
+            break;
+        }
+    }
+    assert!(joined, "the hero never joined the order");
+    assert!(hit, "the hero never hit the flagged house");
+}
+
+/// No monsters and no spawning: a hero has only the flags to think about.
+fn quiet(w: &mut World) {
+    let k = w.player;
+    for e in w.ents.values_mut() {
+        e.spawner_on = false;
+    }
+    let others: Vec<Id> = w.ents.values().filter(|e| e.is_unit() && e.kingdom != k).map(|e| e.id).collect();
+    for id in others {
+        w.ents.remove(&id);
+    }
+}
+
+/// Explore flags: a hero walks there, takes the whole prize, the land
+/// around the flag is explored, and the flag goes.
+#[test]
+fn install_heroes_explore_a_flag() {
+    let Some(mut w) = single_01(9) else { return };
+    w.quant(TICK_MS);
+    quiet(&mut w);
+    let k = w.player.unwrap();
+    w.kingdoms.list[k].add(Treasure::Money, 5000.0).unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let cpos = w.ents[&castle].pos;
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, cpos, 12.0), Some(k), Some(guild)).unwrap();
+    let spot = near_spot(&w, V2::new(cpos.x + 25.0, cpos.y), 3.0);
+    w.run_tick(&frame(1, &[Command::Flag { kind: 3, x: spot.x, y: spot.y, target: None, reward: 500.0 }]));
+    assert_eq!(w.flags.len(), 1, "explore flag placed on explored land");
+    let f = w.flags[0].id;
+    let before = w.ents[&hero].gold;
+    let mut done = false;
+    for _ in 0..30_000 {
+        w.quant(TICK_MS);
+        if w.flags.is_empty() {
+            done = true;
+            break;
+        }
+    }
+    assert!(done, "the flag was never explored");
+    assert!(w.events.iter().any(|e| matches!(e, Event::FlagGone(x) if *x == f)) || w.ents[&hero].gold >= before + 500.0);
+    let paid: Vec<Id> = w.ents.values().filter(|e| e.has_class("hero") && e.gold >= 500.0).map(|e| e.id).collect();
+    assert!(!paid.is_empty(), "nobody took the prize");
+}
+
+/// Protect flags: each new day the guards near the flagged building split
+/// `trunc(prize) / days` and the order counts down; after
+/// `m2ProtectFlag_ActivePeriod` days it is gone.
+#[test]
+fn install_protect_flag_pays_by_the_day() {
+    let Some(mut w) = single_01(11) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    w.kingdoms.list[k].add(Treasure::Money, 5000.0).unwrap();
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let gpos = w.ents[&guild].pos;
+    w.run_tick(&frame(1, &[Command::Flag { kind: 1, x: gpos.x, y: gpos.y, target: Some(guild), reward: 500.0 }]));
+    assert_eq!(w.flags.len(), 1);
+    let days = w.flags[0].days;
+    assert_eq!(days, w.target_set.protect_flag_active_period);
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, gpos, 10.0), Some(k), None).unwrap();
+    // Day ticks straight from the handler (the day length is minutes).
+    let g0 = w.ents[&hero].gold;
+    assert!(quest::present_heroes(&w, guild, 3).contains(&hero), "the hero guards the guild");
+    quest::flags_new_day(&mut w);
+    let per = 500 / days;
+    {
+        let n = quest::present_heroes(&w, guild, 3).len() as f32;
+        assert!(w.ents[&hero].gold - g0 > 0.0);
+        assert_eq!(w.ents[&hero].gold, g0 + m2_sim::num::st(per as f64 / n as f64));
+        assert_eq!(w.flags[0].reward, (500 - per) as f32);
+    }
+    assert_eq!(w.flags[0].days, days - 1);
+    for _ in 1..days {
+        quest::flags_new_day(&mut w);
+    }
+    assert!(w.flags.is_empty(), "the order ran out of days");
+}
+
+/// Fear flags count down `m2FearFlag_ActivePeriod` days and push danger
+/// into their own kingdom's safety field.
+#[test]
+fn install_fear_flag_scares_and_expires() {
+    let Some(mut w) = single_01(13) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    w.kingdoms.list[k].add(Treasure::Money, 5000.0).unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let spot = near_spot(&w, w.ents[&castle].pos, 15.0);
+    w.run_tick(&frame(1, &[Command::Flag { kind: 2, x: spot.x, y: spot.y, target: None, reward: 300.0 }]));
+    assert_eq!(w.flags.len(), 1);
+    assert_eq!(w.flags[0].days, w.target_set.fear_flag_active_period);
+    w.quant(TICK_MS);
+    // Rebuild the field with and without the flag: the difference at the
+    // flag is its emission, `trunc(prize) * EmissionPower * -1`.
+    let mut with = w.safety.clone().unwrap();
+    with.rebuild(|f| quest::emit_all(&w, f));
+    let flags = std::mem::take(&mut w.flags);
+    let mut without = w.safety.clone().unwrap();
+    without.rebuild(|f| quest::emit_all(&w, f));
+    w.flags = flags;
+    let p = [spot.x, spot.y];
+    let power = m2_sim::num::st(300.0 * w.target_set.fear_flag_emission_power as f64 * -1.0);
+    assert!((with.value_at(k, p) - without.value_at(k, p) - power).abs() < 1e-3, "{} {} {power}", with.value_at(k, p), without.value_at(k, p));
+    for _ in 0..w.target_set.fear_flag_active_period {
+        quest::flags_new_day(&mut w);
+    }
+    assert!(w.flags.is_empty(), "the fear flag expired");
+}
+
+/// The day's income: castle money plus the kingdom's income bonus.
+#[test]
+fn install_income_bonus_adds_to_the_castle_income() {
+    let Some(mut w) = single_01(15) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let per = w.ents[&castle].generator.map_or(0.0, |g| g.per_day[0]);
+    let m0 = w.treasury(Some(k));
+    w.new_day(1);
+    let plain = w.treasury(Some(k)) - m0;
+    w.set_income_bonus(k, 50.0, 1000.0);
+    let m1 = w.treasury(Some(k));
+    w.new_day(2);
+    let bonus = w.treasury(Some(k)) - m1;
+    if per > 0.0 {
+        assert_eq!(plain, per);
+        assert_eq!(bonus, m2_sim::num::st(m2_game::economy::income::income_with_bonus(per, 50.0)));
+    }
 }
 
 /// Upgrading the warrior guild: the slot's cost is paid, max health rises
