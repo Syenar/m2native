@@ -34,7 +34,10 @@ fn commands_survive_encoding() {
 
 fn single_01(seed: u32) -> Option<World> {
     let vfs = m2_game::install::vfs()?;
-    Some(World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, seed).expect("single_01 loads"))
+    let mut w = World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, seed).expect("single_01 loads");
+    // A player who closes the script's message boxes at once.
+    w.script.auto_close = true;
+    Some(w)
 }
 
 fn frame(tick: u32, cmds: &[Command]) -> Frame {
@@ -1020,6 +1023,8 @@ fn install_every_mission_script_runs() {
             let mut log = Vec::new();
             for _ in 0..(secs * 1000 / TICK_MS) {
                 w.quant(TICK_MS);
+                // The player closes every message box at once.
+                while w.mission.close_message() {}
                 for ev in std::mem::take(&mut w.events) {
                     match ev {
                         Event::Unsupported(what) => unsupported.entry(what).or_default().push(dir.clone()),
@@ -1065,8 +1070,10 @@ fn install_single_01_ogre_walks_its_waypoints() {
     let (mut ordered, mut launched) = (None, None);
     for _ in 0..(240 * 1000 / TICK_MS) {
         w.quant(TICK_MS);
+        while w.mission.close_message() {}
         for ev in std::mem::take(&mut w.events) {
             if let Event::Quest { name, state: None, .. } = ev {
+                eprintln!("{} ms: {name} launched", w.now());
                 if name == "destroy_ogre_logo" {
                     launched = Some(w.now());
                 }
@@ -1083,6 +1090,8 @@ fn install_single_01_ogre_walks_its_waypoints() {
         }
     }
     eprintln!("ogre on its waypoints at {ordered:?} ms, destroy_ogre_logo launched at {launched:?} ms");
-    assert!(ordered.is_some(), "the ogre never took its waypoint order");
+    // The game gives the order at 135.3 s (oracle record_quests.js on
+    // single_01, message boxes closed at once): day 3 of 45 s days.
+    assert!(ordered.is_some_and(|t| (134_000..=137_000).contains(&t)), "the ogre took its waypoint order at {ordered:?}");
     assert!(launched.is_some(), "destroy_ogre_logo never launched");
 }

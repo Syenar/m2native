@@ -84,6 +84,11 @@ pub struct ScriptState {
     /// Abilities, artefacts and elixirs given by the script that the
     /// world's item and action model does not hold, per entity.
     pub given: BTreeMap<Id, Vec<String>>,
+    /// A lockstep session of several players: message boxes do not stop
+    /// the scripts there (Game::Multiplayer::Initialized in 0x6ea810).
+    pub multiplayer: bool,
+    /// Headless runs: the player closes every message box at once.
+    pub auto_close: bool,
 }
 
 impl ScriptState {

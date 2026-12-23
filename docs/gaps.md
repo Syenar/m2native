@@ -150,18 +150,21 @@ Script command use counts are over all `.mi` scripts. The handled set is in
 |---|---|---|---|
 | Triggers, quests, terms (Arrival, Annihilation, Building exist, Counter, Random, …), delays, if/while/for_each | done-unverified | missions.md §2-5; no oracle run (§8) | – |
 | Spawn (364), Set spawn prog, advisor and message (251+152), music and ambient, gold, diplomacy, fraction, delete | done-unverified | world/script.rs | – |
-| **Fog of war script command** (155 uses: reveal or hide zones) and **autofog zones** | missing | accepted with no effect (script.rs:342); exe@0x5333a0 AutofogZones/FogZones | M |
-| **Cut-scenes**: `css.play` (21), 44 css camera defs, CSSManager | missing | exe@0x551520 | L |
-| **Camera scripts**: `camera.linked_trajectory` (88), LinkedCameraPlayer | missing | exe@0x550760 | M |
-| `Waypoint` (84), `Protect entity` (106), `Attack entity` (34) | missing | Event::Unsupported (missions.md §5) | M |
-| `Experience` (18), `Unit action` (16), `Unit perk` (6), `Unit elixir` (3), `Unit artefact` (1), `Health lock` (4), `Pocket` (1), `player.regal_artefact` (5), `Cast spell` (7) | missing | Event::Unsupported; exe SC_Eperience, SC_UnitPerk, SC_HealthLock … | M |
-| `Link zone` (15), `Link fx` (21), `entity.spawn` (22), `gui.lock_item` (2) | missing | script.rs:342 (accepted, no effect) | S–M |
-| Terms `Check level` (3), `AI task active` (2), `Flag exist` (1); Invention, Perk and City-value terms | missing | not in script.rs term match; exe ST_CheckCityValue, SC_CheckUnitLevel … | S |
+| Fog of war script command (reveal) and autofog zones | done-unverified | missions.md §5; world/mstate.rs | – |
+| Cut-scenes (`css.play`, 44 css defs) and `camera.linked_trajectory`: script side, cut-scene mode, health lock | done-unverified (world) / missing (camera playback on screen: `Event::Script` is not drawn yet) | missions.md §5 | M (screen) |
+| `Waypoint`, `Protect entity`, `Attack entity`, spawn programs' AI tasks | done, partly verified | missions.md §5, §8 (order time matches the game in single_01; the ogre's walk does not yet) | – |
+| `Message box` stops the script until closed | done (world) / partial (screen: closed when the advisor panel goes away) | missions.md §5 | S (modal box) |
+| `Experience`, `Unit action`, `Unit perk`, `Health lock`, `Pocket`, `player.regal_artefact`, `Cast spell`, `Link zone`, `Link fx`, `entity.spawn`, `gui.lock_item`, `Update behaviour` | done-unverified | missions.md §5 | – |
+| `Unit artefact`, `Unit elixir` | partial: kept per entity, no artefact or elixir items in the port | missions.md §5 | S |
+| Terms `Check level`, `AI task active`, `Flag exist`, `Invention exist`, `Player spell casted`, tags counter | done-unverified | missions.md §4; every script item of every mission is known (`install_every_mission_script_runs`) | – |
 | Message box with tutorial video (`{Video …}`, 5 uses) | missing | data; m2-video exists | S |
-| single_01 winnable in live play | done-unverified | buildings are attackable since b686372; the ogre `Waypoint` quest still never fires (missions.md §8) | – |
+| single_01 winnable in live play | done-unverified | buildings are attackable since b686372; the ogre walks and its quest launches (later than in the game, missions.md §8) | – |
 | Campaign flow: map, open levels, completion | partial | saves.md §5 | – |
-| Campaign medals (gold, silver, bronze), carried heroes, the level's starting shop | missing | play.md; m2-game/src/campaign.rs traces medals; a won level counts as bronze | M |
-| Briefing window and campaign intermission movies (GameStateCampaignIntermission) | partial | exe@0x5a1860, @0x62c6c0; video.md "campaign intros/outros not traced" | M |
+| Campaign medals | done: every won level completes with gold (result 3), as 0x62d010 / 0x5a2d00 pass to CompleteLevel 0x760920; the game computes no silver or bronze | main.rs proceed | – |
+| Level's starting shop | partial: the mission's `upgrades_limitations` cap upgrades [I]; `hasStartingShop` is never read by the game | world/build.rs | S |
+| Carried heroes (lords) | missing | LordsTransferWindow exe@0x619c90 [U] | L |
+| Briefing window | done-unverified: BRIEFING with `#<level>_name` / `#<level>_desc`, Start / Back (0x62c6c0) | dialogs.rs | – |
+| Campaign movies | partial: `s_videoINTRO` on a new campaign (0x458550, a click skips), the map's `s_video`; outro list (CampaignCompleteInfo) and sound not played | menu.rs | S |
 | Lord transfer between Kingmaker campaign levels | missing | exe@0x619c90 | L |
 | Expansion campaigns: content loads under `--expansion N` (exp1 9, exp2 9, exp3 11 levels) | done-unverified | m2tool ls per edition; no end-to-end run of an expansion campaign | M (verify) |
 | Monster Kingdom playable monster faction (mks_ buildings, SelectRaceMonster) | done-unverified (single player data) / missing (MP race select) | exe Game::Ui SelectRaceMonster | M |
@@ -303,12 +306,12 @@ player can see or hear.
      * This first needs the list, scroll bar and progress bar behaviour and the
        runtime texts that ui.md lists as not done.
    * **Effort:** L.
-5. **Mission scripting gaps that break campaign stories.** Waypoint (84 uses),
-   Protect entity (106), Attack entity (34), Fog of war (155), camera
-   trajectories (88), cut-scenes (21) and the unit commands (Experience, Unit
-   action and perk, Health lock, and so on) are all skipped. Scripted assaults
-   never come, fog reveals never happen, and quests that depend on them can't
-   finish. single_01's ogre quest is one example.
+5. **Mission scripting gaps that break campaign stories.** Closed on the
+   world side (missions.md §4-5, §8): every term and command of every
+   mission runs, orders, fog reveals, cut-scene mode and message-box waits
+   included. Left: drawing the camera trajectories and cut-scenes on screen
+   (`Event::Script`), a modal message box, artefact and elixir items, and the
+   walk differences in §8. The plan below is kept for reference.
    * **Plan:**
      * Trace each `SC_*` atom (Game::TriggerSystem, 321 classes in REA).
      * Carry out Waypoint, Protect and Attack through the WaypointBold/Timid,
@@ -350,10 +353,10 @@ player can see or hear.
      * Trace lord commodities and the LordsTransferWindow (exe@0x619c90) for
        carrying lords between Kingmaker levels.
    * **Effort:** L.
-9. **Campaign progression fidelity.** Every win counts as bronze. Medals,
-   carried heroes, each level's starting shop, briefings and intermission
-   movies are missing, and the expansion campaigns have never been played end
-   to end.
+9. **Campaign progression fidelity.** Wins now complete with gold (the
+   game's only result), a briefing precedes each level, the intro and map
+   movies play and `upgrades_limitations` apply. Carried lords, the outro
+   movies and an end-to-end run of the expansion campaigns are left.
    * **Plan:**
      * Apply campaign.rs's traced medal conditions (0x75aae0) at mission end.
      * Trace GameStateCampaignIntermission (exe@0x5a1860) and BriefingWindow

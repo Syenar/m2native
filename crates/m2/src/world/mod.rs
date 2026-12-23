@@ -209,6 +209,8 @@ pub enum Command {
     /// Kingdom `kingdom` casts `spell` at (x, y) on `target` (the entity
     /// under the cursor), SpellCastUserAction.
     Cast { kingdom: u8, spell: String, x: f32, y: f32, target: Option<Id> },
+    /// The local player closed a script's message box (CloseM2MsgBox).
+    CloseMessage,
 }
 
 /// Little-endian reader of a command's bytes.
@@ -306,6 +308,7 @@ impl Command {
                 }
                 v.extend_from_slice(&target.unwrap_or(u32::MAX).to_le_bytes());
             }
+            Command::CloseMessage => v.push(30),
         }
         v
     }
@@ -324,6 +327,7 @@ impl Command {
             9 => Command::DeleteFlag { flag: r.u32()? },
             10 => Command::Invent { building: r.u32()?, invention: r.str()? },
             11 => Command::Cast { kingdom: r.u8()?, spell: r.str()?, x: r.f32()?, y: r.f32()?, target: Some(r.u32()?).filter(|&t| t != u32::MAX) },
+            30 => Command::CloseMessage,
             _ => return None,
         };
         r.end(c)
@@ -925,6 +929,9 @@ impl World {
                     self.events.push(Event::Message(format!("cannot cast {spell}: {e:?}")));
                 }
             }
+            Command::CloseMessage => {
+                self.mission.close_message();
+            }
         }
     }
 
@@ -973,6 +980,9 @@ impl World {
         }
         self.script_quant(now);
         script::run(self, now);
+        if self.script.auto_close {
+            while self.mission.close_message() {}
+        }
         quest::quant(self, now);
         self.spawners(delta);
         self.production(delta);

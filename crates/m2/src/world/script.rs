@@ -4,13 +4,10 @@
 //! Terms: Arrival (player units, tagged entities, entity models, any unit in
 //! a zone), Annihilation (tagged, all tagged), Building exist, Building
 //! upgrade, Tags count, Check health, Check player gold, Counter (days in
-//! m2-game, raw here). Actions: music and ambience, Message box and Show
-//! Advisor (advisor messages), Spawn (zone and random zone), Set spawn prog
-//! and Set rnd spawn prog, Update spawner, Go safety building, gold, Change
-//! fraction, Delete entity, Diplomacy. Camera moves, fog of war, cut-scenes,
-//! effects and interface locks are accepted and do nothing (the port has no
-//! fog reveal or cut-scene player yet). Everything else is reported once as
-//! unsupported (`Event::Unsupported`).
+//! m2-game, raw here). Every term and action of the install's missions is
+//! carried out (docs/missions.md §4-5): orders through `orders`, the script
+//! state (locks, links, autofog, cut-scenes) in `mstate`. Anything else is
+//! reported once as unsupported (`Event::Unsupported`).
 
 use m2_game::mission::run::{Mission, MissionEvent, MissionWorld};
 use m2_game::mission::{compare, Action, Props, QuestState, Term};
@@ -277,9 +274,12 @@ impl MissionWorld for Adapter<'_> {
             "arrival" => {
                 let observe = p.str("observe type").unwrap_or_default().to_ascii_lowercase();
                 let Some(zone) = self.zone(p, "zone") else {
-                    // A named-entity arrival without a zone holds (0x6fab70
-                    // packs true when the zone is not found).
-                    return Some(observe == "named entity");
+                    // 0x6fab70 packs true when eZones::Find finds no zone,
+                    // but in the game single_01's visit_mage (an `or` with a
+                    // zone-less, name-less Named entity arrival) stays
+                    // unlaunched for 400 s (oracle record_quests.js) [O]; why
+                    // the empty zone id is not "not found" there is [U].
+                    return Some(false);
                 };
                 let kingdom = p.str("kingdom").and_then(|k| self.kingdom(&k));
                 let inside = |e: &&super::Ent| e.alive && e.visible() && in_zone(e.pos, zone);
@@ -795,6 +795,25 @@ impl MissionWorld for Adapter<'_> {
         self.cinematic(&format!("css {name}"), len);
         self.w.events.push(Event::Script(ScriptFx::CutScene { name: name.to_owned(), keys }));
         m2_game::mission::parse_commands(Some(css)).ok()
+    }
+
+    /// SC_MessageBox atom 0x6ea810: while a cut-scene plays the box waits
+    /// (suspended, not shown) [O].
+    fn holds(&mut self, a: &Action) -> bool {
+        a.name == "message box" && self.w.script.cinematic.is_some() && !self.w.script.multiplayer
+    }
+
+    /// 0x6ea810: a box for the local player suspends the script until the
+    /// player closes it, outside multiplayer; a box for another kingdom
+    /// shows nothing and goes on [O].
+    fn waits_for_player(&mut self, a: &Action) -> bool {
+        if a.name != "message box" || self.w.script.multiplayer {
+            return false;
+        }
+        // No kingdom: the box is not shown and nothing waits (0x654bb0
+        // finds no player).
+        let k = a.props.str("kingdom").and_then(|k| self.kingdom(&k));
+        k.is_some() && k == self.w.player
     }
 
     fn is_player_kingdom(&self, name: &str) -> bool {

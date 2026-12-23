@@ -54,6 +54,17 @@ pub trait MissionWorld {
     fn css_commands(&mut self, _name: &str) -> Option<Vec<Cmd>> {
         None
     }
+    /// Not yet: the action runs on a later quant (a Message box while a
+    /// cut-scene plays, 0x6ea810 suspends without showing it).
+    fn holds(&mut self, _a: &Action) -> bool {
+        false
+    }
+    /// After running the action the thread waits until the player closes
+    /// what it showed ([`Mission::close_message`]): a single-player
+    /// Message box (eStack::Suspend in 0x6ea810 until CloseM2MsgBox).
+    fn waits_for_player(&mut self, _a: &Action) -> bool {
+        false
+    }
 }
 
 /// What the script reports to the presentation.
@@ -116,6 +127,8 @@ pub struct Thread {
     subject: Option<u32>,
     /// Who started it (trigger or quest name), for debugging.
     pub owner: String,
+    /// Waits for the player to close a message box.
+    pub waiting: bool,
 }
 
 /// Commands run per thread per quant before it is forced to yield (a
@@ -288,6 +301,7 @@ impl Mission {
             last: None,
             subject: None,
             owner,
+            waiting: false,
         };
         self.step(w, &mut t, now);
         if !t.frames.is_empty() {
@@ -311,7 +325,7 @@ impl Mission {
 
     /// Run a thread until it waits or ends.
     fn step(&mut self, w: &mut dyn MissionWorld, t: &mut Thread, now: i64) {
-        if now < t.wait_until || t.last == Some(now) {
+        if now < t.wait_until || t.last == Some(now) || t.waiting {
             return;
         }
         t.last = Some(now);
@@ -413,7 +427,19 @@ impl Mission {
                     }
                 }
                 Cmd::Con(s) => self.events.push(MissionEvent::Console(s)),
-                Cmd::Action(a) => self.act(w, &a, t.subject, now),
+                Cmd::Action(a) => {
+                    if w.holds(&a) {
+                        if let Some(Frame::Block { pc, .. }) = t.frames.last_mut() {
+                            *pc -= 1;
+                        }
+                        return;
+                    }
+                    self.act(w, &a, t.subject, now);
+                    if w.waits_for_player(&a) {
+                        t.waiting = true;
+                        return;
+                    }
+                }
             }
         }
     }
@@ -594,6 +620,7 @@ struct ThreadSave {
     last: Option<i64>,
     subject: Option<u32>,
     owner: String,
+    waiting: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -604,6 +631,24 @@ enum FrameSave {
 }
 
 impl Mission {
+    /// The player closed the oldest message box a script waits on: its
+    /// thread goes on (CloseM2MsgBox sets the atom's +0x2d) [O; one box per
+    /// close, oldest first: I].
+    pub fn close_message(&mut self) -> bool {
+        match self.threads.iter_mut().find(|t| t.waiting) {
+            Some(t) => {
+                t.waiting = false;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Scripts waiting on a message box.
+    pub fn messages_open(&self) -> usize {
+        self.threads.iter().filter(|t| t.waiting).count()
+    }
+
     /// The state a save game stores.
     pub fn save(&self) -> MissionSave {
         let mut lists: Vec<Arc<Vec<Cmd>>> = Vec::new();
@@ -634,6 +679,7 @@ impl Mission {
                 last: t.last,
                 subject: t.subject,
                 owner: t.owner.clone(),
+                waiting: t.waiting,
             })
             .collect();
         let counters = self.counters.clone();
@@ -668,7 +714,7 @@ impl Mission {
                     FrameSave::ForEach { body, items, next } => Frame::ForEach { body: get(&lists, body)?, items, next },
                 });
             }
-            threads.push(Thread { frames, wait_until: t.wait_until, last: t.last, subject: t.subject, owner: t.owner });
+            threads.push(Thread { frames, wait_until: t.wait_until, last: t.last, subject: t.subject, owner: t.owner, waiting: t.waiting });
         }
         self.counters = s.counters;
         self.triggers = s.triggers;

@@ -246,8 +246,16 @@ impl Game {
                     self.world.command(&c);
                 }
             }
+            let new_message = self.world.events.iter().any(|e| matches!(e, Event::Message(_)));
             self.world.quant(ms);
+            let new_message = new_message || self.world.events.iter().any(|e| matches!(e, Event::Message(_)));
             self.after_quant();
+            // A script waits on a message box (0x6ea810): it is closed when
+            // the advisor panel showing it goes away [I: the port shows the
+            // box as the advisor panel, not as a modal dialog].
+            if self.world.mission.messages_open() > 0 && !self.hud.showing_message() && !new_message {
+                self.command(Command::CloseMessage);
+            }
         }
         self.cam.update(&self.scene, (ms as f32 * 0.1).min(50.0));
         self.time += ms as f32 / 1000.0;

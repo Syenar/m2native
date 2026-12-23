@@ -105,13 +105,15 @@ impl Waypoints {
         w
     }
 
-    /// The group's first waypoint (0x5255a0): the one no other waypoint of
-    /// the group leads to, else the first listed [I: the exe takes the
-    /// first of its id map whose group matches].
+    /// The group's first waypoint (0x5255a0): the first entry of the
+    /// waypoint map (keyed by eRemapableId) whose group matches, which is
+    /// not the head of the chain: single_01's `ogre_path` lists 10..13
+    /// then 7..9 (9 leads to 10) and the game's ogre walks 10 → 13, reaching
+    /// `ogre_appear` 16 s after the order (oracle record_quests.js) [O]. The
+    /// map's key order is taken as the file order [I].
     pub fn start(&self, group: &str) -> Option<String> {
         let (_, ids) = self.groups.iter().find(|(g, _)| g.eq_ignore_ascii_case(group.trim()))?;
-        let led_to = |id: &String| ids.iter().any(|o| self.points.get(o).is_some_and(|p| p.next.contains(id)));
-        ids.iter().find(|id| !led_to(id)).or(ids.first()).cloned()
+        ids.first().cloned()
     }
 }
 

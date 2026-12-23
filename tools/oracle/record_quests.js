@@ -9,9 +9,19 @@
 //
 // Writes <tmp>/m2oracle-<pid>-quests.jsonl:
 //   {ev:"quest", t, name, launched, result}   a quest's state changed
-//   {ev:"day", t, day}                        every 10 s of game time: the
-//                                             days counter is not read, t only
+//   {ev:"tick", t}                            every 10 s (real time)
+//   {ev:"order", t, kind}                     a script order: waypoint
+//       (0x4c8050), protect (0x4c7f20), attack_zone (0x4c7d10), attack
+//       (0x682ae0)
+//   {ev:"msgbox", t}                          a message box closed at once
+//
+// With CLOSE_BOXES the script's message boxes are closed as soon as they
+// suspend the script (what a player clicking OK at once does): the
+// SC_MessageBox atom 0x6ea810 goes on when its +0x2d (closed) is set while
+// +0x2c (shown) is set. Without it the first box stops the script for good
+// in an unattended run.
 'use strict';
+const CLOSE_BOXES = true;
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const out = new File(dir + '/m2oracle-' + Process.id + '-quests.jsonl', 'w');
 const emit = (o) => { out.write(JSON.stringify(o) + '\n'); out.flush(); };
@@ -50,5 +60,14 @@ Interceptor.attach(at(0x669310), {
     }
   },
 });
+for (const [va, kind] of [[0x4c8050, 'waypoint'], [0x4c7f20, 'protect'], [0x4c7d10, 'attack_zone'], [0x682ae0, 'attack']]) {
+  Interceptor.attach(at(va), { onEnter() { emit({ ev: 'order', t: now(), kind }); } });
+}
+if (CLOSE_BOXES) {
+  Interceptor.attach(at(0x6ea810), { onEnter() {
+    const a = this.context.ecx;
+    if (a.add(0x2c).readU8() && !a.add(0x2d).readU8()) { a.add(0x2d).writeU8(1); emit({ ev: 'msgbox', t: now() }); }
+  } });
+}
 setInterval(() => emit({ ev: 'tick', t: now() }), 10000);
 send({ quests: 'recording' });

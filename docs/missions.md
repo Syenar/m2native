@@ -107,9 +107,17 @@ an empty defeat condition was not found **[U]**.
 | `Annihilation {Entity type Tagged} {tag}` | some tagged entity is dead | `TagAnnihilation` 0x6fd120 [O] |
 | `inverse` on a term | the result is negated (`{! ...}` prefix) | 0x6fd0c0 [O] |
 | `Arrival {Observe type ...} {zone} {count}` | Player unit / Tagged entity / Entity model in the zone, at least `count` | tagged 0x6faea0 [O]; others [I] |
-| `Arrival {Observe type "Named entity"}` | zone not found → **true**; no name → any entity in the zone | 0x6fab70 [O] |
+| `Arrival {Observe type "Named entity"}` | no zone → **false** in the port: 0x6fab70 packs true when eZones::Find finds nothing, yet in the game single_01's `visit_mage` (an `or` with a zone-less, name-less one) stays unlaunched until `ogre_near_castle` (record_quests.js, §8) [O]; why is [U]. No name → any entity in the zone | 0x6fab70 [O] |
 | `Building exist {kingdom} {building} {count} {operation} {zone} {completely_built}` | count of the kingdom's buildings compared with `count` | [I] |
-| `Tags count`, `Check health`, `Check player gold`, `Counter {type raw}` | counts compared with `Operation` | [I] |
+| `Tags count`, `Check player gold` | counts compared with `Operation` | [I] |
+| `Check health {tag} {operation} {health}` | percent = round(hp / max × 100); `==` / `!=` with a 0.05 tolerance; every tagged entity overwrites the result, so the last one decides | SC_CheckHealth 0x6f7bb0 [O] |
+| `Counter {type raw}` | the kingdom's living entities of the defs plus those ordered at its guilds **equal** `count` | raw_counter 0x7071f0 / 0x706bf0 [O] |
+| `Counter {type tags}` | entities with the tag (units only while alive) equal `count` | tags_counter 0x7064c0 [O] |
+| `Check level {level}` | some matching entity (tag, name or raw) has at least `level` | SC_CheckUnitLevel 0x6f5e10 / 0x6f5fd0 / 0x6f6070 [O] |
+| `AI task active {type all/any} {tag} {zone} {task}` | the tagged entities (in the zone) running protect (ProtectEntityTask), sleep (SleepTask) or the aggressive mode; all: every one and at least one; any: one | 0x6f8a30 / 0x6f8b00, checkers 0x6f93e0 [O; task names I] |
+| `Flag exist {kingdom} {flag_type} {cost} {type raw/tag/zone}` | a flag of the kingdom of that type worth at least `cost` on a matching entity or in the zone | 0x700060 / 0x700ad0 / 0x700a50 [O; type names I] |
+| `Invention exist {kingdom} {invention}` | some matching building of the kingdom and the kingdom has the invention | 0x6f17e0 / 0x6f18c0 [O] |
+| `Player spell casted {spell}` | the last spell cast (event 0x6ddd29) is this one; never reset | 0x703f00..0x704180 [O] |
 | `Counter {type days} {count} {current}` | days since first checked + `current` ≥ `count` | [I] |
 | `Random {MaxRndValue} {Operation} {Value}` | a draw in 1..=MaxRndValue compared with Value | [I: range] |
 | `Randomization`, `Autolaunch` | true | [I] |
@@ -134,22 +142,84 @@ every other active kingdom gets 0x6ad01e (lost), and the player loses when
 theirs is one of those. `Lose mission` is the mirror [I: the atom near
 0x6e12b0 was not read line by line].
 
-Carried out by the world (`m2/src/world/script.rs`): `Play ambient`, `Play
-music`, `Message box` and `Show Advisor` (the advisor message, when meant
-for the local player's kingdom or no kingdom), `Spawn` (zone spawn, random
+Carried out by the world (`m2/src/world/script.rs`, orders in
+`world/orders.rs`, the rest of the script state in `world/mstate.rs`):
+`Play ambient`, `Play music`, `Show Advisor`, `Spawn` (zone spawn, random
 zone; fx spawn is presentation only), `Set spawn prog`, `Set rnd spawn prog`,
 `Update spawner`, `Go safety building`, `Change player gold` /
-`player.change_gold`, `Change fraction`, `Delete entity`, `Diplomacy`.
+`player.change_gold`, `Change fraction`, `Delete entity`, `Diplomacy`, and:
 
-Accepted with no effect yet (no fog reveal, cut-scene or camera script in the
-port): `Fog of war`, `camera.linked_trajectory`, `css.play`, `entity.spawn`,
-`Link fx`, `gui.lock_item`.
+* `Message box` (SC_MessageBox atom 0x6ea810, ev_256169c5…) [O]: for the
+  local player's kingdom outside multiplayer the box is shown and the script
+  thread is **suspended until the player closes it** (CloseM2MsgBox sets the
+  atom's +0x2d); while a cut-scene plays the box waits unshown; a box for
+  another kingdom, or with no kingdom, shows nothing and goes on. In the port
+  the thread waits (`Thread::waiting`, saved) until `Command::CloseMessage`
+  (`Mission::close_message`, oldest box first [I]); the game sends it when
+  the advisor panel showing the text goes away [I: no modal box yet]. In an
+  unattended run of the game the first box of single_01 stops its
+  `mission_start` thread for good (§8).
+* Orders (golem strategy: SetStrategy(0) then ExecuteOrder 0x4b4e40; the
+  behaviour runs the order at its next update, or at once when it already
+  runs) [O]:
+  * `Waypoint {type} {Tag} {Path} {Mode}` 0x4c8050: `pacific` →
+    WaypointTimidTask, `aggressive` / `ultra_agressive` / `berserk_agressive`
+    → WaypointBoldTask (is_agressive for ultra, is_berserk for berserk). The
+    walk starts at the first waypoint of the group in the waypoint map
+    (0x5255a0; file order [I]), then each waypoint's first transition
+    (0x525400). Bold: every `m2WaypointBoldTask_UpdateTime` (1 s) it looks for
+    enemies within the internal radius (15) of the waypoint (of itself when
+    berserk) and fights them until the zone is clear (AttackEntityInZone,
+    0x50aa30), then goes on with the closer of the current and the next
+    waypoint. Reaction 0x524db0 (ev_dcb27b4e…): the sub-task first, then
+    fight the attacker when aggressive, berserk, or the attacker is within
+    the external radius (20) of the waypoint.
+  * `Protect entity` 0x4c7f20: each protector protects the nearest protected
+    entity (tag, raw, zone) with `Protect_radius` (ProtectEntityTask; every
+    0.6 s the enemies within the radius of the target are fought, else it
+    walks back past 5 + the target's radius).
+  * `Attack entity`: by zone, AttackEntityInZone on the zone's circle with r
+    and 1.25 r (0x4c7d10 / 0x4c7e30); by raw or tag, attacker i takes target
+    i mod n (0x682ae0) [O; the order of the targets, nearest first: I].
+  * Spawn programs' `AI task` blocks (waypoints, attack_in_zone, protect,
+    attack) give the same orders to what they spawn.
+  * `Update behaviour`: SetStrategy(1), back to everyday life (0x6a1670).
+* `Experience {count}`: LevelExt::AddXP with level-ups (0x56a460) [O].
+* `Unit perk` add / remove (0x66dfc0 / 0x66d9f0), `Unit action` add / remove
+  (0x70d110 / 0x70c900; a def action is switched on or off, others are kept
+  aside), `Unit artefact` / `Unit elixir` (kept per entity: the port's item
+  model has no artefacts or elixirs yet) [O].
+* `Health lock {Mode lock/unlock}`: Health +0x2d; a locked health ignores
+  every change (also every health while a cut-scene plays,
+  m2GlobalHealthLock) [O].
+* `Pocket`: the unit comes out of a random `out_logovo` lair [I: the steps
+  were not all read].
+* `Cast spell`: the spell's effects for the local player at each tagged
+  entity, at one random zone of the list, or at the script entity; no mana,
+  gold or cooldown [O].
+* `player.regal_artefact` add / remove (RegalList, at most 50) [O].
+* `Link zone`: the zones follow the first tagged entity (zone_linker) [O;
+  following each quant: I].
+* `Fog of war`: reveals only. Zones: each zone's circle is explored for good
+  for the kingdom and its allies (OpenZone 0x59c920); tag or name: each
+  entity's FogVisor disc (disabled visors skipped); no kingdom → nothing [O].
+  `autofog_zones` (43 missions): one not-opened zone per quant, round robin;
+  when a unit of the local player is inside, it opens with every not-opened
+  zone that touches it, transitively (0x533730, 0x534560) [O].
+* `camera.linked_trajectory {Trajectory}`: the trajectory of
+  `/gameData/CSS/camera_trajectories.set` relative to the entity; the
+  script does not wait; the game enters the cut-scene mode for the
+  trajectory's length [O]. `css.play {css}`: `entity/css/<name>.def`
+  (`{css <commands>}`) runs as a script of its own (its Spawn, Waypoint,
+  camera commands; `branch` holds a parallel camera) and the cut-scene mode
+  lasts for its camera keys (StartCSS 0x5516f0: HUD hidden, input locked,
+  speed 1, every health locked; one at a time) [O]. The world reports both
+  as `Event::Script(ScriptFx::…)` for the screen.
+* `Link fx`, `entity.spawn`, `entity.delete` (Delete without a kill),
+  `gui.lock_item` (locked buttons kept in the script state and reported).
 
-Not carried out (reported once each as `Event::Unsupported`): `Waypoint`,
-`Protect entity`, `Attack entity`, `Experience`, `Unit perk`, `Unit action`,
-`Unit artefact`, `Unit elixir`, `Cast spell`, `Health lock`, `Link zone`,
-`Update behaviour`, `Building upgrade` (as a command), `Pocket`,
-`player.regal_artefact`, and the rarer ones.
+Every term and command of every `.mi` of the four editions is known
+(§7: 0 unknown; 22 items were unsupported before).
 
 Commands per quant: a thread runs until a delay; a `while` loop body runs at
 most once per quant, so a loop without a delay yields every 50 ms game quant
@@ -185,19 +255,46 @@ mission-end lines.
   game and the three expansions parses; delays are finite; fewer than 1 in 20
   `Update trigger` / `Update quest` commands name a missing item (the data
   has a few).
+* `m2` `world::tests::install_every_mission_script_runs`: every mission of
+  the four editions loads; every term and command of its script is tried
+  once against the world (none may be unknown) and the mission runs
+  `M2_SCRIPT_SECS` (60) game seconds with message boxes closed at once (no
+  `Event::Unsupported`). `M2_SCRIPT_ONLY=dir` runs one; quest launches and
+  results are printed. `install_single_01_ogre_walks_its_waypoints`: the
+  ogre's Waypoint order at day 3 and `destroy_ogre_logo` launching.
 * `m2` `world::tests::install_single_01_destroying_the_houses_wins`: both
   quests launch at the start, the opening advisor message plays; when every
   `rouge_house` is gone, the quest is won, the `D5` message plays and five
   seconds later the mission is won. `install_single_01_losing_the_castle_loses`:
   the castle's annihilation loses the mission.
 
-## 8. Not verified
+## 8. Checked against the game, and not verified
 
-* No run of the original game was recorded for this; the polling order,
-  the per-quant loop limit and the `Random` range are read or inferred, not
-  compared.
+`tools/oracle/record_quests.js` records quest launches and results with the
+game time, script orders (Waypoint, Protect, Attack) and, with
+`CLOSE_BOXES`, closes message boxes as soon as they stop a script. Two runs
+of single_01 (recordings in `target/oracle-recordings`, not committed):
+
+* Unattended (no box closed): `destroy_roug_houses` launches at 0.06 s;
+  `visit_mage` and the disabled `destroy_ogre_logo` stay unlaunched for
+  390 s; no order is given: the opening message box stops `mission_start`.
+* Boxes closed at once: the box closes at 0.1 s; three Protect orders at
+  45.1 s (day 1); the ogre's Waypoint and the hunters' orders at 135.3 s
+  (day 3; the port: 135.1 s, the test asserts 134-137 s); `visit_mage`
+  launches at 151.7 s (`ogre_near_castle`: the ogre reached `ogre_appear`
+  16.4 s after its order); the trigger's next box at 162.9 s.
+* The port's ogre reaches `ogre_appear` later (visit_mage at 212.5 s): it
+  starts from inside its lair at (-18, -98) where `Go safety building` put
+  it, and on the way the sensor's enemy-in-sight reaction makes it fight the
+  player's mill near waypoint 11 for about 50 s (0x524db0 fights an
+  attacker within 20 of the waypoint; whether the game's sensor reports
+  buildings is [U]). Where the game's ogre is at 135 s was not recorded.
+
+Not verified: the polling order, the per-quant loop limit and the `Random`
+range; the other missions' quest times.
 * In live play single_01 cannot reach its victory yet: units never attack
   buildings in the port, so the rogue houses stand. The world test removes
   them directly.
-* `Waypoint` does not move units, so single_01's ogre never walks to the
-  castle and `ogre_near_castle` (and the quest it unlocks) does not fire.
+* single_01's ogre walks its waypoints and `ogre_near_castle` fires
+  (`install_single_01_ogre_walks_its_waypoints`), later than in the game
+  (above).
