@@ -144,7 +144,7 @@ theirs is one of those. `Lose mission` is the mirror [I: the atom near
 
 Carried out by the world (`m2/src/world/script.rs`, orders in
 `world/orders.rs`, the rest of the script state in `world/mstate.rs`):
-`Play ambient`, `Play music`, `Show Advisor`, `Spawn` (zone spawn, random
+`Play ambient`, `Play music`, `Spawn` (zone spawn, random
 zone; fx spawn is presentation only), `Set spawn prog`, `Set rnd spawn prog`,
 `Update spawner`, `Go safety building`, `Change player gold` /
 `player.change_gold`, `Change fraction`, `Delete entity`, `Diplomacy`, and:
@@ -155,10 +155,27 @@ zone; fx spawn is presentation only), `Set spawn prog`, `Set rnd spawn prog`,
   atom's +0x2d); while a cut-scene plays the box waits unshown; a box for
   another kingdom, or with no kingdom, shows nothing and goes on. In the port
   the thread waits (`Thread::waiting`, saved) until `Command::CloseMessage`
-  (`Mission::close_message`, oldest box first [I]); the game sends it when
-  the advisor panel showing the text goes away [I: no modal box yet]. In an
+  (opcode 30; `Mission::close_message`, oldest box first [I]). In an
   unattended run of the game the first box of single_01 stops its
   `mission_start` thread for good (§8).
+* `Show Advisor {title} {message} {picture} {Kingdom} {pause_script}`
+  (eAtom_show_advisor, vftable 0x8bb580, execute 0x6e73c0 → 0x6e6da0;
+  ev_54fc5097…) [O]: the **same GAME_MSG box** (0x5de4d0 → the message
+  queue 0x5de410), shown unless the kingdom is found and is not the local
+  player's; with `pause_script` the script is suspended until the box's close
+  event 0x6ddd35 names it (handler 0x6e7010 sets +0x2d), without it the
+  script goes on. Unlike Message box it does not wait for a cut-scene. [R]
+  12_tradepost (§8): its `mission_start` Show Advisor with `pause_script`
+  holds the trigger's cut-scene and spawn programs until it is closed.
+* The box on screen (port `m2/src/msgbox.rs`): GAME_MSG
+  (`Game::Ui::M2MessageBox`, registered 0x5de300, filled 0x5df660) with the
+  title in `win_title_text4`, the text in `win_text`, the picture texture in
+  `win_image` and only `but_ok`; boxes show one at a time, oldest first, and
+  the game keeps running under them [R: single_01 ran 390 s with the first
+  box open]. OK, Enter or Escape closes the front box and, when its script
+  waits, sends `Command::CloseMessage` [I: the keys, through
+  StandartDialogHotKeyProcessor]. Boxes a script still waits on are kept in
+  the world state (`ScriptState::boxes`), so a loaded game shows them again.
 * Orders (golem strategy: SetStrategy(0) then ExecuteOrder 0x4b4e40; the
   behaviour runs the order at its next update, or at once when it already
   runs) [O]:
@@ -212,11 +229,51 @@ zone; fx spawn is presentation only), `Set spawn prog`, `Set rnd spawn prog`,
   trajectory's length [O]. `css.play {css}`: `entity/css/<name>.def`
   (`{css <commands>}`) runs as a script of its own (its Spawn, Waypoint,
   camera commands; `branch` holds a parallel camera) and the cut-scene mode
-  lasts for its camera keys (StartCSS 0x5516f0: HUD hidden, input locked,
-  speed 1, every health locked; one at a time) [O]. The world reports both
-  as `Event::Script(ScriptFx::…)` for the screen.
+  lasts for its camera keys [O; I: the game ends it when the css entity is
+  deleted (CSS manager 0x552240, event 0x32e7), the port at the camera's last
+  key]. The world reports both as `Event::Script(ScriptFx::…)` with the
+  keys, for the screen (§5.1).
 * `Link fx`, `entity.spawn`, `entity.delete` (Delete without a kill),
   `gui.lock_item` (locked buttons kept in the script state and reported).
+
+### 5.1 Cut-scenes on screen
+
+Camera keys (`eKeyFrame`, scene.dll) [O]: +4 position, +0x10 look-at,
++0x1c field of view (the defs give degrees, × 0.017453292), +0x20 time,
++0x40 / +0x44 ease from / to, +0x48 tension (1). eTrajectory::Build
+0x100e9120 makes Hermite tangents (first key next − cur, last cur − prev,
+the others (cur − prev) + (prev + next − 2 cur) / 2, all / tension, tension
+below 1e-5 → 0.1; none under two keys); eKeyFrame::Ease 0x100e9060;
+Calculate 0x100e93b0; CalcFrame 0x100e95b0 stops past the last key unless
+it loops. ePlayer::HandleEvent 0x100e86e0 moves the camera each frame: target
+= look-at, distance = |look-at − position|, view angle acos(d.z) − π/2, yaw
+−π/2 − atan2(d.y, d.x), the key's field of view. LinkedCameraPlayer
+(ctor 0x550760, quant 0x550800) adds the entity's position to the look-at.
+Port: `m2/src/cinema.rs` (tests for the ease, the Hermite keys and the
+camera).
+
+The cut-scene mode (CSSManager, static 0xacb3c0; StartCSS 0x5516f0,
+FinishCSS 0x551fc0) [O]: StartCSS saves the camera and runs
+`{m2GUIVisible 0}{m2GuiShutter 1}{m2LockGuiInput 1}{m2SetGameSpeed 1}
+{m2ClipCam 0}{m2GlobalHealthLock 1}{m2FadeOut <m2CSSFadeTime>}`; FinishCSS
+shows the GUI again, unlocks health, sets speed 1, fades and restores the
+camera and the selection. Escape, Enter or Space (DIK 1, 0x1c, 0x39; key
+handler 0x551950) while it plays run `{m2Rewind}` (0x5518d0; state 2), whose
+atom 0x551c10 fades to black for 10 000 000 s and sets the game speed to
+`m2EndCSSSpeedFactor` = 20 (static init 0x86475a, float 0x88d8a8,
+ev_ef0d26b4…, ev_15c5ff17…); `m2CSSFadeTime` = 1 s (ev_20b23f4b…). The
+screen fader (ctor 0x550ce0, quant 0x550d50, draw 0x550dd0) adds dir / secs
+× delta to its alpha while it lies in 0..1 and then switches off.
+
+Port: the world keeps the cut-scene (`ScriptState::cinematic`, start, skip
+flag; speed 1 at the start, `Command::SkipCinematic` (opcode 31) sets speed
+20, speed 1 again at the end, and message boxes wait 1 s after it for the
+fade). The screen (`Game::cinema`) plays the keys, hides the HUD, draws the
+shutter bars (10 % of the height [I: the shutter's look was not found,
+`m2GuiShutter` only sends `shutter/on` to the scene view, 0x63fba0]) and the
+fader, ignores mouse and keys except the three skip keys, and puts the
+player's camera back at the end. [I] which fader atom is m2FadeOut and which
+m2FadeIn (0x551430 alpha 1 falling / 0x5513d0 alpha 0 rising).
 
 Every term and command of every `.mi` of the four editions is known
 (§7: 0 unknown; 22 items were unsupported before).
@@ -312,8 +369,38 @@ of single_01 (recordings in `target/oracle-recordings`, not committed):
   game's inside point [I: where UseBuilding parks a unit inside is not
   traced].
 
+Three more missions, hidden copies started with `startmission.js` (which
+now takes a location file, so campaign levels start too, as single
+missions without the campaign state) and recorded with boxes closed at once
+(`record_quests.js` now also closes Show Advisor boxes with
+`pause_script`). The port: `--shot --close-boxes` with `M2_TRACE_ORDERS=1`.
+[R] marks what matched:
+
+| Mission (game s) | Game | Port |
+|---|---|---|
+| single_02, 870 s | 4 quests launched 0.06; 2 Protect 0.06; box 0.13; Attack-zone groups every ~45 s from 245.07: 4, 4, 4, 3, 1, then 605-830: 3, 3, 2, 2, 2, 2 | quests 0.05 [R]; box 0.1 [R]; no Protect (below); groups 245.05, 290.10, 335.15: 4, 4, 4 [R], then 1 per group from 515 s |
+| single_03, 870 s | quest 0.06; box 0.13; 4 Waypoints 450.1; Protect 640.2; `defend_castle` **lost 747.6** (the castle fell), box 747.6; Protect 840.2 | quest 0.05 [R]; box 0.1 [R]; castle falls at 418 s, quest lost; 2 Waypoints 450.05 |
+| 12_tradepost (campaign_01), 400 s | 2 of 4 quests launched 0.06 [R]; Show Advisor closed 0.13; Protect 101.18, 151.21, 201.26 | 2 quests 0.05; box 0.1; cut-scene 0.2-9.6 s; Protect 101.1, 151.1, 201.1 [R] |
+| single_01 (above), 230 s | Protect ×3 45.14; at 135.32 Waypoint 1, Attack-zone 6, Protect 3 | 45.15; at 135.15 the same 1, 6, 3 [R] |
+
+Fixed from these runs: Show Advisor with `pause_script` now suspends the
+script (12_tradepost: unclosed, the game gives no order for 470 s; the port
+used to run the cut-scene and spawn programs at once).
+
+Differences left:
+* single_02's opening `Protect entity` guards `temple1` / `temple2`, tags of
+  `place_temple`, a map object the port does not make a world entity (only
+  gameplay buildings and units are), so the two earth elementals get no
+  order.
+* The spawn-program cadence: the port's spawner fires every 45.05 s (its
+  f32 timer reaches 45 one 50 ms quant late), the game's every 44.98-45.01 s
+  with its varying quants.
+* Fights: single_03's castle falls 330 s early in the port, and single_02's
+  later groups are smaller (units die differently); single_01's ogre is late
+  (above).
+
 Not verified: the polling order, the per-quant loop limit and the `Random`
-range; the other missions' quest times.
+range.
 * In live play single_01 cannot reach its victory yet: units never attack
   buildings in the port, so the rogue houses stand. The world test removes
   them directly.

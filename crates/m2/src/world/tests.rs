@@ -143,7 +143,7 @@ fn install_single_01_destroying_the_houses_wins() {
         events.append(&mut w.events);
     }
     assert!(events.iter().any(|e| matches!(e, Event::Quest { name, state: None, .. } if name == "destroy_roug_houses")), "the main quest launches");
-    assert!(events.iter().any(|e| matches!(e, Event::Message(m) if m.contains("D1"))), "the opening advisor message");
+    assert!(events.iter().any(|e| matches!(e, Event::Message(m) | Event::MessageBox { message: m, .. } if m.contains("D1"))), "the opening advisor message");
     assert_eq!(w.outcome, None);
     let houses: Vec<Id> = w.ents.values().filter(|e| e.tags.iter().any(|t| t == "rouge_house")).map(|e| e.id).collect();
     assert!(!houses.is_empty(), "single_01 tags the rogue houses");
@@ -158,7 +158,7 @@ fn install_single_01_destroying_the_houses_wins() {
         ticks += 1;
     }
     assert!(events.iter().any(|e| matches!(e, Event::Quest { name, state: Some(true), .. } if name == "destroy_roug_houses")));
-    assert!(events.iter().any(|e| matches!(e, Event::Message(m) if m.contains("D5"))), "the victory message");
+    assert!(events.iter().any(|e| matches!(e, Event::Message(m) | Event::MessageBox { message: m, .. } if m.contains("D5"))), "the victory message");
     assert_eq!(w.outcome, Some(true));
     assert!(events.contains(&Event::MissionEnd { victory: true }));
     // The reaction waits 5 s after the quest is won.

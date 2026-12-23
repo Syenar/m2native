@@ -139,7 +139,7 @@ in the crates.
 | Profiles window (create, delete, select) | partial | layout is opened in menu.rs; ProfileWindow exe@0x60be70 actions not handled | S |
 | Loading screen (`loading_scr`) | missing | exe@0x4079f0 | S |
 | Credits / Extras (`credits`, `menu_extraz`) | missing | exe@0x62ab60 | S |
-| Message boxes (`game_msg`, `msg_system`, M2MessageBox), save reminder | partial | advisor text is shown; exe@0x6305d0 SaveReminderDialog | S |
+| Message boxes (`game_msg`, `msg_system`, M2MessageBox), save reminder | partial: script boxes (Message box, Show Advisor) are the modal GAME_MSG (msgbox.rs); system messages and the save reminder are not | missions.md §5; exe@0x6305d0 SaveReminderDialog | S |
 | Quest banners over entities (EntityQuestBanner) | missing | exe@0x489720 | S |
 | Minimap's own drawing: fog shading, signals and pings (MinimapSignal), spell props | partial | exe@0x4d9040; play.md "minimap's fog shading not done" | S |
 | Lists, scroll bars, edit boxes, progress bars, counters; 3-D portrait | partial | ui.md "Not done" | M |
@@ -161,9 +161,9 @@ Script command use counts are over all `.mi` scripts. The handled set is in
 | Triggers, quests, terms (Arrival, Annihilation, Building exist, Counter, Random, …), delays, if/while/for_each | done-unverified | missions.md §2-5; no oracle run (§8) | – |
 | Spawn (364), Set spawn prog, advisor and message (251+152), music and ambient, gold, diplomacy, fraction, delete | done-unverified | world/script.rs | – |
 | Fog of war script command (reveal) and autofog zones | done-unverified | missions.md §5; world/mstate.rs | – |
-| Cut-scenes (`css.play`, 44 css defs) and `camera.linked_trajectory`: script side, cut-scene mode, health lock | done-unverified (world) / missing (camera playback on screen: `Event::Script` is not drawn yet) | missions.md §5 | M (screen) |
+| Cut-scenes (`css.play`, 44 css defs) and `camera.linked_trajectory`: script side, cut-scene mode, health lock | done-unverified: world, and on screen the trajectories (Hermite keys as eTrajectory), HUD hidden, shutter, fader, input lock, Esc/Enter/Space skip at speed 20 (cinema.rs) | missions.md §5.1; shutter look [I] | – |
 | `Waypoint`, `Protect entity`, `Attack entity`, `Go safety building`, spawn programs' AI tasks | done, partly verified | missions.md §5, §8 (single_01's ogre: den, leave time, path within 3.3 m and the mage quest within 1.1 s of the game, `install_single_01_ogre_replay`) | – |
-| `Message box` stops the script until closed | done (world) / partial (screen: closed when the advisor panel goes away) | missions.md §5 | S (modal box) |
+| `Message box` and `Show Advisor {pause_script}` stop the script until closed | done: world and the modal box; [R] 12_tradepost | missions.md §5, §8 | – |
 | `Experience`, `Unit action`, `Unit perk`, `Health lock`, `Pocket`, `player.regal_artefact`, `Cast spell`, `Link zone`, `Link fx`, `entity.spawn`, `gui.lock_item`, `Update behaviour` | done-unverified | missions.md §5 | – |
 | `Unit artefact`, `Unit elixir` | partial: kept per entity, no artefact or elixir items in the port | missions.md §5 | S |
 | Terms `Check level`, `AI task active`, `Flag exist`, `Invention exist`, `Player spell casted`, tags counter | done-unverified | missions.md §4; every script item of every mission is known (`install_every_mission_script_runs`) | – |
@@ -172,9 +172,9 @@ Script command use counts are over all `.mi` scripts. The handled set is in
 | Campaign flow: map, open levels, completion | partial | saves.md §5 | – |
 | Campaign medals | done: every won level completes with gold (result 3), as 0x62d010 / 0x5a2d00 pass to CompleteLevel 0x760920; the game computes no silver or bronze | main.rs proceed | – |
 | Level's starting shop | partial: the mission's `upgrades_limitations` cap upgrades [I]; `hasStartingShop` is never read by the game | world/build.rs | S |
-| Carried heroes (lords) | missing | LordsTransferWindow exe@0x619c90 [U] | L |
-| Briefing window | done-unverified: BRIEFING with `#<level>_name` / `#<level>_desc`, Start / Back (0x62c6c0) | dialogs.rs | – |
-| Campaign movies | partial: `s_videoINTRO` on a new campaign (0x458550, a click skips), the map's `s_video`; outro list (CampaignCompleteInfo) and sound not played | menu.rs | S |
+| Carried heroes (lords) | done-unverified: after a won campaign level LORD_TRANSFER (lords.rs) picks, renames and dismisses lords and commits them (`World::commit_lords`) into the campaign's roster in the profile (`lords/<campaign>.json`); the roster is set on the world when a campaign level starts | LordsTransferWindow exe@0x619c90, Open 0x61c7a0, Back 0x61d5e0; m2_game::lords | – |
+| Briefing window | done: BRIEFING with `#<level>_name` / `#<level>_desc` (0x62c710 via GenerateEntityNameKey 0x46eae0 / DescKey 0x5c6560), Start / Back; every campaign level's keys exist (test `install_briefing_keys_exist`, 52 texts) | dialogs.rs, menu.rs | – |
+| Campaign movies | partial: `s_videoINTRO` on a new campaign (0x458550, a click skips), the map's `s_video`, the outro list (CampaignCompleteInfo/Movies, reader 0x765200) when no level is left [I: when the game plays it]; sound not played | menu.rs | S |
 | Lord transfer between Kingmaker campaign levels | missing | exe@0x619c90 | L |
 | Expansion campaigns: content loads under `--expansion N` (exp1 9, exp2 9, exp3 11 levels) | done-unverified | m2tool ls per edition; no end-to-end run of an expansion campaign | M (verify) |
 | Monster Kingdom playable monster faction (mks_ buildings, SelectRaceMonster) | done-unverified (single player data) / missing (MP race select) | exe Game::Ui SelectRaceMonster | M |
@@ -316,9 +316,10 @@ player can see or hear.
 5. **Mission scripting gaps that break campaign stories.** Closed on the
    world side (missions.md §4-5, §8): every term and command of every
    mission runs, orders, fog reveals, cut-scene mode and message-box waits
-   included. Left: drawing the camera trajectories and cut-scenes on screen
-   (`Event::Script`), a modal message box, artefact and elixir items, and the
-   walk differences in §8. The plan below is kept for reference.
+   included; cut-scenes and the modal message box are on screen. Left:
+   artefact and elixir items, and the differences in missions.md §8 (fights,
+   single_02's temple guards, spawner cadence). The plan below is kept for
+   reference.
    * **Plan:**
      * Trace each `SC_*` atom (Game::TriggerSystem, 321 classes in REA).
      * Carry out Waypoint, Protect and Attack through the WaypointBold/Timid,
@@ -358,8 +359,10 @@ player can see or hear.
    * **Effort:** L.
 9. **Campaign progression fidelity.** Wins now complete with gold (the
    game's only result), a briefing precedes each level, the intro and map
-   movies play and `upgrades_limitations` apply. Carried lords, the outro
-   movies and an end-to-end run of the expansion campaigns are left.
+   movies play, the outro plays when no level is left, every briefing text
+   exists, lords are carried (LORD_TRANSFER after a won level, the roster in
+   the profile) and `upgrades_limitations` apply. An end-to-end run of the
+   expansion campaigns is left.
    * **Plan:**
      * Apply campaign.rs's traced medal conditions (0x75aae0) at mission end.
      * Trace GameStateCampaignIntermission (exe@0x5a1860) and BriefingWindow

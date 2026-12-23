@@ -25,15 +25,18 @@
 
 mod audio;
 mod bars;
+mod cinema;
 mod dialogs;
 mod game;
 mod hud;
+mod lords;
 mod menu;
 mod missions;
 mod mpmenu;
 mod mpnet;
 mod mprun;
 mod models;
+mod msgbox;
 mod options;
 mod optionswin;
 mod selection;
@@ -104,6 +107,8 @@ struct Opts {
     card: bool,
     /// Shots: the cursor here (tool tips, hint panel).
     cursor: Option<(i32, i32)>,
+    /// Shots: the player closes every script message box at once.
+    close_boxes: bool,
     /// `--mp host|join` (with `--headless`): play a multiplayer game.
     mp: Option<String>,
     mp_players: usize,
@@ -142,6 +147,7 @@ fn parse() -> Result<Opts> {
         bars: false,
         card: false,
         cursor: None,
+        close_boxes: false,
         mp: None,
         mp_players: 2,
         mp_seconds: None,
@@ -166,6 +172,7 @@ fn parse() -> Result<Opts> {
             "--build" => o.build = Some(args.next().context("--build RAW")?),
             "--flag" => o.flag = Some(args.next().context("--flag KIND")?),
             "--open" => o.open = Some(args.next().context("--open GROUP")?),
+            "--close-boxes" => o.close_boxes = true,
             "--place" => o.place = Some(args.next().context("--place RAW")?),
             "--bars" => o.bars = true,
             "--card" => o.card = true,
@@ -483,6 +490,18 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                         game.hud.advise(&gui, &m, now);
                         println!("advisor: {}", gui.loc.resolve(&m));
                     }
+                    Event::MessageBox { title, message, .. } => {
+                        println!("message box at {:.1} s: {} / {}", game.world.now() as f32 / 1000.0, gui.loc.resolve(&title), gui.loc.resolve(&message));
+                        if o.close_boxes {
+                            game.close_box();
+                        }
+                    }
+                    Event::Script(fx) => match &fx {
+                        world::mstate::ScriptFx::Camera { trajectory, keys, .. } => println!("camera {trajectory} ({} keys) at {:.1} s", keys.len(), game.world.now() as f32 / 1000.0),
+                        world::mstate::ScriptFx::CutScene { name, keys } => println!("cut-scene {name} ({} keys) at {:.1} s", keys.len(), game.world.now() as f32 / 1000.0),
+                        world::mstate::ScriptFx::CinematicEnd => println!("cinematic end at {:.1} s", game.world.now() as f32 / 1000.0),
+                        _ => {}
+                    },
                     Event::Quest { name, state, .. } => println!("quest {name}: {}", match state {
                         None => "launched",
                         Some(true) => "won",
@@ -543,7 +562,9 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             c.cfg.distance_min = c.cfg.distance_min.min(d);
             c.distance = d;
         }
-        game.cam.update(&game.scene, 50.0);
+        if !game.cinema.locked() {
+            game.cam.update(&game.scene, 50.0);
+        }
         // `--menu` over a mission: one of the in-game windows.
         if !o.menu.eq_ignore_ascii_case("MENU_MAIN") {
             let mut d = Dialog::open(&gui, &vfs, &o.menu, Dialog::kind_of(&o.menu), (w as i32, h as i32))?;
@@ -768,6 +789,10 @@ impl App {
         let loaded = match launch {
             Launch::Map { map, campaign } => Game::load(self.vfs.clone(), &self.gui, map, self.opts.seed, (w, h)).map(|mut g| {
                 g.campaign = campaign.clone();
+                // The campaign's lords can be summoned in the level.
+                if let Some((c, _)) = campaign {
+                    g.world.set_lords(self.store.lords(c));
+                }
                 g
             }),
             Launch::Save(e) if e.orig => Game::load_orig(self.vfs.clone(), &self.gui, &e.dir, self.opts.seed, (w, h)),
@@ -1127,7 +1152,8 @@ impl App {
     /// and the campaign map shows what opened; a single mission goes back
     /// to the menu.
     fn proceed(&mut self) {
-        let Screen::Game(g, _) = &self.screen else { return };
+        let size = self.size();
+        let Screen::Game(g, _) = &mut self.screen else { return };
         if g.mp.is_some() {
             return self.leave_mp(true);
         }
@@ -1137,6 +1163,21 @@ impl App {
             self.leave_mission();
             return;
         };
+        // A won level first shows the lords window (LordsTransferWindow);
+        // its Proceed comes back here.
+        if won && !g.lords_done {
+            if g.lords.is_none() {
+                match lords::LordsTransfer::open(&self.gui, &self.vfs, &g.world, self.store.lords(&cname), (size.0 as i32, size.1 as i32)) {
+                    Ok(l) => {
+                        g.lords = Some(l);
+                        return;
+                    }
+                    Err(e) => eprintln!("lords window: {e:#}"),
+                }
+            } else {
+                return;
+            }
+        }
         let all = m2_game::campaign::Campaign::all(&self.vfs);
         if let (true, Some(c)) = (won, all.iter().find(|c| c.name == cname)) {
             if let Some(i) = c.level(&level) {
@@ -1173,6 +1214,35 @@ impl App {
                 let (evs, act) = d.input(&mut self.gui, &self.vfs, &store, input);
                 self.sounds(&evs);
                 self.overlay_act(act);
+            }
+            // A cinematic locks the player's input (m2LockGuiInput 1).
+            Screen::Game(g, _) if g.cinema.locked() => {}
+            Screen::Game(g, _) if g.lords.is_some() && !g.boxes.open() => {
+                let Some(mut l) = g.lords.take() else { return };
+                match l.input(&self.gui, &self.vfs, &mut g.world, input) {
+                    lords::Act::None => g.lords = Some(l),
+                    lords::Act::ConfirmBack => {
+                        g.boxes.push(msgbox::Message { title: "#uiLordErrorHeader".into(), text: "#uiLordError".into(), picture: String::new(), waits: false });
+                        g.lords = Some(l);
+                    }
+                    lords::Act::Back => self.overlay_act(Act::Restart),
+                    lords::Act::Proceed => {
+                        let roster = l.commit(&g.world);
+                        if let Some((c, _)) = &g.campaign {
+                            if let Err(e) = self.store.set_lords(c, &roster) {
+                                eprintln!("lords: {e:#}");
+                            }
+                        }
+                        g.lords_done = true;
+                        self.proceed();
+                    }
+                }
+            }
+            // A message box takes every mouse event.
+            Screen::Game(g, _) if g.boxes.open() => {
+                if g.boxes.input(&self.gui, &self.vfs, input).is_some_and(|m| m.waits) {
+                    g.command(Command::CloseMessage);
+                }
             }
             Screen::Game(g, _) => {
                 let (evs, over) = g.hud.input(input);
@@ -1518,6 +1588,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if let (Some(MouseButton::Middle | MouseButton::Right), Some((lx, ly)), Screen::Game(g, _)) = (self.drag, self.last, &mut self.screen) {
+                    if g.cinema.locked() {
+                        return;
+                    }
                     g.cam.cam.rotate_pixels((position.x - lx) as f32, (position.y - ly) as f32);
                 }
                 self.last = Some((position.x, position.y));
@@ -1543,6 +1616,7 @@ impl ApplicationHandler for App {
                 match &mut self.screen {
                     Screen::Game(g, _) => match &mut g.overlay {
                         Some(d) => d.wheel(&mut self.gui, &self.vfs, notches),
+                        None if g.cinema.locked() => {}
                         None => g.cam.cam.zoom_wheel(notches, self.modifiers.control_key(), self.modifiers.shift_key()),
                     },
                     Screen::Menu(m) => m.wheel(&mut self.gui, &self.vfs, notches),
@@ -1620,6 +1694,21 @@ impl ApplicationHandler for App {
                     return;
                 }
                 let in_overlay = matches!(&self.screen, Screen::Game(g, _) if g.overlay.is_some());
+                if let (Screen::Game(g, _), false) = (&mut self.screen, in_overlay) {
+                    let skip_key = matches!(event.logical_key, Key::Named(NamedKey::Escape | NamedKey::Enter | NamedKey::Space));
+                    // CSSManager 0x551950: Escape (1), Enter (0x1c) or Space
+                    // (0x39) skips the cinematic; other keys do nothing.
+                    if g.cinema.locked() {
+                        if skip_key && !event.repeat {
+                            g.command(Command::SkipCinematic);
+                        }
+                        return;
+                    }
+                    if g.boxes.open() && matches!(event.logical_key, Key::Named(NamedKey::Escape | NamedKey::Enter)) {
+                        g.close_box();
+                        return;
+                    }
+                }
                 match (&mut self.screen, &event.logical_key) {
                     // Escape closes the window over the game, else opens MENU_INGAME.
                     (Screen::Game(..), Key::Named(NamedKey::Escape)) if in_overlay => self.overlay_act(Act::Close),

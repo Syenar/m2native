@@ -26,7 +26,11 @@ other windows.
    * `statewatch.js`: logs the menu/game state machine's active state.
    * `startmission.js`: starts a single mission the way the menus do
      (evSingleGame, then the mission list's 0x6ddd18 with an eLocation
-     "map:mission", then the start button's 0x6ddd14).
+     "map:mission", then the start button's 0x6ddd14). Another mission:
+     write its location `dir:mission` (for example
+     `campaign_01/12_trade_posts:12_tradepost`) to
+     `<tmp>/m2oracle-<pid>-location.txt` before loading it; a campaign
+     level runs as a single mission (no carried lords or briefing).
    * `statewatch.js` + `startmission.js` reach `GameStateLevel` and the
      mission runs normally. Then load `unpause.js` (the level starts with two
      pauses set) and `record_movement.js`.
@@ -87,7 +91,7 @@ other windows.
     one loaded script (it came back as the hooked address itself), so the
     newer recorders match nested calls by the call in progress on the thread,
     not by return address.
-    | `record_quests.js` | quest launches and results with the game time, script orders (Waypoint, Protect, Attack); `CLOSE_BOXES` closes message boxes at once | compared by hand with `install_single_01_ogre_walks_its_waypoints` (docs/missions.md §8); with record_ogre.js, `install_single_01_ogre_replay` |
+    | `record_quests.js` | quest launches and results with the game time, script orders (Waypoint, Protect, Attack); `CLOSE_BOXES` closes message boxes and pausing Show Advisor boxes at once | compared by hand with `install_single_01_ogre_walks_its_waypoints` (docs/missions.md §8); with record_ogre.js, `install_single_01_ogre_replay` |
     | `record_ogre.js` | per quant, every unit whose behaviour owner is an ogre: position, task and sub-task (RTTI), waypoint flags, inside; notifies to the behaviour (0x45..0x5c with the sender); go-safety, waypoint and protect orders | `install_single_01_ogre_replay` in crates/m2 (`M2_OGRE_RECORDING`; the `-quests.jsonl` of the same run is read too) |
     | `record_research.js` | laboratories, Inventor steps, StartInvent, CanInvent, invented marks, InventUserAction apply with money before/after; commands from `<tmp>/m2oracle-<pid>-research.txt`: `labs`, `invent <building> <invention>`, `mult <spell> <building or all> <d,..>` (cost multiplier 0x4de790 at points around a building, with the cost cache) | `install_research_replay` in crates/m2 (`M2_RESEARCH_RECORDING`, `;`) |
     | `record_combat.js` | ComputeHit (with both sides' random and cache blocks), ApplyHit, AddExperience, Health SetMax and SetValue, the hero spawn stat roll 0x66c840 with the generator before and after; load it before units spawn | `oracle_combat` and `oracle_items` in m2-game (`M2_COMBAT_RECORDING`, `;`) |

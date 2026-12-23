@@ -123,7 +123,7 @@ impl World {
     pub fn command_as(&mut self, k: usize, c: &Command) {
         let owns = |w: &World, id: &Id| w.ents.get(id).is_some_and(|e| e.kingdom == Some(k));
         let ok = match c {
-            Command::Pause(_) | Command::Speed(_) | Command::CloseMessage => false,
+            Command::Pause(_) | Command::Speed(_) | Command::CloseMessage | Command::SkipCinematic => false,
             Command::Recruit { guild } | Command::Hire { guild, .. } => owns(self, guild),
             Command::Build { seller, .. } => owns(self, seller),
             Command::Upgrade { building } | Command::Invent { building, .. } => owns(self, building),

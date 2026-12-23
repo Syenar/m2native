@@ -14,6 +14,7 @@ postcard.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 flate2.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 anyhow.workspace = true
 m2-vfs.workspace = true
 m2-sdl.workspace = true
@@ -38,4 +39,3 @@ bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
 
 [dev-dependencies]
-serde_json.workspace = true

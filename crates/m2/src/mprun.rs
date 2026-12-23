@@ -252,7 +252,10 @@ pub fn headless(vfs: Arc<Vfs>, mut net: MpNet, o: &HeadlessMp) -> Result<()> {
             break;
         }
         let before = last;
-        let frames = step(&mut net, &mut w, &mut last, Some(target));
+        // Stop at the ticks something is to happen at.
+        let next = last.map_or(0, |l| l + 1);
+        let until = [Some(target), o.save_at, o.desync_at, o.leave_at].into_iter().flatten().filter(|t| *t >= next).min().unwrap_or(target);
+        let frames = step(&mut net, &mut w, &mut last, Some(until));
         if let Some(c) = &mut copy {
             // The loaded copy runs the same frames.
             for f in &frames {

@@ -216,6 +216,8 @@ pub enum Command {
     Cast { kingdom: u8, spell: String, x: f32, y: f32, target: Option<Id> },
     /// The local player closed a script's message box (CloseM2MsgBox).
     CloseMessage,
+    /// The local player skipped the cut-scene (Escape, Enter or Space).
+    SkipCinematic,
     /// RessurectHeroUserAction: `kingdom` pays to raise dead `hero` at
     /// `graveyard` (`heroes`).
     Resurrect { graveyard: Id, hero: Id, kingdom: u8 },
@@ -332,6 +334,7 @@ impl Command {
                 v.extend_from_slice(&target.unwrap_or(u32::MAX).to_le_bytes());
             }
             Command::CloseMessage => v.push(30),
+            Command::SkipCinematic => v.push(31),
             Command::Resurrect { graveyard, hero, kingdom } => {
                 v.push(40);
                 v.extend_from_slice(&graveyard.to_le_bytes());
@@ -388,6 +391,7 @@ impl Command {
             10 => Command::Invent { building: r.u32()?, invention: r.str()? },
             11 => Command::Cast { kingdom: r.u8()?, spell: r.str()?, x: r.f32()?, y: r.f32()?, target: Some(r.u32()?).filter(|&t| t != u32::MAX) },
             30 => Command::CloseMessage,
+            31 => Command::SkipCinematic,
             40 => Command::Resurrect { graveyard: r.u32()?, hero: r.u32()?, kingdom: r.u8()? },
             41 => Command::GatherParty { tavern: r.u32()? },
             42 => Command::AddPartyMember { tavern: r.u32()?, hero: r.u32()? },
@@ -414,6 +418,9 @@ pub enum Event {
     LevelUp(Id, u32),
     NewDay(i32),
     Message(String),
+    /// A script's `Message box` (GAME_MSG): `waits` when the script stays
+    /// suspended until the player closes it (Command::CloseMessage).
+    MessageBox { title: String, message: String, picture: String, waits: bool },
     /// A quest launched (`state` None) or ended (true: won).
     Quest { name: String, title: String, state: Option<bool> },
     /// The mission is over for the local player.
@@ -1038,8 +1045,11 @@ impl World {
                 }
             }
             Command::CloseMessage => {
-                self.mission.close_message();
+                if self.mission.close_message() && !self.script.boxes.is_empty() {
+                    self.script.boxes.remove(0);
+                }
             }
+            Command::SkipCinematic => self.skip_cinematic(),
             c => self.hero_command(c),
         }
     }
@@ -1091,6 +1101,7 @@ impl World {
         script::run(self, now);
         if self.script.auto_close {
             while self.mission.close_message() {}
+            self.script.boxes.clear();
         }
         quest::quant(self, now);
         self.spawners(delta);

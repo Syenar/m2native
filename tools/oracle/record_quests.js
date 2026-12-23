@@ -14,12 +14,16 @@
 //       (0x4c8050), protect (0x4c7f20), attack_zone (0x4c7d10), attack
 //       (0x682ae0)
 //   {ev:"msgbox", t}                          a message box closed at once
+//   {ev:"advisor", t}                         a Show Advisor box with
+//       pause_script closed at once
 //
 // With CLOSE_BOXES the script's message boxes are closed as soon as they
 // suspend the script (what a player clicking OK at once does): the
 // SC_MessageBox atom 0x6ea810 goes on when its +0x2d (closed) is set while
 // +0x2c (shown) is set. Without it the first box stops the script for good
-// in an unattended run.
+// in an unattended run. Show Advisor with pause_script waits the same way
+// (eAtom_show_advisor, body 0x6e6da0: +0x2c waiting, +0x2d closed, set by
+// the box's close event 0x6ddd35 in 0x6e7010), so it is closed too.
 'use strict';
 const CLOSE_BOXES = true;
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
@@ -67,6 +71,10 @@ if (CLOSE_BOXES) {
   Interceptor.attach(at(0x6ea810), { onEnter() {
     const a = this.context.ecx;
     if (a.add(0x2c).readU8() && !a.add(0x2d).readU8()) { a.add(0x2d).writeU8(1); emit({ ev: 'msgbox', t: now() }); }
+  } });
+  Interceptor.attach(at(0x6e6da0), { onEnter() {
+    const a = this.context.ecx;
+    if (a.add(0x2c).readU8() && !a.add(0x2d).readU8()) { a.add(0x2d).writeU8(1); emit({ ev: 'advisor', t: now() }); }
   } });
 }
 setInterval(() => emit({ ev: 'tick', t: now() }), 10000);
