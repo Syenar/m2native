@@ -711,6 +711,48 @@ impl Gui {
 
     /// Draw text with a bitmap font inside a rectangle.
     #[allow(clippy::too_many_arguments)]
+    /// Height of a label's caption laid out in its own width (the
+    /// ScrollText "height" the credits window reads, 0x62ae10).
+    pub fn caption_height(&mut self, vfs: &Vfs, c: &Component) -> i32 {
+        let font = c.props.str("font");
+        let shown = self.loc.resolve(&c.props.str("caption")).to_owned();
+        if shown.is_empty() || font.is_empty() {
+            return 0;
+        }
+        let formatted = c.props.bool("formatted_mode");
+        let o = text::Options {
+            align: match TextAlign::parse(&c.props.str("text_align")) {
+                TextAlign::Left if formatted => TextAlign::Width,
+                a => a,
+            },
+            formatted,
+            dx: c.props.int("text_dx"),
+            dy: c.props.int("text_dy"),
+            kerning: c.props.int("kerning"),
+            spacing: c.props.int("spacing"),
+            wrap: c.props.bool("word_wrap"),
+            underline: false,
+        };
+        let runs = text::parse_tagged(&shown, &font, 0xffff_ffff, &self.skin);
+        let mut fonts: HashMap<String, Font> = HashMap::new();
+        for p in &runs {
+            if let text::Piece::Run(run) = p {
+                if let Some(f) = self.font(vfs, &run.font) {
+                    fonts.insert(run.font.to_ascii_uppercase(), f);
+                }
+            }
+        }
+        let lines = text::layout(&runs, &fonts, &o, c.client.w as f32);
+        let line_h = |l: &text::Line| {
+            l.runs
+                .iter()
+                .filter_map(|run| fonts.get(&run.font.to_ascii_uppercase()).map(|f| (run, f)))
+                .map(|(run, f)| if formatted { run.text.chars().filter_map(|ch| f.glyph(ch)).map(|g| g[3] - g[1]).fold(f.line_height(), f32::max) } else { f.line_height() })
+                .fold(0.0f32, f32::max)
+        };
+        lines.iter().map(|l| line_h(l) + o.spacing as f32 + l.after).sum::<f32>().ceil() as i32
+    }
+
     pub fn draw_text(&mut self, vfs: &Vfs, s: &str, font: &str, color: u32, r: Rect, o: &text::Options, clip: Rect, list: &mut DrawList) {
         let runs = text::parse_tagged(s, font, color, &self.skin);
         let mut fonts: HashMap<String, Font> = HashMap::new();
