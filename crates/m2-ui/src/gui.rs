@@ -109,6 +109,12 @@ impl Window {
         self.root.layout((0, 0), (width, height), false);
     }
 
+    /// Set a window variable through the link tables
+    /// ([`Component::set_var`]).
+    pub fn set_var(&mut self, alias: &str, value: Value) -> bool {
+        self.root.set_var(alias, value)
+    }
+
     pub fn component(&self, path: &[usize]) -> Option<&Component> {
         let mut c = &self.root;
         for &i in path {
@@ -451,6 +457,12 @@ impl Gui {
             let color = self.color(&c.props.str("color"));
             self.draw_texture(vfs, tex.trim(), c.frame, color, clip, list);
         }
+        if kind == "PROGRESSBAR" {
+            self.draw_progress(vfs, c, clip, list);
+        }
+        if kind == "OPTIONSSLIDER" || kind == "COUNTER" {
+            self.draw_value_control(vfs, c, &kind, clip, list);
+        }
         if is_button {
             let icon = c.props.str("icon_texture");
             if !icon.trim().is_empty() {
@@ -488,6 +500,78 @@ impl Gui {
             self.draw_component(vfs, win, child, path, inner, list);
             path.pop();
         }
+    }
+
+    /// A `ProgressBar`'s bar and frame over its background (GUI::ProgressBar,
+    /// docs/hud.md): `value` 0..100 (clamped, 0x7e9c80) of the client width
+    /// less `bar_hspace` on each side, `bar_vspace` off the top and bottom,
+    /// from the right with `inversed_progress`; `texture_bar` tinted
+    /// `bar_color`, then `texture_frame` over the whole frame.
+    fn draw_progress(&mut self, vfs: &Vfs, c: &Component, clip: Rect, list: &mut DrawList) {
+        let r = progress_rect(c);
+        let bar = c.props.str("texture_bar");
+        if r.w > 0 && r.h > 0 && !bar.trim().is_empty() {
+            let color = self.color(&c.props.str("bar_color"));
+            self.draw_texture(vfs, bar.trim(), r, color, clip, list);
+        }
+        let frame = c.props.str("texture_frame");
+        if !frame.trim().is_empty() {
+            self.draw_texture(vfs, frame.trim(), c.frame, 0xFFFF_FFFF, clip, list);
+        }
+    }
+
+    /// An `OptionsSlider` or `Counter` over its background (see
+    /// `controls`): the two buttons, then the slider's dents and truck or
+    /// the counter's value text.
+    fn draw_value_control(&mut self, vfs: &Vfs, c: &Component, kind: &str, clip: Rect, list: &mut DrawList) {
+        let (dec, inc) = crate::controls::control_buttons(c);
+        let pre = if kind == "COUNTER" { "cn" } else { "sb" };
+        for (r, k) in [(dec, "dec"), (inc, "inc")] {
+            let t = c.props.str(&format!("{pre}_button_{k}_texture"));
+            if !t.trim().is_empty() {
+                self.draw_texture(vfs, t.trim(), r, 0xFFFF_FFFF, clip, list);
+            }
+        }
+        if kind == "COUNTER" {
+            let v = c.props.str("value");
+            let shown = self.loc.resolve(&v).to_owned();
+            let font = c.props.str("text_font");
+            let color = self.color(&c.props.str("text_font_color"));
+            let opts = text::Options { align: TextAlign::parse(&c.props.str("text_align")), dy: c.props.int("text_dy"), ..Default::default() };
+            let r = Rect { x: dec.x + dec.w, y: c.client.y, w: (inc.x - dec.x - dec.w).max(0), h: c.client.h };
+            if !font.is_empty() {
+                self.draw_text(vfs, &shown, &font, color, r, &opts, clip, list);
+            }
+            return;
+        }
+        let vals = crate::controls::slider_values(c);
+        let t = crate::controls::slider_track(c);
+        let cur = c.props.int("value");
+        let at = vals.iter().enumerate().min_by_key(|(_, v)| (**v - cur).abs()).map_or(0, |(i, _)| i);
+        let dent = c.props.str("texture_dent");
+        let truck = c.props.str("texture_truck");
+        let size = |g: &mut Gui, name: &str| g.unit_size(vfs, name).unwrap_or((8, c.client.h));
+        if !dent.trim().is_empty() {
+            let (dw, dh) = size(self, dent.trim());
+            for i in 0..vals.len() {
+                let x = crate::controls::slider_x(t, i, vals.len());
+                let y = c.client.y + (c.client.h - dh) / 2 + c.props.int("dent_vpos");
+                self.draw_texture(vfs, dent.trim(), Rect { x: x - dw / 2, y, w: dw, h: dh }, 0xFFFF_FFFF, clip, list);
+            }
+        }
+        if !truck.trim().is_empty() {
+            let (tw, th) = size(self, truck.trim());
+            let x = crate::controls::slider_x(t, at, vals.len());
+            let y = c.client.y + (c.client.h - th) / 2 + c.props.int("truck_vpos");
+            self.draw_texture(vfs, truck.trim(), Rect { x: x - tw / 2, y, w: tw, h: th }, 0xFFFF_FFFF, clip, list);
+        }
+    }
+
+    /// Native pixel size of a texture unit (its tuv rectangle).
+    pub fn unit_size(&mut self, vfs: &Vfs, name: &str) -> Option<(i32, i32)> {
+        let unit = self.skin.units.get(&name.to_ascii_uppercase()).cloned()?;
+        let r = self.texture_file(vfs, &unit.file)?.1.rects.get(unit.tuv).copied()?;
+        Some(((r[2] - r[0]) as i32, (r[3] - r[1]) as i32))
     }
 
     /// Draw a whole image file from the packs (a `.dds`) over `dst`.
@@ -638,6 +722,20 @@ impl Gui {
             y += lh + o.spacing as f32 + l.after;
         }
     }
+}
+
+/// The filled part of a laid-out `ProgressBar` (0x7ea150 [R]: the inner
+/// width is the width less twice `bar_hspace`, the fill `value` / 100 of
+/// it; the vertical inset `bar_vspace` [I]).
+pub fn progress_rect(c: &Component) -> Rect {
+    let v = c.props.int("value").clamp(0, 100);
+    let hs = c.props.int("bar_hspace").max(0);
+    let vs = c.props.int("bar_vspace").max(0);
+    let r = c.client;
+    let inner = (r.w - 2 * hs).max(0);
+    let w = inner * v / 100;
+    let x = if c.props.bool("inversed_progress") { r.x + hs + inner - w } else { r.x + hs };
+    Rect { x, y: r.y + vs, w, h: (r.h - 2 * vs).max(0) }
 }
 
 fn dst_f(r: Rect) -> [f32; 4] {

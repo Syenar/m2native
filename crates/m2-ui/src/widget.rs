@@ -376,6 +376,18 @@ impl Component {
         }
     }
 
+    /// Set a window variable the way the game's panels do (they set named
+    /// properties on their window, FUN_0045f710 / 0x40a210 / 0x40a030 in
+    /// docs/hud.md): the first link table, this component's or a
+    /// descendant's (depth first), that names `alias` gets it. False when no
+    /// link table names it.
+    pub fn set_var(&mut self, alias: &str, value: Value) -> bool {
+        if self.set_linked(alias, value.clone()) {
+            return true;
+        }
+        self.children.iter_mut().any(|c| c.set_var(alias, value.clone()))
+    }
+
     /// Number of components in this subtree.
     pub fn count(&self) -> usize {
         1 + self.children.iter().map(Component::count).sum::<usize>()

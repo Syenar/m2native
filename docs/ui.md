@@ -420,15 +420,29 @@ The install tests in `crates/m2-ui/tests/install.rs` load every edition and
 build every window. They also check the region match and the main menu's
 layout, drawing and click routing.
 
+## Link aliases, progress bars, sliders and hints
+
+A window's `link` table names a child's property by an alias; the exe
+fills panels by alias (strings 0x45f710, bools 0x40a210, ints 0x40a030,
+list items 0x45f290). `Window::set_var` / `Component::set_var` set one, and
+`ListItem::vars` sets them on each row from the row template's own table
+(a name with no link, such as `tag` or `hint`, becomes the row's own
+property). Lists lay rows in a grid of `i_size_columns` × `i_size_rows`
+(`VERTICAL` fills columns), as many as the rectangle holds counting the
+gap after each row but the last. `ProgressBar` draws `texture_bar` tinted
+by `bar_color` over `value`% of the client less `bar_hspace`/`bar_vspace`,
+then `texture_frame` (0x7e90a0, 0x7ea150). `OptionsSlider` and `Counter`
+are drawn and stepped by `controls.rs`. `hint.rs` finds the tool tip under
+the cursor and places it as HintWindow 0x7edbe0 does. See docs/hud.md.
+
 ## Not done
 
-- Component types beyond panels, buttons, labels and text are drawn only
-  through their textures and captions. Lists, scroll bars, edit boxes,
-  progress bars, counters, the minimap and the 3-D portrait have no
+- Component types beyond panels, buttons, labels, text, progress bars,
+  sliders and counters are drawn only through their textures and captions.
+  Scroll bars, edit boxes, the minimap and the 3-D portrait have no
   behaviour of their own yet.
-- Effects (`effect_type`, fade timing), hints and dragging.
+- Effects (`effect_type`, fade timing) and dragging.
 - `adjust_bounds` is read but not applied.
-- The runtime text the game fills in (counters, names, hint text).
 - Keyboard input and tab order.
 - The exact meaning of the borders on the right and bottom, and the
   justification flag (see above), are inferred, not traced.

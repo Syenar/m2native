@@ -11,11 +11,13 @@ use m2_ui::dynamic::{ControlDef, Menus};
 use m2_ui::{DrawCmd, DrawList, Gui, Image, Input, Rect, UiEvent, Value, Window};
 use m2_vfs::Vfs;
 
+use crate::panels::{Panels, Tab};
 use crate::world::build::{Offer, OfferState};
 use crate::world::{ai, Command, Id, Kind, World};
 
 /// Panels the HUD keeps hidden: ones whose content the game fills from
-/// systems this build does not run (the entity card, hints, the graveyard).
+/// systems this build does not run (the graveyard, parties, lords). The
+/// entity card and the hint panel are shown by `panels` when wanted.
 const HIDDEN: [&str; 6] = ["ENTITY_CARD", "PANEL_hint", "GRAVEYARD", "FLAG_LIST", "panel_party_manager", "Lord_selection"];
 
 pub struct Hud {
@@ -43,6 +45,12 @@ pub struct Hud {
     magic_shown: Vec<(String, i64, bool)>,
     /// A spell was picked: the next world click casts it.
     pub spell_mode: Option<String>,
+    /// The hero list, event log, entity card and tool tips.
+    pub panels: Panels,
+    /// The selection the last update showed (BUT_hero_info opens its card).
+    sel: Option<Id>,
+    /// The card was opened by a key or button: pick its default tab.
+    card_default: bool,
 }
 
 /// What a click on the HUD asks for.
@@ -68,6 +76,13 @@ pub enum HudAction {
     Command(Command),
     /// BeginSpellCastAction: a spell of the magic panel was picked.
     BeginSpell(String),
+    /// A hero list or log row: select the entity, and centre the camera on
+    /// it when `focus`.
+    Select { id: Id, focus: bool },
+    /// An event log row without an entity: the camera to this spot.
+    LookAt(f32, f32),
+    /// QuestlogOpenAction: the quest log window.
+    QuestLog,
     None,
 }
 
@@ -112,7 +127,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, size: (w, h), message: None, minimap: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None })
+        Ok(Hud { win, size: (w, h), message: None, minimap: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -182,6 +197,7 @@ impl Hud {
 
     /// Refresh every label from the world.
     pub fn update(&mut self, w: &World, sel: Option<Id>) {
+        self.sel = sel;
         let now = w.now();
         let win = &mut self.win;
         set_caption(win, "player_gold_text", &format!("{}", w.treasury(w.player) as i64));
@@ -196,50 +212,7 @@ impl Hud {
             }
             None => set_panel_visible(win, "PANEL_advisor_msg", false),
         }
-        let flag = sel.and_then(|id| w.flags.iter().find(|f| f.id == id));
-        let e = sel.and_then(|id| w.ents.get(&id));
-        set_panel_visible(win, "panel_sel_obj", e.is_some() || flag.is_some());
-        if let Some(f) = flag {
-            set_caption(win, "sel_obj_name", flag_name(f.kind));
-            set_caption(win, "obj_hp_text", "");
-            set_caption(win, "obj_gold_text", &format!("{}", f.reward as i64));
-            set_caption(win, "obj_task_text", "Reward");
-            set_caption(win, "obj_lvl_text", "");
-            for n in ["panel_obj_mana", "panel_target", "marker_lord_status", "marker_leader_status"] {
-                set_visible(win, n, false);
-            }
-        }
-        if let Some(e) = e {
-            set_caption(win, "sel_obj_name", &pretty(&e.def.name));
-            set_caption(win, "obj_hp_text", &format!("{}/{}", e.hp.max(0.0).round() as i64, e.max_hp.round() as i64));
-            set_visible(win, "panel_obj_mana", false);
-            set_visible(win, "panel_target", false);
-            set_visible(win, "marker_lord_status", false);
-            set_visible(win, "marker_leader_status", false);
-            set_caption(win, "obj_gold_text", &format!("{}", e.gold as i64));
-            let task = if !e.alive {
-                "Dead".to_owned()
-            } else if let Some(u) = &e.unit {
-                if e.inside.is_some() {
-                    "In a building".to_owned()
-                } else {
-                    u.task.as_ref().map(|t| ai::label(t.kind).to_owned()).unwrap_or_default()
-                }
-            } else {
-                let k = e.kingdom.and_then(|k| w.kingdoms.list.get(k)).map(|k| k.name.clone()).unwrap_or_default();
-                let queued = e.hire.first().map(|o| format!("Training {} ({}%), {} queued", pretty(&o.name), (o.progress * 100.0) as i32, e.hire.len()));
-                if e.in_build {
-                    format!("Under construction ({}%)", (e.hp / e.max_hp * 100.0) as i32)
-                } else if let Some(q) = queued {
-                    q
-                } else {
-                    k
-                }
-            };
-            set_caption(win, "obj_task_text", &task);
-            let lvl = if e.is_unit() { e.level } else { e.upgrade.unwrap_or(0) + 1 };
-            set_caption(win, "obj_lvl_text", &format!("Level {lvl}"));
-        }
+        fill_selection(win, w, sel);
         self.update_menu(w, sel);
     }
 
@@ -324,7 +297,7 @@ impl Hud {
             .iter()
             .map(|(n, cost, _)| {
                 let icon = w.spells.get(n).map_or(n.as_str(), |s| if s.icon.is_empty() { n.as_str() } else { s.icon.as_str() });
-                m2_ui::ListItem { captions: vec![("spell_cost".into(), format!("{cost}"))], textures: vec![("spell_icon".into(), format!("BUT_{icon}"))] }
+                m2_ui::ListItem { captions: vec![("spell_cost".into(), format!("{cost}"))], textures: vec![("spell_icon".into(), format!("BUT_{icon}"))], vars: Vec::new() }
             })
             .collect();
         self.win.fill_list(gui, vfs, "LIST_magic", &items, None, 0);
@@ -348,9 +321,8 @@ impl Hud {
     }
 
     /// The draw list: the minimap (with a dot for every unit and building
-    /// and the camera's spot) under the interface, and the health bar of the
-    /// selection.
-    pub fn draw(&mut self, gui: &mut Gui, vfs: &Vfs, w: &World, sel: Option<Id>, camera: (f32, f32)) -> DrawList {
+    /// and the camera's spot) under the interface, and the tool tip.
+    pub fn draw(&mut self, gui: &mut Gui, vfs: &Vfs, w: &World, camera: (f32, f32)) -> DrawList {
         let mut list = gui.draw(vfs, &self.win, self.size);
         let after = self.aftermath.as_ref().map(|a| gui.draw(vfs, a, self.size));
         if let (Some(r), Some((_, m))) = (self.minimap_rect(), self.minimap.as_ref()) {
@@ -374,14 +346,8 @@ impl Hud {
             }
             list.cmds.splice(0..0, under);
         }
-        if let (Some(e), Some(bar)) = (sel.and_then(|id| w.ents.get(&id)), self.win.root.find("obj_hp_prog")) {
-            if self.win.root.find("panel_sel_obj").is_some_and(|c| c.visible()) {
-                let r = bar.client;
-                let f = (e.hp / e.max_hp).clamp(0.0, 1.0);
-                let dst = [r.x as f32 + 4.0, r.y as f32 + 4.0, r.x as f32 + 4.0 + (r.w as f32 - 8.0) * f, (r.y + r.h) as f32 - 4.0];
-                let full = Rect { x: 0, y: 0, w: self.size.0, h: self.size.1 };
-                list.cmds.push(DrawCmd::Fill { dst, color: 0x6020_c040, clip: full });
-            }
+        if let Some((h, _)) = &self.panels.hint {
+            list.cmds.extend(gui.draw(vfs, h, self.size).cmds);
         }
         if let Some(a) = after {
             list.cmds.extend(a.cmds);
@@ -398,8 +364,19 @@ impl Hud {
         if let Some(a) = &mut self.aftermath {
             return (a.handle(input), true);
         }
+        self.panels.cursor = (x, y);
         let over = self.win.hit(x, y).is_some_and(|p| !p.is_empty());
         let mut ev = self.win.handle(input);
+        // Hero list, event log and card lists: rows by position.
+        if let Input::Down { x, y, button } = input {
+            let right = button == m2_ui::MouseButton::Right;
+            for l in ["allheroes_LIST", "EVENT_LOG_LIST", "visitors_LIST", "tenants_LIST"] {
+                if let Some(i) = self.win.list_item_at(l, x, y) {
+                    let msg = if right { "MT_MOUSERCLICK" } else { "MT_MOUSELCLICK" };
+                    ev.push(UiEvent::Message { action: Some("ListRow".into()), message: msg.into(), component: format!("{l}#{i}") });
+                }
+            }
+        }
         // LIST_magic rows: a press is MT_ITEM_SELECTED, BeginSpellCastAction.
         if let Input::Down { x, y, .. } = input {
             if let Some(i) = self.win.list_item_at("LIST_magic", x, y) {
@@ -412,6 +389,9 @@ impl Hud {
     /// What the events ask for.
     pub fn action(&mut self, ev: &UiEvent) -> HudAction {
         let UiEvent::Message { action: Some(a), message, component } = ev else { return HudAction::None };
+        if a == "ListRow" {
+            return self.row_click(component, message.eq_ignore_ascii_case("MT_MOUSERCLICK"));
+        }
         if !message.eq_ignore_ascii_case("MT_MOUSELCLICK") {
             return HudAction::None;
         }
@@ -449,9 +429,223 @@ impl Hud {
                 self.message = None;
                 HudAction::None
             }
+            "QuestlogOpenAction" => HudAction::QuestLog,
+            // BUT_hero_info: the card of the selection, or closed again.
+            "EntityCardPanel_Open" => {
+                self.toggle_card();
+                HudAction::None
+            }
+            "EntityListPanel_Show" => {
+                self.panels.index_open = !self.panels.index_open;
+                set_visible(&mut self.win, "PANEL_entity_index", self.panels.index_open);
+                self.win.layout(self.size.0, self.size.1);
+                HudAction::None
+            }
+            a if a.starts_with("EntityCardPanel_Show") => {
+                let tab = match a {
+                    "EntityCardPanel_ShowBackpack" => Some(Tab::Backpack),
+                    "EntityCardPanel_ShowStatistics" => Some(Tab::Stats),
+                    "EntityCardPanel_ShowDescription" => Some(Tab::Text),
+                    "EntityCardPanel_ShowAction" => Some(Tab::Actions),
+                    "EntityCardPanel_ShowVisitors" => Some(Tab::Visitors),
+                    "EntityCardPanel_ShowTenants" => Some(Tab::Tenants),
+                    "EntityCardPanel_ShowMerchandise" => Some(Tab::Merchandise),
+                    _ => None,
+                };
+                if let (Some((_, t)), Some(n)) = (&mut self.panels.card, tab) {
+                    *t = n;
+                }
+                HudAction::None
+            }
             _ => HudAction::None,
         }
     }
+}
+
+impl Hud {
+    /// BUT_hero_info and I: open the selection's card, or close it.
+    pub fn toggle_card(&mut self) {
+        match (self.panels.card, self.sel) {
+            (Some((id, _)), Some(s)) if id == s => self.panels.card = None,
+            (_, Some(s)) => self.panels.card = Some((s, Tab::Stats)),
+            (Some(_), None) => self.panels.card = None,
+            (None, None) => {}
+        }
+        // The default tab needs the world: `fill_panels` sets it.
+        self.card_default = true;
+    }
+
+    /// A click on a list row.
+    fn row_click(&mut self, component: &str, right: bool) -> HudAction {
+        let Some((list, i)) = component.split_once('#') else { return HudAction::None };
+        let Ok(i) = i.parse::<usize>() else { return HudAction::None };
+        match list {
+            // EntityListPanel_EntityItemSelect: left selects and centres
+            // (0x5d09a0), right opens the card (0x5dd930).
+            "allheroes_LIST" => match self.panels.heroes.get(i).copied() {
+                Some(id) if right => {
+                    self.panels.card = Some((id, Tab::Stats));
+                    HudAction::Select { id, focus: false }
+                }
+                Some(id) => HudAction::Select { id, focus: true },
+                None => HudAction::None,
+            },
+            // EventLogPanel_ItemSelect: the entity (EventFocusEntity
+            // 0x5cfc40) or the spot.
+            "EVENT_LOG_LIST" => match self.panels.log.get(i) {
+                Some(e) => match (e.target, e.at) {
+                    (Some(id), _) => HudAction::Select { id, focus: true },
+                    (None, Some((x, y))) => HudAction::LookAt(x, y),
+                    _ => HudAction::None,
+                },
+                None => HudAction::None,
+            },
+            "visitors_LIST" | "tenants_LIST" => {
+                let tag = self.win.root.find(list).and_then(|l| l.children.iter().filter(|c| c.name.starts_with("item")).nth(i)).map(|c| c.props.str("tag"));
+                match tag.and_then(|t| t.parse::<Id>().ok()) {
+                    Some(id) => HudAction::Select { id, focus: true },
+                    None => HudAction::None,
+                }
+            }
+            _ => HudAction::None,
+        }
+    }
+
+    /// Fill the hero list, event log, entity card, hint panel and tool tip
+    /// (each frame; the lists only change when their rows do).
+    pub fn fill_panels(&mut self, gui: &Gui, vfs: &Vfs, w: &World) {
+        if std::mem::take(&mut self.card_default) {
+            if let Some((id, _)) = self.panels.card {
+                self.panels.open_card(w, id);
+            }
+        }
+        self.panels.fill_heroes(&mut self.win, gui, vfs, w);
+        self.panels.fill_log(&mut self.win, gui, vfs, w.now());
+        self.panels.fill_card(&mut self.win, gui, vfs, w);
+        self.fill_hint_panel(gui, w);
+        self.win.layout(self.size.0, self.size.1);
+        if self.aftermath.is_none() {
+            self.panels.fill_hint(&self.win, gui, vfs, self.size);
+        } else {
+            self.panels.hint = None;
+        }
+    }
+
+    /// PANEL_hint (HintPanel 0x5c4260, ShowInterfaceHint 0x5c5010): over
+    /// an action button, its name (`#<userdata>_name`), what it does (the
+    /// button's `#<texture>_hint`, autoHint 0x45b930) and its price.
+    fn fill_hint_panel(&mut self, gui: &Gui, w: &World) {
+        let (x, y) = self.panels.cursor;
+        let hit = self.win.root.find("place_but_action").and_then(|p| p.children.iter().position(|c| c.visible() && c.client.contains(x, y)));
+        let def = hit.and_then(|i| self.menu.controls.get(i).cloned().map(|d| (i, d)));
+        let Some((i, d)) = def else {
+            set_panel_visible(&mut self.win, "PANEL_hint", false);
+            return;
+        };
+        let c = &self.win.root.find("place_but_action").unwrap().children[i];
+        let active = c.active();
+        // The control's own texture: the icon of an auto-masked button.
+        let tex = Some(c.props.str("icon_texture")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| c.props.str("texture"));
+        let hint_key = if active { c.props.str("hint") } else { c.props.str("inactive_hint") };
+        let hint_key = if hint_key.trim().is_empty() { format!("#{tex}_hint") } else { hint_key };
+        let name_key = format!("#{}_name", d.userdata.trim());
+        let name = gui.loc.get(&name_key).map(str::to_owned).unwrap_or_default();
+        let about = gui.loc.get(&hint_key).map(str::to_owned).unwrap_or_default();
+        let cost = c.props.str("text");
+        if name.is_empty() && about.is_empty() {
+            set_panel_visible(&mut self.win, "PANEL_hint", false);
+            return;
+        }
+        let fields = m2_ui::hint::parse_tag(&about);
+        let field = |k: &str| m2_ui::hint::tag_field(&fields, k).map(|v| gui.loc.resolve(v).to_owned());
+        let header = field("name").unwrap_or(name);
+        let primary = field("about").unwrap_or_else(|| if fields.is_empty() { about.clone() } else { String::new() });
+        // 0x5c1c80: the price, green when affordable, red when not.
+        let footer = match cost.trim().parse::<f32>() {
+            Ok(v) if w.treasury(w.player) >= v => format!("<green>{}</green>", cost.trim()),
+            Ok(_) => format!("<red>{}</red>", cost.trim()),
+            Err(_) => String::new(),
+        };
+        let win = &mut self.win;
+        win.set_var("hint_header_name", Value::Str(header));
+        win.set_var("hint_header_hotkey_text", Value::Str(field("hotkey").unwrap_or_default()));
+        win.set_var("hint_primary_about_text", Value::Str(primary));
+        win.set_var("hint_secondary_text", Value::Str(field("extra").unwrap_or_default()));
+        win.set_var("hint_footer_text", Value::Str(footer));
+        set_panel_visible(win, "PANEL_hint", true);
+    }
+}
+
+/// The selection panel through the layout's aliases (0x5d8690): name,
+/// `IMG_<raw>` picture, health, mana, level with the experience bar, gold
+/// and what it is doing; a flag shows its reward.
+fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
+    let flag = sel.and_then(|id| w.flags.iter().find(|f| f.id == id));
+    let e = sel.and_then(|id| w.ents.get(&id));
+    set_panel_visible(win, "panel_sel_obj", e.is_some() || flag.is_some());
+    let v = |win: &mut Window, k: &str, x: Value| {
+        win.set_var(k, x);
+    };
+    if let Some(f) = flag {
+        v(win, "select_obj_name", Value::Str(flag_name(f.kind).into()));
+        v(win, "select_obj_hp_text", Value::Str(String::new()));
+        v(win, "select_obj_hp_pbar_value", Value::Int(100));
+        v(win, "select_obj_gold_text", Value::Str(format!("{}", f.reward as i64)));
+        v(win, "select_obj_gold_panel_visible", Value::Bool(true));
+        v(win, "select_obj_task_text", Value::Str("Reward".into()));
+        v(win, "select_obj_lvl_text", Value::Str(String::new()));
+        v(win, "select_obj_lvl_pbar_value", Value::Int(0));
+        v(win, "select_obj_mana_panel_visible", Value::Bool(false));
+        v(win, "BUT_hero_info_vis", Value::Bool(false));
+        for n in ["panel_target", "marker_lord_status", "marker_leader_status"] {
+            set_visible(win, n, false);
+        }
+        return;
+    }
+    let Some(e) = e else { return };
+    v(win, "select_obj_name", Value::Str(pretty(&e.def.name)));
+    v(win, "select_obj_img", Value::Str(format!("IMG_{}", e.def.name)));
+    v(win, "select_obj_hp_panel_visible", Value::Bool(true));
+    v(win, "select_obj_hp_pbar_value", Value::Int(crate::bars::percent(e.hp, e.max_hp)));
+    v(win, "select_obj_hp_text", Value::Str(format!("{}/{}", e.hp.max(0.0).round() as i64, e.max_hp.round() as i64)));
+    let f = &e.fighter;
+    v(win, "select_obj_mana_panel_visible", Value::Bool(f.has_mana));
+    if f.has_mana {
+        v(win, "select_obj_mana_pbar_value", Value::Int(crate::bars::percent(f.mana, f.max_mana)));
+        v(win, "select_obj_mana_text", Value::Str(format!("{}/{}", f.mana.max(0.0).round() as i64, f.max_mana.round() as i64)));
+    }
+    for n in ["panel_target", "marker_lord_status", "marker_leader_status"] {
+        set_visible(win, n, false);
+    }
+    v(win, "PANEL_RIP", Value::Bool(!e.alive));
+    v(win, "BUT_hero_info_vis", Value::Bool(true));
+    // Buildings show their income in green (0x5d7c30).
+    let gold = if e.kind == Kind::Building && e.gold > 0.0 { format!("<green>+{}</green>", e.gold as i64) } else { format!("{}", e.gold as i64) };
+    v(win, "select_obj_gold_text", Value::Str(gold));
+    v(win, "select_obj_gold_panel_visible", Value::Bool(true));
+    let task = if !e.alive {
+        "Dead".to_owned()
+    } else if let Some(u) = &e.unit {
+        if e.inside.is_some() {
+            "In a building".to_owned()
+        } else {
+            u.task.as_ref().map(|t| ai::label(t.kind).to_owned()).unwrap_or_default()
+        }
+    } else {
+        let k = e.kingdom.and_then(|k| w.kingdoms.list.get(k)).map(|k| k.name.clone()).unwrap_or_default();
+        let queued = e.hire.first().map(|o| format!("Training {} ({}%), {} queued", pretty(&o.name), (o.progress * 100.0) as i32, e.hire.len()));
+        if e.in_build {
+            format!("Under construction ({}%)", (e.hp / e.max_hp * 100.0) as i32)
+        } else if let Some(q) = queued {
+            q
+        } else {
+            k
+        }
+    };
+    v(win, "select_obj_task_text", Value::Str(task));
+    let (lvl, pc) = if e.is_unit() { (e.level, crate::panels::exp_percent(f.level.level, f.level.exp)) } else { (e.upgrade.unwrap_or(0) + 1, 100) };
+    v(win, "select_obj_lvl_text", Value::Str(format!("Level {lvl}")));
+    v(win, "select_obj_lvl_pbar_value", Value::Int(pc));
 }
 
 /// The action panel: the dynamic control group shown for the selection.
