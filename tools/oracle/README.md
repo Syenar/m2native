@@ -61,6 +61,20 @@ other windows.
     | `record_buildings.js` | building health-percent hook 0x542f80 (piece direction and its draws) | `oracle_buildings` (`M2_BUILDINGS_RECORDING`) |
     | `record_finder.js` | building place finder requests, reshuffles, place tests, deliveries | `oracle_finder` (`M2_FINDER_RECORDING`) |
     | `record_economy.js` | Pay and building prices | `oracle_economy` (`M2_ECONOMY_RECORDING`) |
+    | `record_duty.js` | duty payment and tax collection through cash machines, the day counter, daily building income | `oracle_duty` (`M2_DUTY_RECORDING`) |
+    | `record_flags.js` | protect bounty day ticks (share, split, prize left), explore bounty completion | `oracle_flags` (`M2_FLAGS_RECORDING`) |
+    | `record_repair.js` | health adds (peasant repair, damage), magic construction regrowth, fire thresholds, upgrade start | `oracle_repair` (`M2_REPAIR_RECORDING`) |
+    | `record_hire.js` | seller order payment, trade progress, hero hire completion, spawn placement and push-out | `oracle_hire` (`M2_HIRE_RECORDING`) |
+
+    `record_areas.js` has a walker mode: create the empty file
+    `<tmp>/m2oracle-<pid>-areas-walker` before loading it and it keeps only
+    the area sums made for a walker (eHandle with an entity). In a running
+    mission none were seen (see docs/simulation.md).
+
+    Frida's `this.returnAddress` is wrong for an entry hooked by more than
+    one loaded script (it came back as the hooked address itself), so the
+    newer recorders match nested calls by the call in progress on the thread,
+    not by return address.
 
     `M2_TARGETS_RECORDING` and `M2_BUILDINGS_RECORDING` take several files
     joined by `;`. The recordings are large and are not committed.
