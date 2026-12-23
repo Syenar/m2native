@@ -121,7 +121,8 @@ pub struct Mission {
     pub quests: Vec<QuestRun>,
     pub threads: Vec<Thread>,
     next_poll: i64,
-    /// Day each `Counter {type days}` term started counting, by address of the term.
+    /// Day each `Counter {type days}` term started counting, by the term's
+    /// [`Term::uid`](super::Term::uid).
     counters: Vec<(usize, i64)>,
     pub ended: Option<bool>,
     pub events: Vec<MissionEvent>,
@@ -500,7 +501,7 @@ impl Mission {
                     .str("type")
                     .is_some_and(|s| s.eq_ignore_ascii_case("days")) =>
             {
-                let key = t as *const Term as usize;
+                let key = t.uid as usize;
                 let day = w.day();
                 let start = match self.counters.iter().find(|(k, _)| *k == key) {
                     Some((_, d)) => *d,
@@ -532,12 +533,12 @@ fn body_len_budget(frames: &[Frame]) -> usize {
     }
 }
 
-/// Addresses of a condition's terms (the keys of their counters).
+/// Numbers of a condition's terms (the keys of their counters).
 fn term_keys(c: &Cond, out: &mut Vec<usize>) {
     match c {
         Cond::And(v) | Cond::Or(v) => v.iter().for_each(|c| term_keys(c, out)),
         Cond::Not(c) => term_keys(c, out),
-        Cond::Term(t) => out.push(t as *const Term as usize),
+        Cond::Term(t) => out.push(t.uid as usize),
         Cond::True | Cond::False => {}
     }
 }
@@ -560,7 +561,7 @@ pub struct MissionSave {
     quests: Vec<QuestRun>,
     threads: Vec<ThreadSave>,
     next_poll: i64,
-    /// Day counters by term number (script terms, then the stored lists).
+    /// Day counters by [`Term::uid`](super::Term::uid).
     counters: Vec<(usize, i64)>,
     ended: Option<bool>,
     reported: Vec<String>,
@@ -582,51 +583,6 @@ enum FrameSave {
     Block { cmds: usize, pc: usize },
     While { cond: usize, body: usize },
     ForEach { body: usize, items: Vec<u32>, next: usize },
-}
-
-/// Terms in a fixed walk order, for stable counter keys.
-fn cmd_terms<'a>(cmds: &'a [Cmd], out: &mut Vec<&'a Term>) {
-    for c in cmds {
-        match c {
-            Cmd::If { cond, body } | Cmd::While { cond, body } => {
-                cond_terms(cond, out);
-                cmd_terms(body, out);
-            }
-            Cmd::ForEach { body, .. } | Cmd::Rnd(body) => cmd_terms(body, out),
-            _ => {}
-        }
-    }
-}
-
-fn cond_terms<'a>(c: &'a Cond, out: &mut Vec<&'a Term>) {
-    match c {
-        Cond::And(v) | Cond::Or(v) => v.iter().for_each(|c| cond_terms(c, out)),
-        Cond::Not(c) => cond_terms(c, out),
-        Cond::Term(t) => out.push(t),
-        Cond::True | Cond::False => {}
-    }
-}
-
-fn all_terms<'a>(s: &'a MissionScript, lists: &[&'a Vec<Cmd>], conds: &[&'a Cond]) -> Vec<usize> {
-    let mut out = Vec::new();
-    for t in &s.triggers {
-        cond_terms(&t.cond, &mut out);
-        cmd_terms(&t.actions, &mut out);
-    }
-    for q in &s.quests {
-        for c in [&q.launch, &q.victory, &q.defeat] {
-            cond_terms(c, &mut out);
-        }
-        cmd_terms(&q.on_victory, &mut out);
-        cmd_terms(&q.on_defeat, &mut out);
-    }
-    for l in lists {
-        cmd_terms(l, &mut out);
-    }
-    for c in conds {
-        cond_terms(c, &mut out);
-    }
-    out.into_iter().map(|t| t as *const Term as usize).collect()
 }
 
 impl Mission {
@@ -662,10 +618,7 @@ impl Mission {
                 owner: t.owner.clone(),
             })
             .collect();
-        let lr: Vec<&Vec<Cmd>> = lists.iter().map(|a| a.as_ref()).collect();
-        let cr: Vec<&Cond> = conds.iter().map(|a| a.as_ref()).collect();
-        let addrs = all_terms(&self.script, &lr, &cr);
-        let counters = self.counters.iter().filter_map(|(k, d)| addrs.iter().position(|a| a == k).map(|i| (i, *d))).collect();
+        let counters = self.counters.clone();
         MissionSave {
             triggers: self.triggers.clone(),
             quests: self.quests.clone(),
@@ -699,10 +652,7 @@ impl Mission {
             }
             threads.push(Thread { frames, wait_until: t.wait_until, last: t.last, subject: t.subject, owner: t.owner });
         }
-        let lr: Vec<&Vec<Cmd>> = lists.iter().map(|a| a.as_ref()).collect();
-        let cr: Vec<&Cond> = conds.iter().map(|a| a.as_ref()).collect();
-        let addrs = all_terms(&self.script, &lr, &cr);
-        self.counters = s.counters.iter().filter_map(|(i, d)| addrs.get(*i).map(|a| (*a, *d))).collect();
+        self.counters = s.counters;
         self.triggers = s.triggers;
         self.quests = s.quests;
         self.threads = threads;

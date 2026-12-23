@@ -90,6 +90,25 @@ pub struct Term {
     /// `{inverse}`: the term's result is negated (the `{! ...}` the game
     /// compiles around an inverted term, 0x6fd0c0).
     pub inverse: bool,
+    /// The term's number in its script, in parse order. Copies of an action
+    /// list (an `If` body run again, a trigger fired again) keep it, so
+    /// state kept per script term (the `Counter days` start day) stays with
+    /// the term, and a script parsed again for a load numbers it the same.
+    #[serde(default)]
+    pub uid: u32,
+}
+
+thread_local! {
+    /// The next [`Term::uid`]; [`MissionScript::parse`] starts it at 0.
+    static NEXT_TERM: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn next_term_uid() -> u32 {
+    NEXT_TERM.with(|c| {
+        let v = c.get();
+        c.set(v.wrapping_add(1));
+        v
+    })
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
@@ -264,6 +283,7 @@ fn parse_cond_item(n: &Node) -> Result<Cond, ScriptError> {
                 name,
                 props,
                 inverse,
+                uid: next_term_uid(),
             })
         }
     })
@@ -406,6 +426,7 @@ impl MissionScript {
         quests: Option<&Node>,
     ) -> Result<MissionScript, ScriptError> {
         let mut s = MissionScript::default();
+        NEXT_TERM.with(|c| c.set(0));
         if let Some(t) = triggers {
             for n in t.children() {
                 s.triggers.push(parse_trigger(n)?);

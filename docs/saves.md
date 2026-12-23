@@ -147,9 +147,15 @@ each building its construction or upgrade state (`in_build`, `site`) and
 its hire queue (orders with their progress). What the install gives
 (defs, globals, terrain, navigation, zones, shops, the mission script) is
 loaded again from the map folder; defs are found by name. A load checks the
-version (now 2), the folder and the seed. A `Counter days` term is keyed by
-the term's place in the running lists, so an `If` condition is evaluated in
-its list, not on a copy (`mission::tests::day_counter_in_if_counts_and_saves`).
+version (now 3), the folder and the seed. A `Counter days` term's start
+day is kept by the term's number in the script (`Term::uid`, given in parse
+order), so copies of an action list (an `If` body run again each pass of a
+loop, a nested `If`, a trigger fired again) and a script parsed again for a
+load all find the same counter [I: the game keeps the counter in the script
+node]. Version 2 keyed it by the term's address, which a nested `If` changed
+on every pass, so its counter never reached its count
+(`mission::tests::day_counter_in_if_counts_and_saves`,
+`day_counter_in_nested_if_counts_and_saves`).
 
 **Identical play.** `world::tests::install_save_and_load_continue_identically`
 plays single_01 for 1600 ticks (recruits, speed changes, and just before

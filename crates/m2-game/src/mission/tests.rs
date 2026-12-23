@@ -323,6 +323,41 @@ fn day_counter_in_if_counts_and_saves() {
     assert_eq!(w.log, ["d"], "counted from day 3 across the save");
 }
 
+/// A `Counter days` term in an `If` nested inside another `If` in a loop
+/// (the outer `If` runs a new copy of its body every pass) keeps counting
+/// from its first check, also through a save, and the same for a counter
+/// in the condition of a `while` inside a loop.
+#[test]
+fn day_counter_in_nested_if_counts_and_saves() {
+    for src in [
+        r##"{"helper/triggers" {"t" {condition {"true"}} {actions
+        {"while" {condition {"not" {"Flag" {properties {name done}}}}}
+            {"if" {condition {"true"}}
+                {"if" {condition {"Counter" {properties {type days} {count 2} {current 0}}}}
+                    {"Log" {properties {text d}}} {"Set" {properties {name done}}}}}
+            {"delay" 1}}}}}"##,
+        r##"{"helper/triggers" {"t" {condition {"true"}} {actions
+        {"while" {condition {"not" {"Flag" {properties {name done}}}}}
+            {"while" {condition {"not" {"Counter" {properties {type days} {count 2} {current 0}}}}}
+                {"delay" 1}}
+            {"Log" {properties {text d}}} {"Set" {properties {name done}}}
+            {"delay" 1}}}}}"##,
+    ] {
+        let (mut m, mut w) = (Mission::new(script(src)), Flags::default());
+        w.day = 3;
+        run(&mut m, &mut w, 0, 3000);
+        w.day = 4;
+        run(&mut m, &mut w, 3050, 6000);
+        assert!(w.log.is_empty(), "{src}");
+        let saved = m.save();
+        let mut m2 = Mission::new(script(src));
+        m2.restore(saved).unwrap();
+        w.day = 5;
+        run(&mut m2, &mut w, 6050, 9000);
+        assert_eq!(w.log, ["d"], "counted from day 3 across the save: {src}");
+    }
+}
+
 /// Every mission of the installed game (base, the three expansions)
 /// parses: triggers, quests, conditions and commands.
 #[test]
