@@ -207,8 +207,9 @@ shows the rogue guild two thirds built.
 * Sight is the def's `m2sensor` ViewRadius (18 m without one) and danger a
   fixed 12 m, checked every half second per unit, in place of the Sensor
   lists and the safety field. Peasants roam within 35 m of home.
-* Fights take the nearest attackable enemy, not the allure order; actions
-  with a mana cost, buffs, heals and summons are not used; units carry no
+* Fights take the nearest attackable enemy, not the allure order; harmful
+  actions with a mana cost are used and spend mana (gameplay.md §6.19);
+  buffs, heals and summons are not used; units carry no
   items and no random stat block. Destroyed map buildings keep their model
   (the static scene is not rebuilt); buildings raised in the game vanish.
 * Tasks the world cannot run (quests, spells, buffs, healing,
@@ -219,8 +220,9 @@ shows the rogue guild two thirds built.
   the placement check does not see the map's trees and props. Upgrades of
   the map's own buildings (the castle) are paid and built but their model
   does not change (the static scene is not rebuilt); upgraded spawned ones
-  show the new level's pieces. Research (`InventAction`), spells, temple and
-  market items, parties, the hall of lords and graveyard buttons show
+  show the new level's pieces. Research (`InventAction`) and the magic
+  panel's spells work (gameplay.md §6.19; no spell effects are drawn and
+  the regalia are not granted); temple and market items, parties, the hall of lords and graveyard buttons show
   greyed. No demolish or repair button exists in the shipped menus (the
   game repairs with peasants only). The game hides a disabled commodity by
   version and mission filters (0x4cf230) that are not applied here.

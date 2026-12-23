@@ -2654,6 +2654,146 @@ Home ev_90e52d3d5ffab460e0e5b804faf40a625626d9f561d566a0c622210775e17bb0, 0x8971
 ev_cb3252cdf5b3866680953aaa4e0e73b922071f9fdee0629473644ae05d89cdbd, 0x897750 Building
 ev_aae269cfbdd5f424485e1d952a257c907a8ab5a48bcfcc137f9d6a63f8b84bb7.
 
+### 6.19 Kingdom spells, research in the world, hero mana
+
+Code: `m2_game::magic` (data, price, cooldowns, damage), `m2::world::magic`
+(research queues, casting), `m2::world::fight` (hero mana), HUD in
+`m2::hud` (`InventAction`/`CheckInventionAction` buttons, `LIST_magic`).
+
+Labels: **[O]** observed with REA (static), with the evidence id of the
+live REA call; **[OC]** oracle-checked against a recording of the real
+game; **[I]** inferred; **[U]** unconfirmed. No behaviour in this section
+is oracle-checked yet.
+
+REA evidence (Majesty2.exe, sha256 7665583…fb757):
+
+* `E1` = batch_decompile `ev_97e913a81d470c3158774ad3224e1fa39845d8f54ba9ecdcd052ce7c8289630f`
+  (summary view `ev_f2cffb2b57ab36aca056649b95dccc57902c552be3cc2fd428c58bf435675ec1`):
+  0x480b00, 0x4dce60, 0x4805e0, 0x480850, 0x480570, 0x480a00, 0x481440,
+  0x481ef0, 0x47ed40, 0x65ba10, 0x65bba0, 0x65bc90, 0x4de790, 0x4de2e0,
+  0x5ada50, 0x4a2190, 0x4a3820, 0x569630, 0x569ae0, 0x442fe0, 0x4dd140,
+  0x47f2f0.
+* `E2` = batch_decompile `ev_fd8edebac9e4332a99eed53479de66c13d01f499a10952a39073e738b2142694`:
+  cast 0x47f400, 0x5ad350, spell lookup 0x4dd8b0.
+* `E3` = procedure_assembly 0x5ad550 `ev_9d10137d947d3acf9d3ed5b210baaf98cbc492b98ba4bab0ced316cc4d469501`.
+* `E4` = procedure_assembly 0x4de4e0 `ev_b7a60f38ef64eb0df24ba428e4cbefe306af6d7cab670bac6ffaeddb1cee8ddf`.
+* `E5` = read_bytes: XMLFileMerger table 0x8c1b58 `ev_4b7679507f15b1058c0ab4bb7264e911c4669adda92e0924e0f8fb82272851ca`,
+  `/spells.xml` merge 0x7304b0 `ev_50fd51361d4cf862beeada59b0764d794e28a25cbe8d8c9e02ce32816ffef406`,
+  append 0x730250 `ev_b8990327de79d6ed4be5fc4fd05c8d5bdbec3b6040bd224f0874735775c4dcd4`.
+* `E6` = xrefs of the spell loader strings `ev_a0d91c18c9d7eb2fe623bc59aaf6a66ba566860afea55e304741768ba76d41d5`,
+  `ev_eb61d72285c219be573170ce602397c06fe345feeba69dea51d41b18b08a1496`; callers of 0x480b00
+  `ev_01298bf06fbb25984709089fecb4ddd688715986ccea4a627ed623c90c5f4825`; search_strings
+  `ev_7ca82a7f99d4e3b5145829dbc0927d1e6d7c886b08857b3fd696f647458d12fd`.
+* `D` = REA decompile-all output only (not re-confirmed by a live call:
+  the shared REA session was on another module): CanInvent 0x642170,
+  Laboratory quant 0x642b50, Inventor 0x478300 (ported in §6.18),
+  InventUserAction 0x635000, CanUse 0x4a2780, PointSpellWand 0x6582a0,
+  area gather 0x482050.
+
+#### Spell data (`gamedata/magic/spells.xml`)
+* Loader 0x4dce60 reads `/gameData/magic/spells.xml` into a
+  StackArray<Spell, 50> (array ctor 0x4dd140: 0x32 × 0x134 bytes) [O E1].
+  The XMLFileMerger entry for `/spells.xml` (0x7304b0) appends the
+  `<spells>` children of every copy [O E5]. The appended copies hold more
+  than 50 spells, so how duplicates are dropped is [U]; the port keeps one
+  spell per name, a later copy replacing an earlier one (the patch's
+  `magic_roots` costs 250).
+* Spell fields (0x480b00, defaults 0x480850/0x480570) [O E1]: `name`,
+  `school`, `icon`, `invention`, `BuildingCount {building count}`,
+  `conditions target/area/culldownTime`, `cost_money` (int),
+  `DamageBlock strength` stored negative and `HealBlock strength` positive
+  in one field, damage channel (default magic; `HANDTOHAND` melee,
+  `DISTANCE` missile), `PerkBlock perkName`, `CollectMoneyOffPercent` and
+  `BldMoneyPercentMulti percent` (clamped 0..100, NaN kept), `UnitSpawn
+  name liveTime`, `cost_dependees`, `fliter`, `special`, `instant`,
+  `local`. `target` (0x4805e0): enemy 0, friend 1, grave 2, caster 3 (the
+  default), anything else 4 [O E1].
+* `ranges` {min max multi}: the cost multiplier bands (shipped: 0-25 ×1,
+  25-50 ×3, 50-100 ×5, 100-150 ×7, 150-200 ×9, 200-250 ×10, 250-10000 ×15).
+
+#### Casting
+1. **Wand** (PointSpellWand 0x6582a0 [D]): a point spell snaps to the
+   entity under the cursor when it passes the filter; an area spell
+   (0x482050 [D]) gathers what passes within `area` ([U] 2-D distance,
+   inclusive). The wand casts only when can-cast passes and the cooldown
+   fraction is below 1.19e-7 [O E1 0x65bc90].
+2. **Can-cast** 0x480a00 [O E1]: a summon needs a placeable point
+   (0x4214c0; the port: walkable); a `caster` spell always passes;
+   otherwise there is a target, the kingdom exists and the treasury holds
+   `cost_money` (no multiplier).
+3. **Filter** 0x481ef0 [O E1]: `fliter` classes (one needed), alive (dead
+   with a grave for `grave`), not fogged for the caster's kingdom
+   (0x59bf20), not inside a building; `caster` passes here; then a
+   nationality, and the relation 0x42a650: enemy 1, friend 2 or 3, any 3,
+   grave 2 or 3. [I] The port codes 3 own kingdom, 1 at war, 0 otherwise.
+4. **Sender** 0x5ada50 [O E1]: starts the cooldown, takes the cost
+   multiplier 0x4de790 and sends SpellCastUserAction.
+5. **Cost multiplier** 0x4de790 [O E1, E4]: 1 when the kingdom has no
+   finished building with a `cost_dependees` class (CostCache 0x4de800);
+   else the band (0x4de2e0: first with `min <= d2 < max`, else 1) of the
+   SQUARED 2-D distance to the nearest one (0x4de4e0: no square root,
+   start 3.4028235e38, strict less).
+6. **Apply** 0x5ad550 [O E3]: multiplier 1 for `instant` spells, else the
+   sent one; refused when the treasury is below `cost_money × mult`; cast
+   0x47f400 [O E2]; the kingdom pays `f32(cost_money × mult)`; event
+   0x6ddd29 (spell cast). A peer's non-`local` cast plays
+   `player_spell_gfx` at the point (0x5ad350 [O E2]; not drawn yet).
+7. **Cast** 0x47f400 [O E2]: targets 0x481440 [O E1]; extortion when
+   `percent` > 1.19e-7 (0x47f2f0 [O E1], see §7.3.10); a summon (0x47ef20
+   [U]: the port spawns the unit for the kingdom and kills it after
+   `liveTime` [I]); `BldMoneyPercentMulti` with a cooldown calls 0x656860
+   [U] (not carried out: `Event::Unsupported`); per target the perk (when
+   it has an RPG module; perk add 0x66dfc0) and the health change.
+8. **Health change** 0x47ed40 [O E1]: damage on a target with an RPG
+   module is `-((55 / (defence(channel) + 50) - 0.1) × |strength|)`;
+   without one, `+|strength|`; a heal is `+strength`. Applied when
+   `|(v + d) - v| >= 1e-5`; event 0x6ad00a when lowered, notify 0x47
+   alive or 0x50 dead. [I] Buildings without RPG blocks in the port take
+   damage at defence 0 (the shipped buildings have an RPGModule).
+9. **Cooldowns** (CulldownManager vt 0x8aec3c) [O E1]: start 0x65bba0
+   stores now (seconds) and the duration (`culldownTime`; the `special`
+   spells share one record whose duration is the longer of the old and
+   the new); remaining 0x65ba10 is 0 once `now - start >= duration`, else
+   clamped `duration - elapsed`; fraction 0x65bc90 = remaining /
+   duration (0 for a duration at or below 1.19e-7). [I] The game's manager
+   is the local player's; the port keeps one per kingdom.
+10. [I] A spell is offered when its `invention` is researched and its
+   `BuildingCount` met; the magic panel lists the known spells with an
+   invention (regalia and scenario spells are granted elsewhere, [U]).
+   Spell icons use the `BUT_<icon>` textures [I].
+
+#### Research in the world
+* `InventAction` (InventUserAction 0x635000 [D]) / `CheckInventionAction`:
+  the button is hidden unless the building's shop sells the invention
+  (shops.set `inventions`), and hidden once invented [I]; active when
+  CanInvent 0x642170 [D] passes (not invented, not in progress, price in
+  the treasury, parents invented, `Building Level <= upgrade + 1`). The
+  price (`Cost money`) is paid at the order [I]; the front of the
+  building's queue steps by Inventor 0x478300 [D] each quant and, at 1,
+  the invention counts for the kingdom (Laboratory quant 0x642b50 [D],
+  event 0x6ad168). [I] Inventions are per kingdom, not per laboratory; a
+  destroyed building's queue is dropped.
+* Prerequisites `{invention X}` (build, hire) now need the invention.
+
+#### Hero mana (Game::Mana, vt 0x89af5c)
+* The extender (ctor 0x569ae0 [O E1]) holds ValueBounds value/min/max (max
+  default 100). Units whose def has a `Mana` component get max =
+  RPG max mana (0x66cac0); [U] a new unit starts full.
+* Level up (notify 0x35/7 in 0x569630 [O E1]): the new maximum, the value
+  keeping its ratio.
+* Regeneration (notify 9 in 0x569630 → 0x442fe0 [O E1]): `+dt` per quant
+  while below the maximum (0x4a3cd0), when the flag at `the_exref+0x504`
+  is set ([U] what sets it; the port takes it as on).
+* CanUse 0x4a2780 [D] → 0x4a2190 [O E1]: an action with a mana cost above
+  1e-6 needs a Mana extender with `cost <= value`. Execute 0x4a3820 [O E1]
+  spends the cost (0x4a4640 with `-cost`) before setting the cooldown.
+  The port now lets units pick harmful actions with a mana cost and
+  spends it when the swing starts; perk `ManaChange` blocks change mana.
+* Not done: buff and heal actions (the port's fights pick harmful
+  actions only), invention-gated hero abilities bought at guilds
+  (`CommodityAction`), resurrection (`resurrect_if_can`), spell effects
+  (FX), the hero AI's own spell casting (CastingTask vt 0x893aa4).
+
 ## 7. Economy
 
 How gold moves in Majesty 2, traced from Majesty2.exe. Conventions as in docs/simulation.md: **[O]** observed in the disassembly or shipped data (with address), **[I]** inferred, **[U]** unknown. Amounts are `Game::TreasureKeeper` f32 values; every Set/Add rounds to f32 and intermediates of one expression stay in x87 registers. Code: `m2_game::economy`.

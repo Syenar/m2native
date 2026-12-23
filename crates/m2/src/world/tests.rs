@@ -21,6 +21,9 @@ fn commands_survive_encoding() {
         Command::Flag { kind: 0, x: 4.0, y: 5.0, target: Some(12), reward: 200.0 },
         Command::RaiseFlag { flag: 4, by: 100.0 },
         Command::DeleteFlag { flag: 4 },
+        Command::Invent { building: 5, invention: "magic_lightning".into() },
+        Command::Cast { kingdom: 1, spell: "magic_heal".into(), x: 3.0, y: -4.0, target: Some(77) },
+        Command::Cast { kingdom: 0, spell: "magic_extortion".into(), x: 0.0, y: 0.0, target: None },
     ] {
         assert_eq!(Command::decode(&c.encode()), Some(c));
     }
@@ -457,4 +460,145 @@ fn install_upgrade_the_warrior_guild() {
     assert!(!w.ents[&g].in_build, "{} of {}", w.ents[&g].hp, w.ents[&g].max_hp);
     // The second level costs 1000; guild_warrior's `Max upgrade` is 3.
     assert_eq!(w.upgrade_offer(g).cost, Some(1000.0));
+}
+
+/// The shipped spells load from every copy of spells.xml: the base spells
+/// and the expansions' ones, a later copy replacing a spell of the same
+/// name (the patch's cheaper roots).
+#[test]
+fn install_spells_load() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let db = m2_game::magic::SpellDb::load(&vfs);
+    let l = db.get("magic_lightning").expect("lightning");
+    assert_eq!((l.cost, l.strength, l.target), (250, -100.0, m2_game::magic::Target::Enemy));
+    assert_eq!(l.dependees, vec!["magic_building".to_string()]);
+    assert!(db.get("magic_heal").is_some_and(|h| h.strength == 300.0 && h.filter == vec!["unit".to_string()]));
+    assert!(db.get("magic_extortion").is_some_and(|e| e.instant && e.percent == 30.0));
+    assert!(db.get("magic_summon_beast").is_some_and(|s| s.spawn.as_deref() == Some("summon_bear") && s.live_time == 60.0));
+    assert!(db.ranges.len() >= 7, "{:?}", db.ranges);
+    assert_eq!(db.range_multiplier(10.0), 1.0);
+    assert_eq!(db.range_multiplier(30.0), 3.0);
+    let names: std::collections::HashSet<&str> = db.spells.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names.len(), db.spells.len());
+    assert!(db.spells.len() <= 50, "{} spells (the game keeps 50)", db.spells.len());
+}
+
+/// Research at the warrior guild: the price is paid at once, the
+/// invention is done after its time and then counts for the kingdom.
+#[test]
+fn install_research_at_a_guild() {
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).expect("warrior guild");
+    let _ = w.kingdoms.list[k].add(Treasure::Money, 5000.0);
+    let st = w.invent_offer(guild, "magic_call_to_arms");
+    assert_eq!(st.offer, build::Offer::Active, "{st:?}");
+    assert_eq!(st.cost, Some(300.0));
+    // Level 2 research needs the guild's upgrade.
+    assert_eq!(w.invent_offer(guild, "warrior_imp_attack").offer, build::Offer::Inactive);
+    let gold = w.treasury(Some(k));
+    w.run_tick(&frame(1, &[Command::Invent { building: guild, invention: "magic_call_to_arms".into() }]));
+    assert_eq!(w.treasury(Some(k)), gold - 300.0);
+    assert_eq!(w.invent_offer(guild, "magic_call_to_arms").offer, build::Offer::Inactive, "in progress");
+    let t0 = w.now();
+    while !w.invented(k, "magic_call_to_arms") && w.now() - t0 < 30_000 {
+        w.quant(TICK_MS);
+    }
+    assert!((14_500..16_000).contains(&(w.now() - t0)), "{}", w.now() - t0);
+    assert_eq!(w.invent_offer(guild, "magic_call_to_arms").offer, build::Offer::Hidden);
+    assert!(w.magic.labs.is_empty());
+}
+
+/// An enemy the player can see, for the spell tests.
+fn visible_enemy(w: &World, k: usize) -> Option<Id> {
+    w.ents.values().filter(|e| e.alive && e.is_unit() && e.inside.is_none() && ai::at_war(w, Some(k), e.kingdom) && !w.fog.as_ref().is_some_and(|f| f.fogged(k, e.pos.x, e.pos.y))).map(|e| e.id).min()
+}
+
+/// Lightning on a visible enemy: the damage through its magic defence,
+/// the price times the distance multiplier, the cooldown; then the state
+/// saves and loads with the research, cooldown and mana in it.
+#[test]
+fn install_cast_lightning_and_save() {
+    let Some(mut w) = single_01(5) else { return };
+    let k = w.player.unwrap();
+    let mut t = 0;
+    let mut enemy = None;
+    while enemy.is_none() && t < 6000 {
+        w.run_tick(&frame(t, &[]));
+        enemy = visible_enemy(&w, k);
+        t += 1;
+    }
+    let Some(enemy) = enemy else { panic!("no visible enemy") };
+    let _ = w.kingdoms.list[k].add(Treasure::Money, 10_000.0);
+    // Unknown until researched.
+    let at = w.ents[&enemy].pos;
+    let c = Command::Cast { kingdom: k as u8, spell: "magic_lightning".into(), x: at.x, y: at.y, target: Some(enemy) };
+    w.run_tick(&frame(t, &[c.clone()]));
+    t += 1;
+    assert!(w.events.iter().any(|e| matches!(e, Event::Message(m) if m.contains("NotKnown"))) || w.magic.cooldowns.is_empty());
+    w.magic.invented.resize(k + 1, Vec::new());
+    w.magic.invented[k].push("magic_lightning".into());
+    let spell = w.spells.get("magic_lightning").unwrap().clone();
+    let at = w.ents[&enemy].pos;
+    let price = w.spell_price(k, &spell, at);
+    let hp = w.ents[&enemy].hp;
+    let def = w.ents[&enemy].fighter.rpg.as_ref().map_or(0.0, |r| r.defence(m2_sim::combat::Channel::Magic));
+    let gold = w.treasury(Some(k));
+    w.command(&Command::Cast { kingdom: k as u8, spell: "magic_lightning".into(), x: at.x, y: at.y, target: Some(enemy) });
+    let want = m2_game::magic::health_change(-100.0, Some(def));
+    let e = &w.ents[&enemy];
+    assert!((e.hp - (hp + want).max(0.0)).abs() < 1e-3 || !e.alive, "hp {} -> {} (want {want})", hp, e.hp);
+    assert_eq!(w.treasury(Some(k)), gold - price);
+    assert!(price >= 250.0);
+    assert!(w.events.iter().any(|e| matches!(e, Event::SpellCast { spell, .. } if spell == "magic_lightning")));
+    // The one-second cooldown refuses a second cast at once.
+    let gold = w.treasury(Some(k));
+    w.command(&Command::Cast { kingdom: k as u8, spell: "magic_lightning".into(), x: at.x, y: at.y, target: Some(enemy) });
+    assert_eq!(w.treasury(Some(k)), gold);
+    // Save and load with the magic state, then run on identically.
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    w.command(&Command::Invent { building: guild, invention: "magic_call_to_arms".into() });
+    for _ in 0..50 {
+        w.run_tick(&frame(t, &[]));
+        t += 1;
+    }
+    assert!(!w.magic.labs.is_empty() && !w.magic.cooldowns.is_empty());
+    let saved = w.state().expect("save");
+    let mut b = World::restore(w.vfs.clone(), 0.0, &saved).expect("load");
+    assert_eq!(b.state_hash(), w.state_hash());
+    assert_eq!(b.state().unwrap(), saved);
+    for _ in 0..800 {
+        let f = frame(t, &[]);
+        w.run_tick(&f);
+        b.run_tick(&f);
+        t += 1;
+    }
+    assert_eq!(b.state_hash(), w.state_hash());
+    assert!(b.invented(k, "magic_call_to_arms"));
+}
+
+/// Heroes with a Mana extender get the RPG module's maximum, regain mana
+/// with game time, and spend it on actions with a mana cost.
+#[test]
+fn install_hero_mana() {
+    let Some(mut w) = single_01(2) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.caster_point(k);
+    let id = w.spawn_unit_at("hero_mage", castle, Some(k), None).expect("a mage");
+    let f = &w.ents[&id].fighter;
+    assert!(f.has_mana && f.max_mana > 0.0 && f.mana == f.max_mana, "{} / {}", f.mana, f.max_mana);
+    let w_id = w.spawn_unit_at("hero_warrior", castle, Some(k), None).expect("a warrior");
+    assert!(!w.ents[&w_id].fighter.has_mana);
+    w.ents.get_mut(&id).unwrap().fighter.mana = 0.0;
+    let t0 = w.now();
+    while w.now() - t0 < 2000 {
+        w.quant(TICK_MS);
+    }
+    let m = w.ents[&id].fighter.mana;
+    assert!((1.5..=2.5).contains(&m), "{m}");
+    assert!(fight::mana_ok(&w.ents[&id].fighter, 1.0));
+    assert!(!fight::mana_ok(&w.ents[&id].fighter, 5.0));
+    assert!(fight::mana_ok(&w.ents[&w_id].fighter, 0.0));
 }

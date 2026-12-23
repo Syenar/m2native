@@ -19,6 +19,7 @@ pub mod ai;
 pub mod defs;
 pub mod fog;
 pub mod fight;
+pub mod magic;
 pub mod nav;
 pub mod save;
 pub mod script;
@@ -187,6 +188,11 @@ pub enum Command {
     Flag { kind: u8, x: f32, y: f32, target: Option<Id>, reward: f32 },
     RaiseFlag { flag: Id, by: f32 },
     DeleteFlag { flag: Id },
+    /// Research invention `invention` at `building` (InventAction).
+    Invent { building: Id, invention: String },
+    /// Kingdom `kingdom` casts `spell` at (x, y) on `target` (the entity
+    /// under the cursor), SpellCastUserAction.
+    Cast { kingdom: u8, spell: String, x: f32, y: f32, target: Option<Id> },
 }
 
 /// Little-endian reader of a command's bytes.
@@ -271,6 +277,19 @@ impl Command {
                 v.push(9);
                 v.extend_from_slice(&flag.to_le_bytes());
             }
+            Command::Invent { building, invention } => {
+                v.push(10);
+                v.extend_from_slice(&building.to_le_bytes());
+                s(&mut v, invention);
+            }
+            Command::Cast { kingdom, spell, x, y, target } => {
+                v.extend([11, *kingdom]);
+                s(&mut v, spell);
+                for f in [x, y] {
+                    v.extend_from_slice(&f.to_le_bytes());
+                }
+                v.extend_from_slice(&target.unwrap_or(u32::MAX).to_le_bytes());
+            }
         }
         v
     }
@@ -287,6 +306,8 @@ impl Command {
             7 => Command::Flag { kind: r.u8()?, x: r.f32()?, y: r.f32()?, target: Some(r.u32()?).filter(|&t| t != u32::MAX), reward: r.f32()? },
             8 => Command::RaiseFlag { flag: r.u32()?, by: r.f32()? },
             9 => Command::DeleteFlag { flag: r.u32()? },
+            10 => Command::Invent { building: r.u32()?, invention: r.str()? },
+            11 => Command::Cast { kingdom: r.u8()?, spell: r.str()?, x: r.f32()?, y: r.f32()?, target: Some(r.u32()?).filter(|&t| t != u32::MAX) },
             _ => return None,
         };
         r.end(c)
@@ -312,6 +333,10 @@ pub enum Event {
     Unsupported(String),
     /// A building under construction (or an upgrade) is complete.
     Built(Id),
+    /// Research of `name` finished at `building` (event 0x6ad168).
+    Invented { name: String, building: Id },
+    /// A kingdom cast a spell (event 0x6ddd29).
+    SpellCast { kingdom: usize, spell: String },
 }
 
 /// A circle zone of the mission (`helper/zones`).
@@ -370,6 +395,12 @@ pub struct World {
     pub fog: Option<fog::WorldFog>,
     /// Bounty flags.
     pub flags: Vec<build::Flag>,
+    /// The spells (`gamedata/magic/spells.xml`).
+    pub spells: Rc<m2_game::magic::SpellDb>,
+    /// The inventions (`gamedata/inventions/inventions.graphml`).
+    pub inventions: Rc<m2_game::buildings::hire::research::InventionDb>,
+    /// Research, inventions done, spell cooldowns and summons.
+    pub magic: magic::MagicState,
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -611,6 +642,7 @@ impl World {
         let shops = Shops::load(&vfs).unwrap_or_default();
         let player = kingdoms.list.iter().position(|k| k.human);
         let script = m2_game::mission::MissionScript::parse(trigger_node.as_ref(), quest_node.as_ref()).map_err(|e| anyhow::anyhow!("mission script: {e}"))?;
+        let vfs_spells = vfs.clone();
         let mut w = World {
             vfs,
             dir,
@@ -647,6 +679,9 @@ impl World {
             quants: 0,
             fog,
             flags: Vec::new(),
+            spells: Rc::new(m2_game::magic::SpellDb::load(&vfs_spells)),
+            inventions: Rc::new(m2_game::buildings::hire::data::load_inventions(&vfs_spells).unwrap_or_default()),
+            magic: magic::MagicState::default(),
         };
         let ids: Vec<Id> = w.ents.keys().copied().collect();
         for id in ids {
@@ -797,6 +832,16 @@ impl World {
             Command::DeleteFlag { flag } => {
                 self.delete_flag(*flag);
             }
+            Command::Invent { building, invention } => {
+                if !self.invent(*building, invention) {
+                    self.events.push(Event::Message(format!("cannot research {invention}")));
+                }
+            }
+            Command::Cast { kingdom, spell, x, y, target } => {
+                if let Err(e) = self.cast(*kingdom as usize, spell, V2::new(*x, *y), *target) {
+                    self.events.push(Event::Message(format!("cannot cast {spell}: {e:?}")));
+                }
+            }
         }
     }
 
@@ -842,7 +887,9 @@ impl World {
         script::run(self, now);
         self.spawners(delta);
         self.production(delta);
+        self.research(delta);
         self.combat_quant(now, delta);
+        self.summons(now);
         self.units(now, delta);
         self.construction();
         self.reap(now);
@@ -1130,6 +1177,27 @@ impl World {
             h.u32(e.hp.to_bits());
             h.u32(e.gold.to_bits());
             h.u8(e.alive as u8);
+            h.u32(e.fighter.mana.to_bits());
+        }
+        for (k, l) in self.magic.invented.iter().enumerate() {
+            h.u32(k as u32);
+            h.u32(l.len() as u32);
+        }
+        for (b, q) in &self.magic.labs {
+            h.u32(*b);
+            for r in q {
+                h.u32(r.progress.to_bits());
+            }
+        }
+        for c in &self.magic.cooldowns {
+            for r in &c.spells {
+                h.u32(r.1.to_bits() as u32);
+            }
+            h.u32(c.special.0.to_bits() as u32);
+        }
+        for (id, until) in &self.magic.summons {
+            h.u32(*id);
+            h.u32(*until as u32);
         }
         h.finish()
     }

@@ -31,6 +31,9 @@ pub struct DefData {
     pub level: Level,
     /// The `ActionManager` actions, resolved in unit_actions.xml.
     pub actions: Vec<ActionDef>,
+    /// The def has a `Mana` extender (Game::Mana vt 0x89af5c): actions
+    /// with a mana cost need one (0x4a2190).
+    pub mana: bool,
     /// Attack clips by FSM tag (hit frame and duration).
     pub anims: AttackAnims,
     /// `m2sensor` view radius (metres).
@@ -188,6 +191,7 @@ impl Defs {
             hero,
             level,
             actions,
+            mana: def.component("Mana").is_some(),
             anims,
             view_radius,
             behaviour: EntityBehaviour::from_def(&def),
