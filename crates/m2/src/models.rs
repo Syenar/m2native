@@ -6,7 +6,8 @@ use std::collections::HashMap;
 
 use glam::{Mat3, Vec3};
 use m2_render::gpu::Dynamic;
-use m2_render::scene::{Draw, SkinClip};
+use m2_render::material::Blend;
+use m2_render::scene::{Draw, Layer, SkinClip};
 use m2_render::{LoadOptions, Renderer, Scene, Vertex};
 use m2_vfs::Vfs;
 
@@ -72,6 +73,81 @@ pub struct Models {
     /// For each draw the last `site_at` added: whether it is of a
     /// `*nati_*` piece.
     site_nati: Vec<bool>,
+    /// Fog fades (EntityOpacityHelper 0x59d000): opacity and whether the
+    /// entity is in sight, by entity.
+    fades: HashMap<Id, (f32, bool)>,
+    /// World time of the last build, for the fades' step.
+    last_ms: Option<i64>,
+    /// The building `site_at` draws for, while `build` runs (piece fades).
+    piece_owner: Option<Id>,
+    /// Piece fades (BuildingPiece quant 0x540f60) by (building, piece):
+    /// when the piece came up and when it went.
+    piece_fades: HashMap<(Id, u32), PieceFade>,
+    /// Buildings whose pieces have been drawn once (their first pieces
+    /// show at once).
+    piece_seen: std::collections::HashSet<Id>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PieceFade {
+    since: i64,
+    gone: Option<i64>,
+}
+
+/// A piece coming up fades in by delta·0.25 a second, set solid once past
+/// 0.99 − delta·0.5 (0x540f60, flag +0x66) [I: from 0].
+pub const PIECE_FADE_IN_S: f32 = 4.0;
+/// A broken-off piece fades by delta/3 a second and is deleted at 0
+/// (0x540f60, flag +0x64: 0x53f750, then 0x53f8b0). The port draws it
+/// where it stood (no rigid-body fall).
+pub const PIECE_FADE_OUT_S: f32 = 3.0;
+
+/// The opacity of a piece fade at `now` (ms), None once it is gone.
+fn piece_opacity(f: &PieceFade, now: i64) -> Option<f32> {
+    let up = ((now - f.since) as f32 / 1000.0 / PIECE_FADE_IN_S).clamp(0.0, 1.0);
+    match f.gone {
+        None => Some(up),
+        Some(g) => {
+            let o = 1.0 - (now - g) as f32 / 1000.0 / PIECE_FADE_OUT_S;
+            (o > 0.0).then_some(o.min(up.max(0.0)).max(0.0))
+        }
+    }
+}
+
+/// UnitDeath `long_phases` `unit_putrefaction` (every shipped
+/// `extenders/death.inc`: 1.5 s): phase 2 lowers the corpse's opacity by
+/// delta / this (0x553e90) from the end of its death clip (notify 0x37
+/// with `FINAL_DEATH`, 0x553730 -> 0x553090(2)) until phase 7 takes it.
+pub const PUTREFACTION_S: f32 = 1.5;
+
+/// Draw `d.draws[first..]` at `opacity` the way eScene::Paint
+/// (scene.dll 0x1009faf0) does below 1: the entity's operations go to
+/// L_ALPHAZWRITE with the alpha of its colour scaled (round(o·255)); a
+/// primitive under alpha 0x33 casts no shadow (AddPrimitive).
+pub fn fade_draws(d: &mut Dynamic, first: usize, opacity: f32) {
+    if opacity >= 1.0 {
+        return;
+    }
+    for dr in &mut d.draws[first..] {
+        // Opacities multiply (a piece's fade inside its building's).
+        let a = (dr.material.opacity * opacity.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+        dr.material.opacity = a;
+        if dr.layer < Layer::Alpha {
+            dr.layer = Layer::AlphaZWrite;
+        }
+        if matches!(dr.material.blend, Blend::None | Blend::Invalid | Blend::Test | Blend::TestEqual) {
+            dr.material.set_blend(Blend::Blend, 0);
+        }
+        if a < 0x33 as f32 / 255.0 {
+            dr.material.flags &= !m2_render::scene::flags::CAST;
+        }
+    }
+}
+
+/// The fog fade step (0x59d000): towards 1 while in sight, towards 0
+/// out of it, `dt` seconds a unit.
+pub fn fog_step(o: f32, shown: bool, dt: f32) -> f32 {
+    (if shown { o + dt } else { o - dt }).clamp(0.0, 1.0)
 }
 
 impl Models {
@@ -91,11 +167,45 @@ impl Models {
     /// entities in the player's fog of war are left out.
     pub fn build(&mut self, vfs: &Vfs, r: &mut Renderer, w: &World, vis: &Visuals, d: &mut Dynamic) {
         self.posed.clear();
+        let now = w.now();
+        let dt = self.last_ms.map_or(0.0, |l| ((now - l) as f32 / 1000.0).clamp(0.0, 1.0));
+        self.last_ms = Some(now);
+        self.fades.retain(|id, _| w.ents.contains_key(id));
+        self.piece_fades.retain(|k, _| w.ents.contains_key(&k.0));
+        self.piece_seen.retain(|id| w.ents.contains_key(id));
         for e in w.ents.values() {
-            // Hidden while its spot is unexplored for the player (VisibleByUser).
-            if !w.seen(e) {
+            // Hidden while its spot is unexplored for the player
+            // (VisibleByUser); a change fades over a second (0x59d000).
+            let shown = w.seen(e);
+            let fade = self.fades.entry(e.id).or_insert((if shown { 1.0 } else { 0.0 }, shown));
+            fade.0 = fog_step(fade.0, shown, dt);
+            fade.1 = shown;
+            let fog = fade.0;
+            if fog <= 0.0 {
                 continue;
             }
+            let first = d.draws.len();
+            self.piece_owner = Some(e.id);
+            self.entity(vfs, r, w, vis, e, d);
+            self.piece_owner = None;
+            let corpse = self.corpse_opacity(e);
+            fade_draws(d, first, fog * corpse);
+        }
+        self.extras(vfs, r, vis, d);
+    }
+
+    /// A dead unit's opacity: 1 through its death clip, then down over
+    /// [`PUTREFACTION_S`].
+    fn corpse_opacity(&self, e: &Ent) -> f32 {
+        let Some(u) = e.unit.as_ref().filter(|_| !e.alive) else { return 1.0 };
+        let clip = self.cache.get(&e.def.name).and_then(Option::as_ref).and_then(|m| m.clips.get(&Anim::Death));
+        let len = clip.map_or(0.0, |c| (c.frame_count().max(2) - 1) as f32 / c.fps.max(1e-3));
+        let t = u.anim_ms as f32 / 1000.0 - len;
+        (1.0 - t.max(0.0) / PUTREFACTION_S).clamp(0.0, 1.0)
+    }
+
+    fn entity(&mut self, vfs: &Vfs, r: &mut Renderer, w: &World, vis: &Visuals, e: &Ent, d: &mut Dynamic) {
+        {
             if !e.is_unit() {
                 if e.spawned && e.alive {
                     let first = d.draws.len();
@@ -116,17 +226,17 @@ impl Models {
                     // SoftDeleter takes the building away.
                     self.site_at(vfs, r, &e.def.name, &e.def.dir, e.upgrade.unwrap_or(0) as i32, Some((100.0, 0.0, false)), e.pos, e.z, e.fwd, d);
                 }
-                continue;
+                return;
             }
             if !e.visible() {
-                continue;
+                return;
             }
             let (anim, ms) = anim_of(e);
             let dir = e.def.dir.clone();
             let name = e.def.name.clone();
             let k = self.def_scale(vfs, &name);
             if self.get(vfs, r, &dir, &name).is_none() {
-                continue;
+                return;
             }
             // Texture modifiers (M2TexModManager 0x7258e0, Armour
             // `texture`): the variant each modded draw shows.
@@ -172,6 +282,10 @@ impl Models {
                 }
             }
         }
+    }
+
+    /// Missiles in flight.
+    fn extras(&mut self, vfs: &Vfs, r: &mut Renderer, vis: &Visuals, d: &mut Dynamic) {
         // Missiles in flight.
         for f in &vis.flights {
             if f.model.is_empty() || f.model == "empty" {
@@ -370,8 +484,40 @@ impl Models {
         let rot = Mat3::from_cols(f, Vec3::new(-f.y, f.x, 0.0), Vec3::Z) * scale;
         let at = Vec3::new(pos.x, pos.y, z);
         self.site_nati.clear();
-        for (p, part) in s.pieces.iter().zip(&parts) {
-            if !pieces::drawn(&state, &part.flags) {
+        let now = self.last_ms.unwrap_or(0);
+        let owner = self.piece_owner;
+        let first_sight = owner.is_some_and(|o| self.piece_seen.insert(o));
+        for (i, (p, part)) in s.pieces.iter().zip(&parts).enumerate() {
+            let on = pieces::drawn(&state, &part.flags);
+            let mut opacity = 1.0;
+            if let Some(o) = owner {
+                let k = (o, i as u32);
+                match (on, self.piece_fades.get_mut(&k)) {
+                    (true, Some(f)) => {
+                        if f.gone.is_some() {
+                            *f = PieceFade { since: now, gone: None };
+                        }
+                    }
+                    (true, None) => {
+                        let since = if first_sight { now - (PIECE_FADE_IN_S * 1000.0) as i64 } else { now };
+                        self.piece_fades.insert(k, PieceFade { since, gone: None });
+                    }
+                    (false, Some(f)) => {
+                        if f.gone.is_none() {
+                            f.gone = Some(now);
+                        }
+                    }
+                    (false, None) => {}
+                }
+                match self.piece_fades.get(&k).map(|f| piece_opacity(f, now)) {
+                    Some(Some(o)) => opacity = o,
+                    Some(None) => {
+                        self.piece_fades.remove(&k);
+                        continue;
+                    }
+                    None => continue,
+                }
+            } else if !on {
                 continue;
             }
             let Some(m) = self.cache.get(&format!("{}#piece", p.name)).and_then(Option::as_ref) else { continue };
@@ -382,7 +528,9 @@ impl Models {
             let mir = |v: [f32; 3]| [v[0], -v[1], v[2]];
             let xf = |v: [f32; 3]| mir(b.transform(mir(v)));
             let xd = |v: [f32; 3]| mir(b.rotate(mir(v)));
+            let first = d.draws.len();
             place_with(m, &m.scene.vertices, rot, at, &xf, &xd, d);
+            fade_draws(d, first, opacity);
             let nati = p.name.contains("nati_");
             self.site_nati.extend(std::iter::repeat(nati).take(m.scene.draws.len()));
         }
@@ -577,5 +725,54 @@ fn place_with(m: &Model, pose: &[Vertex], rot: Mat3, at: Vec3, xf: &dyn Fn([f32;
         nd.material.volume = map(nd.material.volume);
         nd.center = (rot * Vec3::from(xf(dr.center)) + at).into();
         d.draws.push(nd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use m2_render::scene::{flags, Cull, DrawMaterial};
+
+    /// 0x59d000: a second from hidden to shown and back, clamped.
+    #[test]
+    fn fog_fade_takes_a_second() {
+        let mut o = 0.0;
+        for _ in 0..10 {
+            o = fog_step(o, true, 0.05);
+        }
+        assert!((o - 0.5).abs() < 1e-5);
+        o = fog_step(o, true, 0.6);
+        assert_eq!(o, 1.0);
+        assert_eq!(fog_step(0.2, false, 0.5), 0.0);
+    }
+
+    /// Piece fades: up over 4 s, down over 3 s from the break.
+    #[test]
+    fn piece_fades_in_and_out() {
+        let f = PieceFade { since: 0, gone: None };
+        assert_eq!(piece_opacity(&f, 2000), Some(0.5));
+        assert_eq!(piece_opacity(&f, 9000), Some(1.0));
+        let g = PieceFade { since: 0, gone: Some(10_000) };
+        assert!((piece_opacity(&g, 11_500).unwrap() - 0.5).abs() < 1e-6);
+        assert_eq!(piece_opacity(&g, 13_000), None);
+    }
+
+    /// eScene::Paint below opacity 1: L_ALPHAZWRITE, blended, alpha
+    /// round(o·255), no shadow under 0x33.
+    #[test]
+    fn faded_draws_blend_and_stop_casting() {
+        let mut m = DrawMaterial::simple(None);
+        m.flags |= flags::CAST;
+        let dr = Draw { first_index: 0, index_count: 3, layer: Layer::EntityOpaque, cull: Cull::Back, material: m, center: [0.0; 3] };
+        let mut d = Dynamic { vertices: Vec::new(), indices: Vec::new(), draws: vec![dr.clone(), dr] };
+        fade_draws(&mut d, 1, 1.0);
+        assert_eq!(d.draws[1].layer, Layer::EntityOpaque);
+        fade_draws(&mut d, 1, 0.5);
+        assert_eq!(d.draws[0].layer, Layer::EntityOpaque);
+        let f = &d.draws[1];
+        assert_eq!((f.layer, f.material.blend, f.material.opacity), (Layer::AlphaZWrite, Blend::Blend, 128.0 / 255.0));
+        assert!(f.material.flags & flags::CAST != 0);
+        fade_draws(&mut d, 1, 0.1);
+        assert!(d.draws[1].material.flags & flags::CAST == 0);
     }
 }

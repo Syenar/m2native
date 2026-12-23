@@ -59,7 +59,7 @@ struct Draw {
     // Texture transform rows (VS c7, c8).
     uv_x: vec4<f32>,
     uv_y: vec4<f32>,
-    // x NDC depth bias, y water bump phase.
+    // x NDC depth bias, y water bump phase, z entity opacity.
     misc: vec4<f32>,
 };
 
@@ -377,6 +377,8 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         }
         c = vec4<f32>(mix(hc, c.rgb, i.haze), c.a);
     }
+    // The entity's opacity scales the alpha of its colour (eScene::Paint).
+    c = vec4<f32>(c.rgb, c.a * d.misc.z);
     // D3D alpha test on the 8-bit alpha (SetupBlend render.dll 0x10019e10).
     if has(F_TEST) {
         let a8 = u32(round(clamp(c.a, 0.0, 1.0) * 255.0));

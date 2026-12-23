@@ -220,6 +220,9 @@ pub struct DrawMaterial {
     pub period: f32,
     /// luminosity_glow: also drawn into the glow pass.
     pub glow: bool,
+    /// The entity's opacity (xEntity::xOpacity, eScene::Paint scene.dll
+    /// 0x1009faf0): scales the output alpha; 1 for everything else.
+    pub opacity: f32,
 }
 
 impl DrawMaterial {
@@ -240,6 +243,7 @@ impl DrawMaterial {
             uv: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]],
             period: 0.0,
             glow: false,
+            opacity: 1.0,
         }
     }
 

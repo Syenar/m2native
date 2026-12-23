@@ -1016,7 +1016,7 @@ impl Renderer {
             params: m.params,
             uv_x: m.uv[0],
             uv_y: m.uv[1],
-            misc: [-d.layer.bias() / 65535.0, phase, 0.0, 0.0],
+            misc: [-d.layer.bias() / 65535.0, phase, m.opacity, 0.0],
             pad: [0.0; 32],
         }
     }
