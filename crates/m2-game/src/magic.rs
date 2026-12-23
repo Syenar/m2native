@@ -233,11 +233,19 @@ impl SpellDb {
                 None => self.spells.push(s),
             }
         }
+        // 0x4de320: at most 10 ranges; min (default 0) and max (default
+        // 10000) are stored SQUARED, as the squared distance is compared
+        // (ev_8630c821...) [O]; the bands 25/50/100/150/200/250 m show in
+        // record_research.js `mult` (d2 676 x3, 22322 x7, 39635 x9) [R].
         let ranges: Vec<Range> = root
             .child("ranges")
             .into_iter()
             .flat_map(|r| r.children_named("range"))
-            .map(|r| Range { min: val_f(r, "min").unwrap_or(0.0), max: val_f(r, "max").unwrap_or(0.0), multi: val_f(r, "multi").unwrap_or(1.0) })
+            .take(10)
+            .map(|r| {
+                let (min, max) = (val_f(r, "min").unwrap_or(0.0), val_f(r, "max").unwrap_or(10000.0));
+                Range { min: min * min, max: max * max, multi: val_f(r, "multi").unwrap_or(1.0) }
+            })
             .collect();
         if !ranges.is_empty() {
             self.ranges = ranges;
@@ -252,10 +260,12 @@ impl SpellDb {
         self.spells.iter().position(|s| s.name == name)
     }
 
-    /// 0x4de2e0: the multiplier of the first range with `min <= d2 < max`,
-    /// else 1. `d2` is the SQUARED 2-D distance (0x4de4e0 takes no root) [O].
+    /// 0x4de2e0: the multiplier of the first range with `min <= d2 <= max`
+    /// (both ends inclusive, ev_908c96f3...), else 1. `d2` is the SQUARED 2-D
+    /// distance (0x4de4e0 takes no root) [O]. A boundary belongs to the lower
+    /// band: d2 625 costs x1, 2500 x3, 10000 x5 (record_research.js `mult`) [R].
     pub fn range_multiplier(&self, d2: f32) -> f32 {
-        self.ranges.iter().find(|r| r.min <= d2 && d2 < r.max).map_or(1.0, |r| r.multi)
+        self.ranges.iter().find(|r| r.min <= d2 && d2 <= r.max).map_or(1.0, |r| r.multi)
     }
 
     /// 0x4de790: 1 without a dependee building, else the multiplier at the
@@ -425,10 +435,15 @@ mod tests {
         assert_eq!(s.dependees, vec!["magic_building".to_string()]);
         assert_eq!(s.invention.as_deref(), Some("magic_lightning"));
         assert_eq!(db.ranges.len(), 2);
-        // Squared distances: 24.9 -> 1, 25 -> 3, 50 -> none (1).
-        assert_eq!(db.range_multiplier(24.9), 1.0);
-        assert_eq!(db.range_multiplier(25.0), 3.0);
-        assert_eq!(db.range_multiplier(50.0), 1.0);
+        // The bounds are squared at load and both ends are inclusive, so a
+        // boundary belongs to the lower band: d2 625 (25 m) -> 1, 626 -> 3,
+        // 2500 (50 m) -> 3, past the last band -> 1.
+        assert_eq!(db.ranges[1], Range { min: 625.0, max: 2500.0, multi: 3.0 });
+        assert_eq!(db.range_multiplier(624.0), 1.0);
+        assert_eq!(db.range_multiplier(625.0), 1.0);
+        assert_eq!(db.range_multiplier(626.0), 3.0);
+        assert_eq!(db.range_multiplier(2500.0), 3.0);
+        assert_eq!(db.range_multiplier(2501.0), 1.0);
         assert_eq!(db.cost_multiplier(None), 1.0);
         assert_eq!(cast_price(s, 3.0), 900.0);
     }

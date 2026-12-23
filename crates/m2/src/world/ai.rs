@@ -500,7 +500,7 @@ pub(super) fn stop_walk(w: &mut World, id: Id, wk: &mut WalkTask) {
     with_mover(w, id, |mv, _| wk.on_stop(mv));
 }
 
-fn enter(w: &mut World, id: Id, b: Id) {
+pub(super) fn enter(w: &mut World, id: Id, b: Id) {
     if let Some(e) = w.ents.get_mut(&id) {
         e.inside = Some(b);
         if let Some(u) = e.unit.as_mut() {
