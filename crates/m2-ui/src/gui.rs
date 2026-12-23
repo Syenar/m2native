@@ -555,17 +555,28 @@ impl Gui {
     /// docs/hud.md): `value` 0..100 (clamped, 0x7e9c80) of the client width
     /// less `bar_hspace` on each side, `bar_vspace` off the top and bottom,
     /// from the right with `inversed_progress`; `texture_bar` tinted
-    /// `bar_color`, then `texture_frame` over the whole frame.
+    /// `color & bar_color`, then `texture_frame` tinted `color` over the
+    /// whole frame. GUI::ProgressBar 0x7e9da0 gives its "bar" child the
+    /// bitwise AND of the two parsed colours (`and eax, edi` at 0x7e9f5d)
+    /// and its "bar_frame" child the plain `color`, so FUCHSIA is no
+    /// colour key: it only drops the green channel.
     fn draw_progress(&mut self, vfs: &Vfs, c: &Component, clip: Rect, list: &mut DrawList) {
         let r = progress_rect(c);
+        let base = match c.props.str("color").trim() {
+            "" => 0xFFFF_FFFF,
+            s => self.color(s),
+        };
         let bar = c.props.str("texture_bar");
         if r.w > 0 && r.h > 0 && !bar.trim().is_empty() {
-            let color = self.color(&c.props.str("bar_color"));
-            self.draw_texture(vfs, bar.trim(), r, color, clip, list);
+            let tint = match c.props.str("bar_color").trim() {
+                "" => 0xFFFF_FFFF,
+                s => self.color(s),
+            };
+            self.draw_texture(vfs, bar.trim(), r, base & tint, clip, list);
         }
         let frame = c.props.str("texture_frame");
         if !frame.trim().is_empty() {
-            self.draw_texture(vfs, frame.trim(), c.frame, 0xFFFF_FFFF, clip, list);
+            self.draw_texture(vfs, frame.trim(), c.frame, base, clip, list);
         }
     }
 

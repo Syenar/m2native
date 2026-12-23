@@ -214,6 +214,32 @@ impl Panels {
                 }
                 entry(format!("hero{id}"), block("#ui_Log_herojoin", &entity_name(gui, &x.def.name)), image_of(gui, &x.def.name), Some(*id), None)
             }
+            // 0x5ccca0 on 0x6ad0c3 (the script's change fraction): an
+            // entity that came over to the player, a hero as
+            // `#ui_Log_herojoin` and else one tagged "building" as
+            // `#ui_Log_buildingjoin` (0x572060 / 0x572160) [O].
+            Event::KingdomChanged { id, kingdom } => {
+                let Some(x) = w.ents.get(id) else { return };
+                if !mine(Some(*kingdom)) {
+                    return;
+                }
+                let name = entity_name(gui, &x.def.name);
+                if x.def.hero || x.fighter.rpg.as_ref().is_some_and(|r| r.hero) {
+                    entry(format!("hero{id}"), block("#ui_Log_herojoin", &name), image_of(gui, &x.def.name), Some(*id), None)
+                } else if x.has_class("building") || x.kind == Kind::Building {
+                    entry(format!("join{id}"), block("#ui_Log_buildingjoin", &name), image_of(gui, &x.def.name), Some(*id), None)
+                } else {
+                    return;
+                }
+            }
+            // 0x5ccca0 on 0x6ad13f (0x61a3f0 spawned a lord): the lord's
+            // row `#ui_Log_lord<block>%s</block>` for any kingdom, as the
+            // game does not check it; it replaces the hero's join row. The
+            // game's advisor line #LordCame_Adviser_ask is left out [I].
+            Event::LordCame(id) => {
+                let Some(x) = w.ents.get(id) else { return };
+                entry(format!("hero{id}"), block("#ui_Log_lord", &entity_name(gui, &x.def.name)), image_of(gui, &x.def.name), Some(*id), None)
+            }
             Event::Quest { name, title, state } => {
                 let (key, icon) = match state {
                     None => ("#ui_Log_newquest", "ICON_QUEST_STATUS_ACTIVE"),
@@ -788,6 +814,18 @@ mod tests {
         let k = w.player.unwrap();
         let at = w.ents[&castle].pos;
         let hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
+        // Change fraction (0x6ad0c3): a hero joins, a building joins; the
+        // lord's row (0x6ad13f) replaces the hero's.
+        for key in ["#ui_Log_herojoin", "#ui_Log_buildingjoin", "#ui_Log_lord"] {
+            assert!(gui.loc.get(key).is_some(), "{key}");
+        }
+        p.log_event(&gui, &w, &Event::KingdomChanged { id: hero, kingdom: k });
+        assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_herojoin")));
+        p.log_event(&gui, &w, &Event::KingdomChanged { id: castle, kingdom: k });
+        assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_buildingjoin")), "{:?}", p.log.last());
+        p.log_event(&gui, &w, &Event::LordCame(hero));
+        assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_lord")));
+        assert_eq!(p.log.iter().filter(|e| e.key == format!("hero{hero}")).count(), 1);
         let pack = Panels::backpack_rows(&gui, &w, hero);
         assert!(!pack.is_empty());
         for r in &pack {

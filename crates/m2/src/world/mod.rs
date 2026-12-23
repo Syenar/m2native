@@ -483,6 +483,11 @@ pub enum Event {
     /// 0x6ad00c for a building: data killer, victim), for the statistics
     /// (KingdomStatistic 0x676090).
     Killed { victim: Id, killer: Option<Id> },
+    /// The script's "change fraction" moved an entity to `kingdom`
+    /// (0x6988b0 raises 0x6ad0c3 per entity).
+    KingdomChanged { id: Id, kingdom: usize },
+    /// A lord came out of the Hall of Lords (0x61a3f0 raises 0x6ad13f).
+    LordCame(Id),
     /// LootPickup::Open (0x725f70) opened a chest: sound event 0xd
     /// (chest_opening) through 0x679e30.
     LootOpened(Id),
