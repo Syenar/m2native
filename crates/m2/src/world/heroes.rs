@@ -367,6 +367,7 @@ impl World {
         }
         l.opened = true;
         l.vanish = now + (VANISH_TIME as f64 * 1000.0).round() as i64;
+        self.events.push(Event::LootOpened(loot));
         true
     }
 

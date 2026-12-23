@@ -407,6 +407,11 @@ impl Command {
     }
 }
 
+/// A script `Message box` with a `Video` names the clip in its picture
+/// slot, after this prefix (SC_MessageBox 0x6ea810 passes the video name as
+/// the picture with an is-video flag to 0x5de410); the saved box keeps it.
+pub const VIDEO_PICTURE: &str = "video:";
+
 /// Things the presentation reacts to (sounds, music, messages).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -452,6 +457,9 @@ pub enum Event {
     Ask { unit: Id, event: &'static str },
     /// A multiplayer player left or dropped (`#uiMultDisconected`).
     PlayerLeft { slot: u8, kingdom: usize },
+    /// LootPickup::Open (0x725f70) opened a chest: sound event 0xd
+    /// (chest_opening) through 0x679e30.
+    LootOpened(Id),
 }
 
 /// A circle zone of the mission (`helper/zones`).

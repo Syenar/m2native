@@ -649,6 +649,9 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         if let Some((img, _)) = &game.hud.minimap {
             painter.update_image("minimap", img);
         }
+        if let Some(img) = game.boxes.advance(0.04) {
+            painter.update_image(msgbox::VIDEO_KEY, img);
+        }
         let list = game.hud_list(&mut gui);
         painter.paint(&list, &gui.store);
         let mut enc = device.create_command_encoder(&Default::default());
@@ -1510,6 +1513,9 @@ impl App {
                 gm.hud.update(&gm.world, gm.sel);
                 gm.upload(r);
                 r.render(&view, g.config.format, w, h, &gm.view(w, h));
+                if let Some(img) = gm.boxes.advance(ms as f64 / 1000.0) {
+                    g.painter.update_image(msgbox::VIDEO_KEY, img);
+                }
                 let list = gm.hud_list(&mut self.gui);
                 g.painter.paint(&list, &self.gui.store);
                 let mut enc = g.device.create_command_encoder(&Default::default());

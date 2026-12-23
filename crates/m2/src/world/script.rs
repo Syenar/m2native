@@ -485,7 +485,11 @@ impl MissionWorld for Adapter<'_> {
                 if k.is_some() && k == self.w.player {
                     let message = p.str("message").unwrap_or_default();
                     let title = p.str("title").unwrap_or_default();
-                    let picture = p.str("picture").unwrap_or_default();
+                    // 0x6ea810: a `Video` takes the picture's place.
+                    let picture = match p.str("video").filter(|v| !v.is_empty()) {
+                        Some(v) => format!("{}{v}", super::VIDEO_PICTURE),
+                        None => p.str("picture").unwrap_or_default(),
+                    };
                     let waits = !self.w.script.multiplayer;
                     if waits {
                         self.w.script.boxes.push((title.clone(), message.clone(), picture.clone()));
