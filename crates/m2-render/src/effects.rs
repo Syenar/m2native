@@ -291,6 +291,13 @@ impl Effects {
             nd.material.cube = map(nd.material.cube);
             nd.material.volume = map(nd.material.volume);
             nd.material.flags &= !flags::CAST;
+            // The particle's colour into the skeleton's +0x98 (pf Paint
+            // 0x1000e1d0, the field 0x65c7f0 sets to a nation colour), drawn as
+            // TFACTOR: hero_levelup's star is 0xfffed000, yellow
+            // in the real game [R].
+            let rgb = q.color.map(|b| b as f32 / 255.0);
+            nd.material.tfactor = [nd.material.tfactor[0] * rgb[0], nd.material.tfactor[1] * rgb[1], nd.material.tfactor[2] * rgb[2], nd.material.tfactor[3]];
+            nd.material.flags |= flags::TFACTOR;
             if alpha < 1.0 {
                 nd.material.opacity *= alpha;
                 if nd.layer < Layer::Alpha {
