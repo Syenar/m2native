@@ -19,7 +19,7 @@ What heroes, monsters and citizens decide, how buildings are built, upgraded and
 
 ## 1. Console settings
 
-- **Registration [O].** Majesty2.exe's static initializers build 189 `xSet::eAbstract` objects (constructor `xSet::eAbstract::eAbstract(name, type_info)`, imported (from base.dll [unconfirmed]) and called through 0x87ccb8) and store each default right after the call. The value lives at object +0x2c; game code reads that global directly. Types by `type_info`: float 0x9afc68 (`.M`, 113), bool 0x9af180 (`._N`, 51), int 0x9af18c (`.H`, 25).
+- **Registration [O].** Majesty2.exe's static initializers build 189 `xSet::eAbstract` objects (constructor `xSet::eAbstract::eAbstract(name, type_info)`, imported from base.dll (`??0eAbstract@xSet@@QAE@PBDPBVtype_info@@@Z`, IAT 0x87ccb8 [O] MCP inspect_pe_imports ev_89853deeea24105509ebcb1c1d51bc0e4378bb2d496d3d9c0a080b6a0572aea1) and called through 0x87ccb8) and store each default right after the call. The value lives at object +0x2c; game code reads that global directly. Types by `type_info`: float 0x9afc68 (`.M`, 113), bool 0x9af180 (`._N`, 51), int 0x9af18c (`.H`, 25).
   - 166 of them are `m2*` settings; the others are camera (`cam_*`), video and `Behaviour_SafetyTimer` (0xabeddc, 5.0).
   - The full table with addresses and defaults is `m2_game::consts::SETTINGS`.
   - Two defaults are not constants: `debug_syncer` stores a zeroed register (false); `cam_invertMouseWheel` copies a byte from the imported global `invert_mouse_wheel` (pointer at 0x87cb80), whose start value lives in a DLL [unconfirmed; the table keeps false].
@@ -191,7 +191,7 @@ dynamic params, +0x4c notify-7 hook, +0x50 PostInit, +0x54 notify-0x4b hook,
 | HeroMonsterBehaviour | 0x890ae4 | | | |
 | PeasantBehaviour | 0x890994 | 0xb4 | +0xa4 smart, +0xa8 GoSafety dynamic params | |
 | TaxerBehaviour | 0x8906d4 | 0xa8 | +0xa4 smart | |
-| GuardBehaviour | 0x890e94 | 0x90 | (`secperiod`, `timernewguardpoint` are read, used by PatrolTask [I]) | 0x4e84e0 |
+| GuardBehaviour | 0x890e94 | 0x90 | (`secperiod`, `timernewguardpoint` are matched and skipped with `SkipBlock`, never stored [O, corrected]: 0x4e84e0 calls only eReader::Token, string ==, SkipBlock; MCP procedure_callees ev_e4f45d830a3f79e58202d7222fbe1d60e9ef93b134c07935d1874b814e30a44a; the port already ignores them) | 0x4e84e0 |
 | GuardTowerBehaviour | 0x890da4 | 0x94 | +0x90 can_attack | |
 | CaravanBehaviour | 0x890fac | 0x90 | | |
 | SecurityGuardMonsterBehaviour | 0x890884 | 0x90 | | |
@@ -249,7 +249,7 @@ templates) is not a class in the exe. [O]
 | SafetyMotivationModifier_SafetyField | (two coefficients) | none | 0x40a770: always false |
 
 Leave is allowed (0x4eff80) only when every modifier's check passes [O],
-so a def with an SMM modifier could never leave by the exit timer [I]. The HealthReflex ctor
+so a def with an SMM modifier could never leave by the exit timer [O]: the only caller of 0x4eff80 is the Behaviour tick 0x4b63f0, on the timer path (`+0x34` set, deadline `+0x40 <= current`, 0.8 draw), and an SMM check (0x40a770) is always false (MCP procedure_callers ev_85735fec204ad103e3146b85beb69118b281eda414481c5d39225501884c9aac). The HealthReflex ctor
 0x4ef760 does not initialise health_percent [U: defs without the key
 read garbage; every shipped HealthReflex has it]. Shipped: 38
 MotivationModifier components; (health_percent, has SafetyReflex)
@@ -807,7 +807,7 @@ Group 0 = strategy "golem" (orders/scripts), group 1 = "everyday". AddTask
 - [O] `{"Motivator" {max_tasks {work N} {relaxation N}}}` (DDA handler 0x4f18d0
   runs the sublevels "Max tasks" 0x4f1630, "Task counters" 0x4f14b0, "Motives",
   "Refresh", "Change factors"). Heroes in the install: work 8–15, relaxation
-  3–5 (beastmaster 12/3); peasants and taxers −1 ([I] no limit). The counter of
+  3–5 (beastmaster 12/3); peasants and taxers −1 ([O] no limit: 0x4f1470 returns before the counter and the switch when max < 1, and 0x4f1380 has the same `0 < max` gate; MCP procedure_pseudo_code ev_7cf9501330352c72b1b26cdc7f788f124319a18b032bc1d35c9c45c4bc905fa1). The counter of
   the current motive is increased by 0x4f1470 when a finished task reports
   Succeeded (slot 14); the caller is Behaviour 0x4b63f0, which skips it for
   AttackEntityTask when the motive (0x4f0ff0) is 1, relaxation. The motive
@@ -822,7 +822,7 @@ Group 0 = strategy "golem" (orders/scripts), group 1 = "everyday". AddTask
 | ring point (RandomWalk 0x5076b0, Hunting 0x515710, SearchAdventure 0x51da00) | 2 | via disc point |
 | SearchAdventure OnStart 0x51dbd0 | 2 + 1 | ring point, then elixir roll `u <= 0.5` (unconditional) |
 | ExploreQuest OnStart 0x504ab0 | 1 | elixir roll `u <= 0.75` |
-| ProtectEntity 0x5176e0 / 0x518190 | 1 / 1 | side bit `(raw>>8)&1`; start angle `(raw>>8)%360` degrees. [I] Activate / OnStart (vtable slots not read) |
+| ProtectEntity 0x5176e0 / 0x518190 | 1 / 1 | side bit `(raw>>8)&1`; start angle `(raw>>8)%360` degrees. [O] Activate / OnStart: ProtectEntityTask vt 0x89442c has 0x5176e0 in slot 9 (Activate) and 0x518190 in slot 22 (OnStart), slot 11 = Process 0x518300 (MCP search_bytes ev_ef161f5fd2d23f1a4a98aed0cfc9f4545aeb5447d600324d6b0457f0aec13234, read_bytes ev_a5de6f3721fcce434acf0a1dca517aef3c3883bf98f90fbb05cdd9bdb4f577c2) |
 | ProtectEntity next point 0x5177d0 (called by 0x517910, 0x5179c0) | 1 + 0 or 1 | angle step from `raw>>8`, signed by the side bit; then `(raw>>8) % n` when n is non-zero. Not ported; [U] maths details |
 | GuardPoint 0x56e280 | 0 or 1 | `(raw>>8) % trunc(guard−zone)` when that is non-zero |
 | Guard OnStart 0x527d50 | +1 | reverse the 3 points when `raw & 0x100` |
@@ -842,7 +842,7 @@ REA evidence (4.1): exe-decomp bodies of every function cited in 4.1 (0x426930, 
   `f32(c + (n·(max−min) + n·min))`: always at distance **max**; min has no
   effect beyond rounding. Hunting: centre = owner position at OnStart,
   m2HuntingTask_Min/MaxDistance; RandomWalk: centre stored at OnStart
-  (+0xa8/+0xac, [I] the owner position), radii +0xb0/+0xb4; SearchAdventure:
+  (+0xa8/+0xac, [O] the owner position: OnStart 0x507850, slot 22 of RandomWalkTask vt 0x89318c, copies owner (+0x28) +0x54/+0x58; MCP read_bytes ev_fc18f7c627ff34d5b110db18eec94271321da8033d687c28000a94c4ef613df4, search_bytes ev_6e4f21e31f3bd8d0174468285d94aa006d0c9b251b11f5f56f2705a41cb95369), radii +0xb0/+0xb4; SearchAdventure:
   radii from Behaviour ext +0x70 → +0x60/+0x64, ordered (tie keeps the first
   as min).
 - [O] Timers: `deadline = now − ROUND(secs·−1000)` with the control word set
@@ -945,7 +945,11 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   fire) catches up. Reactions (Hunting 0x515310, Search 0x51d570, Explore
   0x5040d0): the sub-task's ReactTo first; else find an attack path (0x4f8900
   mode 0) and switch to AttackEntity with an AttackEntitySuccess (100.0,
-  "AttackEntityTask"); always 1. [I] no switch when no path is found.
+  "AttackEntityTask"); always 1. [O] No switch when no path is found: the
+  switch is inside `if (0x4f8900(...) != 0)` and the function returns 1 either
+  way (Explore 0x5040d0 MCP procedure_pseudo_code
+  ev_e0b61c20bb520fdf29ef0a6977444f439905d5ca842f8f4a87667fe87bf54e03; Hunting
+  0x515310 has the same body in exe-decomp).
 
 #### 4.3.3 AttackEntityTask (most used)
 
@@ -1062,7 +1066,7 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
 - [O] ProtectEntityTask: draws listed in 4.1.6; Process 0x518300 [U] (helpers
   0x517280, 0x5171e0, 0x5175d0, 0x5179c0, 0x517910, 0x517120, 0x518270,
   0x5171a0 not read); settings `m2ProtectEntityTask_UpdateTime` 0.6 (no
-  reader of 0xac838c in exe-decomp [unconfirmed] where it is used),
+  reader of 0xac838c: [O] the setting is never read; the only reference is the initialiser's `FSTP [0xac838c]` at 0x861c45, MCP xrefs ev_c3d5d3aee4124495fb93eab8c6e11596941295c81a6aa6365ad3f9927f0146eb, inspect_native_instruction ev_26f0cf5df8ebece6f8da6ea5e04c394791072be7cef996272c2eb9387fe25b24),
   `DeltaDistance` 5 (read by 0x5179c0).
 - [O] RepairBuildingTask (peasants; +0x2cc building, +0x44 repairing, +0x48
   Walk, +0xb4 Rotate): Process 0x51bb70: walk, turn, then **every update** while the building
@@ -1124,7 +1128,7 @@ the install.
 | m2Repair_Speed | 0xac8f2c | 1 | 45 |
 | m2CheckExactPath (bool) | 0xac5130 | 0 | — |
 
-REA evidence (4.4): the full settings check in the Conventions section covers every row (all 189 rows of `consts::SETTINGS`). For the 18 task settings the registration stubs were also read here: search_strings ev_ea0c6b16fca21f6e10e567eefaf92efa832c53d5bfcaa7368b2d3f9abde4d0cd; xrefs ev_1f0b1b74e024c4a5c0e9acd56cb80e0bc51e351759c6d947ec47919d5f4f700b (0x86127a), ev_d7c14da32ac5ae5849cbbe53458ea9f3da6ca998657fa4be6d54c4d40d37be3d (0x861aba), ev_9c1e5af88f82e0a628ce11ef6de22b10c5ddfa00db324ae45940f9563e6f12d7 (0x86243a); stub bytes ev_8ef4f033d46c511101b168f0fec2901f4170f288b03c5f24940c413c5e21aecb, ev_d7b72232cb858a1986358f18b2c1b69e7382e0ed783b8404bc0b570f6988e144; default floats ev_1408c5619ddd72d10546e856c1846447bb504fa3e84becbd67c26f95645c3e5d (15, 10, 2), ev_ef0d26b4cec27cbef3d39b7f3d13972105a61dd61aa75625075d32e313bd0acc (20), ev_83921c6d8b08e3a59a0f08f55fe84949c900768d4cc676e0a2ca66c157535d0c (95), ev_aaf440b04cc02a9c9abbc997e5a2a6eb680b035d20f7c32258e05ebcaba837cc (25), ev_ae659f18c258a03599fbe8545d4f39bf3fdc967e468fb79010bcd9b7c550b4b8 (50), ev_4f1e00823c8ae7e926d67d8c676f153494d324a79724dce5627d3bdef423f484 (0.5), ev_0af7e561da75e56bd07678de25adfa6e23df47bc73229392c04743ce87ab073e (12), ev_1ccb0d09a2b088fafb06e93104912ce5c723dc036b562c4adc06a7d819b4b9fb (0.6), ev_e0a742b9a944f8f310945ce829246aaab35cdaa3b58ed5ef2b0b5a9ba9168be2 (5), ev_87574c47b940e867be0891ab4d537335004f6c95bef414aa40d47ab1fe4e5c6e (80). Readers in exe-decomp: 0xac65dc in 0x507f10, 0xac6ac0 in 0x50c790, 0xac7b04 in 0x512b70, 0xac7d88 in 0x514340, 0xac7dd4 in 0x5157e0, 0xac83bc in 0x5179c0, 0xac9a14 in 0x51e700, 0xabf17c in 0x4c52f0; 0xac8f2c only in the bytes of 0x51bb70 (see 4.3). 0xac838c has no reader in exe-decomp [unconfirmed].
+REA evidence (4.4): the full settings check in the Conventions section covers every row (all 189 rows of `consts::SETTINGS`). For the 18 task settings the registration stubs were also read here: search_strings ev_ea0c6b16fca21f6e10e567eefaf92efa832c53d5bfcaa7368b2d3f9abde4d0cd; xrefs ev_1f0b1b74e024c4a5c0e9acd56cb80e0bc51e351759c6d947ec47919d5f4f700b (0x86127a), ev_d7c14da32ac5ae5849cbbe53458ea9f3da6ca998657fa4be6d54c4d40d37be3d (0x861aba), ev_9c1e5af88f82e0a628ce11ef6de22b10c5ddfa00db324ae45940f9563e6f12d7 (0x86243a); stub bytes ev_8ef4f033d46c511101b168f0fec2901f4170f288b03c5f24940c413c5e21aecb, ev_d7b72232cb858a1986358f18b2c1b69e7382e0ed783b8404bc0b570f6988e144; default floats ev_1408c5619ddd72d10546e856c1846447bb504fa3e84becbd67c26f95645c3e5d (15, 10, 2), ev_ef0d26b4cec27cbef3d39b7f3d13972105a61dd61aa75625075d32e313bd0acc (20), ev_83921c6d8b08e3a59a0f08f55fe84949c900768d4cc676e0a2ca66c157535d0c (95), ev_aaf440b04cc02a9c9abbc997e5a2a6eb680b035d20f7c32258e05ebcaba837cc (25), ev_ae659f18c258a03599fbe8545d4f39bf3fdc967e468fb79010bcd9b7c550b4b8 (50), ev_4f1e00823c8ae7e926d67d8c676f153494d324a79724dce5627d3bdef423f484 (0.5), ev_0af7e561da75e56bd07678de25adfa6e23df47bc73229392c04743ce87ab073e (12), ev_1ccb0d09a2b088fafb06e93104912ce5c723dc036b562c4adc06a7d819b4b9fb (0.6), ev_e0a742b9a944f8f310945ce829246aaab35cdaa3b58ed5ef2b0b5a9ba9168be2 (5), ev_87574c47b940e867be0891ab4d537335004f6c95bef414aa40d47ab1fe4e5c6e (80). Readers in exe-decomp: 0xac65dc in 0x507f10, 0xac6ac0 in 0x50c790, 0xac7b04 in 0x512b70, 0xac7d88 in 0x514340, 0xac7dd4 in 0x5157e0, 0xac83bc in 0x5179c0, 0xac9a14 in 0x51e700, 0xabf17c in 0x4c52f0; 0xac8f2c only in the bytes of 0x51bb70 (see 4.3). 0xac838c has no reader [O] (§4.3.6).
 
 ### 4.5 Data
 
@@ -1193,7 +1197,7 @@ REA evidence (§5.1): exe-decomp 0x4271a0.c, 0x426f90.c, 0x427a70.c, 0x427c40.c,
 
 ### 5.2 HeroTargetManager
 
-`Game::AI::HeroTargetManager`: vt 0x88e330, base ctor 0x4c45f0, ctor 0x4c2c20, loader 0x4c13d0. It is a base of `HeroBehaviour` at +0x1e4: the HeroBehaviour ctor 0x4e6cd0 writes vt 0x890bf8 there (slot 1 = loader 0x4c13d0, slot 3 = Evaluate 0x4c2580, slot 4 = DDA 0x4c2830). That it is returned by HeroBehaviour vt15 is [unconfirmed]. Its owner is at +4 (0x4e5e00 writes HeroBehaviour+0x1e8) [O].
+`Game::AI::HeroTargetManager`: vt 0x88e330, base ctor 0x4c45f0, ctor 0x4c2c20, loader 0x4c13d0. It is a base of `HeroBehaviour` at +0x1e4: the HeroBehaviour ctor 0x4e6cd0 writes vt 0x890bf8 there (slot 1 = loader 0x4c13d0, slot 3 = Evaluate 0x4c2580, slot 4 = DDA 0x4c2830). It is returned by HeroBehaviour vt15 [O]: slot 15 of vt 0x890c6c is 0x4e77f0, `return this ? this + 0x1e4 : 0` (MCP read_bytes ev_b08058f09115b16f1a94d68c498f377205f2dea7a01e5471daf8823295c5b692; exe-decomp 0x4e77f0.c). Its owner is at +4 (0x4e5e00 writes HeroBehaviour+0x1e8) [O].
 
 | Offset | Field (def key in `AllureFactors`) | Default |
 |---|---|---|
@@ -1204,8 +1208,8 @@ REA evidence (§5.1): exe-decomp 0x4271a0.c, 0x426f90.c, 0x427a70.c, 0x427c40.c,
 | +0x18 | `cl_flag_explore` | 1.0 |
 | +0x1c | `cl_loot` | 1.0 |
 | +0x20 | `cl_theft` | 1.0 |
-| +0x24 | `cl_building` | 1.0 (loaded; no formula reads it [I]) |
-| +0x28 | `cl_research` | 1.0 (loaded; no formula reads it [I]) |
+| +0x24 | `cl_building` | 1.0 (loaded; no formula reads it [O]) |
+| +0x28 | `cl_research` | 1.0 (loaded; no formula reads it [O]) |
 | +0x30 | `loot_relations` std::map (size +0x34) | empty |
 | +0x3c | `theft_relations` std::map (size +0x40) | empty |
 
@@ -1367,9 +1371,9 @@ SetFearFlagAction 0x595180 works the same way. ChangeOrderAction 0x5962b0 also g
   +0x54/+0x58/+0x5c, found by scene.dll `xSpatial::_IntersectMain(sphere, 1, target)`: a 3D
   bounds test, not a centre distance [O call, U inclusion rule]; `economy::rewards::prize_recipients`;
 - whose diplomacy code to the target equals the code;
-- with Unit+0x18 == 0, i.e. not inside a building [I];
+- with Unit+0x18 == 0, i.e. not inside a building [O]: the byte is at +0x18 of the Unit `eExtender` sub-object (index 0x415170), which is +0x20 `in_building` of the 0x60-byte Unit (7.3.2; 0x415590 returns that pointer − 8), exe-decomp 0x5975e0.c;
 - alive (UnitDeath+0x18 ≠ 0);
-- not the target itself, and carrying the class tag at 0xacb734 (the hero tag [I]).
+- not the target itself, and carrying the class tag at 0xacb734 (the hero tag [O]: the static initialiser at 0x865d25..0x865ddc builds it from the string "hero"; MCP xrefs ev_cc1e539028dc0f6a562efb5a3080c69381f5e18660e7645f6ac248aaee1552df, body in exe-decomp all.c).
 
 The order follows the spatial query [U].
 
@@ -1443,7 +1447,7 @@ Labels: **[O]** observed with REA static analysis (live REA call, Evidence id gi
 
 What a hero buys in a given shop and how the item reaches its inventory: §7.5.3.
 
-`Game::AI::Purchaser` (vt 0x892350, ctor 0x4fae70, loader 0x4fa780) sits in HeroBehaviour+0x90 (ctor 0x4e6cd0). That HeroBehaviour vt14 returns it is [unconfirmed]. Its arrays have 21 slots; slot 20 means "none".
+`Game::AI::Purchaser` (vt 0x892350, ctor 0x4fae70, loader 0x4fa780) sits in HeroBehaviour+0x90 (ctor 0x4e6cd0). HeroBehaviour vt14 returns it [O]: slot 14 of vt 0x890c6c is 0x4e77e0, `return this ? this + 0x90 : 0` (MCP read_bytes ev_b08058f09115b16f1a94d68c498f377205f2dea7a01e5471daf8823295c5b692; exe-decomp 0x4e77e0.c). Its arrays have 21 slots; slot 20 means "none".
 
 | Offset | Array | Meaning |
 |---|---|---|
@@ -1636,7 +1640,7 @@ Code: `consts::Settings::{DEFAULTS, SHIPPED, apply_con}`. The install test check
 - [U] Who appends to `Order::heroes` (the tasks, at quest start, §4) and when entries are removed.
 - [U] 0x4fcd80, which gates the armour/weapon purchase; the bottle "price" source in 0x4fb020; the internals of 0x4fb2b0 and 0x4fa9c0.
 - [U] LootObserver, LootPickup and RandomizerLootPickUpStrategy, beyond the fact that CollectLootTask candidates are scored by the Loot term (gather 0x529880, §4).
-- [I] `cl_building`, `cl_research`, `building` and `research` are loaded but read by no formula found.
+- [O] `cl_building` and `cl_research` are only touched by the saver 0x4c0d20, the loaders 0x4c0fc0/0x4c13d0, the DDA 0x4c2830 and the copy 0x4c2cd0; Evaluate 0x4c2580 dispatches on the task prototype and never reads +0x24/+0x28 (MCP procedure_assembly ev_6b4afb3a6dba7d59d0754dfbd1f9a7b59d93504f4ddbbfdde643a4e9eb0f685f), and no f32 read of HeroBehaviour+0x208/+0x20c exists in exe-decomp all.c. `building` and `research` are keys the loader skips (5.2).
 
 ## 6. Buildings
 
@@ -1669,9 +1673,9 @@ Sections 6.10 to 6.12 summarise the guards, spawn and hire modules; their full n
 
 `BuildingSettings::default()` uses the shipped values; `compiled()` uses the exe defaults.
 The spawn finder has its own settings struct (`spawn::finder::FinderSettings`).
-The "compiled" column is [unconfirmed]: the static initialisers that store these values (for
-example 0x85e701 `fstp` into 0xabf370) are not inside any Ghidra procedure, so the loaded
-constant is not shown.
+The "compiled" column is [O]: the static initialisers that store these values (for
+example 0x85e701 `fstp` into 0xabf370) are not inside any Ghidra procedure, but every row matches
+`consts::SETTINGS`, whose 189 defaults were read from the initialiser stores (§1, ev_bd90a37a2b6aacbb872f8d62f80f54922f6ae81d4391223110d1446280e20d2b).
 
 REA evidence: exe-decomp 0x51bb70.c, 0x549820.c, 0x543c40.c, 0x543c70.c, 0x54b080.c, 0x4c9150.c,
 0x545980.c, 0x5817c0.c, 0x564720.c, 0x4c9d30.c, 0x4ca090.c (each names its setting);
@@ -2203,8 +2207,9 @@ Tags: [O] observed in decompile/asm (address given),
   `y = trunc((u2-0.5)*trunc(H))`, centred on 0 (not on the clipper centre).
 - [O] Spell 0x6745c0: draw over the local kingdom's spells; unit target, or two more draws for an area
   spell. [U] the meaning of relation codes 1 and 3 beyond "3 = own" [I].
-- The KingdomAI setting defaults above are [unconfirmed]: they are set by static initialisers
-  outside any Ghidra procedure.
+- The KingdomAI setting defaults above are [O]: they are set by static initialisers
+  outside any Ghidra procedure, and match `consts::SETTINGS` (read from the initialiser stores, §1,
+  ev_bd90a37a2b6aacbb872f8d62f80f54922f6ae81d4391223110d1446280e20d2b).
 
 REA evidence: exe-decomp 0x56e0f0.c (+0x18 = 144.0, +0x1c = 0, +0x20 = 5.0, +0x24 = 10.0, +0x34 = 0),
 0x56e650.c (`1.0 <= v`, `zone + 5.0 <= v`), 0x56e3e0.c, 0x56dcc0.c, 0x56dfd0.c, 0x56e070.c, 0x527d50.c,
@@ -2273,7 +2278,7 @@ Time is the f32 quant `delta` in seconds (gembase `eQuantImpl::delta`). Wherever
 | `max count` | +0x34 | int | 16 | Compared unsigned |
 | `spawn type` | +0x44 | enum (0x8b2c38) | 0 | units 0 / buildings 1 |
 
-- **`count` parsing.** The string is split at the first space, and each half goes through an atoi-style parse [I].
+- **`count` parsing.** The string is split at the first space, and each half goes through an atoi-style parse [O]: 0x687e50 calls base.dll `?_FromString@@YAXPAHPBD@Z` (MCP inspect_pe_imports ev_89853deeea24105509ebcb1c1d51bc0e4378bb2d496d3d9c0a080b6a0572aea1), which (base-decomp 0x1000cbc0.c) sets 0, parses a `0x` prefix as hex and otherwise calls `atoi`. The second half keeps its leading space, so only the first half can be hex.
   - With no space, max stays 0.
   - An empty string gives 0 0, and then nothing ever spawns. This is the case for `sewers_spawner1` and `mks_laystall1` in the shipped data.
 - **Type objects.** Unit sits at +0x38 and building at +0x3c. Only the selected type reads the node.
@@ -2320,7 +2325,7 @@ Valid operators are ==, !=, >, << (less), >= and <<= (less or equal). Anything e
 - It keeps entities that have a Building extender and a nationality whose has_fatherland is set and whose kingdom equals the owner's.
 - For each one, `acc = f32(bv + acc)`, starting from 0.
 - `bv` is computed by 0x543a90: the unrounded sum of slot building_value (Upgrades+0x40+i*0x60) for i < Upgrades+0x208, plus Building+0x24. Without upgrades it is Building+0x24 alone.
-- Membership changes on event 0x6ad106 (add) and 0x6ad10c (remove), handled by 0x538a80. Add is sent by 0x547850 at placement, so buildings under construction count [I].
+- Membership changes on event 0x6ad106 (add) and 0x6ad10c (remove), handled by 0x538a80. Add is sent by 0x547850 at placement, so buildings under construction count [O]: 0x547850 (called from Building OnNotify 0x54b080 case 7 and from 0x41b1c0) clears in_build only when health% ≥ 100, then sends 0x6ad106 unconditionally (MCP procedure_callers ev_90bd72018baa429972c80cd78ca5e348bcdf540615181940278a17de088e73eb; body exe-decomp 0x547850.c).
 
 **Dead heroes.**
 - GraveManager (0xacc658, vt 0x89f57c) answers through 0x5a48b0, which returns the per-kingdom entry count (+0x10). It holds at most 8 entries.
@@ -2436,8 +2441,11 @@ Valid operators are ==, !=, >, << (less), >= and <<= (less or equal). Anything e
 | m2ShowDebugBSPF | 0xad0b60 | false |
 | m2BSPFRepitionCount | 0xad0b90 | 30.0 (unused) |
 
-The defaults in this table are [unconfirmed] (static initialisers outside any Ghidra
-procedure). The readers are confirmed: 0xad0bc0 and 0xad0b60 in 0x684e00, 0xad0bf0 and 0xad0b60
+The defaults in this table are [O]: they are set by static initialisers outside any Ghidra
+procedure, and match `consts::SETTINGS` (§1). Re-read live for m2BSPFCellSize: xrefs 0xad0bc0
+ev_077ce3a72fb930cacac4eb55742e05cf3b0d987d7d9a326bcb42602ce0d0d89a (store 0x870845),
+`FLD [0x897ba8]` at 0x87083a ev_07a2ba9c9357a0732ffbd65a06e059f74a6b645bf6c1c861d18f18755a702a8e,
+0x897ba8 = 0x40400000 = 3.0 ev_35e9979c844d4b1d4e66aa83e91df871a8e81896b7cc43265e9f281f7566a2dd. The readers are confirmed: 0xad0bc0 and 0xad0b60 in 0x684e00, 0xad0bf0 and 0xad0b60
 in 0x6859b0; 0xad0b90 has one reference, its init store at 0x8707f5 (MCP xrefs
 ev_327f7d06db45fde2f804bfd3fc4ce551f6f77d1f2338f05f67a2016dd8363f2c).
 
@@ -2638,7 +2646,7 @@ No level is set. InventionOrderCallback OnComplete 0x580230 is empty.
 - Inventor 0x478300: no change at progress >= 1. Otherwise progress += dt/time, or progress = 1 when |time| <= 1e-5 [0x889534].
 - Lab quant 0x642b50 updates only the front. When it finishes: mark invented (0x432180), send 0x6ad168, pop.
 - The trade order and the Inventor run side by side [I].
-- invention_actions.set: no reference to it was found in the exe [I].
+- invention_actions.set: no reference to it was found in the exe [O]: no defined string contains `invention_action` (MCP search_strings ev_a289a48a5f265927dbe43030e14c98110e094e4d090770f4265ce771e009732b) and exe-decomp all.c builds no `*_actions.set` path.
 
 #### Synced RNG draws in this module, in order
 Only placement 0x421ac0 draws: 0x421b93 is draw 1 (→ dir.y) and 0x421bb3 is draw 2 (→ dir.x). Both happen only when the spawn point is within 0.01 of the origin. That happens once per hire without a door bone (0x5862a0) and once per EntitySpawner spawn (0x68ca70) that lands at its origin.
@@ -2892,7 +2900,7 @@ REA evidence: exe-decomp 0x4b1070.c, 0x4b1130.c, 0x4b1150.c, 0x4b1170.c, 0x4b122
 2. The payer pays with the throwing Pay (0x4b13d0) [O]; the payer keeper is lost in the decompile (ECX): heroes pay from their personal card (taxes section, [O] there), the kingdom from its treasury [I].
 3. For every commodity type except `units` (hero hiring), the seller building's cash machine account 0 (Building +0x7c, vtable +0x18(0)) receives the same price (AddAll 0x4b1380); the tax collector later carries it to the treasury.
 4. A `TradeOrderWithCallback` is created (0x589400) with the payer keeper id (+0x20) and an order id, and queued in the seller's per-type queue (EntitySeller + type*0xc + 0x24); the first order of a queue starts at once. Production and delivery belong to the buildings part.
-- [I] Hero hiring therefore costs the kingdom without crediting the guild. [U] For a castle seller, account 0 is the kingdom treasury itself (castle cash machine), which would refund a building bought there; whether building purchases go through this path (or through the separate UI path 0x464510 "Not enough treasure to buy this building") needs a recording.
+- [I] Hero hiring therefore costs the kingdom without crediting the guild. Checked against the hire recordings (pid 35784, 46 Kingdom Bot hires): none of them went through 0x582b90 (all 90 recorded 0x582b90 orders are type 8, rest). The bot (0x673c10) and the UI hire through `Game::Ui::RecruitHeroUserAction` (ctor 0x636300) and `ApplyUserAction`; that action's payment path is not traced [U] (MCP procedure_assembly 0x582b90 ev_83ddaa40ab4cc014e51e8ad8df9a0eac4ceed489baa931fab74a51ad6b0447db). [U] For a castle seller, account 0 is the kingdom treasury itself (castle cash machine), which would refund a building bought there; whether building purchases go through this path (or through the separate UI path 0x464510 "Not enough treasure to buy this building") needs a recording.
 - [O] UI pre-check (0x461470, "Can't buy hero ... Not enogh treasure."): `kingdom.CanPay(GetCost(kingdom))`, then a user action (0x5aee20 → `Game::ApplyUserAction`) carries the purchase, so it runs in the synced turn.
 - [U] Cancel/fail refunds (`TradeOrderCallback` and the Buy*OrderCallback classes) were not traced.
 

@@ -260,7 +260,7 @@ if pending_deletes { PurgeDeletes() }
 - **Game-time subscribers:**
   - `AI::Vision::Sensor` every 0.5 s (0x52a9b0).
   - `KeepPopulation` every 1.5 s (0x53e780/0x53e700).
-  - [I] `Game::Upgrades` every 0.5 s (0x53bcf0/0x53be00).
+  - [O] `Game::Upgrades` every 0.5 s (0x53bcf0/0x53be00 call `Subscribe(this+0x18, [0x880130] = 0.5, rt 0)` 0x48f450 on the manager from 0x48ee60; MCP procedure_assembly ev_04e463a37425bf231af4a4da0dbb6f3625b075da7554f95d8c78f8b58726b47d).
 - **Real-time subscribers:** UI only.
 
 **AI Behaviour cadence** (0x4b68a0, from `Behaviour::OnNotify` 0x4b6980 on NC 9, only when the owner is valid and `scene+0x504` GameMode is set):
@@ -417,7 +417,7 @@ if pending_deletes { PurgeDeletes() }
 - **Sources:**
   - Effect `speed` (0x48a100) also scales an unidentified second stat [U].
   - Effect `roots` (0x48a170) uses factor 0.001.
-  - Party members: a SpeedFactor of 1.5 is applied when the 2-D distance to the party anchor is >= 15 and removed when it is <= 10, checked by the periodic timer `m2Party_UpdatePeriod` = 0.8 s (0x4c00e0). [I] The anchor is the leader.
+  - Party members: a SpeedFactor of 1.5 is applied when the 2-D distance to the party anchor is >= 15 and removed when it is <= 10, checked by the periodic timer `m2Party_UpdatePeriod` = 0.8 s (0x4c00e0). [O] The anchor is the leader: 0x4c00e0 takes it from 0x423a10 and warns "Party leader not found" when there is none (MCP procedure_pseudo_code ev_c0fbae6d52cd079cb0d7db5781d3b91096925e4bf1adc327ff1c88355655988c).
 
 ### 2.3 Per-quant order: `FootMover` NC_Quant → `Tick` 0x4ebb90 [O]
 
@@ -999,7 +999,7 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
   4. `Health.Add(-dmg)`; event 0x6ad00a.
   5. `pct = hasMax ? dmg/max*100 : dmg`.
   6. Send notify 0x47 `{attacker, pct}` if `hp > 0`, otherwise notify 0x50 `{attacker, pct}` and event 0x6ad00b.
-  7. Call 0x679830(target, 8, attacker) ([I] trigger/GUI).
+  7. Call 0x679830(target, 8, attacker): [O, corrected] a sound cue only. It calls 0x4e21f0, which for event 8 builds a `Game::Sound::SoundDesc` (0x67a260) and plays it at the target position (0x67a800); no game state changes (MCP procedure_callees ev_dd95c5bfdb49900110e7e88f0816b472057a7312f5a9b43c0e9900e4f7d72c74).
 - **`Health.SetValue(v, force)`** (0x56d260):
   - Locks (+0x2d/+0x2e) block it unless `force`.
   - No change if `v == value`.
@@ -1097,7 +1097,7 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
 ### 4.8a Attacking buildings [O]
 
 - AttackEntityTask's gather 0x50ceb0 builds `AttackEntityTestFunctor` (ctor 0x50d180; vtable 0x8938ec holds only the destructor 0x521080, REA objdump of .rdata, evidence ev_a4ead020…) and runs 0x50d520 over the Sensor's enemy list (+0x6c..+0x70; with is_crazy, allies +0x54 and fellows +0x9c). The sensor's EnemyVisor lists units **and buildings** of relation 1.
-- 0x50d520 keeps a candidate when it is not the owner, alive (0x43b6e0: Death extender index 0x43a5d0, +0x18), not inside a building (0x415590: +0x21 of the 0x415170 extender), and, if it has a Building extender (0x413200, index 0x4131a0), its `can_attack` byte +0x75 is set; is_crazy also needs 0x70c000; the fog test 0x59bf20 must say visible.
+- 0x50d520 keeps a candidate when it is not the owner, alive (0x43b6e0: Death extender index 0x43a5d0, +0x18), Unit +0x21 `can_interact` set when it has a Unit (0x415590; this is not `in_building`, which is +0x20, gameplay.md 7.3.2 [O, exe-decomp 0x50d520.c]), and, if it has a Building extender (0x413200, index 0x4131a0), its `can_attack` byte +0x75 is set; is_crazy also needs 0x70c000; the fog test 0x59bf20 must say visible.
 - `can_attack` is set once the building's health percent is strictly above `m2Building_CanBeAttacked` (12 shipped) and never cleared (Building notify 9, 0x54b0f4).
 - Buildings have RPG rows (`<Buildings>` in rpg_params, e.g. guild_hunter maxHealth 450, no defence) and `{"Health" {value_new {rpg_building}}}`, so a hit on a building is the same ComputeHit/ApplyHit with defence 0 (recorded rat → castle and rat → peasant_house1 hits match bit for bit).
 - Destruction: health 0 → BuildingDeath (vt 0x8988d0) / 0x547eb0; the units inside come out. Observed (REA ev_4c600b6e…): zones with flag 0x40 are disabled and `eZones::UpdateAreas`/`UpdatePnet` run, so the building stops blocking at once (port: `World::kill`); fire FX 0x547320(100, 0); a structure with no `+0xa4` is deleted now, otherwise `SoftDeleter` (0x745080 → 0x744ff0, ev_6dee04e4…) deletes it after 6.0 s, its soft link `+0xe8` likewise. The ruin seen in those 6 s: the port draws the building's pieces fallen and fading (`models.rs`, `pieces::fall` at 100 % damage) and hides the static draw [unconfirmed: which model the game shows].
@@ -1256,7 +1256,7 @@ Order inside one `NextQuant`. [O] except where marked [I].
 1. `SpeedUpdate`; `time += trunc(delta*1000)`; `current = time`.
 2. Event 0x3308, global router:
    1. MP `UpdateInQuant` (user actions for this turn).
-   2. InfrequentQuantManager game sections (Vision 0.5 s, KeepPopulation 1.5 s, Upgrades 0.5 s [I]).
+   2. InfrequentQuantManager game sections (Vision 0.5 s, KeepPopulation 1.5 s, Upgrades 0.5 s [O, 1.12]).
    3. Other global handlers [I order].
 3. Event 0x3308, scene router → `eScene`:
    1. UID requant.
