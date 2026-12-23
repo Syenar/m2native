@@ -1201,6 +1201,7 @@ dependencies = [
  "m2-game",
  "m2-launch",
  "m2-net",
+ "m2-origsave",
  "m2-render",
  "m2-sdl",
  "m2-sim",
@@ -1296,6 +1297,16 @@ dependencies = [
  "getrandom 0.4.4",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "m2-origsave"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "anyhow",
+ "m2-sdl",
+ "md-5",
 ]
 
 [[package]]

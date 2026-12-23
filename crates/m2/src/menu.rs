@@ -85,14 +85,14 @@ impl Menu {
         match name.to_ascii_uppercase().as_str() {
             // 0x609130: Load needs a single save, Continue the last one too.
             "MENU_SINGLE" => {
-                let any = !self.store.list(false).is_empty();
+                let any = !self.store.list_all(false).is_empty();
                 set_active(&mut d, "but_load_mission", any);
                 set_active(&mut d, "but_continue", any && self.store.last(false).is_some());
             }
             "MENU_CAMPAIGN" => {
                 let cont = self.continue_campaign(vfs).is_some();
                 set_active(&mut d, "but_continue", cont);
-                set_active(&mut d, "but_load_campaign", !self.store.list(true).is_empty());
+                set_active(&mut d, "but_load_campaign", !self.store.list_all(true).is_empty());
             }
             _ => {}
         }
@@ -117,7 +117,7 @@ impl Menu {
     fn open_load(&mut self, gui: &mut Gui, vfs: &Vfs, campaign: bool) -> Result<()> {
         let mut d = Dialog::open(gui, vfs, "LOAD_GAME", Kind::Load { campaign }, self.size)?;
         d.missions = missions::single_missions(vfs, &gui.loc);
-        d.saves = self.store.list(campaign);
+        d.saves = self.store.list_all(campaign);
         d.sel = (!d.saves.is_empty()).then_some(0);
         d.refresh(gui, vfs);
         self.dlg = d;

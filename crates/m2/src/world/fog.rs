@@ -55,6 +55,27 @@ impl WorldFog {
         WorldFog { rect, maps: (0..n).map(|_| ExploredMap::new()).collect(), relation, last: BTreeMap::new() }
     }
 
+    /// Put kingdom `k`'s explored cells back (512 x 512, `ix * 512 + iy`,
+    /// non-zero for explored), as a save holds them; the block counters are
+    /// counted from the cells.
+    pub fn set_cells(&mut self, k: usize, cells: Vec<u8>) {
+        const CELLS: usize = m2_render::fog::CELLS;
+        if cells.len() != CELLS * CELLS || k >= self.maps.len() {
+            return;
+        }
+        let cells: Vec<u8> = cells.into_iter().map(|c| (c != 0) as u8).collect();
+        let mut blocks = vec![0u32; 16 * 16];
+        for (i, &c) in cells.iter().enumerate() {
+            if c != 0 {
+                let (ix, iy) = (i / CELLS, i % CELLS);
+                blocks[(ix / 32) * 16 + iy / 32] += 1;
+            }
+        }
+        if let Some(m) = ExploredMap::from_parts(cells, blocks) {
+            self.maps[k] = m;
+        }
+    }
+
     /// Whether `b` sees what `a` explores: the same kingdom or allies.
     pub fn shares_vision(&self, a: usize, b: usize) -> bool {
         a == b || self.relation.get(a).and_then(|r| r.get(b)).is_some_and(|&v| v == SAME || v == ALLY)

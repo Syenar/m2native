@@ -147,9 +147,15 @@ each building its construction or upgrade state (`in_build`, `site`) and
 its hire queue (orders with their progress). What the install gives
 (defs, globals, terrain, navigation, zones, shops, the mission script) is
 loaded again from the map folder; defs are found by name. A load checks the
-version (now 2), the folder and the seed. A `Counter days` term is keyed by
-the term's place in the running lists, so an `If` condition is evaluated in
-its list, not on a copy (`mission::tests::day_counter_in_if_counts_and_saves`).
+version (now 3), the folder and the seed. A `Counter days` term's start
+day is kept by the term's number in the script (`Term::uid`, given in parse
+order), so copies of an action list (an `If` body run again each pass of a
+loop, a nested `If`, a trigger fired again) and a script parsed again for a
+load all find the same counter [I: the game keeps the counter in the script
+node]. Version 2 keyed it by the term's address, which a nested `If` changed
+on every pass, so its counter never reached its count
+(`mission::tests::day_counter_in_if_counts_and_saves`,
+`day_counter_in_nested_if_counts_and_saves`).
 
 **Identical play.** `world::tests::install_save_and_load_continue_identically`
 plays single_01 for 1600 ticks (recruits, speed changes, and just before
@@ -227,9 +233,120 @@ statistics are not done.
 
 ## 6. Not done
 
-* The game's `.sav` cipher and its scene layers; m2 cannot read the shipped
-  game's saves, nor the game m2's.
+* m2 reads the shipped game's saves (§7) but does not write them; the game
+  cannot read m2's. Of an original save, the running script threads, unit
+  tasks and behaviour state, production orders, items and spells, music and
+  statistics are not read (§7.5).
 * `sshot.dds` is not written; Save/Load show the mission picture instead.
 * Shop missions are listed when present, without an ownership check.
 * Campaign saves record the campaign and level; loading one plays on, and
   winning it completes the level.
+
+## 7. The original game's saves
+
+m2 lists the shipped game's own saves in LOAD_GAME beside its own and loads
+them. They are only read: m2 never writes or deletes in the game's profile.
+Code: `crates/m2-origsave` (folder, cipher, fog map), `crates/m2/src/world/
+origsave.rs` (`World::from_original`), `Game::load_orig`,
+`SaveStore::list_all`.
+
+Labels: **[R]** observed with REA (static, with the Evidence id), **[S]**
+checked against real saves (three quick saves of `single_01` at days 3, 5
+and 7, made with the hidden oracle copy and `tools/oracle/quicksave.js`;
+not committed), **[U]** unconfirmed or inferred.
+
+REA Evidence used below: decompile-all of Majesty2.exe
+`ev_9aafb6b4…2f97`, scene.dll `ev_8570f4d5…4196`, gembase.dll
+`ev_1cfb95c3…c4bc`, base.dll `ev_28efdd31…9da`; live calls: base.dll
+`search_procedures Cipher` `ev_34214930…7378`, `eCipher::Init` 0x1000f5f0
+pseudocode `ev_e22e6d34…bf37`, Majesty2.exe imports `ev_2e15a4bd…8944`,
+base.dll exports `ev_a0986348…b6ed2`, hash 0x751410 instructions
+`ev_e2d0ff46…abd9`, table bytes at 0x8c6d80 `ev_de5e2d2c…887f`, reader
+0x72efc0 instructions `ev_c7142357…0b7b`, scene.dll
+`eTriggers::LoadFrom` 0x100d7910 `ev_608e9100…78e7`, `eQuantControl::Load`
+0x100ca1a0 `ev_494ab1d0…c5a3f`.
+
+### 7.1 Folder
+
+`Documents\majesty2\profiles\<id>\saves\singles\save<N>` (campaigns:
+`saves\campaigns`) [S]. Files: `info.sav` (plain SDL: `name`,
+`campaing_id`, `origin "dir:mission"`, `savemethod`, `systime`, `day`) [S],
+`map.sav`, `mission.sav`, `state.sav` (enciphered SDL) [S],
+`kingdoms.fogmap.tga`, `sshot.dds` [S]. The quick save entry 0x4ac480 →
+0x4abb70 [R exe decompile] writes them; `xScene::eManager::Store`
+0x100bedd0 writes scene layer 1 to `map.sav`, 2 to `mission.sav`, 4 to
+`state.sav` [R scene decompile; S]. `M2_ORIG_PROFILES` overrides the
+profiles folder (tests).
+
+### 7.2 Cipher
+
+* Header `"m2s "` then the version `"v1.1"`; no header means plain SDL; the
+  reader 0x72efc0 refuses versions from `"w1.1"` up [R exe decompile +
+  instructions `ev_c7142357…`; S].
+* Body: AES-128 ECB blocks (`xCrypt::eCipher` imported from base.dll:
+  `Init` 0x1000f5f0 builds the key schedule with key length 0x10 from the
+  MD5 of the key string, `Encrypt` 0x1000f480, `Decrypt` 0x1000f4d0) [R
+  `ev_e22e6d34…`, `ev_2e15a4bd…`, `ev_a0986348…`; S: decrypts to SDL].
+* Key string: 15 bytes `(~seed[i]) ^ h`, a 0 byte becomes `'X'`. The seed is
+  15 immediates the reader and writer 0x72f3e0 store on the stack
+  [R `ev_c7142357…`]. m2 does not ship it: `KeySeed::from_exe` finds the
+  stores in the player's Majesty2.exe and checks them against their MD5 [S].
+* `h`: low byte of the hash 0x751410 (`a = (a >> 8) + T[(c ^ a) & 0xff]`
+  from 0; `T` at 0x8c6d80 is the standard CRC-32 table) of the file name
+  after the last `/` or `\` (v1.1; 0x74ec30) or of the whole path (v1.0)
+  [R `ev_e2d0ff46…`, `ev_de5e2d2c…`; S: 0xf0 map, 0xab mission, 0x0a state].
+  For v1.0 m2 tries all 256 values and keeps the one whose text is SDL [U:
+  no v1.0 save was seen].
+* The writer pads its buffer to `len + len % 16` and enciphers
+  `ceil(buf / 16)` blocks, so the last block carries stray bytes; the text
+  ends at the first NUL [R exe decompile 0x72f3e0, 0x72fbd0; S: re-enciphered
+  layers equal the files but for the last block].
+
+### 7.3 Fog map
+
+`kingdoms.fogmap.tga`: TGA type 3, 8 bpp, descriptor 0x20, 512 wide and
+512 × kingdoms high; per kingdom 0x8000 bytes of bits, cell
+`i = ix * 512 + iy` at bit `0x80 >> (i & 7)` of byte `i >> 3`, kingdoms in
+the order of the kingdoms block (writer 0x59c150, 0x4d0f40, list 0x6548e0;
+loader 0x59c370) [R exe decompile; S: plane count = kingdoms, `FogMaps::
+write` gives the file back bit for bit]. The bytes as pixels are [U]: m2
+reads them as bits only.
+
+### 7.4 What is read
+
+| Save | m2 | Label |
+| --- | --- | --- |
+| `mission.sav` = a `.mi` with the save's entities, kingdoms, treasuries, diplomacy, tags, zones | `World::load_docs` with `map.sav` | [S] |
+| `{"quant_control" {quant N}}` (+0x40, game ms; also sets the global quant) | `clock.time_ms` | [R `ev_494ab1d0…`; S] |
+| `quant_control {speed}` | not set; noted | [R `ev_494ab1d0…`] |
+| `days_counter {timer F}`: eQuantTimer, seconds left, negative = not armed; load `deadline = now - round(F * -1000)` (gembase 0x1000fbc0, store 0x1000fb80) | `DaysCounter::load` | [R gembase decompile; S: 0 < left ≤ 45 s] |
+| `health {value_new {max} {current}}`: `max` only when not the prototype's, `current` only below `max` (0x56ced0 / 0x56d2e0) | `hp`, `max_hp` | [R exe decompile; S] |
+| `level {maxlevel} {currentlevel} {currentexperience}` (0x56a9e0; `currentlevel` → +0x1c, experience → +0x24) | `fighter.level`, `level` | [R exe decompile; S] |
+| `ideath {is_alive 0}` | `alive = false` | [U: no dead entity in the saves seen] |
+| `extenders id {unit {owner_building} {in_building} {personalcashcard {treasurekeeper "money" N}}}` | `home`, `inside`, `gold` | [S] home and purse checked, `in_building` [U] |
+| `building {in_build} {cashmachine {accounts {tax "money" N} {personal "money" N}}}` | `in_build`, `gold` = sum of accounts | [U] sum as the building's gold |
+| `state.sav helper/triggers` names: `LoadFrom` (layer 4) sets flag bit 0 (on) | `TriggerState.on` | [R `ev_608e9100…`; S: names resolve] |
+| `mission.sav helper/quests {launched} {state}` | `QuestRun` | [S]; `launch_time` meaning [U] |
+| `state.sav camera_serializer {camera {pos x y z} {distance}}` | camera target and distance | [S]; yaw, fov not set |
+| fog map | `WorldFog::set_cells` | [S] |
+
+### 7.5 Not read (rebuilt as at a mission start, and printed on load)
+
+`trigger.script_threads` (running script threads), `production_manager`
+orders, unit tasks and behaviour/motivator state, items and spells in
+hand, `musicstorer`, `game_statistic`, `autofog_zones`, `skeleton_base`,
+game speed, camera yaw. The day timer's half-day phase and AI tasks restart
+from the read state. The world gets the port's own random seed.
+
+### 7.6 Tests
+
+* `crates/m2-origsave` unit tests: layer hashes, `'X'` for a 0 key byte,
+  cipher round trip, fog bits round trip.
+* Env-gated (`M2_ORIG_SAVE` = save folders joined by `;`, `M2_GAME` the
+  install): `m2-origsave/tests/oracle_origsave.rs` (key from the exe,
+  decrypt, parse, re-encipher, fog write);
+  `m2` `world::origsave::tests::original_saves_load_and_play` (clock, day,
+  timer, treasuries, entity health/max/experience, homes, purses, fog,
+  triggers, 400 ticks); `saves::tests::install_original_save_loads_as_game`.
+* `saves::tests::original_saves_listed_read_only`: listing, no delete, not
+  a quick-save slot.

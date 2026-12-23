@@ -384,7 +384,7 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             if d.kind == Kind::Save || matches!(d.kind, Kind::Load { .. }) {
                 let store = SaveStore::default_profile();
                 d.missions = missions::single_missions(&vfs, &gui.loc);
-                d.saves = store.list(false);
+                d.saves = store.list_all(false);
                 if d.kind == Kind::Save {
                     d.edit = saves::default_name(&missions::title(&vfs, &gui.loc, &game.world.dir), saves::now());
                 } else {
@@ -557,6 +557,7 @@ impl App {
                 g.campaign = campaign.clone();
                 g
             }),
+            Launch::Save(e) if e.orig => Game::load_orig(self.vfs.clone(), &self.gui, &e.dir, self.opts.seed, (w, h)),
             Launch::Save(e) => self.store.read_state(e).and_then(|st| Game::load_save(self.vfs.clone(), &self.gui, &st, &e.info, (w, h))),
         };
         match loaded {
@@ -634,7 +635,9 @@ impl App {
                 match kind {
                     Kind::Save | Kind::Load { .. } => {
                         d.missions = missions::single_missions(&self.vfs, &self.gui.loc);
-                        d.saves = self.store.list(campaign);
+                        // SAVE_GAME writes the port's own saves only;
+                        // LOAD_GAME lists the original game's too.
+                        d.saves = if kind == Kind::Save { self.store.list(campaign) } else { self.store.list_all(campaign) };
                         if kind == Kind::Save {
                             // 0x613850: the default name is the mission and the time.
                             let title = missions::title(&self.vfs, &self.gui.loc, &g.world.dir);

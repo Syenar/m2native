@@ -180,16 +180,18 @@ impl DaysCounter {
         None
     }
 
-    /// Load 0x677990: `days_count` (int) and `timer` (eQuantTimer). Missions
-    /// store `{timer -1}`. [I] A negative timer means "not armed" and a
-    /// non-negative one the remaining ms; the eQuantTimer stream format
-    /// lives in gembase and was not traced.
+    /// Load 0x677990: `days_count` (int) and `timer` (eQuantTimer). The
+    /// timer is the seconds left as a float (gembase `operator>>(eReader&,
+    /// eQuantTimer&)` 0x1000fbc0: a negative value leaves it unarmed, else
+    /// `deadline = now - round(t * -1000)`; the writer 0x1000fb80 stores
+    /// `(deadline - now) * 0.001`, or -1 unarmed). Missions store
+    /// `{timer -1}`; saves the seconds left in the day (`{timer 25.625}`).
     pub fn load(&mut self, n: &Node, now: i64) {
         if let Some(d) = sdl::i64_of(n, "days_count") {
             self.day = d as i32;
         }
-        if let Some(t) = sdl::i64_of(n, "timer") {
-            self.deadline = if t < 0 { 0 } else { now + t };
+        if let Some(t) = sdl::f32_of(n, "timer") {
+            self.deadline = if t < 0.0 || t.is_nan() { 0 } else { now - (t as f64 * -1000.0).round_ties_even() as i64 };
         }
     }
 }

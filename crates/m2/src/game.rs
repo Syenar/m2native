@@ -111,6 +111,14 @@ pub struct Game {
     pub pointer: Option<m2_sim::loco::V2>,
 }
 
+/// The `.sav` key seed of the install's Majesty2.exe, found once.
+pub fn orig_key(vfs: &Vfs) -> Result<m2_origsave::cipher::KeySeed> {
+    static KEY: std::sync::OnceLock<Option<m2_origsave::cipher::KeySeed>> = std::sync::OnceLock::new();
+    let exe = vfs.install().join("Majesty2.exe");
+    KEY.get_or_init(|| std::fs::read(&exe).ok().and_then(|b| m2_origsave::cipher::KeySeed::from_exe(&b)))
+        .ok_or_else(|| anyhow::anyhow!("no save key in {} (not the shipped Majesty2.exe?)", exe.display()))
+}
+
 /// `single_01` → `map/single_missions/single_01`; a path stays a path.
 pub fn map_dir(vfs: &Vfs, name: &str) -> Result<String> {
     let n = m2_vfs::normalize(name).trim_end_matches('/').to_owned();
@@ -139,6 +147,33 @@ impl Game {
             g.cam.cam.distance = info.camera[2];
         }
         g.campaign = (!info.campaign.is_empty()).then(|| (info.campaign.clone(), info.level.clone()));
+        Ok(g)
+    }
+
+    /// A save of the original game (docs/saves.md §7): its layers are
+    /// decrypted with the key seed of this install's Majesty2.exe, the
+    /// world is built from them (`World::from_original`), and the camera
+    /// goes where the save had it. What the save holds that the port does
+    /// not read yet is printed.
+    pub fn load_orig(vfs: Arc<Vfs>, gui: &Gui, dir: &std::path::Path, seed: u32, size: (u32, u32)) -> Result<Game> {
+        let key = orig_key(&vfs)?;
+        let save = m2_origsave::OrigSave::open(dir, &key)?;
+        let map = crate::world::origsave::map_dir(&vfs, &save)?;
+        let (mut notes, mut camera) = (Vec::new(), None);
+        let mut g = Game::build(vfs, gui, &map, size, |vfs, water| {
+            let l = World::from_original(vfs, &save, water, seed)?;
+            notes = l.notes;
+            camera = l.camera;
+            Ok(l.world)
+        })?;
+        for n in &notes {
+            eprintln!("original save {}: {n}", dir.display());
+        }
+        if let Some([x, y, d]) = camera.filter(|c| c[2] > 0.0) {
+            g.cam.cam.target.x = x;
+            g.cam.cam.target.y = y;
+            g.cam.cam.distance = d;
+        }
         Ok(g)
     }
 
