@@ -72,10 +72,10 @@ side in `world/ability.rs`). Target choice follows the allure order (5.1).
 | Guard towers shooting (StationaryAttackTask) | done-verified | world/ability.rs `World::towers`; gameplay.md 4.3.5; oracle_abilities (5,035 tower targets = first living enemy of the gather, 2,714 retries ≥ 0.8 s) | – |
 | Heals (HealEntityTask) and buffs (BuffEntityTask) with help/buff UnitActions, mana spent per action | done-verified (rules) | world/ability.rs, ai.rs `Body::Cast`; oracle_abilities (202 heal hand-overs ≤ 90 %, 18 buffs, 134 mana spends bit-exact); AoE heals cast single-target, summons not cast. CastingTask is the tavern party casting (needs parties, below) | S (AoE, summons) |
 | Theft (rogues stealing, TheftTask) | done-verified (rules) | world/ability.rs `theft_target`, `World::steal`; oracle_abilities: 14 recorded steals, all from corpses, one GiveMoney each. Whether a corpse killed by a hero keeps its purse is open (the port empties it into the killer) | S |
-| **Loot and chests (CollectLootTask, LootPickupStrategy, random chests)** | missing | exe@0x5288f0, @0x415130; console `m2RandomChestGoldFX` | M |
+| Loot and chests (CollectLootTask, LootPickup, RandomizerLootPickUpStrategy) | done-verified (rules), partial (items) | world/heroes.rs, m2_game::loot; gameplay.md §6.20; oracle_heroes (share draw, potion draw count, 1 s open→pickup matched). Weapon, elixir and artefact chest items, the pickup fx draws, the facing test and the fade-out visuals are not carried out | M |
 | **Caravans (CaravanBehaviour) and trading-post income** | missing | exe@0x4e8840; 5 defs; gameplay.md §7.4.3; no `caravan` in crates/m2 | M |
-| **Parties (PartsBuilder, party panel, Inn/Tavern)** | missing | exe@0x4619e0 (PartyControl); `PartyPort` stubs in ai.rs:1048-1053 | L |
-| **Graveyard and resurrection** | missing | exe@0x5c9320 (GraveyardPanel); gameplay.md §6.16 traced, no world code | M |
+| Parties (PartsBuilder, CastingTask, Party, speed factor, relays) | done-unverified | world/heroes.rs; gameplay.md §6.20; Commands 41-47; the HUD's Gather button casts then fills at random and approves. No party panel; no recording of parties yet | M (panel) |
+| Graveyard and resurrection | done-unverified | world/heroes.rs (graves, `resurrect`, Command 40); the button and the G key raise the cheapest dead hero. No graveyard panel; no recording yet | S (panel) |
 | Guard points, ProtectEntity, AttackEntityInZone, Guard, UseBuilding, GoHome, Pursue tasks | missing / partial | exe@0x517330, @0x50a3e0, @0x527b50, @0x522550; not evaluated in ai.rs | M |
 | Waypoint tasks (WaypointBold/Timid): scripted unit movement | missing | exe@0x524a20; also script `Waypoint` (84 uses) | M |
 | Perks, elixirs, artefacts, enchants (hero items beyond weapon, armour and potions) | partial | gameplay.md §7.5.7 [U]; exe@0x66baf0 PerksStorage | L |
@@ -89,7 +89,7 @@ side in `world/ability.rs`). Target choice follows the allure order (5.1).
 | Terrain regions in the path network (water, steep slopes) | partial | play.md; water is kept out of destinations instead | M |
 | Commodity version and mission filters (0x4cf230); temple and market items in panels | partial | play.md: they show greyed | M |
 | Rebuilding the static scene when a map building is destroyed or upgraded (castle model) | partial | play.md | M |
-| Hall of Lords and lords (Kingmaker): summon a lord, lord commodity | missing | exe@0x619c90 (LordsTransferWindow); `SummonSelectedLord`; m2LordCostCoefficient in gameplay.md §1 | L |
+| Hall of Lords and lords: summon a lord | done-unverified | m2_game::lords (roster of 28 by mission, prices), World `commit_lords`/`set_lords`/`summon_lord` (Command 48); the campaign wires the profile and the LordsTransferWindow; no lord list window | M |
 | Kingdom bot (`m2KingdomAI`, console only, off in normal play) | partial | m2-game guards/kingdom_ai.rs; not wired; never runs in shipped play (gameplay.md §6.16) | S |
 
 ## 2. AI opponents and monsters

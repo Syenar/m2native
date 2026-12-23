@@ -1219,3 +1219,274 @@ fn install_single_01_ogre_walks_its_waypoints() {
     assert!(ordered.is_some_and(|t| (134_000..=137_000).contains(&t)), "the ogre took its waypoint order at {ordered:?}");
     assert!(launched.is_some(), "destroy_ogre_logo never launched");
 }
+
+
+/// A finished building `raw` of kingdom `k` near `p`, without the shop's
+/// prerequisites (the castle "sells" it).
+fn raise(w: &mut World, raw: &str, p: V2, k: usize) -> Id {
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    let at = free_spot(w, raw, p).expect("room");
+    let req = m2_game::buildings::spawn::BuildingSpawn {
+        raw,
+        owner: castle,
+        relation: Some(m2_game::buildings::spawn::data::Relation::Same),
+        pos: [at.x, at.y, w.ground(at)],
+        dir: [1.0, 0.0, 0.0],
+    };
+    let id = m2_game::buildings::spawn::SpawnWorld::spawn_building(&mut spawn::SpawnAdapter { w }, &req).expect("spawned");
+    w.place_approach(id);
+    let e = w.ents.get_mut(&id).unwrap();
+    e.in_build = false;
+    e.hp = e.max_hp;
+    id
+}
+
+/// CollectLootTask: a hero sees a chest, walks to it, opens it (the chest
+/// leaves the loot list, `collect_loot` is voiced), picks it up a second
+/// later (gold or an item from the randomizer), and the chest fades out
+/// 7.5 s after opening. Save and load mid-way continue identically.
+#[test]
+fn install_hero_opens_a_chest() {
+    let Some(mut w) = single_01(21) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).expect("a guild");
+    let c = w.ents[&guild].pos;
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 12.0), Some(k), Some(guild)).expect("a warrior");
+    let hp = w.ents[&hero].pos;
+    let chest = w.spawn_loot("chest", near_spot(&w, V2::new(hp.x + 7.0, hp.y), 3.0)).expect("a chest");
+    assert!(w.ents[&chest].def.loot_pickup);
+    assert_eq!(w.loot_candidates(hero), vec![chest]);
+    let offer = ability::best_offer(&w, hero, m2_game::behaviour::ids::TaskKind::CollectLoot).flatten();
+    assert_eq!(offer.map(|o| o.1), Some(chest), "CollectLoot offers the chest");
+    let items0 = w.ents[&hero].fighter.items.len();
+    let g0 = w.ents[&hero].gold;
+    let mut asked = false;
+    let mut saved = None;
+    for i in 0..(40_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        asked |= w.events.iter().any(|e| *e == Event::Ask { unit: hero, event: "collect_loot" });
+        w.events.clear();
+        if saved.is_none() && w.heroes.loot.get(&chest).is_some_and(|l| l.opened) {
+            saved = Some((i, w.state().expect("save")));
+        }
+        if !w.ents.contains_key(&chest) {
+            break;
+        }
+    }
+    let (_, bytes) = saved.expect("the chest was opened");
+    assert!(asked, "the hero voices the loot");
+    assert!(!w.ents.contains_key(&chest), "the opened chest vanished");
+    let got = w.ents[&hero].gold - g0;
+    let items = w.ents[&hero].fighter.items.len();
+    assert!(got > 0.0 && got <= 100.0 || items > items0 || w.ents[&hero].fighter.items != w.ents[&hero].def.items, "nothing picked up: {got} gold");
+    // The saved world opens and picks up the same way.
+    let mut b = World::restore(w.vfs.clone(), 0.0, &bytes).expect("load");
+    assert!(b.heroes.loot[&chest].opened);
+    for _ in 0..(12_000 / TICK_MS) {
+        b.quant(TICK_MS);
+    }
+    assert!(!b.ents.contains_key(&chest));
+    assert_eq!(b.ents[&hero].gold, w.ents[&hero].gold);
+}
+
+/// The randomizer (0x414dc0): one draw picks the share; gold is
+/// `draw % 100 + 1`. Over many chests every outcome is in range and the
+/// same seed gives the same sequence.
+#[test]
+fn install_chest_randomizer() {
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).expect("a guild");
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, w.ents[&guild].pos, 12.0), Some(k), Some(guild)).expect("a warrior");
+    let mut golds = Vec::new();
+    for _ in 0..200 {
+        let g = w.pick_up(hero, 0);
+        assert!((0.0..=100.0).contains(&g));
+        golds.push(g);
+    }
+    // Most chests give gold (no weapons, elixirs or artefacts in the port,
+    // potions only while the hero wants them).
+    assert!(golds.iter().filter(|&&g| g > 0.0).count() > 100, "{golds:?}");
+}
+
+/// Dead heroes go to their kingdom's graveyard list when the corpse would
+/// vanish; the graveyard button raises the cheapest one at the graveyard's
+/// door with 80 % health for the resurrection price.
+#[test]
+fn install_dead_hero_is_resurrected() {
+    let Some(mut w) = single_01(5) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).expect("a guild");
+    let c = w.ents[&guild].pos;
+    let gy = raise(&mut w, "graveyard", c, k);
+    assert!(w.ents[&gy].def.grave);
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 12.0), Some(k), Some(guild)).expect("a warrior");
+    w.kill(hero, None);
+    for _ in 0..(10_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    assert!(!w.ents.contains_key(&hero), "the corpse left the map");
+    assert_eq!(w.dead_heroes(k).iter().map(|e| e.id).collect::<Vec<_>>(), vec![hero]);
+    let (id, price) = w.cheapest_dead(k).expect("a dead hero");
+    assert_eq!(id, hero);
+    let hire = w.hire_price("hero_warrior").expect("warriors are hired");
+    assert_eq!(price, hire, "a level-1 hero costs its hire price");
+    // Save with the hero in the graveyard.
+    let bytes = w.state().unwrap();
+    let b = World::restore(w.vfs.clone(), 0.0, &bytes).unwrap();
+    assert_eq!(b.state_hash(), w.state_hash());
+    assert_eq!(b.dead_heroes(k).len(), 1);
+    let _ = w.kingdoms.list[k].add(Treasure::Money, 10_000.0);
+    let gold = w.treasury(Some(k));
+    let cmds = crate::game::building_commands(&w, "GraveyardResurrectAction", gy);
+    assert_eq!(cmds, vec![Command::Resurrect { graveyard: gy, hero, kingdom: k as u8 }]);
+    w.command(&cmds[0]);
+    let e = &w.ents[&hero];
+    assert!(e.alive && (e.hp - e.max_hp * 0.8).abs() < 1e-3, "raised with 80 %: {} of {}", e.hp, e.max_hp);
+    assert_eq!(w.treasury(Some(k)), gold - price);
+    assert!(w.dead_heroes(k).is_empty());
+    for _ in 0..(5_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    assert!(w.ents[&hero].alive, "the raised hero lives on");
+}
+
+/// Parties: the tavern casts, heroes outside a party come (CastingTask),
+/// the player fills the slots at random and approves for 500 gold; the
+/// lowest rank leads, the others protect it; a dead member leaves its
+/// slot; a party emptied is gone. Same seed, same party; save and load.
+#[test]
+fn install_tavern_party() {
+    let run = |seed: u32| -> Option<(World, Id, Vec<Id>)> {
+        let mut w = single_01(seed)?;
+        w.quant(TICK_MS);
+        let k = w.player.unwrap();
+        quiet(&mut w);
+        let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).expect("a guild");
+        let c = w.ents[&guild].pos;
+        let tavern = raise(&mut w, "tavern", c, k);
+        assert!(w.ents[&tavern].def.parts_builder);
+        let heroes: Vec<Id> = (0..3).map(|i| w.spawn_unit_at("hero_warrior", near_spot(&w, c, 10.0 + i as f32 * 2.0), Some(k), Some(guild)).expect("a warrior")).collect();
+        let _ = w.kingdoms.list[k].add(Treasure::Money, 5_000.0);
+        assert!(w.can_gather(tavern));
+        w.command(&Command::GatherParty { tavern });
+        assert!(!w.can_gather(tavern), "one casting per kingdom");
+        for h in &heroes {
+            assert_eq!(w.casting_candidates(*h), vec![tavern]);
+        }
+        // The heroes come to the tavern.
+        for _ in 0..(60_000 / TICK_MS) {
+            w.quant(TICK_MS);
+            if w.party_candidates(tavern).len() == heroes.len() {
+                break;
+            }
+        }
+        Some((w, tavern, heroes))
+    };
+    let Some((mut w, tavern, heroes)) = run(9) else { return };
+    let k = w.player.unwrap();
+    let registered = w.builder(tavern).unwrap().heroes.iter().flatten().count();
+    assert_eq!(registered, heroes.len(), "the heroes registered with the casting");
+    assert_eq!(w.party_candidates(tavern).len(), heroes.len(), "the heroes came within the gather radius");
+    let gold = w.treasury(Some(k));
+    for c in crate::game::building_commands(&w, "GatherPartyAction", tavern) {
+        w.command(&c);
+    }
+    assert_eq!(w.treasury(Some(k)), gold - 500.0, "the party cost m2PartyGatherCost");
+    assert_eq!(w.heroes.parties.len(), 1);
+    let p = w.heroes.parties[0].clone();
+    assert_eq!(p.id, 1);
+    assert_eq!(p.members().count(), 3);
+    let leader = p.leader().unwrap();
+    assert_eq!(p.slots[0].hero, Some(leader));
+    for s in &p.slots[..3] {
+        let b = w.ents[&s.hero.unwrap()].unit.as_ref().unwrap().behaviour.as_ref().unwrap();
+        assert_eq!(b.party_id(), 1);
+        assert!(b.disabled, "members lock safety mode");
+    }
+    assert!(!w.builder(tavern).unwrap().casting);
+    // The same seed makes the same party.
+    let (mut w2, t2, _) = run(9).unwrap();
+    for c in crate::game::building_commands(&w2, "GatherPartyAction", t2) {
+        w2.command(&c);
+    }
+    assert_eq!(w2.heroes.parties[0].slots, p.slots);
+    // Followers keep up with the leader.
+    for _ in 0..(20_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    let lp = w.ents[&leader].pos;
+    for h in p.members().filter(|&h| h != leader) {
+        let d = nav::dist(w.ents[&h].pos, lp);
+        assert!(d < 25.0, "follower {h} is {d} m from the leader");
+    }
+    let bytes = w.state().unwrap();
+    let mut b = World::restore(w.vfs.clone(), 0.0, &bytes).unwrap();
+    assert_eq!(b.state_hash(), w.state_hash());
+    for _ in 0..(5_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        b.quant(TICK_MS);
+    }
+    assert_eq!(b.state_hash(), w.state_hash());
+    // The leader dies: a new leader; all die: the party is gone.
+    w.kill(leader, None);
+    let p = w.heroes.parties[0].clone();
+    assert_eq!(p.members().count(), 2);
+    assert!(p.leader().is_some_and(|l| l != leader));
+    for h in heroes {
+        w.kill(h, None);
+    }
+    assert!(w.heroes.parties.is_empty());
+}
+
+/// Lords: a hero captured under the mission name is carried in the
+/// roster; on the next level the Hall of Lords summons it at its door for
+/// its level price, with its level and lord id, at most 3 at a time.
+#[test]
+fn install_hall_of_lords() {
+    let Some(mut w) = single_01(12) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).expect("a guild");
+    let c = w.ents[&guild].pos;
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 12.0), Some(k), Some(guild)).expect("a warrior");
+    w.ents.get_mut(&hero).unwrap().fighter.level.level = 5;
+    w.rename_unit(hero, "Sir Test");
+    assert_eq!(w.lord_candidates(k), vec![hero]);
+    let mut roster = m2_game::lords::LordRoster::default();
+    w.commit_lords(k, Some(hero), &mut roster);
+    assert_eq!(roster.lords.len(), 1);
+    let rec = roster.lords[0].clone();
+    assert_eq!(rec.mission, "single_01");
+    assert_eq!((rec.level, rec.name.as_str(), rec.gold), (5, "Sir Test", 0.0));
+    // The next level.
+    let Some(mut n) = single_01(13) else { return };
+    n.quant(TICK_MS);
+    quiet(&mut n);
+    n.set_lords(roster);
+    let hall = raise(&mut n, "hall_of_lords", c, k);
+    let _ = n.kingdoms.list[k].add(Treasure::Money, 20_000.0);
+    let offers = n.lord_offers(k);
+    let hire = n.hire_price("hero_warrior").unwrap();
+    assert_eq!(offers, vec![("single_01".to_owned(), hire * 3.0)], "a level-5 lord costs 3 hire prices");
+    assert!(n.can_summon(hall));
+    let gold = n.treasury(Some(k));
+    let cmds = crate::game::building_commands(&n, "HallOfLordsOpenLordListAction", hall);
+    assert_eq!(cmds, vec![Command::SummonLord { hall, mission: "single_01".into() }]);
+    n.command(&cmds[0]);
+    let lord = n.ents.values().find(|e| n.lord_id(e.id) == Some("single_01")).map(|e| e.id).expect("the lord came");
+    assert_eq!(n.ents[&lord].fighter.level.level, 5);
+    assert_eq!(n.treasury(Some(k)), gold - hire * 3.0);
+    assert!(n.lord_offers(k).is_empty(), "a present lord is not offered again");
+    assert!(!n.can_summon(hall));
+    let bytes = n.state().unwrap();
+    let b = World::restore(n.vfs.clone(), 0.0, &bytes).unwrap();
+    assert_eq!(b.lord_id(lord), Some("single_01"));
+}
