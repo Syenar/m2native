@@ -60,3 +60,37 @@ impl Tally {
         eprintln!("{what}: {:?}", self.0);
     }
 }
+
+/// The game a recording came from: the pid in its file name
+/// (`combat3-14432.jsonl`, `m2oracle-14432-combat3.jsonl`), else the name.
+pub fn game_of(path: &str) -> String {
+    let stem = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    stem.split(|c: char| !c.is_ascii_digit()).filter(|d| d.len() >= 3).last().unwrap_or(stem).to_owned()
+}
+
+/// Every entity's random stat block seen anywhere in the files, keyed by
+/// game, entity address and def name: spawn rolls (`roll`) and the `ar`/`tr`
+/// blocks of hit records. A hit recorded before the recorder logged blocks
+/// takes the block of the same entity from a later file of the same game.
+pub fn random_blocks(files: &[&str]) -> std::collections::HashMap<(String, String, String), Value> {
+    let mut m = std::collections::HashMap::new();
+    for file in files {
+        let g = game_of(file);
+        for v in read(file) {
+            let mut put = |e: &Value, n: &Value, r: &Value| {
+                if let (Some(e), Some(n), false) = (e.as_str(), n.as_str(), r.is_null()) {
+                    m.entry((g.clone(), e.to_owned(), n.to_owned())).or_insert_with(|| r.clone());
+                }
+            };
+            match ev(&v) {
+                "roll" => put(&v["o"], &v["n"], &v["rnd"]),
+                "hit" => {
+                    put(&v["att"], &v["an"], &v["ar"]);
+                    put(&v["tgt"], &v["tn"], &v["tr"]);
+                }
+                _ => {}
+            }
+        }
+    }
+    m
+}

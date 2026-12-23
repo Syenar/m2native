@@ -189,8 +189,12 @@ impl EntityDef {
         Ok(def)
     }
 
+    /// Reads the def with its `(include "...")` control blocks expanded (see
+    /// [`expand_includes`]): most shipped defs come pre-expanded, but some
+    /// expansion units (hero_ice_mage, hero_death_knight...) still include
+    /// their extenders, classes and inventory.
     pub fn load(vfs: &Vfs, path: &str, table: Option<&RpgTable>) -> Result<Self> {
-        Self::parse(path, &vfs.read(path)?, table)
+        Self::parse(path, &expand_includes(vfs, path, &vfs.read(path)?), table)
     }
 
     pub fn components<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> {
@@ -204,6 +208,50 @@ impl EntityDef {
     pub fn has_class(&self, class: &str) -> bool {
         self.classes.iter().any(|c| c.eq_ignore_ascii_case(class))
     }
+}
+
+/// Expands SDL `(include "file" ...)` control blocks in place, the way
+/// io.dll `xIo::xSdl::eReader::ProcessControlBlock` (0x10019390) hands an
+/// `include` to `eReader::Include` (0x10019320), which pushes a parser over
+/// the named file [O REA decompile-all of io.dll]. A path starting with `/`
+/// is from the VFS root; any other is relative to the including file's
+/// folder (the exporter's `;#line 9: entity/units/heroes/hero_warrior/anim.inc`
+/// markers in pre-expanded defs show `(include "anim.inc")` resolved there
+/// [O data]), falling back to the def's own folder [I]. Include parameters
+/// and the other control blocks (`define`, `mod`) are not interpreted; a
+/// file that cannot be read is dropped. Lines are scanned outside comments.
+pub fn expand_includes(vfs: &Vfs, path: &str, data: &[u8]) -> Vec<u8> {
+    let root_dir = path.rsplit_once('/').map_or("", |p| p.0).to_owned();
+    expand_in(vfs, path, &root_dir, data, 0)
+}
+
+fn expand_in(vfs: &Vfs, path: &str, root_dir: &str, data: &[u8], depth: u32) -> Vec<u8> {
+    if depth > 16 || !data.windows(8).any(|w| w == b"(include") {
+        return data.to_vec();
+    }
+    let dir = path.rsplit_once('/').map_or("", |p| p.0);
+    let mut out = Vec::with_capacity(data.len());
+    for line in data.split_inclusive(|&b| b == b'\n') {
+        let t = line.trim_ascii_start();
+        let target = t.strip_prefix(b"(include").and_then(|r| {
+            let r = r.trim_ascii_start().strip_prefix(b"\"")?;
+            let end = r.iter().position(|&b| b == b'"')?;
+            Some(r[..end].iter().map(|&b| b as char).collect::<String>())
+        });
+        let Some(target) = target else {
+            out.extend_from_slice(line);
+            continue;
+        };
+        let candidates = match target.strip_prefix('/') {
+            Some(abs) => vec![abs.to_owned()],
+            None => vec![format!("{dir}/{target}"), format!("{root_dir}/{target}")],
+        };
+        if let Some((p, d)) = candidates.iter().find_map(|p| vfs.read(p).ok().map(|d| (p, d))) {
+            out.extend_from_slice(&expand_in(vfs, p, root_dir, &d, depth + 1));
+            out.push(b'\n');
+        }
+    }
+    out
 }
 
 /// What [`load_all`] found.
@@ -229,7 +277,7 @@ pub fn load_all(vfs: &Vfs) -> Result<LoadReport> {
                 continue;
             }
         };
-        match EntityDef::parse(&n, &data, Some(&table)) {
+        match EntityDef::parse(&n, &expand_includes(vfs, &n, &data), Some(&table)) {
             Ok(d) => r.defs.push(d),
             Err(DefError::NoEntity(_)) => {
                 let root = m2_sdl::parse(&data).ok().and_then(|d| d.nodes().next().map(|n| n.name.clone())).unwrap_or_default();

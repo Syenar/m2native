@@ -452,6 +452,6 @@ mod tests {
         }
 
         /// (defs with a Building block, with a cash machine, with a castle machine).
-        const EXPECT_COUNTS: (usize, usize, usize) = (109, 91, 4);
+        const EXPECT_COUNTS: (usize, usize, usize) = (109, 102, 9);
     }
 }

@@ -87,7 +87,7 @@ other windows.
     one loaded script (it came back as the hooked address itself), so the
     newer recorders match nested calls by the call in progress on the thread,
     not by return address.
-    | `record_combat.js` | ComputeHit, ApplyHit, AddExperience, Health SetMax and SetValue | `oracle_combat` in m2-game (`M2_COMBAT_RECORDING`) |
+    | `record_combat.js` | ComputeHit (with both sides' random and cache blocks), ApplyHit, AddExperience, Health SetMax and SetValue, the hero spawn stat roll 0x66c840 with the generator before and after; load it before units spawn | `oracle_combat` and `oracle_items` in m2-game (`M2_COMBAT_RECORDING`, `;`) |
 
     `M2_TARGETS_RECORDING` and `M2_BUILDINGS_RECORDING` take several files
     joined by `;`. The recordings are large and are not committed.

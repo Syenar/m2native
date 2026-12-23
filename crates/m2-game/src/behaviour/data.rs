@@ -739,20 +739,20 @@ mod tests {
         let report = m2_def::load_all(&vfs).unwrap();
         let data = BehaviourData::from_defs(&report.defs);
         let count = |c: BehaviourClass| data.entities.iter().filter(|e| e.behaviour.as_ref().map(|b| b.class) == Some(c)).count();
-        assert_eq!(count(BehaviourClass::Hero), 31);
-        assert_eq!(count(BehaviourClass::HeroMonster), 79);
+        assert_eq!(count(BehaviourClass::Hero), 33);
+        assert_eq!(count(BehaviourClass::HeroMonster), 81);
         assert_eq!(count(BehaviourClass::Peasant), 5);
         assert_eq!(count(BehaviourClass::Taxer), 2);
         assert_eq!(count(BehaviourClass::Guard), 3);
-        assert_eq!(count(BehaviourClass::GuardTower), 12);
+        assert_eq!(count(BehaviourClass::GuardTower), 14);
         assert_eq!(count(BehaviourClass::Caravan), 5);
         assert_eq!(count(BehaviourClass::SecurityGuardMonster), 0);
         assert!(data.entities.iter().all(|e| e.behaviour_count <= 1));
         let n = |f: fn(&EntityBehaviour) -> bool| data.entities.iter().filter(|e| f(e)).count();
-        assert_eq!(n(|e| e.motivator.is_some()), 40);
-        assert_eq!(n(|e| e.modifiers.is_some()), 38);
-        assert_eq!(n(|e| e.emotions.is_some()), 33);
-        assert_eq!(n(|e| e.sleep_in_guild.is_some()), 31);
+        assert_eq!(n(|e| e.motivator.is_some()), 42);
+        assert_eq!(n(|e| e.modifiers.is_some()), 40);
+        assert_eq!(n(|e| e.emotions.is_some()), 35);
+        assert_eq!(n(|e| e.sleep_in_guild.is_some()), 33);
         assert_eq!(n(|e| e.citizen_options.is_some()), 4);
 
         // Nothing the exe would reject or ignore.
@@ -780,8 +780,8 @@ mod tests {
             *hist.entry((hp, m.has_safety_reflex())).or_default() += 1;
         }
         let want: Vec<((i64, bool), usize)> = vec![
-            ((0, false), 3), ((5, true), 3), ((10, true), 4), ((15, true), 1), ((20, false), 3), ((20, true), 18),
-            ((30, true), 1), ((35, true), 2), ((50, true), 2), ((70, false), 1),
+            ((0, false), 3), ((5, true), 3), ((10, true), 4), ((15, true), 1), ((20, false), 3), ((20, true), 19),
+            ((30, true), 1), ((35, true), 3), ((50, true), 2), ((70, false), 1),
         ];
         assert_eq!(hist.into_iter().collect::<Vec<_>>(), want);
 
@@ -806,7 +806,7 @@ mod tests {
         assert!(crazy.iter().any(|(d, _)| *d == "hero_paladin"));
         // Every hero, and only heroes, carry .sleep_in_guild.
         let heroes_with_sleep = data.entities.iter().filter(|e| e.sleep_in_guild.is_some()).filter(|e| e.behaviour.as_ref().map(|b| b.class) == Some(BehaviourClass::Hero)).count();
-        assert_eq!(heroes_with_sleep, 31);
+        assert_eq!(heroes_with_sleep, 33);
 
         // Market panels.
         let market = data.get("market").unwrap().citizen_options.as_ref().unwrap();

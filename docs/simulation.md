@@ -1120,10 +1120,37 @@ rogue), rats, greater rats, ratmen, skeletons, guards and buildings:
   bit; 23 of the SetMax arguments are the hero maxHealth formula at the new level.
 - 23020 Health::SetValue calls (clamp) bit for bit.
 
+The recorder now also logs each spawn roll (`roll`: 0x66c840 with the generator
+before and after) and both sides' cache blocks (`ac`/`tc`, RPGModule +0x30; `as`/`ts`,
+the second EffectorParams block at +0x98, which stayed neutral in every record). A
+second hidden run on single_01 (pid 55792: Kingdom Bot, 15 hero classes including the
+expansion heroes, rats, ratmen, wolves, bears, skeletons, archer skeletons, zombies,
+ghosts; recordings `combat4a/4b-55792.jsonl`) gives [R]:
+
+- **61 of 61 spawn rolls** bit for bit, generator state and counter after the four
+  draws included; every rolled base is the def's rpg_params row, and every later hit
+  carries the rolled block (1693 hits).
+- **3784 of 3784 hits** with both cache blocks recorded: raw, damage and experience
+  bit for bit (melee 3181, missile 349, magic 254; heroes with bought items, perks and
+  spells, slowed or cursed monsters). The 504 hits of the first part of the run were
+  recorded before the cache offset was fixed; with def items (`oracle_items.rs`) all
+  504 match. With def items alone 3734 of the 3784 later hits match; the 50 others are
+  hero hits whose recorded caches show purchases or buffs (and match with them).
+- Over all four recordings (6183 hits) every hit is checked except the 22 of
+  `combat2-14432` whose attacker's random block was never recorded (five heroes that
+  do not appear again; 414 hits of that run take the block of the same entity from
+  `combat3-14432`).
+- SetMax on a building (6 upgrade calls) keeps the value: the owner has a Building
+  extender (index 0x4131a0), so 0x56d5b0 only stores the maximum and re-clamps the
+  value (0x442f50) [O REA read_function_instructions
+  ev_92d2e2cd45de0d5781345240ac0ecc2b0947626e3a026571471ccd339ccd6759; R]; other
+  owners keep `f32(value / max)` (`Health::set_max_building` / `set_max`).
+
 ### 4.10 Port in the playable game (`crates/m2/src/world/fight.rs`)
 
-- Each entity carries a `Fighter`: RPG blocks (`m2_game::combat::rpg_of`, random block
-  zero [I]), Level (def `Level` block), perks, per-action cooldowns, the swing in
+- Each entity carries a `Fighter`: RPG blocks (`m2_game::combat::rpg_of`; a hero
+  created by `spawn_unit_at` rolls its random block, section 4.12, map-placed units keep
+  it zero [I]), Level (def `Level` block), perks, per-action cooldowns, the swing in
   progress, and `can_attack` for buildings.
 - A fight chooses the action like 0x52bbc0 (score 0x4a2670, strictly highest from -0.5)
   among harm actions that target enemies, are off cooldown, within `minUnitLevel`, whose
@@ -1144,12 +1171,40 @@ rogue), rats, greater rats, ratmen, skeletons, guards and buildings:
 ### 4.11 Open combat questions
 
 - [I] Target choice in the port is the nearest attackable enemy, not the allure order.
-- [U] The random stat block draw at spawn. (The cache block from items and guard bonuses:
-  gameplay.md §7.5, recording-checked.)
+- [I] Where a hero's four spawn-roll draws fall among the other synced draws of a hire
+  (the roll itself is recording-checked, section 4.12).
+- [I] Heroes placed by a map (not spawned) keep a zero random block in the port; a save
+  carrying `unitclassrandomization` clears the module's roll flag (0x66cc40) so a
+  loaded hero keeps its saved block [O].
 - [U] Mana use by actions (actions with a mana cost are not chosen in the port).
 - [unconfirmed] The ruin's look for its 6 s (section 4.8a); the port shows the fallen pieces.
 
 - [O] Relation codes 2 vs 3: the relation enum is read by 0x556760: `neutral` 0, `enemy` 1, `ally` 2, `same` 3 (MCP procedure_pseudo_code ev_710548070539691e5dffeeb6fdb627193ee9984f87dc906f0bbc8690a5c38200). 2 is an allied kingdom, 3 the same kingdom.
+
+### 4.12 The spawn stat roll
+
+- RPGModule's ctor 0x66d700 sets the roll flag +0x1a4; notify 7 (0x66da70) calls
+  0x66d5a0, which, while the flag is set and the owner passes the class test 0x572060,
+  clears it, calls 0x66c840(module +0x104, *(module +0x100)) and sends notify 0x35 (the
+  maximum health and mana are re-read keeping their ratio). [O exe decompile-all
+  0x66d5a0, 0x66da70, 0x66d700; callers of 0x66c840 are 0x66d5a0 and 0x4ae6d0, REA
+  procedure_callers ev_67642fcfe76eab57b6453a80cadaf01d6f7e77cb4d9d4e932516bde671052976]
+- 0x66c840(dst, base) makes four synced draws in the order agility, strength, stamina,
+  intellect. Each is `r = (state >> 8) % 11 - 5` (the `mul 0xba2e8ba3; shr 3` divide by
+  11), and the stat is `max(r, _ftol2(1.0 - base))`, stored as f32: the block lies in
+  -5..5 and keeps `base + rnd >= 1`. [O REA read_function_instructions
+  ev_95428aab7f038da905087840b085107a33a64c449f54ca8e96f37c71cc7a6234; 0x7f3840 is the
+  CRT float-to-int helper (decompile-all text, REA address_name
+  ev_200355acb6367699788975f0c174e82764412b679f29a00337b32b72f5e8dc76); R: 61 of 61
+  recorded rolls] Port: `m2_sim::combat::roll_random_stats`, called by the world when
+  it spawns a hero (`roll_spawn_stats` in `crates/m2/src/world/mod.rs`).
+- Only heroes roll [R: every recorded roll was a `hero_*` unit, every other unit's block
+  is zero; I: the class tag at 0xacb734 read as `hero`]. The block lives at RPGModule
+  +0x104 (interface +0xec): str, agi, int, sta, then the rest of a 14-float block.
+- RPGModule layout used by the recorder [R]: +0x28 an EffectorParams (vtables at +0x28
+  and +0x2c) whose first block at +0x30 is the cache (guard_veteran's halberd dps_hth 1
+  at +0x4c, hero_dwarf's armour defences 20/30/30 at +0x58..+0x60) and whose second block
+  at +0x98 stayed neutral; +0x100 the rpg_params row; +0x104 the random block.
 - [U] The `speed` effect's second stat.
 - [U] The spell damage path (outside UnitAction).
 - [U] Mana regeneration.
