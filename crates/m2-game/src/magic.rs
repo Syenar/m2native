@@ -9,7 +9,9 @@ use m2_sim::num::st;
 use m2_txml::{Node, Value};
 use m2_vfs::Vfs;
 
-/// Who a spell may hit (`conditions target`, parser 0x4805e0) [O].
+/// Who a spell may hit (`conditions target`, parser 0x4805e0:
+/// `("caster" == s) + 3` after enemy/friend/grave) [R] (codes in the
+/// recorded spell table). The variant order is the game's code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Target {
     /// "enemy" (0): relation 1 (at war).
@@ -18,10 +20,11 @@ pub enum Target {
     Friend,
     /// "grave" (2): a dead unit with a grave.
     Grave,
-    /// "caster" (3, the ctor default): no target list; the caster's kingdom.
-    Caster,
-    /// Anything else (4): relation 3.
+    /// 3: no `target`, or any other string (the ctor default): every
+    /// entity passes the filter 0x481ef0 and can-cast 0x480a00 is true.
     Any,
+    /// "caster" (4): relation 3 (the caster's own kingdom).
+    Caster,
 }
 
 impl Target {
@@ -33,6 +36,11 @@ impl Target {
             "caster" => Target::Caster,
             _ => Target::Any,
         }
+    }
+
+    /// The game's code (+0xbc).
+    pub fn code(self) -> u32 {
+        self as u32
     }
 }
 
@@ -81,7 +89,7 @@ pub struct Spell {
     pub special: bool,
     /// +0x131 `instant`: cast at once, no target point, multiplier 1.
     pub instant: bool,
-    /// +0x132 `local`.
+    /// +0x132 `local` (absent: the `instant` value).
     pub local: bool,
 }
 
@@ -109,7 +117,15 @@ fn val_s<'a>(n: &'a Node, k: &str) -> Option<&'a str> {
 }
 
 fn val_b(n: &Node, k: &str) -> bool {
-    matches!(n.value(k), Some(Value::Bool(true)) | Some(Value::Int(1)))
+    val_b_or(n, k, false)
+}
+
+/// A bool value, or `default` when it is absent.
+fn val_b_or(n: &Node, k: &str, default: bool) -> bool {
+    match n.value(k) {
+        None => default,
+        v => matches!(v, Some(Value::Bool(true)) | Some(Value::Int(1))),
+    }
 }
 
 fn elems(n: Option<&Node>) -> Vec<String> {
@@ -142,7 +158,7 @@ impl Spell {
             building_count: n.child("BuildingCount").and_then(|b| Some((val_s(b, "building")?.to_owned(), val_f(b, "count").unwrap_or(0.0) as i32))),
             player_spell_gfx: attr("player_spell_gfx"),
             target_gfx: attr("target_gfx"),
-            target: cond.and_then(|c| c.attribute("target")).map_or(Target::Caster, Target::parse),
+            target: cond.and_then(|c| c.attribute("target")).map_or(Target::Any, Target::parse),
             area: cf("area"),
             cooldown: cf("culldownTime"),
             cost: n.attribute("cost_money").and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(0),
@@ -157,7 +173,8 @@ impl Spell {
             filter: elems(n.child("fliter")),
             special: val_b(n, "special"),
             instant: val_b(n, "instant"),
-            local: val_b(n, "local"),
+            // 0x480d89: `local` defaults to the `instant` just read [R].
+            local: val_b_or(n, "local", val_b(n, "instant")),
         };
         for b in n.child("Blocks").into_iter().flat_map(|b| b.children.iter()) {
             match b.name.as_str() {
@@ -271,34 +288,46 @@ pub fn health_change(strength: f32, defence: Option<f32>) -> f32 {
     }
 }
 
+/// The game clock in seconds as the cooldowns read it
+/// (`xUnits::ToSecond`): `f32(f32(ms) * 0.001f)` [R] (every `now` the
+/// remaining-time check 0x65ba10 was given in the spells recording).
+pub fn game_seconds(ms: i64) -> f32 {
+    st(ms as f32 as f64 * 0.001f32 as f64)
+}
+
 /// `CulldownManager` (vt 0x8aec3c): per-spell cooldown records and one
-/// shared record for the special spells [O].
+/// shared record for the special spells; times are f32 seconds of
+/// [`game_seconds`] [R].
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cooldowns {
     /// (spell, start seconds, duration).
-    pub spells: Vec<(String, f64, f32)>,
+    pub spells: Vec<(String, f32, f32)>,
     /// The special spells' shared start and duration.
-    pub special: (f64, f32),
+    pub special: (f32, f32),
 }
 
 impl Cooldowns {
-    /// 0x65bba0: start now; a special spell's shared duration becomes the
-    /// longer of the old one and its own [O].
-    pub fn start(&mut self, s: &Spell, now_s: f64) {
+    /// 0x65bba0: start now, only for a cooldown above 1.19e-7; a special
+    /// spell's shared duration becomes the longer of the old one and its
+    /// own [R].
+    pub fn start(&mut self, s: &Spell, now: f32) {
+        if s.cooldown <= f32::EPSILON {
+            return;
+        }
         if s.special {
-            self.special = (now_s, self.special.1.max(s.cooldown));
+            self.special = (now, self.special.1.max(s.cooldown));
             return;
         }
         match self.spells.iter_mut().find(|r| r.0 == s.name) {
             Some(r) => {
-                r.1 = now_s;
+                r.1 = now;
                 r.2 = s.cooldown;
             }
-            None => self.spells.push((s.name.clone(), now_s, s.cooldown)),
+            None => self.spells.push((s.name.clone(), now, s.cooldown)),
         }
     }
 
-    fn record(&self, s: &Spell) -> Option<(f64, f32)> {
+    fn record(&self, s: &Spell) -> Option<(f32, f32)> {
         if s.special {
             Some(self.special)
         } else {
@@ -306,10 +335,11 @@ impl Cooldowns {
         }
     }
 
-    /// 0x65ba10: seconds left, 0 once `now - start >= duration` [O].
-    pub fn remaining(&self, s: &Spell, now_s: f64) -> f32 {
+    /// 0x65ba10: seconds left, 0 once `now - start >= duration` (x87:
+    /// the f32 inputs subtracted exactly, one rounding to f32) [R].
+    pub fn remaining(&self, s: &Spell, now: f32) -> f32 {
         let Some((start, dur)) = self.record(s) else { return 0.0 };
-        let el = now_s - start;
+        let el = now as f64 - start as f64;
         if el >= dur as f64 {
             0.0
         } else {
@@ -318,17 +348,35 @@ impl Cooldowns {
     }
 
     /// 0x65bc90: remaining / duration (0 for a duration at or below
-    /// 1.19e-7) [O]. The wand casts only below 1.19e-7.
-    pub fn fraction(&self, s: &Spell, now_s: f64) -> f32 {
+    /// 1.19e-7) [R]. The wand casts only below 1.19e-7.
+    pub fn fraction(&self, s: &Spell, now: f32) -> f32 {
         let Some((_, dur)) = self.record(s) else { return 0.0 };
         if dur <= f32::EPSILON {
             return 0.0;
         }
-        st(self.remaining(s, now_s) as f64 / dur as f64)
+        st(self.remaining(s, now) as f64 / dur as f64)
     }
 
-    pub fn ready(&self, s: &Spell, now_s: f64) -> bool {
-        self.fraction(s, now_s) < f32::EPSILON
+    pub fn ready(&self, s: &Spell, now: f32) -> bool {
+        self.fraction(s, now) < f32::EPSILON
+    }
+}
+
+/// Game::Mana on a level-up (0x569630 notify 0x35): the fill ratio is kept,
+/// `f32(f32(v / old_max) * new_max)`, clamped to the new maximum [R]. A
+/// zero old maximum keeps the mana full ([U] the game divides by it).
+pub fn level_up_mana(value: f32, old_max: f32, new_max: f32) -> f32 {
+    let ratio = if old_max > 0.0 { st(value as f64 / old_max as f64) } else { 1.0 };
+    st(ratio as f64 * new_max as f64).clamp(0.0, new_max)
+}
+
+/// Game::Mana regeneration (0x442fe0 from notify 9, only below the maximum):
+/// `f32(v + delta)` clamped to the maximum [R].
+pub fn regen_mana(value: f32, max: f32, delta: f32) -> f32 {
+    if value < max {
+        st(value as f64 + delta as f64).clamp(0.0, max)
+    } else {
+        value
     }
 }
 

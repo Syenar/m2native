@@ -1,0 +1,706 @@
+//! What the game shows on top of the simulation: missiles in flight, hit
+//! splashes, action and spell effects, level-up effects, burning buildings,
+//! and how heroes look with their level and items (texture modifiers and
+//! attached equipment). Everything here reads the world after a quant and
+//! never writes it, so it has no part in the lockstep state or its hash.
+//!
+//! Traced in docs/render/game-fx.md ([O] read in the binary or data, [I]
+//! inferred).
+
+use std::collections::{HashMap, HashSet};
+
+use glam::{Mat3, Vec3};
+use m2_render::effects::{Effects, FxKey};
+use m2_vfs::Vfs;
+
+use crate::models::Models;
+use crate::world::{Event, Id, World};
+
+/// When an action effect starts (ActionEffect event loader exe 0x4a5db0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum When {
+    #[default]
+    None,
+    /// `onStart`: the action starts (the swing).
+    Start,
+    /// `onApply`: the hit lands.
+    Apply,
+    /// `onSpawnMissile`: the missile leaves.
+    SpawnMissile,
+}
+
+/// One `Self`, `Weapon`, `Target` or `Arrow` block of an action.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Slot {
+    pub when: When,
+    pub effect: String,
+    pub bone: String,
+}
+
+/// One `Action` of `gamedata/units/action_effects.xml` (loader 0x4a6020).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ActionFx {
+    /// The missile model (`missile`, default `human_arrow`; `empty` has no mesh).
+    pub missile: String,
+    pub caster: Slot,
+    pub weapon: Slot,
+    pub target: Slot,
+    pub arrow: Slot,
+}
+
+/// The missile model of an action without an `ActionEffects` entry (0x4a6020).
+pub const DEFAULT_MISSILE: &str = "human_arrow";
+/// SplashHitProperty defaults (0x566530): the fx and the bone it plays on.
+pub const SPLASH: &str = "blood_splash";
+pub const SPLASH_BONE: &str = "chest_fx_point";
+/// Level extender notify 0x35 (0x56af00 → 0x56ab20) spawns this fx.
+pub const LEVEL_UP: &str = "hero_levelup";
+/// Weapon models hang on this bone (string 0x881e40, read by 0x647c70).
+pub const WEAPON_BONE: &str = "p_weapon";
+/// The bone a shooter releases its missile from (0x44f3b0).
+pub const MISSILE_BONE: &str = "p_missile";
+
+/// One `Units/Unit` of `unit_decour.xml`, the parts that show.
+#[derive(Debug, Clone, Default)]
+pub struct UnitLooks {
+    /// `Upgrades/Item` (loader 0x711f20: `level`, `name`, `attachpoint`).
+    pub upgrades: Vec<(u32, String, String)>,
+    /// `Armour/Set` by grade: (`texture`, `fx`, `fx_bone`) (loader 0x64b130).
+    pub armour: HashMap<i32, (String, String, String)>,
+}
+
+/// The static data the visuals read.
+#[derive(Debug, Clone, Default)]
+pub struct Looks {
+    pub actions: HashMap<String, ActionFx>,
+    pub units: HashMap<String, UnitLooks>,
+    /// Weapon name → its glow fx (`fx1`).
+    pub weapon_fx: HashMap<String, String>,
+}
+
+fn s(n: &m2_txml::Node, k: &str) -> String {
+    n.value(k).and_then(m2_txml::Value::as_str).unwrap_or("").trim().to_owned()
+}
+
+impl Looks {
+    pub fn load(vfs: &Vfs) -> Looks {
+        let mut l = Looks::default();
+        for d in vfs.read_all(m2_game::combat::ActionsDb::EFFECTS).unwrap_or_default() {
+            if let Ok(root) = m2_txml::parse_any(&d) {
+                l.merge_actions(&root);
+            }
+        }
+        for d in vfs.read_all(m2_game::items::Decour::PATH).unwrap_or_default() {
+            if let Ok(root) = m2_txml::parse_any(&d) {
+                l.merge_decour(&root);
+            }
+        }
+        l
+    }
+
+    /// One copy of action_effects.xml; a later action of the same name
+    /// replaces an earlier one.
+    pub fn merge_actions(&mut self, root: &m2_txml::Node) {
+        for a in root.children_named("Action") {
+            let name = s(a, "name").to_ascii_lowercase();
+            if name.is_empty() {
+                continue;
+            }
+            let slot = |k: &str| {
+                let Some(n) = a.child(k) else { return Slot::default() };
+                let when = match s(n, "event").as_str() {
+                    "onStart" => When::Start,
+                    "onApply" => When::Apply,
+                    "onSpawnMissile" => When::SpawnMissile,
+                    _ => When::None,
+                };
+                Slot { when, effect: s(n, "effect"), bone: s(n, "bone") }
+            };
+            let missile = Some(s(a, "missile")).filter(|m| !m.is_empty()).unwrap_or_else(|| DEFAULT_MISSILE.into());
+            self.actions.insert(name, ActionFx { missile, caster: slot("Self"), weapon: slot("Weapon"), target: slot("Target"), arrow: slot("Arrow") });
+        }
+    }
+
+    /// One copy of unit_decour.xml.
+    pub fn merge_decour(&mut self, root: &m2_txml::Node) {
+        for ws in root.children_named("Weapons") {
+            for g in ws.children_named("WeaponGroup") {
+                for w in g.children_named("Weapon") {
+                    let (name, fx) = (s(w, "name"), s(w, "fx1"));
+                    if !name.is_empty() && !fx.is_empty() {
+                        self.weapon_fx.insert(name.to_ascii_lowercase(), fx);
+                    }
+                }
+            }
+        }
+        for us in root.children_named("Units") {
+            for u in us.children_named("Unit") {
+                let class = s(u, "class").to_ascii_lowercase();
+                if class.is_empty() {
+                    continue;
+                }
+                let rec = self.units.entry(class).or_default();
+                for ups in u.children_named("Upgrades") {
+                    let items: Vec<_> = ups
+                        .children_named("Item")
+                        .map(|i| (i.value("level").and_then(m2_txml::Value::as_f32).unwrap_or(0.0) as u32, s(i, "name"), s(i, "attachpoint")))
+                        .filter(|i| !i.1.is_empty())
+                        .collect();
+                    if !items.is_empty() {
+                        rec.upgrades = items;
+                    }
+                }
+                for a in u.children_named("Armour") {
+                    for set in a.children_named("Set") {
+                        let grade = set.value("grade").and_then(m2_txml::Value::as_f32).unwrap_or(0.0) as i32;
+                        rec.armour.insert(grade, (s(set, "texture"), s(set, "fx"), s(set, "fx_bone")));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn action(&self, name: &str) -> Option<&ActionFx> {
+        self.actions.get(&name.to_ascii_lowercase())
+    }
+
+    /// The models hanging on a hero (model name, bone): its weapon on
+    /// `p_weapon`, and the `Upgrades` items its level has reached; a later
+    /// item on the same point replaces an earlier one [I].
+    pub fn attachments(&self, class: &str, level: u32, items: &[m2_game::items::Item]) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        if let Some(u) = self.units.get(&class.to_ascii_lowercase()) {
+            for (lvl, name, point) in &u.upgrades {
+                if *lvl <= level {
+                    match out.iter_mut().find(|o| o.1.eq_ignore_ascii_case(point)) {
+                        Some(o) => o.0 = name.clone(),
+                        None => out.push((name.clone(), point.clone())),
+                    }
+                }
+            }
+        }
+        for i in items {
+            if let m2_game::items::Item::Weapon(w) = i {
+                out.retain(|o| !o.1.eq_ignore_ascii_case(WEAPON_BONE));
+                out.push((w.clone(), WEAPON_BONE.into()));
+            }
+        }
+        out
+    }
+
+    /// The armour texture value (`armour0`..) the hero's armour grade sets.
+    pub fn armour_texture(&self, items: &[m2_game::items::Item]) -> Option<&str> {
+        items.iter().find_map(|i| match i {
+            m2_game::items::Item::Armour { class, grade } => self.units.get(&class.to_ascii_lowercase())?.armour.get(grade).map(|a| a.0.as_str()).filter(|t| !t.is_empty()),
+            _ => None,
+        })
+    }
+
+    /// Lasting fx of a hero's items: the armour grade's `fx` on `fx_bone`
+    /// and the weapon's glow `fx1` (on the weapon bone [I]).
+    pub fn item_fx(&self, items: &[m2_game::items::Item]) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for i in items {
+            match i {
+                m2_game::items::Item::Armour { class, grade } => {
+                    if let Some((_, fx, bone)) = self.units.get(&class.to_ascii_lowercase()).and_then(|u| u.armour.get(grade)) {
+                        if !fx.is_empty() {
+                            out.push((fx.clone(), if bone.is_empty() { SPLASH_BONE.into() } else { bone.clone() }));
+                        }
+                    }
+                }
+                m2_game::items::Item::Weapon(w) => {
+                    if let Some(fx) = self.weapon_fx.get(&w.to_ascii_lowercase()) {
+                        out.push((fx.clone(), WEAPON_BONE.into()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+/// A missile drawn in flight.
+#[derive(Debug, Clone)]
+pub struct Flight {
+    pub attacker: Id,
+    pub target: Id,
+    pub action: usize,
+    pub lands: i64,
+    pub model: String,
+    pub from: Vec3,
+    pub start: i64,
+    pub fx: Vec<FxKey>,
+    /// Where it is now and the way it points.
+    pub pos: Vec3,
+    pub dir: Vec3,
+}
+
+/// An fx riding on an entity's bone.
+struct Rider {
+    key: FxKey,
+    ent: Id,
+    bone: String,
+}
+
+/// The fire bones of a building model: (threshold percent, fx name, bone
+/// matrix in the building's model space).
+pub type FireBones = Vec<(f32, &'static str, m2_world::Matrix34)>;
+
+/// The fire fx of a building bone named `fire_<t>_<kind>...` (exe
+/// 0x547320 → 0x547100: the character after `fire_<t>_` picks
+/// damage_heavy/medium/light/smoke, strings 0x8978a4..0x8978d4).
+pub fn fire_of(bone: &str) -> Option<(f32, &'static str)> {
+    let b = bone.to_ascii_lowercase();
+    let t = ["fire_25_", "fire_50_", "fire_75_"].iter().find(|p| b.starts_with(*p))?;
+    let fx = match b.as_bytes().get(8)? {
+        b'h' => "damage_heavy",
+        b'm' => "damage_medium",
+        b'l' => "damage_light",
+        b's' => "damage_smoke",
+        _ => return None,
+    };
+    Some((t[5..7].parse().ok()?, fx))
+}
+
+/// Which fires burn at `pct` percent health: a fire of threshold t from
+/// when the health drops below t until it rises above it again; none while
+/// the building is (re)built or once it is destroyed (0x547320).
+pub fn fires_burning(pct: f32, in_build: bool, threshold: f32) -> bool {
+    !in_build && pct >= 0.001 && pct < threshold
+}
+
+/// Everything shown on top of the world, carried between frames.
+#[derive(Default)]
+pub struct Visuals {
+    pub looks: Looks,
+    swings: HashMap<Id, u32>,
+    pub flights: Vec<Flight>,
+    /// Flights that landed this quant (their hits carry their action).
+    landed: Vec<Flight>,
+    riders: Vec<Rider>,
+    /// Burning fires per building: (bone index, fx).
+    fires: HashMap<Id, Vec<(usize, FxKey)>>,
+    /// Lasting item fx per unit: (fx name, bone, key).
+    item_fx: HashMap<Id, Vec<(String, String, FxKey)>>,
+    seed: u32,
+}
+
+impl Visuals {
+    pub fn new(vfs: &Vfs) -> Visuals {
+        Visuals { looks: Looks::load(vfs), seed: 0x1234_5678, ..Default::default() }
+    }
+
+    fn seed(&mut self) -> u32 {
+        self.seed = self.seed.wrapping_mul(0x7ff8_a3ed).wrapping_add(0x2aa0_1d31);
+        self.seed
+    }
+
+    fn spawn_at(&mut self, fx: &mut Effects, vfs: &Vfs, name: &str, m: [[f32; 3]; 4]) -> Option<FxKey> {
+        let seed = self.seed();
+        fx.spawn(vfs, name, m, seed)
+    }
+
+    /// Start `name` on entity `id`'s bone, following it while the fx runs.
+    fn ride(&mut self, fx: &mut Effects, vfs: &Vfs, models: &Models, w: &World, name: &str, id: Id, bone: &str) -> Option<FxKey> {
+        if name.is_empty() || name.eq_ignore_ascii_case("empty") {
+            return None;
+        }
+        let m = bone_of(models, w, id, bone)?;
+        let key = self.spawn_at(fx, vfs, name, m)?;
+        self.riders.push(Rider { key, ent: id, bone: bone.to_owned() });
+        Some(key)
+    }
+
+    /// Bring the visuals up to the world after a quant (`events` are the
+    /// quant's events).
+    pub fn update(&mut self, w: &World, events: &[Event], models: &mut Models, fx: &mut Effects, vfs: &Vfs) {
+        for ev in events {
+            match ev {
+                Event::LevelUp(id, _) => {
+                    self.ride(fx, vfs, models, w, LEVEL_UP, *id, "");
+                }
+                Event::SpellFx { spell, at, targets } => self.spell(w, models, fx, vfs, spell, *at, targets),
+                _ => {}
+            }
+        }
+        self.actions(w, models, fx, vfs);
+        self.missiles(w, models, fx, vfs);
+        self.hits(w, models, fx, vfs);
+        self.buildings(w, &mut *models, fx, vfs);
+        self.items(w, models, fx, vfs);
+        // Riders follow their bone; their owner gone, they end.
+        let mut keep = Vec::new();
+        for r in std::mem::take(&mut self.riders) {
+            if !fx.running(r.key) {
+                continue;
+            }
+            match w.ents.get(&r.ent).filter(|e| e.alive && e.visible()).and_then(|_| bone_of(models, w, r.ent, &r.bone)) {
+                Some(m) => {
+                    fx.set_emitter(r.key, m);
+                    keep.push(r);
+                }
+                None => fx.stop(r.key),
+            }
+        }
+        self.riders = keep;
+    }
+
+    /// `player_spell_gfx` where the spell is cast and `target_gfx` on each
+    /// entity it touches.
+    fn spell(&mut self, w: &World, models: &Models, fx: &mut Effects, vfs: &Vfs, name: &str, at: m2_sim::loco::V2, targets: &[Id]) {
+        let Some(s) = w.spells.get(name).cloned() else { return };
+        if !s.player_spell_gfx.is_empty() {
+            let m = matrix(Vec3::new(at.x, at.y, w.ground(at)));
+            self.spawn_at(fx, vfs, &s.player_spell_gfx, m);
+        }
+        if !s.target_gfx.is_empty() {
+            for t in targets {
+                self.ride(fx, vfs, models, w, &s.target_gfx, *t, "");
+            }
+        }
+    }
+
+    /// A unit starting an action: its `onStart` effects.
+    fn actions(&mut self, w: &World, models: &Models, fx: &mut Effects, vfs: &Vfs) {
+        let mut seen = HashSet::new();
+        for e in w.ents.values() {
+            if !e.is_unit() {
+                continue;
+            }
+            seen.insert(e.id);
+            let n = e.fighter.swings;
+            let old = self.swings.insert(e.id, n);
+            if old.is_none_or(|o| o == n) {
+                continue;
+            }
+            let Some(sw) = &e.fighter.swing else { continue };
+            let Some(a) = e.def.actions.get(sw.action).and_then(|a| self.looks.action(&a.name)).cloned() else { continue };
+            for (slot, who) in [(&a.caster, e.id), (&a.weapon, e.id), (&a.target, sw.target)] {
+                if slot.when == When::Start {
+                    self.ride(fx, vfs, models, w, &slot.effect, who, &slot.bone);
+                }
+            }
+        }
+        self.swings.retain(|id, _| seen.contains(id));
+    }
+
+    /// Missiles: a model from the shooter's `p_missile` to the target, with
+    /// its own fx and the action's `Arrow` fx riding on it.
+    fn missiles(&mut self, w: &World, models: &Models, fx: &mut Effects, vfs: &Vfs) {
+        let now = w.now();
+        let key = |a: Id, t: Id, l: i64| (a, t, l);
+        let live: HashSet<_> = w.missiles.iter().map(|m| key(m.attacker, m.target, m.lands)).collect();
+        // Landed (or gone): the riding fx end.
+        let mut landed = Vec::new();
+        self.flights.retain(|f| {
+            let keep = live.contains(&key(f.attacker, f.target, f.lands));
+            if !keep {
+                landed.push(f.clone());
+            }
+            keep
+        });
+        for f in &landed {
+            for k in &f.fx {
+                fx.stop(*k);
+            }
+        }
+        self.landed = landed;
+        for m in &w.missiles {
+            if self.flights.iter().any(|f| key(f.attacker, f.target, f.lands) == key(m.attacker, m.target, m.lands)) {
+                continue;
+            }
+            let Some(a) = w.ents.get(&m.attacker) else { continue };
+            let afx = a.def.actions.get(m.action).and_then(|x| self.looks.action(&x.name)).cloned().unwrap_or_else(|| ActionFx { missile: DEFAULT_MISSILE.into(), ..Default::default() });
+            let from = bone_of(models, w, m.attacker, MISSILE_BONE).map(|b| Vec3::from(b[3])).unwrap_or(Vec3::new(a.pos.x, a.pos.y, a.z + 1.5));
+            let mut f = Flight { attacker: m.attacker, target: m.target, action: m.action, lands: m.lands, model: afx.missile.to_ascii_lowercase(), from, start: now, fx: Vec::new(), pos: from, dir: Vec3::X };
+            place_flight(&mut f, w, models, now);
+            let mat = flight_matrix(&f);
+            let mut names: Vec<String> = models.missile_fx(vfs, &f.model);
+            if !afx.arrow.effect.is_empty() && matches!(afx.arrow.when, When::SpawnMissile | When::Start) {
+                names.push(afx.arrow.effect.clone());
+            }
+            for n in names {
+                if let Some(k) = self.spawn_at(fx, vfs, &n, mat) {
+                    f.fx.push(k);
+                }
+            }
+            self.flights.push(f);
+        }
+        for i in 0..self.flights.len() {
+            let mut f = self.flights[i].clone();
+            place_flight(&mut f, w, models, now);
+            let mat = flight_matrix(&f);
+            for k in &f.fx {
+                fx.set_emitter(*k, mat);
+            }
+            self.flights[i] = f;
+        }
+    }
+
+    /// The quant's hits: the splash on the target's chest and the action's
+    /// `onApply` effects.
+    fn hits(&mut self, w: &World, models: &Models, fx: &mut Effects, vfs: &Vfs) {
+        for &(target, attacker, dmg) in &w.hits {
+            let Some(t) = w.ents.get(&target) else { continue };
+            if dmg > 0.0 && t.is_unit() {
+                self.ride(fx, vfs, models, w, SPLASH, target, SPLASH_BONE);
+            }
+            let Some(a) = w.ents.get(&attacker) else { continue };
+            // A missile's hit carries the missile's action, a blow the swing's.
+            let action = match self.landed.iter().find(|f| f.attacker == attacker && f.target == target) {
+                Some(f) => Some(f.action),
+                None => a.fighter.swing.as_ref().filter(|s| s.target == target).map(|s| s.action),
+            };
+            let Some(afx) = action.and_then(|i| a.def.actions.get(i)).and_then(|x| self.looks.action(&x.name)).cloned() else { continue };
+            for (slot, who) in [(&afx.caster, attacker), (&afx.weapon, attacker), (&afx.target, target)] {
+                if slot.when == When::Apply {
+                    self.ride(fx, vfs, models, w, &slot.effect, who, &slot.bone);
+                }
+            }
+        }
+    }
+
+    /// Fires on the model's `fire_25_/50_/75_` bones as health drops.
+    fn buildings(&mut self, w: &World, models: &mut Models, fx: &mut Effects, vfs: &Vfs) {
+        let mut seen = HashSet::new();
+        for e in w.ents.values() {
+            if e.is_unit() || !w.seen(e) {
+                continue;
+            }
+            let Some((bones, rot, at)) = models.fire_bones(vfs, e) else { continue };
+            seen.insert(e.id);
+            let pct = if e.max_hp > 0.0 { e.hp / e.max_hp * 100.0 } else { 100.0 };
+            let alive = e.alive && e.ruined.is_none();
+            let lit = self.fires.entry(e.id).or_default();
+            for (i, (t, name, m)) in bones.iter().enumerate() {
+                let want = alive && fires_burning(pct, e.in_build, *t);
+                let has = lit.iter().position(|l| l.0 == i);
+                match (want, has) {
+                    (true, None) => {
+                        let wm = building_bone(m, rot, at);
+                        self.seed = self.seed.wrapping_mul(0x7ff8_a3ed).wrapping_add(0x2aa0_1d31);
+                        if let Some(k) = fx.spawn(vfs, name, wm, self.seed) {
+                            lit.push((i, k));
+                        }
+                    }
+                    (false, Some(p)) => {
+                        fx.stop(lit[p].1);
+                        lit.remove(p);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.fires.retain(|id, lit| {
+            let keep = seen.contains(id);
+            if !keep {
+                for (_, k) in lit.iter() {
+                    fx.stop(*k);
+                }
+            }
+            keep
+        });
+    }
+
+    /// Lasting fx of heroes' items (armour glow, weapon glow).
+    fn items(&mut self, w: &World, models: &Models, fx: &mut Effects, vfs: &Vfs) {
+        let mut seen = HashSet::new();
+        for e in w.ents.values() {
+            if !e.is_unit() || !e.alive || !e.visible() || !w.seen(e) {
+                continue;
+            }
+            let want = self.looks.item_fx(&e.fighter.items);
+            if want.is_empty() && !self.item_fx.contains_key(&e.id) {
+                continue;
+            }
+            seen.insert(e.id);
+            let mut have = self.item_fx.remove(&e.id).unwrap_or_default();
+            have.retain(|(n, b, k)| {
+                let keep = want.iter().any(|(wn, wb)| wn == n && wb == b) && fx.running(*k);
+                if !keep {
+                    fx.stop(*k);
+                }
+                keep
+            });
+            for (n, b) in want {
+                if have.iter().any(|h| h.0 == n && h.1 == b) {
+                    continue;
+                }
+                if let Some(m) = bone_of(models, w, e.id, &b) {
+                    if let Some(k) = self.spawn_at(fx, vfs, &n, m) {
+                        have.push((n, b, k));
+                    }
+                }
+            }
+            for (_, b, k) in &have {
+                if let Some(m) = bone_of(models, w, e.id, b) {
+                    fx.set_emitter(*k, m);
+                }
+            }
+            self.item_fx.insert(e.id, have);
+        }
+        self.item_fx.retain(|id, have| {
+            let keep = seen.contains(id);
+            if !keep {
+                for (_, _, k) in have.iter() {
+                    fx.stop(*k);
+                }
+            }
+            keep
+        });
+    }
+}
+
+/// A world matrix (rows x, y, z, translation) at `p`, axis-aligned.
+pub fn matrix(p: Vec3) -> [[f32; 3]; 4] {
+    [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], p.into()]
+}
+
+/// The world matrix of entity `id`'s bone (`""`: the entity itself), from
+/// the pose of the last drawn frame.
+pub fn bone_of(models: &Models, w: &World, id: Id, bone: &str) -> Option<[[f32; 3]; 4]> {
+    let e = w.ents.get(&id)?;
+    if !bone.is_empty() && !bone.eq_ignore_ascii_case("root") {
+        if let Some(m) = models.bone_world(id, bone) {
+            return Some(m);
+        }
+    }
+    let f = Vec3::new(e.fwd.x, e.fwd.y, 0.0).normalize_or(Vec3::X);
+    let lift = if bone.is_empty() || bone.eq_ignore_ascii_case("root") {
+        0.0
+    } else if e.is_unit() {
+        models.height(&e.def.name) * 0.6
+    } else {
+        3.0
+    };
+    Some([f.into(), [-f.y, f.x, 0.0], [0.0, 0.0, 1.0], [e.pos.x, e.pos.y, e.z + lift]])
+}
+
+/// The matrix of an fx linked to a building model bone: the bone's world
+/// matrix (map models are drawn as bone world then entity matrix, scene
+/// add_model) with row 1 negated, as eLinker::UpdatePosition (scene.dll
+/// 0x1008b9f0) places a linked entity; `rot`/`at` stand for the entity
+/// matrix.
+pub fn building_bone(b: &m2_world::Matrix34, rot: Mat3, at: Vec3) -> [[f32; 3]; 4] {
+    let r = |v: [f32; 3]| (rot * Vec3::from(v)).into();
+    let y: Vec3 = -(rot * Vec3::from(b.rows[1]));
+    [r(b.rows[0]), y.into(), r(b.rows[2]), (rot * Vec3::from(b.pos) + at).into()]
+}
+
+/// Move a flight to `now`: straight from where it left to the target's
+/// chest, at the pace that brings it there when the world lands it [I]
+/// (the Missile extender reads `startpt`, `targetpt`, `velocity` and a
+/// ballistic `k`, 0 by default; 0x723fd0).
+fn place_flight(f: &mut Flight, w: &World, models: &Models, now: i64) {
+    let to = bone_of(models, w, f.target, SPLASH_BONE).map(|m| Vec3::from(m[3])).unwrap_or(f.pos);
+    let span = (f.lands - f.start).max(1) as f32;
+    let t = ((now - f.start) as f32 / span).clamp(0.0, 1.0);
+    let d = to - f.from;
+    if d.length_squared() > 1e-6 {
+        f.dir = d.normalize();
+    }
+    f.pos = f.from + d * t;
+}
+
+/// The missile's matrix: its model x axis along the flight.
+pub fn flight_matrix(f: &Flight) -> [[f32; 3]; 4] {
+    let x = f.dir.normalize_or(Vec3::X);
+    let y = Vec3::Z.cross(x).normalize_or(Vec3::Y);
+    let z = x.cross(y);
+    [x.into(), y.into(), z.into(), f.pos.into()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use m2_txml::{Node, Value};
+
+    fn node(name: &str, vals: &[(&str, &str)], children: Vec<Node>) -> Node {
+        Node { name: name.into(), attributes: vec![], values: vals.iter().map(|(k, v)| (k.to_string(), Value::Str(v.to_string()))).collect(), children }
+    }
+
+    #[test]
+    fn fire_bones_pick_their_fx() {
+        assert_eq!(fire_of("fire_25_light_01"), Some((25.0, "damage_light")));
+        assert_eq!(fire_of("fire_50_heavy_01"), Some((50.0, "damage_heavy")));
+        assert_eq!(fire_of("Fire_75_medium_02"), Some((75.0, "damage_medium")));
+        assert_eq!(fire_of("fire_50_smoke_01"), Some((50.0, "damage_smoke")));
+        assert_eq!(fire_of("fire_10_light"), None);
+        assert_eq!(fire_of("banner_fx_point_01"), None);
+        assert!(fires_burning(40.0, false, 50.0));
+        assert!(!fires_burning(60.0, false, 50.0));
+        assert!(!fires_burning(40.0, true, 50.0));
+        assert!(!fires_burning(0.0, false, 50.0));
+    }
+
+    #[test]
+    fn action_effects_and_missile_default() {
+        let mut l = Looks::default();
+        fn slot<'a>(ev: &'a str, fx: &'a str, bone: &'a str) -> Vec<(&'static str, &'a str)> {
+            vec![("event", ev), ("effect", fx), ("bone", bone)]
+        }
+        let a = node(
+            "Action",
+            &[("name", "Stun_Attack")],
+            vec![
+                node("Self", &slot("none", "", "root"), vec![]),
+                node("Weapon", &slot("onStart", "trail", "root"), vec![]),
+                node("Target", &slot("onApply", "stun_hit", "head_fx_point"), vec![]),
+                node("Arrow", &slot("onSpawnMissile", "glow", "root"), vec![]),
+            ],
+        );
+        let b = node("Action", &[("name", "heal"), ("missile", "empty")], vec![]);
+        l.merge_actions(&node("ActionEffects", &[], vec![a, b]));
+        let s = l.action("stun_attack").unwrap();
+        assert_eq!(s.missile, DEFAULT_MISSILE);
+        assert_eq!(s.weapon.when, When::Start);
+        assert_eq!(s.target, Slot { when: When::Apply, effect: "stun_hit".into(), bone: "head_fx_point".into() });
+        assert_eq!(s.arrow.when, When::SpawnMissile);
+        assert_eq!(s.caster.when, When::None);
+        assert_eq!(l.action("HEAL").unwrap().missile, "empty");
+    }
+
+    #[test]
+    fn upgrades_follow_level_and_weapon_goes_on_p_weapon() {
+        use m2_game::items::Item;
+        let mut l = Looks::default();
+        let item = |lvl: &str, n: &str, p: &str| node("Item", &[("name", n), ("attachpoint", p)], vec![]).with_level(lvl);
+        let ups = node("Upgrades", &[], vec![item("1", "knife", "p_weapon_ext"), item("5", "strap01", "p_shoulder_l"), item("10", "strap02", "p_shoulder_l")]);
+        let set = node("Set", &[("texture", "armour2"), ("fx", "glow"), ("fx_bone", "chest_fx_point")], vec![]).with_grade(2);
+        let unit = node("Unit", &[("class", "hero_x")], vec![ups, node("Armour", &[], vec![set])]);
+        l.merge_decour(&node("UnitDecour", &[], vec![node("Units", &[], vec![unit])]));
+        let items = vec![Item::Weapon("sword_1".into()), Item::Armour { class: "hero_x".into(), grade: 2 }];
+        let at = |lvl| l.attachments("hero_x", lvl, &items);
+        assert_eq!(at(1), vec![("knife".to_string(), "p_weapon_ext".to_string()), ("sword_1".into(), "p_weapon".into())]);
+        assert_eq!(at(7)[1], ("strap01".to_string(), "p_shoulder_l".to_string()));
+        assert_eq!(at(12)[1], ("strap02".to_string(), "p_shoulder_l".to_string()));
+        assert_eq!(l.armour_texture(&items), Some("armour2"));
+        assert_eq!(l.item_fx(&items), vec![("glow".to_string(), "chest_fx_point".to_string())]);
+    }
+
+    trait With {
+        fn with_level(self, v: &str) -> Self;
+        fn with_grade(self, v: i32) -> Self;
+    }
+    impl With for Node {
+        fn with_level(mut self, v: &str) -> Self {
+            self.values.push(("level".into(), Value::Int(v.parse().unwrap())));
+            self
+        }
+        fn with_grade(mut self, v: i32) -> Self {
+            self.values.push(("grade".into(), Value::Int(v)));
+            self
+        }
+    }
+
+    #[test]
+    fn flight_points_along_its_way() {
+        let f = Flight { attacker: 1, target: 2, action: 0, lands: 10, model: String::new(), from: Vec3::ZERO, start: 0, fx: vec![], pos: Vec3::new(1.0, 1.0, 0.0), dir: Vec3::new(0.0, 1.0, 0.0) };
+        let m = flight_matrix(&f);
+        assert_eq!(m[0], [0.0, 1.0, 0.0]);
+        assert_eq!(m[2], [0.0, 0.0, 1.0]);
+        assert_eq!(m[3], [1.0, 1.0, 0.0]);
+    }
+}

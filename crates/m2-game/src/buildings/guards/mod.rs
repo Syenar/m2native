@@ -110,9 +110,9 @@ mod install_tests {
         let Some(vfs) = install() else { return };
         let data = GuardsData::load(&vfs).unwrap();
 
-        // guard_point: 37 nodes in 36 defs, all valid, three radius pairs
-        assert_eq!(data.guard_point_nodes, 37);
-        assert_eq!(data.guard_points.len(), 36);
+        // guard_point: 42 nodes in 41 defs (with includes expanded), all valid, three radius pairs
+        assert_eq!(data.guard_point_nodes, 42);
+        assert_eq!(data.guard_points.len(), 41);
         let castle = &data.guard_points.iter().find(|(n, _)| n == "castle").unwrap().1;
         assert_eq!((castle.zone_radius, castle.guard_radius), (15.0, 20.0));
         let mut pairs = std::collections::BTreeMap::new();
@@ -126,10 +126,10 @@ mod install_tests {
         assert_eq!(pairs.get(&(20f32.to_bits(), 25f32.to_bits())), Some(&27));
         let odd: Vec<&String> = data.guard_points.iter().filter(|(_, g)| g.zone_radius == 12.0).map(|(n, _)| n).collect();
         println!("zone 12 / guard 18: {odd:?}");
-        assert_eq!(odd.len(), 1);
+        assert_eq!(odd.len(), 3);
 
-        // jailer: castle and mks_castle
-        assert_eq!(sorted(data.jailers.clone()), vec!["castle".to_string(), "mks_castle".to_string()]);
+        // jailer: castle, mks_castle and the expansion castles (includes expanded)
+        assert_eq!(sorted(data.jailers.clone()), ["castle", "castle_pp1", "castle_pp2_evil", "castle_pp2_graft", "mks_castle"].map(String::from).to_vec());
 
         // sewers: 9 nodes (7 lowercase + graveyards' "Sewers"), two with levels
         assert_eq!(data.sewers_nodes, 9);

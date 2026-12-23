@@ -12,7 +12,8 @@ use m2_vfs::Vfs;
 
 use m2_world::pieces::{self, BuildingState, Part, PieceFlags};
 
-use crate::world::{Ent, World};
+use crate::visuals::{FireBones, Visuals};
+use crate::world::{Ent, Id, World};
 
 /// What a unit is doing, for its clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,9 +36,22 @@ const CLIPS: [(Anim, &[&str]); 5] = [
 pub struct Model {
     scene: Scene,
     clips: HashMap<Anim, SkinClip>,
+    /// The clip name behind each of `clips` (frame notifies are keyed by it).
+    clip_names: HashMap<Anim, String>,
     /// Renderer texture index of each scene texture.
     tex: Vec<usize>,
     pub height: f32,
+    /// Draws whose diffuse texture is a texture-modifier slot
+    /// (`name#value.dds`): (draw index, path).
+    variants: Vec<(usize, String)>,
+}
+
+/// Where a unit was drawn last frame, for the effects riding on its bones.
+struct Posed {
+    def: String,
+    rot: Mat3,
+    at: Vec3,
+    bones: Vec<m2_world::Matrix34>,
 }
 
 #[derive(Default)]
@@ -46,6 +60,13 @@ pub struct Models {
     index: Option<m2_render::scene::DefIndex>,
     cache: HashMap<String, Option<Model>>,
     pose: Vec<Vertex>,
+    posed: HashMap<Id, Posed>,
+    /// Renderer index of each texture variant loaded (None: missing).
+    variant_tex: HashMap<String, Option<usize>>,
+    /// Number of `prefix#N` texture variants shipped, by prefix.
+    variant_count: HashMap<String, u32>,
+    /// Fire bones of each building model.
+    fires: HashMap<String, Option<FireBones>>,
 }
 
 impl Models {
@@ -63,7 +84,8 @@ impl Models {
     /// Append the geometry of every visible unit, and of every building
     /// raised during the game (the map's own are part of the scene), to `d`;
     /// entities in the player's fog of war are left out.
-    pub fn build(&mut self, vfs: &Vfs, r: &mut Renderer, w: &World, d: &mut Dynamic) {
+    pub fn build(&mut self, vfs: &Vfs, r: &mut Renderer, w: &World, vis: &Visuals, d: &mut Dynamic) {
+        self.posed.clear();
         for e in w.ents.values() {
             // Hidden while its spot is unexplored for the player (VisibleByUser).
             if !w.seen(e) {
@@ -89,19 +111,155 @@ impl Models {
             if self.get(vfs, r, &dir, &name).is_none() {
                 continue;
             }
+            // Texture modifiers (M2TexModManager 0x7258e0, Armour
+            // `texture`): the variant each modded draw shows.
+            let over = {
+                let m = self.cache[&name].as_ref().unwrap();
+                let variants = m.variants.clone();
+                let armour = vis.looks.armour_texture(&e.fighter.items).map(str::to_owned);
+                let mut over = Vec::new();
+                for (di, path) in variants {
+                    let Some(p) = self.variant_path(vfs, &path, e.id, armour.as_deref()) else { continue };
+                    if let Some(t) = variant_texture(vfs, r, &mut self.variant_tex, &p) {
+                        over.push((di, t));
+                    }
+                }
+                over
+            };
             let m = self.cache[&name].as_ref().unwrap();
             let skin = m.scene.skin.as_ref();
             let clip = m.clips.get(&anim).or_else(|| m.clips.get(&Anim::Idle));
             self.pose.clear();
             self.pose.extend_from_slice(&m.scene.vertices);
+            let mut bones = Vec::new();
             if let (Some(skin), Some(c)) = (skin, clip) {
                 let n = c.frame_count().max(2) - 1;
                 let f = ms as f32 / 1000.0 * c.fps;
                 let frame = if anim == Anim::Death { f.min(n as f32) } else { f % n as f32 };
                 skin.pose_clip(Some(c), frame, &mut self.pose);
+                bones = skin.bones(Some(c), frame);
+            } else if let Some(skin) = skin {
+                bones = skin.bones(None, 0.0);
             }
-            place(m, &self.pose, e, d);
+            let (rot, at) = placement(e);
+            place(m, &self.pose, e, d, &over);
+            self.posed.insert(e.id, Posed { def: name.clone(), rot, at, bones });
+            // Equipment on the hero's bones (ItemsAttachment, unit_decour
+            // `Upgrades` and the weapon).
+            if e.alive {
+                let level = e.fighter.level.level;
+                for (item, bone) in vis.looks.attachments(&e.def.name, level, &e.fighter.items) {
+                    let Some(bw) = self.bone_world(e.id, &bone) else { continue };
+                    self.attach(vfs, r, &item, bw, d);
+                }
+            }
         }
+        // Missiles in flight.
+        for f in &vis.flights {
+            if f.model.is_empty() || f.model == "empty" {
+                continue;
+            }
+            self.attach(vfs, r, &format!("missile:{}", f.model), crate::visuals::flight_matrix(f), d);
+        }
+    }
+
+    /// The texture a modded draw of unit `id` shows: tracery variants are
+    /// picked at random once per unit (the game uses `rand()`; here a hash
+    /// of the id), armour slots take the hero's armour grade `texture`.
+    fn variant_path(&mut self, vfs: &Vfs, path: &str, id: Id, armour: Option<&str>) -> Option<String> {
+        let (head, tail) = path.rsplit_once('#')?;
+        let ext = tail.rsplit_once('.').map_or("dds", |t| t.1);
+        if head.to_ascii_lowercase().contains("tracery_") {
+            let n = *self.variant_count.entry(head.to_owned()).or_insert_with(|| (0..16).take_while(|k| vfs.exists(&format!("{head}#{k}.{ext}"))).count() as u32);
+            if n <= 1 {
+                return None;
+            }
+            let h = id.wrapping_mul(0x9e37_79b9).rotate_left(13);
+            return Some(format!("{head}#{}.{ext}", h % n));
+        }
+        if tail.to_ascii_lowercase().starts_with("armour") {
+            let a = armour?;
+            let p = format!("{head}#{a}.{ext}");
+            return (p != path).then_some(p);
+        }
+        None
+    }
+
+    /// Draw item model `name` (an `entity/items/**/<name>` model; with a
+    /// `missile:` prefix, `entity/items/missile/<name>`) at a world matrix.
+    fn attach(&mut self, vfs: &Vfs, r: &mut Renderer, name: &str, m: [[f32; 3]; 4], d: &mut Dynamic) {
+        let key = format!("{}#item", name.to_ascii_lowercase());
+        if !self.cache.contains_key(&key) {
+            let dir = match name.strip_prefix("missile:") {
+                Some(n) => Some(format!("entity/items/missile/{n}")),
+                None => {
+                    let index = self.index.get_or_insert_with(|| m2_render::scene::DefIndex::new(vfs));
+                    index.path(&name.to_ascii_lowercase()).and_then(|p| p.rsplit_once('/')).map(|p| p.0.to_owned())
+                }
+            };
+            let model = dir.and_then(|dir| load_static(vfs, r, &dir));
+            if model.is_none() {
+                eprintln!("no item model {name}");
+            }
+            self.cache.insert(key.clone(), model);
+        }
+        let Some(model) = self.cache.get(&key).and_then(Option::as_ref) else { return };
+        let rot = Mat3::from_cols(m[0].into(), m[1].into(), m[2].into());
+        place_with(model, &model.scene.vertices, rot, Vec3::from(m[3]), &|v| v, &|v| v, d);
+    }
+
+    /// The matrix of an entity linked to a bone of unit `id` as drawn last
+    /// frame (rows x, y, z, translation): the bone's world matrix with row 1
+    /// negated (eLinker::UpdatePosition, scene.dll 0x1008b9f0), which
+    /// cancels the y mirror at the root of the linked model.
+    pub fn bone_world(&self, id: Id, bone: &str) -> Option<[[f32; 3]; 4]> {
+        let p = self.posed.get(&id)?;
+        let skin = self.cache.get(&p.def)?.as_ref()?.scene.skin.as_ref()?;
+        let b = p.bones.get(skin.bone_index(bone)?)?;
+        let r = |v: [f32; 3]| (p.rot * Vec3::from(v)).into();
+        let y: Vec3 = -(p.rot * Vec3::from(b.rows[1]));
+        Some([r(b.rows[0]), y.into(), r(b.rows[2]), (p.rot * Vec3::from(b.pos) + p.at).into()])
+    }
+
+    /// FXAttachment `defaults` fx of a missile model's def.
+    pub fn missile_fx(&self, vfs: &Vfs, model: &str) -> Vec<String> {
+        let Ok(src) = vfs.read(&format!("entity/items/missile/{model}/{model}.def")) else { return Vec::new() };
+        let Ok(doc) = m2_sdl::parse(&src) else { return Vec::new() };
+        let mut out = Vec::new();
+        fn walk(n: &m2_sdl::Node, inside: bool, out: &mut Vec<String>) {
+            let here = inside || n.name.eq_ignore_ascii_case("FXAttachment");
+            if here && n.name.eq_ignore_ascii_case("defaults") {
+                if let Some(fx) = n.values().filter_map(m2_sdl::Value::as_str).nth(1) {
+                    out.push(fx.to_owned());
+                }
+            }
+            for c in n.children() {
+                walk(c, here, out);
+            }
+        }
+        for n in doc.nodes() {
+            walk(n, false, &mut out);
+        }
+        out
+    }
+
+    /// The `fire_*` bones of building `e`'s model, with its rotation and
+    /// spot; None for a model without any.
+    pub fn fire_bones(&mut self, vfs: &Vfs, e: &Ent) -> Option<(FireBones, Mat3, Vec3)> {
+        let key = e.def.dir.to_ascii_lowercase();
+        let bones = self
+            .fires
+            .entry(key)
+            .or_insert_with(|| {
+                let model = m2_render::scene::Model::load(vfs, &e.def.dir)?;
+                let world = model.skeleton.world();
+                let out: FireBones = model.skeleton.bones.iter().zip(world).filter_map(|(b, w)| crate::visuals::fire_of(&b.name).map(|(t, fx)| (t, fx, w))).collect();
+                (!out.is_empty()).then_some(out)
+            })
+            .clone()?;
+        let f = Vec3::new(e.fwd.x, e.fwd.y, 0.0).normalize_or(Vec3::X);
+        let rot = Mat3::from_cols(f, Vec3::new(-f.y, f.x, 0.0), Vec3::Z);
+        Some((bones, rot, Vec3::new(e.pos.x, e.pos.y, e.z)))
     }
 
     /// A building put up during the game, assembled from the pieces its
@@ -210,6 +368,23 @@ impl Models {
         Some(Site { has_static: bdef.has_static, upgrades: bdef.upgrades, health: bdef.health, pieces })
     }
 
+    /// The clip a drawn unit shows and the frame it is at, as [`Models::build`]
+    /// poses it; None until its model is loaded. World sound fires the
+    /// clip's frame notifies from it.
+    pub fn unit_clip(&self, e: &Ent) -> Option<(&str, f32)> {
+        let m = self.cache.get(&e.def.name)?.as_ref()?;
+        if e.unit.is_none() {
+            return None;
+        }
+        let (anim, ms) = anim_of(e);
+        let shown = if m.clips.contains_key(&anim) { anim } else { Anim::Idle };
+        let c = m.clips.get(&shown)?;
+        let n = c.frame_count().max(2) - 1;
+        let f = ms as f32 / 1000.0 * c.fps;
+        let frame = if anim == Anim::Death { f.min(n as f32) } else { f % n as f32 };
+        Some((m.clip_names.get(&shown)?.as_str(), frame))
+    }
+
     pub fn height(&self, def: &str) -> f32 {
         self.cache.get(def).and_then(Option::as_ref).map_or(2.0, |m| m.height)
     }
@@ -239,15 +414,26 @@ fn load(vfs: &Vfs, r: &mut Renderer, dir: &str, def: &str) -> Option<Model> {
     let scene = m2_render::load(vfs, dir, Some("idle"), &opts).or_else(|_| m2_render::load(vfs, dir, None, &opts)).ok()?;
     let skin = scene.skin.as_ref()?;
     let mut clips = HashMap::new();
+    let mut clip_names = HashMap::new();
     for (a, names) in CLIPS {
-        if let Some(c) = names.iter().find_map(|n| skin.load_clip(vfs, dir, n).ok()) {
+        if let Some((n, c)) = names.iter().find_map(|n| skin.load_clip(vfs, dir, n).ok().map(|c| (n, c))) {
             clips.insert(a, c);
+            clip_names.insert(a, (*n).to_owned());
         }
     }
     let tex = scene.textures.iter().enumerate().map(|(i, t)| if i == 0 { 0 } else { r.add_texture(t) }).collect();
     let height = (scene.max.z - scene.min.z).clamp(0.5, 12.0);
     let _ = def;
-    Some(Model { scene, clips, tex, height })
+    let variants = scene
+        .draws
+        .iter()
+        .enumerate()
+        .filter_map(|(i, dr)| {
+            let name = scene.texture_name(dr.material.textures[0]?)?;
+            name.contains('#').then(|| (i, name.to_owned()))
+        })
+        .collect();
+    Some(Model { scene, clips, clip_names, tex, height, variants })
 }
 
 fn load_static(vfs: &Vfs, r: &mut Renderer, dir: &str) -> Option<Model> {
@@ -258,16 +444,30 @@ fn load_static(vfs: &Vfs, r: &mut Renderer, dir: &str) -> Option<Model> {
     }
     let tex = scene.textures.iter().enumerate().map(|(i, t)| if i == 0 { 0 } else { r.add_texture(t) }).collect();
     let height = (scene.max.z - scene.min.z).clamp(0.5, 40.0);
-    Some(Model { scene, clips: HashMap::new(), tex, height })
+    Some(Model { scene, clips: HashMap::new(), clip_names: HashMap::new(), tex, height, variants: Vec::new() })
+}
+
+/// A unit's rotation and spot: the model's x axis points along its facing.
+fn placement(e: &Ent) -> (Mat3, Vec3) {
+    let f = Vec3::new(e.fwd.x, e.fwd.y, 0.0).normalize_or(Vec3::X);
+    (Mat3::from_cols(f, Vec3::new(-f.y, f.x, 0.0), Vec3::Z), Vec3::new(e.pos.x, e.pos.y, e.z))
+}
+
+/// A texture variant uploaded once.
+fn variant_texture(vfs: &Vfs, r: &mut Renderer, cache: &mut HashMap<String, Option<usize>>, path: &str) -> Option<usize> {
+    if let Some(t) = cache.get(path) {
+        return *t;
+    }
+    let t = vfs.read(path).ok().and_then(|d| m2_render::texture::decode_dds(path, &d).ok()).map(|t| r.add_texture(&t));
+    cache.insert(path.to_owned(), t);
+    t
 }
 
 /// Posed model-space vertices to world space at the unit, appended to `d`
-/// with the model's draws.
-fn place(m: &Model, pose: &[Vertex], e: &Ent, d: &mut Dynamic) {
-    // The model's x axis points along the unit's facing.
-    let f = Vec3::new(e.fwd.x, e.fwd.y, 0.0).normalize_or(Vec3::X);
-    let rot = Mat3::from_cols(f, Vec3::new(-f.y, f.x, 0.0), Vec3::Z);
-    let at = Vec3::new(e.pos.x, e.pos.y, e.z);
+/// with the model's draws; `over` swaps the diffuse texture of some draws
+/// (draw index, renderer texture).
+fn place(m: &Model, pose: &[Vertex], e: &Ent, d: &mut Dynamic, over: &[(usize, usize)]) {
+    let (rot, at) = placement(e);
     let base = d.vertices.len() as u32;
     let first = d.indices.len() as u32;
     for v in pose {
@@ -279,12 +479,15 @@ fn place(m: &Model, pose: &[Vertex], e: &Ent, d: &mut Dynamic) {
         d.vertices.push(o);
     }
     d.indices.extend(m.scene.indices.iter().map(|i| i + base));
-    for dr in &m.scene.draws {
+    for (di, dr) in m.scene.draws.iter().enumerate() {
         let mut nd: Draw = dr.clone();
         nd.first_index += first;
         let map = |t: Option<usize>| t.map(|i| m.tex.get(i).copied().unwrap_or(0));
         for t in nd.material.textures.iter_mut() {
             *t = map(*t);
+        }
+        if let Some(&(_, t)) = over.iter().find(|o| o.0 == di) {
+            nd.material.textures[0] = Some(t);
         }
         nd.material.cube = map(nd.material.cube);
         nd.material.volume = map(nd.material.volume);

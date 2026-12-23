@@ -26,11 +26,20 @@ pub struct ListItem {
     pub captions: Vec<(String, String)>,
     /// Textures for named children of the row template.
     pub textures: Vec<(String, String)>,
+    /// Row variables set through the row template's link table (the game
+    /// sets per-item properties with FUN_0045f290); a name no link names
+    /// becomes a property of the row itself (`tag`).
+    pub vars: Vec<(String, Value)>,
 }
 
 impl ListItem {
     pub fn caption(child: &str, text: impl Into<String>) -> ListItem {
-        ListItem { captions: vec![(child.to_owned(), text.into())], textures: Vec::new() }
+        ListItem { captions: vec![(child.to_owned(), text.into())], textures: Vec::new(), vars: Vec::new() }
+    }
+
+    /// A row set only through its template's link table.
+    pub fn vars(vars: Vec<(String, Value)>) -> ListItem {
+        ListItem { captions: Vec::new(), textures: Vec::new(), vars }
     }
 }
 
@@ -39,10 +48,27 @@ impl ListItem {
 pub struct ListGeometry {
     /// Row height (width in a horizontal list) plus the gap.
     pub pitch: i32,
-    /// Rows that fit.
+    /// Items shown at once (`lines` × `per_line`).
     pub rows: usize,
     /// Rows go left to right.
     pub horizontal: bool,
+    /// Items per line: columns of a row-major list, rows of a
+    /// column-major (`VERTICAL`) one.
+    pub per_line: usize,
+    /// Pitch across lines.
+    pub cross: i32,
+}
+
+impl ListGeometry {
+    /// Offset of the `k`-th shown item from the list's corner.
+    pub fn offset(&self, k: usize) -> (i32, i32) {
+        let (line, at) = ((k / self.per_line) as i32, (k % self.per_line) as i32);
+        if self.horizontal {
+            (at * self.pitch, line * self.cross)
+        } else {
+            (line * self.cross, at * self.pitch)
+        }
+    }
 }
 
 impl Gui {
@@ -62,28 +88,42 @@ impl Gui {
 }
 
 impl Window {
-    /// The geometry of list `name` (its row template's height plus
-    /// `i_item_border`, and the rows its height holds).
+    /// The geometry of list `name`: a grid of its row template's size plus
+    /// `i_item_border`. `s_panel_orientation` `VERTICAL` fills columns of
+    /// `i_size_rows` items; `HORIZONTAL` and `SYSTEM_SCROLL` fill rows of
+    /// `i_size_columns` items (the hero list: 4 × 5, the magic panel: one
+    /// row) [I: read from the layouts]. Both counts are kept to what the
+    /// list's rectangle holds.
     pub fn list_geometry(&self, gui: &Gui, vfs: &Vfs, name: &str) -> Option<ListGeometry> {
         let list = self.root.find(name)?;
         let t = gui.template(vfs, &list.props.str("template_name"))?;
-        let horizontal = list.props.str("panel_orientation").eq_ignore_ascii_case("HORIZONTAL");
-        if horizontal {
-            let pitch = (t.props.int("width") + list.props.int("item_border")).max(1);
-            let fit = (list.props.int("width") / pitch).max(1) as usize;
-            let rows = match list.props.int("size_columns") {
-                c if c > 0 => (c as usize).min(fit),
-                _ => fit,
-            };
-            return Some(ListGeometry { pitch, rows, horizontal });
-        }
-        let pitch = (t.props.int("height") + list.props.int("item_border")).max(1);
-        let fit = (list.props.int("height") / pitch).max(1) as usize;
-        let rows = match list.props.int("size_rows") {
-            r if r > 0 => (r as usize).min(fit.max(1)),
+        let column_major = list.props.str("panel_orientation").eq_ignore_ascii_case("VERTICAL");
+        let border = list.props.int("item_border");
+        let px = (t.props.int("width") + border).max(1);
+        let py = (t.props.int("height") + border).max(1);
+        // The gap follows each item but the last.
+        let fit_x = ((list.props.int("width") + border) / px).max(1) as usize;
+        let fit_y = ((list.props.int("height") + border) / py).max(1) as usize;
+        let want = |k: &str, fit: usize| match list.props.int(k) {
+            c if c > 0 => (c as usize).min(fit),
             _ => fit,
         };
-        Some(ListGeometry { pitch, rows, horizontal })
+        let cols = if list.props.int("size_columns") > 0 { want("size_columns", fit_x) } else { 1 };
+        let rows = want("size_rows", fit_y);
+        if column_major {
+            // Columns of `rows` items, as many columns as fit.
+            let ncols = list.props.int("size_columns").max(1) as usize;
+            return Some(ListGeometry { pitch: py, rows: rows * ncols.min(fit_x), horizontal: false, per_line: rows, cross: px });
+        }
+        let horizontal = list.props.str("panel_orientation").eq_ignore_ascii_case("HORIZONTAL");
+        if horizontal && list.props.int("size_columns") <= 0 {
+            return Some(ListGeometry { pitch: px, rows: fit_x, horizontal: true, per_line: fit_x, cross: py });
+        }
+        if cols <= 1 && !horizontal {
+            return Some(ListGeometry { pitch: py, rows, horizontal: false, per_line: rows, cross: px });
+        }
+        let lines = if horizontal && list.props.int("size_rows") <= 0 { 1 } else { rows };
+        Some(ListGeometry { pitch: px, rows: cols * lines, horizontal: true, per_line: cols, cross: py })
     }
 
     /// Replace the rows of list `name` with `items`, showing rows from
@@ -100,8 +140,7 @@ impl Window {
         list.props.set("clip", Value::Bool(true));
         list.children.clear();
         for (i, item) in items.iter().enumerate().skip(scroll).take(geo.rows) {
-            let off = (i - scroll) as i32 * geo.pitch;
-            let (left, top) = if geo.horizontal { (off, 0) } else { (0, off) };
+            let (left, top) = geo.offset(i - scroll);
             let mut c = row.clone();
             c.name = format!("item{i}");
             c.props.set("left", Value::Int(left));
@@ -115,6 +154,11 @@ impl Window {
             for (child, tex) in &item.textures {
                 if let Some(t) = c.find_mut(child) {
                     t.props.set("texture", Value::Str(tex.clone()));
+                }
+            }
+            for (k, v) in &item.vars {
+                if !c.set_var(k, v.clone()) {
+                    c.props.set(&k.to_ascii_lowercase(), v.clone());
                 }
             }
             let mark = (selected == Some(i)).then(|| sel_tpl.clone()).flatten().map(|mut s| {

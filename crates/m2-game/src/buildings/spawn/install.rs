@@ -64,7 +64,7 @@ fn def_nodes() {
     let Some(vfs) = mount() else { return };
     let db = ProgramDb::load(&vfs).unwrap();
     let defs = load_def_nodes(&vfs).unwrap();
-    assert_eq!(defs.spawners.len(), 63, "spawner_extender nodes");
+    assert_eq!(defs.spawners.len(), 68, "spawner_extender nodes");
     assert_eq!(defs.entity_spawners.len(), 11, "entityspawner nodes");
     assert_eq!(defs.smart_spawns.len(), 2, "smart_spawn nodes");
     let find = |tail: &str| {
@@ -88,7 +88,7 @@ fn def_nodes() {
     let with = defs.spawners.iter().filter(|s| !s.global_names().is_empty()).count();
     let absent = defs.spawners.iter().filter(|s| s.global_progs.is_none()).count();
     let empty = defs.spawners.iter().filter(|s| s.global_progs.as_deref() == Some("")).count();
-    assert_eq!((with, absent, empty), (14, 46, 3));
+    assert_eq!((with, absent, empty), (19, 46, 3));
     let ext = SpawnerExtender::from_def(castle);
     assert_eq!(SpawnerExtender::build(&ext.global_names, &db).iter().flatten().count(), 21);
     let es = |tail: &str| defs.entity_spawners.iter().find(|e| e.path.to_ascii_lowercase().replace('\\', "/").ends_with(tail)).unwrap_or_else(|| panic!("{tail}"));

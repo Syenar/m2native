@@ -316,10 +316,43 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
     }
 }
 
+/// The `ask.xml` event a task voices as it starts (Ask 0x680820 with the
+/// ask object pushed by the task: OnStart of ExploreQuest 0x504ab0 0xad0a7c,
+/// the attack and protect quests 0x5066d0 / 0x5031c0, SearchAdventure
+/// 0x51dbd0 0xad0a70, Purchase 0x518e60 0xad0a5c, UndergoTreatment 0x5215a0
+/// 0xad0a80, RepairBuilding 0x51ba60 0xad0a54, 0x511910 0xad0a64 "lazy",
+/// 0x5129f0 "fear"). [I] Theft, CollectLoot, AttackEntity, PayDuty and
+/// CollectDuty voice later in the original (when stealing 0x4d2fd0, at the
+/// loot 0x528ca0, when the attack begins 0x50c790, at the duty cards
+/// 0x428ff0 / 0x428850); the port voices them as they start.
+pub fn start_ask(kind: TaskKind) -> Option<&'static str> {
+    use TaskKind as K;
+    Some(match kind {
+        K::ExploreQuest => "explore_quest",
+        K::AttackQuest => "attack_quest",
+        K::ProtectQuest => "protect_quest",
+        K::SearchAdventure => "search_adventure",
+        K::Purchase => "purchase",
+        K::UndergoTreatment => "undergo_treatment",
+        K::RepairBuilding => "repair",
+        K::GoSafetyBuilding => "go_safety_building_lazy",
+        K::GoSafetyBuildingFear => "go_safety_building_fear",
+        K::Theft => "theft",
+        K::CollectLoot => "collect_loot",
+        K::AttackEntity => "fight",
+        K::PayDuty => "pay_duty",
+        K::CollectDuty => "collect_duty",
+        _ => return None,
+    })
+}
+
 /// OnStart.
 fn start(w: &mut World, id: Id, t: &mut Task) {
     use TaskKind as K;
     t.started = true;
+    if let Some(event) = start_ask(t.kind) {
+        w.events.push(super::Event::Ask { unit: id, event });
+    }
     let now = w.now();
     let Some(e) = w.ents.get(&id) else { return };
     let (pos, home) = (e.pos, e.home.and_then(|h| w.ents.get(&h)).map(|h| h.approach.unwrap_or(h.pos)));
@@ -1011,7 +1044,14 @@ impl UnitPort for UnitEnv<'_> {
             self.w.drink_mana_potion(self.id)
         }
     }
-    fn ask(&mut self, _ask: Ask) {}
+    fn ask(&mut self, ask: Ask) {
+        // 0x4b63f0 asks with 0xad0a38 ("hero"), 0x4b6980 with 0xad0a4c ("help").
+        let event = match ask {
+            Ask::Bored => "hero",
+            Ask::Help => "help",
+        };
+        self.w.events.push(super::Event::Ask { unit: self.id, event });
+    }
     fn home(&self) -> Option<EntityId> {
         self.ent()?.home.map(eid)
     }

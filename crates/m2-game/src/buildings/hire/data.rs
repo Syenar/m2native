@@ -283,8 +283,8 @@ Building Level=2;</y:AttributeLabel></node><node id="b"><y:Fill color="#FF0000"/
     fn install_components() {
         let Some(vfs) = install() else { return };
         let c = load_components(&vfs).unwrap();
-        assert_eq!(c.homes.len(), 100);
-        assert_eq!(c.homes.iter().filter(|d| d.node.name == "Home").count(), 98);
+        assert_eq!(c.homes.len(), 111);
+        assert_eq!(c.homes.iter().filter(|d| d.node.name == "Home").count(), 106);
         assert_eq!(c.keep_populations.len(), 2);
         assert_eq!(c.laboratories.len(), 40);
         assert_eq!(c.guild_extenders.len(), 1);

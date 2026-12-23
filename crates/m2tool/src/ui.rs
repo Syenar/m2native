@@ -123,6 +123,9 @@ fn tree(vfs: &Vfs, args: &[String]) -> Result<()> {
             extra.push_str(&format!(" {m}->{a}"));
         }
         println!("{:indent$}{} {:?} [{} {} {}x{}]{extra}", "", c.kind, c.name, r.x, r.y, r.w, r.h, indent = depth * 2);
+        for l in &c.links {
+            println!("{:indent$}  link {} -> {}.{}", "", l.alias, l.child, l.property, indent = depth * 2);
+        }
         for ch in &c.children {
             walk(ch, depth + 1);
         }

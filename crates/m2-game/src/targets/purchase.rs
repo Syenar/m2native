@@ -122,7 +122,7 @@ impl Purchaser {
     /// stable insertion sort (0x4ffb70 -> 0x4fe3e0): same level -> larger
     /// deficit first, else the larger desired share first.
     pub fn needs(&self, actual: &[f32; TYPES + 1], counts: &[i32; TYPES + 1]) -> Vec<(f32, usize)> {
-        let mut v: Vec<(f32, usize)> = (0..TYPES)
+        let v: Vec<(f32, usize)> = (0..TYPES)
             .map(|t| {
                 let lim = self.limit[t];
                 if lim != -1 && (lim == 0 || lim <= counts[t]) {
@@ -132,6 +132,11 @@ impl Purchaser {
                 }
             })
             .collect();
+        self.sort_needs(v)
+    }
+
+    /// The sort of [`Purchaser::needs`] alone, over pairs already built.
+    pub fn sort_needs(&self, mut v: Vec<(f32, usize)>) -> Vec<(f32, usize)> {
         let lv = |t: usize| self.level[t];
         let w = |t: usize| self.desired[t];
         insertion_sort(&mut v, |a, b| if lv(a.1) == lv(b.1) { a.0 > b.0 } else { w(a.1) > w(b.1) });

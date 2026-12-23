@@ -413,6 +413,11 @@ impl Scene {
         }
     }
 
+    /// The resource path scene texture `index` was loaded from.
+    pub fn texture_name(&self, index: usize) -> Option<&str> {
+        self.texture_names.iter().find(|(_, v)| **v == Some(index)).map(|(k, _)| k.as_str())
+    }
+
     fn grow(&mut self, p: [f32; 3]) {
         self.min = self.min.min(p.into());
         self.max = self.max.max(p.into());
@@ -646,6 +651,34 @@ impl Skin {
     /// Pose the model at `frame` of `clip` (None: the bind pose).
     pub fn pose_clip(&self, clip: Option<&SkinClip>, frame: f32, out: &mut [Vertex]) {
         self.pose_track(clip.map(|c| (&c.clip, c.track.as_slice())), frame, out);
+    }
+
+    /// The model-space matrix of every skeleton bone at `frame` of `clip`
+    /// (None: the bind pose), in the space the posed vertices are in.
+    pub fn bones(&self, clip: Option<&SkinClip>, frame: f32) -> Vec<Matrix34> {
+        self.world_of(clip.map(|c| (&c.clip, c.track.as_slice())), frame)
+    }
+
+    /// The skeleton index of bone `name` (case-insensitive).
+    pub fn bone_index(&self, name: &str) -> Option<usize> {
+        self.skeleton.bones.iter().position(|b| b.name.eq_ignore_ascii_case(name))
+    }
+
+    fn world_of(&self, clip: Option<(&m2_anim::Clip, &[Option<usize>])>, frame: f32) -> Vec<Matrix34> {
+        let mut locals: Vec<Matrix34> = self.skeleton.bones.iter().map(|b| b.local).collect();
+        if let Some((clip, track)) = clip {
+            for (b, l) in locals.iter_mut().enumerate() {
+                let Some(t) = track[b] else { continue };
+                let (tr, rot) = clip.sample(t, frame);
+                if let Some(q) = rot {
+                    l.rows = Matrix34::from_quat(q, [0.0; 3]).rows;
+                }
+                if let Some(p) = tr {
+                    l.pos = p;
+                }
+            }
+        }
+        self.skeleton.world_with(&locals)
     }
 
     fn pose_track(&self, clip: Option<(&m2_anim::Clip, &[Option<usize>])>, frame: f32, out: &mut [Vertex]) {

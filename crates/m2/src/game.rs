@@ -86,6 +86,9 @@ pub struct Game {
     pub cam: Cam,
     pub fx: Option<Effects>,
     pub world: World,
+    /// Missiles, hits, fires, level ups, spells and hero looks shown over
+    /// the world (read-only on it).
+    pub visuals: crate::visuals::Visuals,
     pub models: Models,
     pub hud: Hud,
     pub sel: Option<Id>,
@@ -93,6 +96,8 @@ pub struct Game {
     pub time: f32,
     /// World events for the presentation (sounds, music, messages).
     pub events: Vec<Event>,
+    /// World sound (presentation only; the world never sees it).
+    pub sound: crate::sound::WorldSound,
     /// Player commands for the next quant, encoded as lockstep inputs: the
     /// world changes only through these and the clock.
     inputs: Vec<Vec<u8>>,
@@ -111,6 +116,16 @@ pub struct Game {
     pub overlay: Option<crate::dialogs::Dialog>,
     /// The ground under the cursor (placing a building or a flag).
     pub pointer: Option<m2_sim::loco::V2>,
+    /// Health and mana bars over the entities.
+    pub bars: crate::bars::Bars,
+    /// The player's `healthbar_mode` is `all` (else under the cursor only).
+    pub bars_all: bool,
+    /// Alt is held: every bar shows (ReplaceHealthBarMode 0x628570).
+    pub bars_alt: bool,
+    /// The selection marker under the selected entity.
+    marker: crate::selection::Marker,
+    /// The entity under the cursor.
+    pub hovered: Option<Id>,
 }
 
 /// The `.sav` key seed of the install's Majesty2.exe, found once.
@@ -201,32 +216,41 @@ impl Game {
         let dir = dir.to_owned();
         // The fog of war is played: the scene lists the entities the fog
         // hides, the world explores, and each frame redraws the fog map.
-        let opts = m2_render::LoadOptions { fog_dynamic: true, ..Default::default() };
+        // The player's options: grass and water reflection are read at load.
+        let settings = crate::options::Settings::load(&vfs, &crate::saves::SaveStore::default_profile().profile);
+        let opts = m2_render::LoadOptions { fog_dynamic: true, grass: settings.grass(), real_reflection: settings.real_reflection(), ..Default::default() };
         let scene = m2_render::load(&vfs, &dir, None, &opts).with_context(|| format!("loading {dir}"))?;
         let world = world(vfs.clone(), scene.water_altitude)?;
         let cam = Cam::new(&scene, CameraConfig::load(&vfs));
-        let fx = (!scene.fx.is_empty()).then(|| Effects::new(&vfs, &scene.fx));
+        // Always there: the game starts effects of its own as it runs.
+        let fx = Some(Effects::new(&vfs, &scene.fx));
+        let visuals = crate::visuals::Visuals::new(&vfs);
         let mut hud = Hud::new(gui, &vfs, size.0 as i32, size.1 as i32)?;
         if let Some(h) = &scene.heightmap {
             let cell = h.cell_size_cm as f32 / 100.0;
             let (x0, y0) = (-h.params[0], -h.params[1]);
             hud.load_minimap(&vfs, &dir, [x0, y0, x0 + h.width as f32 * cell, y0 + h.height as f32 * cell]);
         }
+        let bars = crate::bars::Bars::new(gui, &vfs);
         let fog_map = world.fog.as_ref().filter(|_| world.player.is_some()).map(|f| {
             // Visors are filtered by the world's diplomacy, so this one is empty.
             FogOfWar::new(f.rect, m2_render::fog::Diplomacy { kingdoms: Vec::new(), relations: Vec::new() }, 0)
         });
+        let mut sound = crate::sound::WorldSound::new(vfs.clone());
+        sound.load_map(&dir);
         Ok(Game {
             vfs,
             scene,
             cam,
             fx,
             world,
+            visuals,
             models: Models::default(),
             hud,
             sel: None,
             time: 0.0,
             events: Vec::new(),
+            sound,
             inputs: Vec::new(),
             fog_map,
             fog_seen: None,
@@ -234,6 +258,11 @@ impl Game {
             campaign: None,
             overlay: None,
             pointer: None,
+            bars,
+            bars_all: settings.bars_mode() == crate::options::BarsMode::All,
+            bars_alt: false,
+            marker: Default::default(),
+            hovered: None,
         })
     }
 
@@ -249,10 +278,15 @@ impl Game {
             let new_message = self.world.events.iter().any(|e| matches!(e, Event::Message(_)));
             self.world.quant(ms);
             let new_message = new_message || self.world.events.iter().any(|e| matches!(e, Event::Message(_)));
+            let from = self.events.len();
             self.after_quant();
+            if let Some(fx) = &mut self.fx {
+                self.visuals.update(&self.world, &self.events[from..], &mut self.models, fx, &self.vfs);
+            }
             // A script waits on a message box (0x6ea810): it is closed when
-            // the advisor panel showing it goes away [I: the port shows the
-            // box as the advisor panel, not as a modal dialog].
+            // the advisor panel showing it goes away (timed out, or clicked:
+            // AdvisorPanelClick) [I: the port shows the box as the advisor
+            // panel, not as a modal dialog].
             if self.world.mission.messages_open() > 0 && !self.hud.showing_message() && !new_message {
                 self.command(Command::CloseMessage);
             }
@@ -283,7 +317,7 @@ impl Game {
             Some(fx) => fx.build(&self.vfs, r, self.cam.cam.eye(), self.cam.cam.target),
             None => Dynamic::default(),
         };
-        self.models.build(&self.vfs, r, &self.world, &mut d);
+        self.models.build(&self.vfs, r, &self.world, &self.visuals, &mut d);
         // The building being placed, finished, where it would stand.
         if let (Some((_, raw)), Some(p)) = (self.hud.placing.clone(), self.pointer) {
             let vfs = self.vfs.clone();
@@ -293,6 +327,7 @@ impl Game {
                 self.models.site_at(&vfs, r, &def.name, &def.dir, 0, Some((100.0, 100.0, false)), p, self.world.ground(p), fwd, &mut d);
             }
         }
+        self.marker.build(&self.vfs, r, &self.world, self.sel, &mut d);
         r.set_dynamic(&d);
         self.upload_fog(r);
     }
@@ -394,6 +429,7 @@ impl Game {
 
     /// The cursor moved over the world.
     pub fn hover(&mut self, x: f32, y: f32, w: u32, h: u32) {
+        self.hovered = self.pick(x, y, w, h).filter(|id| self.world.ents.contains_key(id));
         self.pointer = if self.hud.placing.is_some() || self.hud.flag_mode.is_some() || self.hud.spell_mode.is_some() { self.ground_at(x, y, w, h) } else { None };
     }
 
@@ -465,6 +501,11 @@ impl Game {
 
     /// Left click in the world: select the unit or building under the cursor.
     pub fn click(&mut self, x: f32, y: f32, w: u32, h: u32) {
+        self.sel = self.pick(x, y, w, h);
+    }
+
+    /// The unit, building or flag under a screen point.
+    pub fn pick(&self, x: f32, y: f32, w: u32, h: u32) -> Option<Id> {
         let v = self.view(w, h);
         let mut best: Option<(f32, Id)> = None;
         for e in self.world.ents.values() {
@@ -490,13 +531,52 @@ impl Game {
                 best = Some((d, f.id));
             }
         }
-        self.sel = best.map(|b| b.1);
+        best.map(|b| b.1)
+    }
+
+    /// This frame's health bars (SceneBars 0x5ab3e0, see `bars`).
+    pub fn scene_bars(&self, w: u32, h: u32) -> Vec<crate::bars::Bar> {
+        let v = self.view(w, h);
+        let eye = self.cam.cam.eye();
+        let cfg = &self.cam.cam.cfg;
+        // The ground direction from the screen's top towards its bottom.
+        let fwd = self.cam.cam.target - eye;
+        let down = glam::Vec2::new(-fwd.x, -fwd.y).normalize_or_zero();
+        let all = self.bars_alt || self.bars_all;
+        let mut out = Vec::new();
+        for e in self.world.ents.values() {
+            if !self.bars.shown(&self.world, e.id, self.sel, self.hovered, all) {
+                continue;
+            }
+            let r = e.def.radius.max(0.0);
+            let p = if down == glam::Vec2::ZERO { Vec3::new(e.pos.x, e.pos.y, e.z + r) } else { Vec3::new(e.pos.x + down.x * r, e.pos.y + down.y * r, e.z) };
+            let Some((sx, sy)) = Self::project(&v, p, w, h) else { continue };
+            if sx < 0.0 || sy < 0.0 || sx > w as f32 || sy > h as f32 {
+                continue;
+            }
+            let dist = (Vec3::new(e.pos.x, e.pos.y, e.z) - eye).length();
+            let building = (e.kind == Kind::Building).then_some(r);
+            let scale = self.bars.cvars.scale(building, dist, cfg.distance_min, cfg.distance_max);
+            let rel = crate::world::quest::relation(&self.world, self.world.player, e.kingdom);
+            let f = &e.fighter;
+            out.push(crate::bars::Bar {
+                id: e.id,
+                x: sx,
+                y: sy,
+                scale,
+                health: crate::bars::percent(e.hp, e.max_hp),
+                mana: f.has_mana.then(|| crate::bars::percent(f.mana, f.max_mana)),
+                color: crate::bars::bar_color(rel),
+            });
+        }
+        out
     }
 
     /// The HUD over the frame.
     pub fn hud_list(&mut self, gui: &mut Gui) -> m2_ui::DrawList {
         let vfs = self.vfs.clone();
         self.hud.fill_magic(gui, &vfs, &self.world);
+        self.hud.fill_panels(gui, &vfs, &self.world);
         let t = self.cam.cam.target;
         let (w, h) = (self.hud.size().0 as u32, self.hud.size().1 as u32);
         let ring = self.footprint(w, h);
@@ -518,7 +598,11 @@ impl Game {
             let color = if self.sel == Some(f.id) { 0xffff_ffff } else { 0xffe0_e0e0 };
             gui.draw_image_file(&self.vfs, &format!("texture/fx/billboards/factionflags/flag_{kind}_bl.dds"), [x0 - ht * 0.35, y0 - ht, x0 + ht * 0.35, y0], color, clip, &mut under);
         }
-        let mut list = self.hud.draw(gui, &self.vfs, &self.world, self.sel, (t.x, t.y));
+        let bars = self.scene_bars(w, h);
+        if let Some(bw) = self.bars.window(&bars, (w as i32, h as i32)) {
+            under.cmds.extend(gui.draw(&self.vfs, &bw, (w as i32, h as i32)).cmds);
+        }
+        let mut list = self.hud.draw(gui, &self.vfs, &self.world, (t.x, t.y));
         list.cmds.splice(0..0, under.cmds);
         if let Some((pts, ok)) = ring {
             let color = if ok { 0xff40_e040 } else { 0xffe0_3030 };

@@ -32,10 +32,20 @@ impl Audio {
         }
     }
 
+    /// Run `f` on the engine (world sound drives it directly).
+    pub fn engine(&self, f: impl FnOnce(&mut Engine)) {
+        self.with(f)
+    }
+
     fn with(&self, f: impl FnOnce(&mut Engine)) {
         if let Ok(mut e) = self.engine.lock() {
             f(&mut e);
         }
+    }
+
+    /// The player's volumes (`m2_audio` of the options).
+    pub fn apply_options(&self, o: &m2_audio::defs::AudioOptions) {
+        self.with(|e| e.apply_options(o));
     }
 
     /// An interface sound by its GUI name (`PUSH_BUTTON`).

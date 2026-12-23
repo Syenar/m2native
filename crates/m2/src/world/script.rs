@@ -55,6 +55,15 @@ struct Adapter<'a> {
     w: &'a mut World,
 }
 
+/// Whether `Building exist` counts a building (0x6eea00, REA
+/// procedure_assembly ev_9c29a7d2...): one that is not `in_build` always
+/// counts, and so does one being upgraded (upgrade count +0x208 > 0,
+/// 0x544400). A building under its first construction (0x544290) counts
+/// only when `completely_built` is off.
+fn counts_as_built(in_build: bool, upgrades: i64, completely_built: bool) -> bool {
+    !in_build || upgrades > 0 || !completely_built
+}
+
 fn has_tag(e: &super::Ent, tag: &str) -> bool {
     e.tags.iter().any(|t| t.eq_ignore_ascii_case(tag))
 }
@@ -317,6 +326,12 @@ impl MissionWorld for Adapter<'_> {
                 let kingdom = p.str("kingdom").and_then(|k| self.kingdom(&k));
                 let b = p.str("building").unwrap_or_default();
                 let zone = self.zone(p, "zone");
+                // 0x6eea00: a named zone that is not found logs an error and
+                // leaves the result false.
+                if zone.is_none() && p.str("zone").is_some_and(|z| !z.is_empty()) {
+                    return Some(false);
+                }
+                let completely = t.name == "building exist" && p.flag("completely_built");
                 let level = p.num("upgrade");
                 let n = w
                     .ents
@@ -324,6 +339,7 @@ impl MissionWorld for Adapter<'_> {
                     .filter(|e| e.kind == Kind::Building && e.alive && e.kingdom.is_some() && (kingdom.is_none() || e.kingdom == kingdom))
                     .filter(|e| b.is_empty() || e.def.name.eq_ignore_ascii_case(&b) || e.has_class(&b))
                     .filter(|e| zone.is_none_or(|z| in_zone(e.pos, z)))
+                    .filter(|e| counts_as_built(e.in_build, e.upgrade.unwrap_or(0), completely))
                     .filter(|e| level.is_none_or(|l| e.upgrade.unwrap_or(0) as f64 + 1.0 >= l))
                     .count();
                 let want = p.num("count").unwrap_or(1.0);
@@ -901,4 +917,18 @@ pub fn coverage(w: &mut World) -> Vec<String> {
     missing.sort();
     missing.dedup();
     missing
+}
+#[cfg(test)]
+mod tests {
+    use super::counts_as_built;
+
+    #[test]
+    fn building_exist_completely_built() {
+        // Finished buildings and upgrades in progress always count.
+        assert!(counts_as_built(false, 0, true));
+        assert!(counts_as_built(true, 1, true));
+        // A first construction counts only without `completely_built`.
+        assert!(!counts_as_built(true, 0, true));
+        assert!(counts_as_built(true, 0, false));
+    }
 }

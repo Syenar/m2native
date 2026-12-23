@@ -71,7 +71,10 @@ other windows.
     | `record_flags.js` | protect bounty day ticks (share, split, prize left), explore bounty completion | `oracle_flags` (`M2_FLAGS_RECORDING`) |
     | `record_repair.js` | health adds (peasant repair, damage), magic construction regrowth, fire thresholds, upgrade start | `oracle_repair` (`M2_REPAIR_RECORDING`) |
     | `record_hire.js` | seller order payment, trade progress, hero hire completion, spawn placement and push-out | `oracle_hire` (`M2_HIRE_RECORDING`) |
+    | `record_shop.js` | every order copy (0x582b90, the queued 0x57d390 / 0x57d620 / 0x57d8b0, the Purchaser's 0x4fe980..0x4ff8e0) with tag, price, buyer, payer and seller account before and after; Purchaser needs order and choice; inventory adds and removes; health and mana potion drinks; income bonus set and daily income with the bonus; upgrade per-day adds | `oracle_shop` (`M2_SHOP_RECORDING`, `;`) |
+    | `record_pmlag.js` | seller order completion vs the ProductionManager's IsDone, per quant | none (docs/gameplay.md 6.18 step 5) |
     | `record_netedit.js` | path network edits: obstacle inserts and removals, the rebuild queue and its applies, block rebuilds, terrain changes, disables; every 5 s, walker probes (eHandle(entity) by caller, PassageCost with a walker, the walker IsPassable/Try paths) | `oracle_netedit` in m2-sim (`M2_NETEDIT_RECORDING`, `;`) |
+    | `record_sound.js` | every sound start (audio.dll `eManager::Alloc`: name, flags, position, handle, Majesty2.exe return addresses) and Ask calls; load it before the mission starts | `oracle_sound_emitters` in crates/m2 (`M2_ORACLE_SOUND`) |
 
     `record_areas.js` has a walker mode: create the empty file
     `<tmp>/m2oracle-<pid>-areas-walker` before loading it and it keeps only
@@ -85,7 +88,17 @@ other windows.
     newer recorders match nested calls by the call in progress on the thread,
     not by return address.
     | `record_quests.js` | quest launches and results with the game time, script orders (Waypoint, Protect, Attack); `CLOSE_BOXES` closes message boxes at once | compared by hand with `install_single_01_ogre_walks_its_waypoints` (docs/missions.md §8) |
+    | `record_combat.js` | ComputeHit (with both sides' random and cache blocks), ApplyHit, AddExperience, Health SetMax and SetValue, the hero spawn stat roll 0x66c840 with the generator before and after; load it before units spawn | `oracle_combat` and `oracle_items` in m2-game (`M2_COMBAT_RECORDING`, `;`) |
     | `record_combat.js` | ComputeHit, ApplyHit, AddExperience, Health SetMax and SetValue | `oracle_combat` in m2-game (`M2_COMBAT_RECORDING`) |
+    | `record_spells.js` | The spell table (0xac0ce0); casts it drives from `<tmp>/m2oracle-<pid>-casts.txt` through the sender's own calls (cooldown 0x65bba0, multiplier 0x4de790, SpellCastUserAction 0x5ad4a0 + ApplyUserAction): candidates with defence, cooldown fraction before/after, price inputs, money; health changes 0x47ed40, filter 0x481ef0, cooldown clock 0x65ba10 | `oracle_spells` in m2-game (`M2_SPELLS_RECORDING`, files of one run joined by `;`) |
+    | `record_mana.js` | Game::Mana first sighting, level notify 0x35/7, regen 0x442fe0, set 0x5694d0; Inventor 0x478300, Laboratory 0x642b50, InventUserAction 0x635000 | `oracle_mana` in m2-game (`M2_MANA_RECORDING`) |
+
+    `record_spells.js` casts one line every 40 frames: `<spell> <unit name
+    substring|self>` (the target nearest the first hero), `!<console
+    command>`, `wait`, and `+<line>` for the same frame as the line before.
+    It replaces `GetMessageA`, so unload `exec.js` first. x87 float returns
+    (0x4de790, 0x65bc90, the RPG defence getter) are read through a small
+    CModule caller; Frida's `'float'` return type gave garbage here.
 
     `M2_TARGETS_RECORDING` and `M2_BUILDINGS_RECORDING` take several files
     joined by `;`. The recordings are large and are not committed.
@@ -94,7 +107,9 @@ other windows.
     example `m2SpawnCrowd "hero_warrior" "player" 3` adds heroes, and
     `m2SetPlayerGold 20000` then `m2KingdomAI 1` start the Kingdom Bot, which
     builds, hires and places flags (that drives the place finder, prices,
-    payments and flag payouts).
+    payments and flag payouts). A line `wait N` waits N frames before the next
+    command; `m2SetGameSpeed 4` speeds the hidden game up, and
+    `m2CheatMoneyGenaratorMulti "player" 50 100000` sets a 50 % income bonus.
 
 Scripts log to files in the temp folder (`m2oracle-*.log`, `*.jsonl`).
 Calls into the game run from the main thread's message loop (`GetMessageA`

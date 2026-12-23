@@ -104,10 +104,11 @@ them are evaluated by the running world (`world/ai.rs:235-318`, `_ => None`).
 
 ## 3. UI / HUD
 
-Coverage: 13 of the 103 layouts are opened by `crates/m2` (`aftermath`,
+Coverage: 16 of the 103 layouts are opened by `crates/m2` (`aftermath`,
 `briefing`, `game_window`, `profiles`, `campaign_map`, `campaign_select`,
 `menu_campaign`, `menu_ingame`, `menu_main`, `menu_single`, `mission_single`,
-`save_game`, `load_game`). Of the 362 `Game::Ui` classes, 60 are named anywhere
+`save_game`, `load_game`, `quest_log`, `options`, `hint`), plus the row
+templates of the lists they fill and `tmp_ingame_healthbar`/`manabar`. Of the 362 `Game::Ui` classes, 60 are named anywhere
 in the crates.
 
 | Feature | Status | Evidence | Effort |
@@ -115,17 +116,24 @@ in the crates.
 | Main, single-mission and campaign menus; save and load; aftermath | done-unverified | crates/m2/src/menu.rs, dialogs.rs | – |
 | Build, upgrade, hire and flag panels | done-unverified | hud.rs, world/build.rs | – |
 | Magic panel (kingdom spells) | done-unverified | hud.rs (GUIMagicPanel exe@0x5c45b0 not used as such) | – |
-| **Unit and building info card**: stats, backpack, merchandise, tenants, visitors | missing | exe@0x5d93a0 EntityCardPanel_* | L |
-| **Health and mana bars over units** (SceneBars, `tmp_ingame_healthbar`, `m2HpBarsMode`) | missing | exe@0x5ac920, @0x626b30 | M |
-| **Selection circle and hover highlight** | missing | play.md "without the selection circle"; layouts tmp_select_cir | S |
-| **Tooltips and hints** (HintPanel, GUIActionHint, GUIPerkHint, zone hints) | missing | exe@0x5c4100, @0x5c45b0, @0x5c5e80; ui.md "Not done" | M |
-| **Hero list panel (all heroes, parties)** | missing | exe@0x5d0440 EntityListPanel | M |
-| **Quest log** (`quest_log`, QuestlogWindow) | missing | exe@0x609ac0 | M |
-| **Event log** (`tmp_event_log`, EventLogPanel: "hero died" and similar, click to focus) | missing | exe@0x5cc6c0 | M |
+| Unit and building info card: stats, description, visitors, tenants | done-unverified | hud.md "Entity card"; panels.rs (EntityCardPanel exe@0x5d9d70, fill @0x5da300) | – |
+| Info card: backpack, actions, merchandise, perks, tax collector page | missing | exe@0x5da300 | M |
+| Health and mana bars over units (SceneBars, `tmp_ingame_healthbar`, `m2HpBarsMode`, Alt) | done-unverified | hud.md "Health and mana bars"; bars.rs (exe@0x5ab3e0, @0x5aac30) | – |
+| Selection marker (`selection_unit` decal, `select_building`) | done-unverified | hud.md "Selection marker"; selection.rs (exe@0x476a30, @0x476800) | – |
+| Hover highlight; building marker as the game's mesh sized by `selection_area` | missing | exe@0x476800 | S |
+| Tool tips (HintWindow) and the action-button hint panel (HintPanel) | done-unverified | hud.md "Tool tips"; m2-ui hint.rs, hud.rs (exe@0x7ed780, @0x7edbe0, @0x5c4260) | – |
+| Hint panel timing and slide, entity, perk and zone hints | missing | exe@0x5c4dd0, @0x5c45b0, @0x5c5e80 | S |
+| Hero list panel (all heroes) | done-unverified | hud.md "Hero list"; panels.rs (EntityListPanel exe@0x5d19b0) | – |
+| Hero list: parties, in-building and goods filters, slide animation | missing | exe@0x5d1300 | S |
+| Quest log (`quest_log`, QuestlogWindow, J) | done-unverified | hud.md "Quest log"; questlog.rs (exe@0x609ac0, @0x60a5e0) | – |
+| Quest log counters (remaining tags/days/raws), focus button | missing | exe@0x609b60 | S |
+| Event log (deaths, builds, upgrades, heroes, research, quests; click to focus) | done-unverified | hud.md "Event log"; panels.rs (EventLogPanel exe@0x5cf630, add @0x5cc3c0) | – |
+| Event log: gold income, castle attacked, low treasury, lords | missing | exe@0x5cf630 | S |
 | Flag list panel | missing | exe@0x728330 | S |
 | Production queue display and cancel (ProductionPanel, DeleteProductionRequestUserAction) | missing | exe@0x5b06b0 | S |
 | Graveyard, party, lords and Hall of Lords panels | missing | exe@0x5c9320, @0x4619e0, @0x619c90 | (with §1) |
-| **Options window**: video, sound volumes, hot keys, game options (`options` layout) | missing | exe@0x60d990 OptionsWindow_*, @0x6604d0 GameSpecificOptions, @0x40d850 KeyBinder | M |
+| Options window (`options`): pages, sliders, counters, resolution list, presets, Accept/Cancel/Default; `m2_options.set` and `key_bindings` in the port's profile; volumes, windowed/full screen, bar mode, shadow type applied | done-unverified | hud.md "Options"; options.rs, optionswin.rs (OptionsWindow exe@0x60da80, actions @0x60e480) | – |
+| Options the renderer does not use yet: gamma, texture quality/filtering, anisotropy, antialiasing, lights, FX/model quality, glow, refraction, vsync; in-window key rebinding (the game has none) | missing | hud.md "Options" | M |
 | Profiles window (create, delete, select) | partial | layout is opened in menu.rs; ProfileWindow exe@0x60be70 actions not handled | S |
 | Loading screen (`loading_scr`) | missing | exe@0x4079f0 | S |
 | Credits / Extras (`credits`, `menu_extraz`) | missing | exe@0x62ab60 | S |
@@ -178,9 +186,10 @@ Script command use counts are over all `.mi` scripts. The handled set is in
 |---|---|---|---|
 | Sound defs, decoders (WAV bit-exact), Miles 3-D falloff, mixer, music playlists | done-verified (decode) / done-unverified (mix) | audio.md Validation and Gaps | – |
 | Menu and UI sounds, menu music, mission music and ambient from script | done-unverified | crates/m2/src/audio.rs | – |
-| **3-D world sounds**: combat hits (121 files), spells (237), buildings (59), environment (59), `snd_props` on 337 defs | missing | crates/m2/src/audio.rs has no 3-D play call; Game::Sound::SoundGroup exe@0x491030 | L |
-| **Unit voice acknowledgements** (`sound/asks`, 429 files; VoiceNotifier) | missing | exe@0x49c4d0 | M |
-| **Advisor speech** (`music/voice`, 698 files) | missing | advisor messages are text only (script.rs:284) | S–M |
+| 3-D world sounds: weapon-on-armour hits and hit cries, animation frame sounds, building construction/fire/crash/people/selection, timed entity sounds (`generic`), player spell sounds | done-unverified | audio.md "World sound"; crates/m2/src/sound.rs | – |
+| Unit voices (`ask.xml` through the ask manager: range, skip counter, queue, delay) | done-unverified | audio.md "World sound"; exe@0x680390, @0x67d810 | – |
+| Advisor speech for `#id` messages (`music/voice/#id.mp3`) | done-unverified | audio.md "World sound"; exe@0x49cdc0 | – |
+| World sound left out: chest opening and caravan events, building door sounds, event-log voices (`VoiceNotifier` beyond `#id`), unit fx sounds (`snd_effect.xml` for hero skills), frame sounds without loaded models; only map emitters and their timers are checked against a recording | missing | audio.md "World sound" gaps | M |
 | Music driver per frame (action and fallback music: `sc_play_action_music`, `sc_play_fallback_music`) | partial | audio.md Gaps; exe SC_Play_ActionMusic_Params | S |
 | Miles inner mix loop, ramps, resampler | partial | audio.md Gaps (approximated) | M |
 | Theora video, bit-exact on all 37 movies | done-verified | video.md Validation | – |
@@ -193,8 +202,8 @@ Script command use counts are over all `.mi` scripts. The handled set is in
 |---|---|---|---|
 | Terrain, water, sky, grass, decals, shadows, bloom, camera, map fx | done-unverified | rendering.md; no frame capture of the original yet | – |
 | Skinned unit models with clips | done-unverified | play.md | – |
-| **Dynamic in-game effects**: missiles in flight, hit sparks, spell visuals, level-up, building fire and smoke, construction dust, `player_spell_gfx` | missing | game.rs:208 builds Effects only from the map's placed fx; gameplay.md §6.19 "not drawn yet" | L |
-| **Hero equipment on the model** (ItemsAttachment, 150 defs) and level and upgrade looks (VisualPatchesManager, M2TexModManager on 118 defs, Randomizer painters) | missing | exe@0x719c00, @0x722280, @0x4af940, @0x41ab00; no references in crates | L |
+| Dynamic in-game effects: missiles in flight, hit splash, action effects, `player_spell_gfx`/`target_gfx`, level-up, building fire and smoke | done-unverified | render/game-fx.md; crates/m2/src/visuals.rs; exe@0x547100, @0x56ab20, @0x566530, @0x4a6020, @0x44f3b0; no frame comparison with the original; debris (`building_broken_parts`) and construction effects not played | M (verify) |
+| Hero equipment on the model (ItemsAttachment: weapon on `p_weapon`, `Upgrades` by level, armour and weapon glows) and texture modifiers (M2TexModManager tracery, armour grade textures) | done-unverified | render/game-fx.md; exe@0x719c00, @0x711f20, @0x64b130, @0x7258e0; VisualPatchesManager (exe@0x722280) mesh swaps and Randomizer painters still missing | M |
 | Unit shadows | missing | play.md | S |
 | Death: corpses, fades, BuildingDeath debris and ruins | partial | exe@0x552a70, @0x554e50; ruins merged (2fd9452); rendering.md "broken pieces falling" | M |
 | Transient building looks: piece fade-in, scaffold fade-out | partial | rendering.md "Not done yet" | S |
@@ -267,20 +276,16 @@ player can see or hear.
      * Record each task with Frida recorders built on tools/oracle
        (record_tasks.js) and replay them in `oracle_tasks`.
    * **Effort:** L.
-2. **No sound in the world.** Battles, spells, buildings and the environment
-   are silent. Units don't answer clicks, and the advisor's voice never plays
-   (429 ask files, 698 voice files).
-   * **Gap:** m2-audio already has the 3-D voices and Miles falloff.
-     `crates/m2` only calls UI sounds and music.
-   * **Plan:**
-     * Trace `Game::Sound::SoundGroup`/`EntitySoundProp` (exe@0x491030) and
-       `VoiceNotifier` (exe@0x49c4d0) for when a sound fires: animation
-       notifies, hits, selection.
-     * Map `snd_props` and `.audible` of the defs.
-     * Raise world events (hit, cast, built, selected), turn them into
-       `Engine::play_3d` calls, and add the advisor voice lookup by message
-       key.
-   * **Effort:** L.
+2. **World sound (rest).** Hits, frame sounds, buildings, timed entity
+   sounds, unit voices, the advisor's voice and player spells play
+   (crates/m2/src/sound.rs, audio.md "World sound").
+   * **Gap:** chest and caravan events, building door sounds, event-log
+     voices, hero skill effect sounds. Only map emitters and their timers
+     are checked against a recording (tools/oracle/record_sound.js).
+   * **Plan:** record a fight with `record_sound.js`, with the camera on it,
+     and compare hits, asks and frame sounds. Trace the fx system's
+     `snd_effect.xml` lookup and the door animation sound (0x535d98).
+   * **Effort:** M.
 3. **No dynamic effects or equipment visuals.** There are no arrows or
    fireballs in flight, no hit sparks, no spell visuals, no building fires, and
    no level-up glow. Heroes look the same at every level and with every item.

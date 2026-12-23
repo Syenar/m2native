@@ -260,7 +260,7 @@ if pending_deletes { PurgeDeletes() }
 - **Game-time subscribers:**
   - `AI::Vision::Sensor` every 0.5 s (0x52a9b0).
   - `KeepPopulation` every 1.5 s (0x53e780/0x53e700).
-  - [I] `Game::Upgrades` every 0.5 s (0x53bcf0/0x53be00).
+  - [O] `Game::Upgrades` every 0.5 s (0x53bcf0/0x53be00 call `Subscribe(this+0x18, [0x880130] = 0.5, rt 0)` 0x48f450 on the manager from 0x48ee60; MCP procedure_assembly ev_04e463a37425bf231af4a4da0dbb6f3625b075da7554f95d8c78f8b58726b47d).
 - **Real-time subscribers:** UI only.
 
 **AI Behaviour cadence** (0x4b68a0, from `Behaviour::OnNotify` 0x4b6980 on NC 9, only when the owner is valid and `scene+0x504` GameMode is set):
@@ -417,7 +417,7 @@ if pending_deletes { PurgeDeletes() }
 - **Sources:**
   - Effect `speed` (0x48a100) also scales an unidentified second stat [U].
   - Effect `roots` (0x48a170) uses factor 0.001.
-  - Party members: a SpeedFactor of 1.5 is applied when the 2-D distance to the party anchor is >= 15 and removed when it is <= 10, checked by the periodic timer `m2Party_UpdatePeriod` = 0.8 s (0x4c00e0). [I] The anchor is the leader.
+  - Party members: a SpeedFactor of 1.5 is applied when the 2-D distance to the party anchor is >= 15 and removed when it is <= 10, checked by the periodic timer `m2Party_UpdatePeriod` = 0.8 s (0x4c00e0). [O] The anchor is the leader: 0x4c00e0 takes it from 0x423a10 and warns "Party leader not found" when there is none (MCP procedure_pseudo_code ev_c0fbae6d52cd079cb0d7db5781d3b91096925e4bf1adc327ff1c88355655988c).
 
 ### 2.3 Per-quant order: `FootMover` NC_Quant → `Tick` 0x4ebb90 [O]
 
@@ -661,7 +661,7 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
   - Leaf cost per slot: `T = terrain[pp]`; `S = pp in {4,5} ? 0 : slope[level]`; `cost = (T < 0 || S < 0) ? INF : 1 + T + S`.
   - A leaf is emitted only if `|max - 1| > 1e-5`. Uniform children merge; the root's uniform flag is discarded.
   - Regions are inserted as owned boxes.
-- [I] The effective cost multiplier inside emitted terrain is `2 + T + S`, versus 1 on plain ground. Shipped values: 3.25 at 28-34°, 3.5 for shallow water.
+- [R] The effective cost multiplier inside emitted terrain is `2 + T + S`, versus 1 on plain ground: node finalise 0x100f5820 starts each slot factor at 1.0 and adds the cost (`1 + T + S`) of every containing obstacle, capped at 100000 (REA CLI decompile ev_da2e6a7959a6a844123a804901443d98c1d1b03276f16e23d8bd30c75ccd760f), and `oracle_pnet` compares every node factor bit for bit. Shipped values: 3.25 at 28-34°, 3.5 for shallow water.
 
 ### 3.4 Network build (event 0x3305) [O]
 
@@ -669,7 +669,7 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
 - Profile assignment needs `hasNetwork`. At a count of 8 the warning `Too many profiles` fires and the loop stops; a 9th or later profile keeps slot -1, which means the grid fallback.
 - Blocks are `g_pnetGridSize` = 10 m.
 - **`Build`** (0x100faee0), per block:
-  1. **Segments:** a copy of the block's edges of **all** obstacles. Geometry obstacles (`!unit && min cost >= INF`) only **clip** the others (0x100f40a0; [I] removes the part inside).
+  1. **Segments:** a copy of the block's edges of **all** obstacles. Geometry obstacles (`!unit && min cost >= INF`) only **clip** the others (0x100f40a0; [R] removes the part inside: REA CLI procedure-references on scene.dll ev_203f594aff53939f13cb9632cb0dc82791379b462d31710decb340464accb363 gives the body 0x100f40a0..0x100f47ad and the one caller 0x100f8bc0, and `m2_sim::pnet` `clip_outside` keeps the outside pieces and rebuilds the recorded networks exactly (`oracle_pnet`)).
   2. **BSP** (0x100ffb10):
      - With more than 7 segments, try 4 random candidates from the **global** LCG; otherwise try all.
      - Score = `|neg - pos| + 2*splits`, strict <. `pick` starts at absolute index 0.
@@ -690,7 +690,7 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
   - Leaves get node ids in tree-node order, the negative child before the positive one.
   - Internal portals (0x100f8780) run from the last tree node to the first. Each splitting line is extended 1.5 blocks either side of the block centre (0x100f48e0), clipped to the block square (0x100f3ff0) and to the node's own region by walking up its parents (0x100f47c0), split down both subtrees into leaf intervals (0x100ff6c0), sorted by start with MSVC `std::sort`, and swept.
   - Border portals (0x100f8510) use the right and top block edges against the neighbour's tree.
-- [I] 0x3305 is sent inside `InsideQuantPush(true)`, so the BSP consumes the **synced** RNG. The node layout therefore depends on the RNG state at load, and later random sequences depend on map geometry.
+- [R] 0x3305 is sent inside `InsideQuantPush(true)`, so the BSP consumes the **synced** RNG: 0x100ffb10 reads the import slot 0x10119534 at 0x100ffb64 (REA CLI procedure-references ev_564694c356117091fdd67d0a201477030d6883b0ed76f3cf380a1417b326888b), which scene-decomp names `randomizer_exref` (gembase `xRnd::randomizer`), and steps its LCG `s*0x7ff8a3ed+0x2aa01d31`; `oracle_pnet`, seeded from the recorded randomizer state, rebuilds the recorded networks exactly. The node layout therefore depends on the RNG state at load, and later random sequences depend on map geometry.
 
 ### 3.5 Dynamic updates [O]
 
@@ -751,8 +751,7 @@ the real game; **[unconfirmed]** = inferred, not seen.
   edge lists after each; the queue after 539 of them), 68 queue applies,
   37 terrain changes and 176 block rebuilds with the whole network compared
   after each, all bit for bit.
-- [unconfirmed] The block range of an **actor's** polygon zone comes from the
-  `eBoundingTemplate<ePolygon2>`'s cached box, not the polygon's own: 14
+- [O] The block range of an obstacle comes from the box that the intersector `Construct` (0x100ac0d0) makes of the zone's bounding object, widened by the cell scale (+0x20), not from the polygon's vertices, which 0x100f7170 collects separately (obstacle add 0x100f96f0, REA CLI decompile ev_c8a71d2ce9d223ef621934d7870072eb0ecedd4ad2c652bfcac65c24177d1d69). [R] For an **actor's** polygon zone that box is the `eBoundingTemplate<ePolygon2>`'s cached one, not the polygon's own: 14
   actor inserts had a range other than the polygon box gives, so the replay
   takes it from the record. Building zones all match.
 - **Which entities are network obstacles, and the "unit" bit.**
@@ -999,7 +998,7 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
   4. `Health.Add(-dmg)`; event 0x6ad00a.
   5. `pct = hasMax ? dmg/max*100 : dmg`.
   6. Send notify 0x47 `{attacker, pct}` if `hp > 0`, otherwise notify 0x50 `{attacker, pct}` and event 0x6ad00b.
-  7. Call 0x679830(target, 8, attacker) ([I] trigger/GUI).
+  7. Call 0x679830(target, 8, attacker): [O, corrected] a sound cue only. It calls 0x4e21f0, which for event 8 builds a `Game::Sound::SoundDesc` (0x67a260) and plays it at the target position (0x67a800); no game state changes (MCP procedure_callees ev_dd95c5bfdb49900110e7e88f0816b472057a7312f5a9b43c0e9900e4f7d72c74).
 - **`Health.SetValue(v, force)`** (0x56d260):
   - Locks (+0x2d/+0x2e) block it unless `force`.
   - No change if `v == value`.
@@ -1097,7 +1096,7 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
 ### 4.8a Attacking buildings [O]
 
 - AttackEntityTask's gather 0x50ceb0 builds `AttackEntityTestFunctor` (ctor 0x50d180; vtable 0x8938ec holds only the destructor 0x521080, REA objdump of .rdata, evidence ev_a4ead020…) and runs 0x50d520 over the Sensor's enemy list (+0x6c..+0x70; with is_crazy, allies +0x54 and fellows +0x9c). The sensor's EnemyVisor lists units **and buildings** of relation 1.
-- 0x50d520 keeps a candidate when it is not the owner, alive (0x43b6e0: Death extender index 0x43a5d0, +0x18), not inside a building (0x415590: +0x21 of the 0x415170 extender), and, if it has a Building extender (0x413200, index 0x4131a0), its `can_attack` byte +0x75 is set; is_crazy also needs 0x70c000; the fog test 0x59bf20 must say visible.
+- 0x50d520 keeps a candidate when it is not the owner, alive (0x43b6e0: Death extender index 0x43a5d0, +0x18), Unit +0x21 `can_interact` set when it has a Unit (0x415590; this is not `in_building`, which is +0x20, gameplay.md 7.3.2 [O, exe-decomp 0x50d520.c]), and, if it has a Building extender (0x413200, index 0x4131a0), its `can_attack` byte +0x75 is set; is_crazy also needs 0x70c000; the fog test 0x59bf20 must say visible.
 - `can_attack` is set once the building's health percent is strictly above `m2Building_CanBeAttacked` (12 shipped) and never cleared (Building notify 9, 0x54b0f4).
 - Buildings have RPG rows (`<Buildings>` in rpg_params, e.g. guild_hunter maxHealth 450, no defence) and `{"Health" {value_new {rpg_building}}}`, so a hit on a building is the same ComputeHit/ApplyHit with defence 0 (recorded rat → castle and rat → peasant_house1 hits match bit for bit).
 - Destruction: health 0 → BuildingDeath (vt 0x8988d0) / 0x547eb0; the units inside come out. Observed (REA ev_4c600b6e…): zones with flag 0x40 are disabled and `eZones::UpdateAreas`/`UpdatePnet` run, so the building stops blocking at once (port: `World::kill`); fire FX 0x547320(100, 0); a structure with no `+0xa4` is deleted now, otherwise `SoftDeleter` (0x745080 → 0x744ff0, ev_6dee04e4…) deletes it after 6.0 s, its soft link `+0xe8` likewise. The ruin seen in those 6 s: the port draws the building's pieces fallen and fading (`models.rs`, `pieces::fall` at 100 % damage) and hides the static draw [unconfirmed: which model the game shows].
@@ -1121,10 +1120,37 @@ rogue), rats, greater rats, ratmen, skeletons, guards and buildings:
   bit; 23 of the SetMax arguments are the hero maxHealth formula at the new level.
 - 23020 Health::SetValue calls (clamp) bit for bit.
 
+The recorder now also logs each spawn roll (`roll`: 0x66c840 with the generator
+before and after) and both sides' cache blocks (`ac`/`tc`, RPGModule +0x30; `as`/`ts`,
+the second EffectorParams block at +0x98, which stayed neutral in every record). A
+second hidden run on single_01 (pid 55792: Kingdom Bot, 15 hero classes including the
+expansion heroes, rats, ratmen, wolves, bears, skeletons, archer skeletons, zombies,
+ghosts; recordings `combat4a/4b-55792.jsonl`) gives [R]:
+
+- **61 of 61 spawn rolls** bit for bit, generator state and counter after the four
+  draws included; every rolled base is the def's rpg_params row, and every later hit
+  carries the rolled block (1693 hits).
+- **3784 of 3784 hits** with both cache blocks recorded: raw, damage and experience
+  bit for bit (melee 3181, missile 349, magic 254; heroes with bought items, perks and
+  spells, slowed or cursed monsters). The 504 hits of the first part of the run were
+  recorded before the cache offset was fixed; with def items (`oracle_items.rs`) all
+  504 match. With def items alone 3734 of the 3784 later hits match; the 50 others are
+  hero hits whose recorded caches show purchases or buffs (and match with them).
+- Over all four recordings (6183 hits) every hit is checked except the 22 of
+  `combat2-14432` whose attacker's random block was never recorded (five heroes that
+  do not appear again; 414 hits of that run take the block of the same entity from
+  `combat3-14432`).
+- SetMax on a building (6 upgrade calls) keeps the value: the owner has a Building
+  extender (index 0x4131a0), so 0x56d5b0 only stores the maximum and re-clamps the
+  value (0x442f50) [O REA read_function_instructions
+  ev_92d2e2cd45de0d5781345240ac0ecc2b0947626e3a026571471ccd339ccd6759; R]; other
+  owners keep `f32(value / max)` (`Health::set_max_building` / `set_max`).
+
 ### 4.10 Port in the playable game (`crates/m2/src/world/fight.rs`)
 
-- Each entity carries a `Fighter`: RPG blocks (`m2_game::combat::rpg_of`, random block
-  zero [I]), Level (def `Level` block), perks, per-action cooldowns, the swing in
+- Each entity carries a `Fighter`: RPG blocks (`m2_game::combat::rpg_of`; a hero
+  created by `spawn_unit_at` rolls its random block, section 4.12, map-placed units keep
+  it zero [I]), Level (def `Level` block), perks, per-action cooldowns, the swing in
   progress, and `can_attack` for buildings.
 - A fight chooses the action like 0x52bbc0 (score 0x4a2670, strictly highest from -0.5)
   among harm actions that target enemies, are off cooldown, within `minUnitLevel`, whose
@@ -1145,12 +1171,40 @@ rogue), rats, greater rats, ratmen, skeletons, guards and buildings:
 ### 4.11 Open combat questions
 
 - [I] Target choice in the port is the nearest attackable enemy, not the allure order.
-- [U] The random stat block draw at spawn. (The cache block from items and guard bonuses:
-  gameplay.md §7.5, recording-checked.)
+- [I] Where a hero's four spawn-roll draws fall among the other synced draws of a hire
+  (the roll itself is recording-checked, section 4.12).
+- [I] Heroes placed by a map (not spawned) keep a zero random block in the port; a save
+  carrying `unitclassrandomization` clears the module's roll flag (0x66cc40) so a
+  loaded hero keeps its saved block [O].
 - [U] Mana use by actions (actions with a mana cost are not chosen in the port).
 - [unconfirmed] The ruin's look for its 6 s (section 4.8a); the port shows the fallen pieces.
 
-- [U] Relation codes 2 vs 3.
+- [O] Relation codes 2 vs 3: the relation enum is read by 0x556760: `neutral` 0, `enemy` 1, `ally` 2, `same` 3 (MCP procedure_pseudo_code ev_710548070539691e5dffeeb6fdb627193ee9984f87dc906f0bbc8690a5c38200). 2 is an allied kingdom, 3 the same kingdom.
+
+### 4.12 The spawn stat roll
+
+- RPGModule's ctor 0x66d700 sets the roll flag +0x1a4; notify 7 (0x66da70) calls
+  0x66d5a0, which, while the flag is set and the owner passes the class test 0x572060,
+  clears it, calls 0x66c840(module +0x104, *(module +0x100)) and sends notify 0x35 (the
+  maximum health and mana are re-read keeping their ratio). [O exe decompile-all
+  0x66d5a0, 0x66da70, 0x66d700; callers of 0x66c840 are 0x66d5a0 and 0x4ae6d0, REA
+  procedure_callers ev_67642fcfe76eab57b6453a80cadaf01d6f7e77cb4d9d4e932516bde671052976]
+- 0x66c840(dst, base) makes four synced draws in the order agility, strength, stamina,
+  intellect. Each is `r = (state >> 8) % 11 - 5` (the `mul 0xba2e8ba3; shr 3` divide by
+  11), and the stat is `max(r, _ftol2(1.0 - base))`, stored as f32: the block lies in
+  -5..5 and keeps `base + rnd >= 1`. [O REA read_function_instructions
+  ev_95428aab7f038da905087840b085107a33a64c449f54ca8e96f37c71cc7a6234; 0x7f3840 is the
+  CRT float-to-int helper (decompile-all text, REA address_name
+  ev_200355acb6367699788975f0c174e82764412b679f29a00337b32b72f5e8dc76); R: 61 of 61
+  recorded rolls] Port: `m2_sim::combat::roll_random_stats`, called by the world when
+  it spawns a hero (`roll_spawn_stats` in `crates/m2/src/world/mod.rs`).
+- Only heroes roll [R: every recorded roll was a `hero_*` unit, every other unit's block
+  is zero; I: the class tag at 0xacb734 read as `hero`]. The block lives at RPGModule
+  +0x104 (interface +0xec): str, agi, int, sta, then the rest of a 14-float block.
+- RPGModule layout used by the recorder [R]: +0x28 an EffectorParams (vtables at +0x28
+  and +0x2c) whose first block at +0x30 is the cache (guard_veteran's halberd dps_hth 1
+  at +0x4c, hero_dwarf's armour defences 20/30/30 at +0x58..+0x60) and whose second block
+  at +0x98 stayed neutral; +0x100 the rpg_params row; +0x104 the random block.
 - [U] The `speed` effect's second stat.
 - [U] The spell damage path (outside UnitAction).
 - [U] Mana regeneration.
@@ -1256,7 +1310,7 @@ Order inside one `NextQuant`. [O] except where marked [I].
 1. `SpeedUpdate`; `time += trunc(delta*1000)`; `current = time`.
 2. Event 0x3308, global router:
    1. MP `UpdateInQuant` (user actions for this turn).
-   2. InfrequentQuantManager game sections (Vision 0.5 s, KeepPopulation 1.5 s, Upgrades 0.5 s [I]).
+   2. InfrequentQuantManager game sections (Vision 0.5 s, KeepPopulation 1.5 s, Upgrades 0.5 s [O, 1.12]).
    3. Other global handlers [I order].
 3. Event 0x3308, scene router → `eScene`:
    1. UID requant.

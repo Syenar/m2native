@@ -535,6 +535,134 @@ let pcm = audio.render_offline(frames);
 - `sounds info NAME`, `sounds playlists [FILTER]`, `sounds decode FILE OUT.wav`.
 - `sounds compare [--ffmpeg PATH] [--only wav|mp3] [--limit N]` and `sounds adpcm [--ffmpeg PATH]`. The ffmpeg path can also come from env `M2_FFMPEG`.
 
+## World sound (`crates/m2/src/sound.rs`)
+
+The game's world sound, ported from Majesty2.exe with REA. `WorldSound`
+reads the world and its events once per drawn frame and drives the
+`Engine`. It borrows the world read-only and draws only the audio engine's
+generators (`crt`, `sound.rng`), so the lockstep simulation and its state
+hash do not see it. The world only adds events: `Event::Hit`,
+`Event::Ask`, `Event::CastAt`. Labels: [O] read in the code, [R] confirmed
+by running (port tests), [I] inferred.
+
+All world sounds go through two callers of `xScene::xSound::Start`: the desc
+player 0x67a800 and the ask queue 0x67d810 [O]. REA callers of 0x67a800 (evidence
+`ev_aefc6ada592946ab4fb9fa0c29424f35dfad71c9e2ad00c9057189f85cb6426f`):
+0x490c70, 0x490cb0, 0x4910a0, 0x491370, 0x491cb0, 0x4921e0, 0x4e1f60,
+0x4e21f0, 0x67bcd0.
+
+* **Desc player** (0x67a800) [O]: a desc is a file (`{param {name}
+  {looped} {posi}}`) or a playlist template. A template picks one desc
+  with `rand() % n` (0x496430). Positional descs play in 3-D at the owner
+  (+0x54), the others in 2-D. Instant descs are fire-and-forget. The port
+  matches template names case-insensitively [I].
+* **Event codes** (table at 0x492a20) [O]: 0 generic, 1–3 motive, 4/5 one
+  past ill / to full, 6 destroied, 7 is_building, 8 material_hit, 9/10
+  building / ready is_selected, 0xb anim_reach_frame, 0xc people_ambient,
+  0xd chest_opening, 0xe/0xf/0x10 75/50/25 live, 0x11/0x12 caravan
+  exited / arrived (strings at 0x88b278.., evidence
+  `ev_fb24b55b30843004d10bfbfe5dbe4677c9e4b399dbc92d48b8d9c033df54cbfa`).
+* **Hits** [O]: ApplyHit 0x4d2d80 raises event 8 through 0x679830 (call at
+  0x4d2fa7, evidence
+  `ev_f3a3858f6e8a68b59d5749664233cd81d2e99491102b12a7d1e35247cc547d11`,
+  `ev_9b2b2e4eef3efb4aee61d40fab00e4a28a99eb9a995966b1b55c64f621b7954b`)
+  once |damage| >= 1e-5. 0x4e21f0 plays the attacker's `attackprop` × the
+  target's `hitprop` material playlist (0x496520,
+  snd_material_playlists.xml) at the target, then the target's
+  `cryhitprop` template. Properties come from the def's `snd_props`.
+  Equipping a weapon or armour sets them from unit_decour.xml
+  `s_soundtype` (0x58da30) [I]. The port reads the equipped item's type
+  first.
+* **Frame sounds** [O]: the FSM's `{AnimName "clip" {frame n "TAG"}}`
+  sends notify 0x38 when the clip reaches frame n (0x4c85f0; frame −1 is
+  the clip's end, notify 0x37). The sound extender (0x679c90) plays the
+  template named by a tag ending in `_snd` at the owner (0x4e1f60). It does
+  this only when the entity is visible to the player (0x574690) [I]. The
+  port takes the clip and frame from the drawn model (`Models::unit_clip`).
+  It fires the frames passed since the last drawn frame. No sounds play
+  without a loaded model.
+* **Buildings** [O]: the health change 0x542af0 (assembly evidence
+  `ev_43f9d1b9c7652a5ee9ce64442a88750abb5abc6501d71c6728a16bc53b21b492`).
+  When built and the ceilings differ by at least 1, crossing 25, else 50,
+  else 75 raises 0x10/0xf/0xe (0x4e2090, both ways). Full health stops
+  `building_is_building`. Rising health under construction plays it
+  (looped). Zero health raises `building_destroied`, instant. The group
+  (DestroyableBGroup 0x4921e0) stops all states on destruction. It doesn't
+  restart a playing state, and a fire state stops the other two.
+  `building_people_ambient` starts when the first unit enters (0x4e2000 ←
+  0x56c2f0) and stops when the last leaves [I].
+* **Selection** [O]: 0x4e2180 (from the UI 0x622fb0/0x623b10) raises 9
+  under construction, else 10, as instant 2-D descs. Heroes have an empty
+  `sound` group, so selecting a unit is silent.
+* **Generic groups** [O] (0x490ea0 reads `timer {range} {rand}`): next =
+  now − round((range + (rand() % 100000) · rand · 1e-5) · −1000) ms
+  (0x490e30). The CRT `rand()` is 15-bit, so the spread is only
+  0–0.328 · rand s. A hen with range 45 and rand 5 plays every 45–46.6 s
+  [R]. 0x4910a0 stops the sound, plays it and reschedules. Without a
+  timer, the sound plays when the owner appears (0x490cb0). A looped desc
+  (flag +0x34 [I]) starts again on any quant it is not playing. The
+  recording shows the out-of-range river emitters retried every quant [R].
+* **Map emitters** [O][R]: map entities can carry their own `"sound"` node,
+  which replaces the def's groups. They are mostly `dummy_snd` (612 in
+  the maps: rivers, lakes, swamps, birds), plus some hens and reeds.
+  `WorldSound::load_map` reads them from `{map}/map`.
+* **Asks** [O] (Ask 0x680820, callers evidence
+  `ev_a06bf0d06de2e772a1301a5b9d9fb174c176cff4132bdbeb43a3213b933dc1b7`;
+  0x680390, assembly
+  `ev_90721cad4287b90fb6df861faa51c3355baaf47c2113f23ceaff8cbd953d0459`):
+  * Gates: the player's own units only, outside buildings (flag +0xb4).
+    The camera must be within `rangeMax` = 100 (squared, 0x6807d0).
+  * Lookup: the row is the first class in the 36-entry type list
+    (0x67ddc0). The column is one of 19 events. The loader 0x67f6d0 lets
+    the last copy win.
+  * Draws: `std >> 8` · 2^−24 < prob. Then the variant (0x67d6c0). Then the
+    unit's skip counter (≤ 100 remembered units): a new count is
+    min + std % range, or the old count − 1 while it is ≥ 1.
+  * Queue: at most 16 entries, one per (type, event). With
+    `use_skip_counter` set, it skips while the counter is running. The
+    delay is std · (max−min) · 2^−24 + min seconds.
+  * Playback (0x67d810): 3-D at the unit when due. The sound follows the
+    unit (`UpdatePosition`) and ends with it.
+  * Callers per event: hero/help from Behaviour (0x4b63f0, 0x4b6980),
+    level_up (0x56af00), and task starts. Task starts are explore 0x504ab0,
+    attack/protect 0x5066d0/0x5031c0, search 0x51dbd0, purchase 0x518e60
+    (`ev_a502dbd1655a5e7275bb71976696c45143c569d520e4d505bb59730b44ec8198`),
+    treatment 0x5215a0
+    (`ev_b16267247c2da902f509ef35f21539472d5624250c248ab635061751ac0be28e`),
+    repair 0x51ba60, and safety 0x511910/0x5129f0.
+  * The original draws from the global `xRnd::std`. The port uses
+    `Engine.sound.rng` [I]. Theft, loot, fight, pay and collect duty voice
+    as their task starts [I]. The original voices them at a later step of
+    the task.
+* **Advisor** [O]: a script message whose key starts with `#` has a voice
+  line `music/voice/#key.mp3` (0x49cdc0 → 0x49c630). It plays on the
+  `message` music channel, which ducks the rest.
+* **Player spells** [I]: the spell's `player_spell_gfx` effect is looked up
+  in snd_effect.xml and played at the cast point. The fx system's own
+  lookup was not traced.
+
+Recording [R]: tools/oracle/record_sound.js hooks audio.dll's
+`eManager::Alloc` and logs each name, flags, position and Majesty2.exe
+return addresses. A hidden single_01 run of 304 s logged 44,440 tries:
+* map emitters through 0x491105 (quant) and 0x666b1d (attach);
+* peasant and tax collector asks through the queue 0x67d8d6;
+* `effects/indicators/loot_coins_chimes` through the generic attach
+  0x490cef;
+* `misc/door_open` / `misc/door_close` from the building door animation
+  (return 0x535d98, outside the desc player; not ported).
+
+`oracle_sound_emitters` (`M2_ORACLE_SOUND=<jsonl>`) replays two checks from
+the recording. The emitters tried on the first quant must equal the map's
+untimed groups, name and position. Every timed emitter's gaps must fit the
+0x490e30 formula. Both pass on the recording.
+
+Tests: `sound::tests` covers the thresholds and health events and parses
+the install's data. It also runs single_01 with three warriors against a
+rogue house [R]. The run plays metal-on-wood hits, the three fire states in
+order, the crash and two warrior voices (attack, new level). Every name
+resolves and starts. Nothing is checked against a recording of the
+original yet.
+
 ## Gaps
 
 - **Miles' inner loops** were not read: mix accumulation, ramp length and resampler. The implementation is the natural reading of the traced set-up code.
@@ -542,3 +670,9 @@ let pcm = audio.render_offline(frames);
 - **Pause/Preload** internals of `eBuffer` were not read. Preload decodes into the buffer cache.
 - **Merge precedence** for duplicate names (the first template wins) follows the linear lookups, not a traced merge rule.
 - **x87 precision.** Maths runs in f64 with f32 stores where the original stores floats. The original's x87 precision control under D3D9 (24- or 53-bit) was not checked.
+- **World sound** is checked against the original only for map emitters and timers (see "World sound"); hits, buildings, frame sounds and asks were not in the recorded run's view. Not ported:
+  * building door open/close sounds (door animation, return 0x535d98);
+  * chest opening and caravan exited/arrived (0x679e30, raised by 0x428ff0 and others);
+  * event-log voices beyond `#id` messages (VoiceNotifier);
+  * hero skill effect sounds (snd_effect.xml through the fx system);
+  * motive and one-past-ill / one-to-full events (no data uses them [I]).

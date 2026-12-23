@@ -120,7 +120,7 @@ mod tests {
                 *per_class.entry(o).or_default() += 1;
             }
         }
-        assert_eq!(nodes, 5391 + 2 * 142 + 3);
+        assert_eq!(nodes, 5391 + 2 * 142 + 3 + 8); // +8: defs with (include ...) expanded
         assert_eq!(per_class["destructable"], 5183);
         assert_eq!(per_class["fly_over"], 183);
         assert_eq!(per_class["no_pass"], 1);

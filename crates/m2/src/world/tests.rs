@@ -123,8 +123,12 @@ fn install_recruit_a_warrior() {
     assert_eq!(w.ents.values().filter(|e| e.def.name == hero).count(), before + 1);
     let h = w.ents.values().find(|e| e.def.name == hero).unwrap();
     assert_eq!(h.home, Some(guild));
-    // (stamina 15 + maxHealth 12) x (level 1 + 2) x 1.2
-    assert!((h.max_hp - 97.2).abs() < 0.01, "{}", h.max_hp);
+    // (rolled stamina + stamina 15 + maxHealth 12) x (level 1 + 2) x 1.2, at
+    // full health: the spawn roll (0x66c840) gives stamina -5..5.
+    let sta = h.fighter.rpg.as_ref().unwrap().rnd.stat[3];
+    assert!((-5.0..=5.0).contains(&sta) && sta.fract() == 0.0, "{sta}");
+    assert!((h.max_hp - (sta + 27.0) * 3.6).abs() < 0.01, "{} {sta}", h.max_hp);
+    assert_eq!(h.hp, h.max_hp);
 }
 
 /// single_01's objectives: the main quest launches at the start, and once

@@ -11,7 +11,7 @@
 //! ```text
 //! m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]
 //! m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]
-//!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW]] [--menu NAME] [--size WxH]
+//!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y]] [--menu NAME] [--size WxH]
 //! m2 --map NAME --ticks N --headless      (the world tick alone; prints its state hash and explored share)
 //! ```
 //!
@@ -23,14 +23,22 @@
 //! button) opens the in-game menu: save, load, restart, leave.
 
 mod audio;
+mod bars;
 mod dialogs;
 mod game;
 mod hud;
 mod menu;
 mod missions;
 mod models;
+mod options;
+mod optionswin;
+mod selection;
 mod painter;
+mod panels;
+mod questlog;
 mod saves;
+mod visuals;
+mod sound;
 mod world;
 
 use std::path::PathBuf;
@@ -55,7 +63,7 @@ use painter::UiPainter;
 use world::{Command, Event};
 
 const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]\n       \
-                     m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW]] [--menu NAME] [--size WxH]\n       \
+                     m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y]] [--menu NAME] [--size WxH]\n       \
                      m2 --map NAME --ticks N --headless";
 
 struct Opts {
@@ -65,13 +73,17 @@ struct Opts {
     shot: Option<String>,
     ticks: u32,
     size: (u32, u32),
-    fullscreen: bool,
+    /// `--fullscreen` / `--windowed`; else the profile's options.
+    fullscreen: Option<bool>,
     menu: String,
     mute: bool,
     seed: u32,
     select: Option<String>,
     distance: Option<f32>,
     headless: bool,
+    /// `--fxdemo`: a shot of the game's effects (heroes with gear, a fight
+    /// with missiles, a damaged castle).
+    fxdemo: bool,
     /// Shots: buy this building at the castle before the ticks run.
     build: Option<String>,
     /// Shots: place a flag (attack, protect, fear, explore) before the ticks.
@@ -80,6 +92,12 @@ struct Opts {
     open: Option<String>,
     /// Shots: be placing this building, the cursor at the screen's centre.
     place: Option<String>,
+    /// Shots: every health bar (the `all` mode).
+    bars: bool,
+    /// Shots: the selection's entity card.
+    card: bool,
+    /// Shots: the cursor here (tool tips, hint panel).
+    cursor: Option<(i32, i32)>,
 }
 
 fn parse() -> Result<Opts> {
@@ -90,17 +108,21 @@ fn parse() -> Result<Opts> {
         shot: None,
         ticks: 0,
         size: (1280, 720),
-        fullscreen: true,
+        fullscreen: None,
         menu: "MENU_MAIN".into(),
         mute: false,
         seed: 1,
         select: None,
         distance: None,
         headless: false,
+        fxdemo: false,
         build: None,
         flag: None,
         open: None,
         place: None,
+        bars: false,
+        card: false,
+        cursor: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -117,16 +139,24 @@ fn parse() -> Result<Opts> {
             "--flag" => o.flag = Some(args.next().context("--flag KIND")?),
             "--open" => o.open = Some(args.next().context("--open GROUP")?),
             "--place" => o.place = Some(args.next().context("--place RAW")?),
+            "--bars" => o.bars = true,
+            "--card" => o.card = true,
+            "--cursor" => {
+                let s = args.next().context("--cursor X,Y")?;
+                let (x, y) = s.split_once(',').context("--cursor X,Y")?;
+                o.cursor = Some((x.parse()?, y.parse()?));
+            }
             "--seed" => o.seed = args.next().context("--seed N")?.parse()?,
             "--size" => {
                 let s = args.next().context("--size WxH")?;
                 let (w, h) = s.split_once('x').context("--size WxH")?;
                 o.size = (w.parse()?, h.parse()?);
             }
-            "--fullscreen" => o.fullscreen = true,
-            "--windowed" => o.fullscreen = false,
+            "--fullscreen" => o.fullscreen = Some(true),
+            "--windowed" => o.fullscreen = Some(false),
             "--mute" => o.mute = true,
             "--headless" => o.headless = true,
+            "--fxdemo" => o.fxdemo = true,
             "--help" | "-h" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -157,13 +187,25 @@ fn main() -> Result<()> {
     }
     let gui = Gui::load(&vfs).context("loading the interface")?;
     let store = SaveStore::default_profile();
+    // The player's options (m2_options.set in the port's profile).
+    let settings = options::Settings::load(&vfs, &store.profile);
     let audio = if o.mute { None } else { audio::Audio::new(vfs.clone()) };
+    if let Some(a) = &audio {
+        a.apply_options(&settings.audio());
+    }
+    let mut o = o;
+    if options::Settings::path(&store.profile).exists() && o.size == (1280, 720) {
+        if let Some(r) = settings.resolution() {
+            o.size = r;
+        }
+    }
     let el = EventLoop::new()?;
     let mut app = App {
         instance: Some(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())),
         gfx: None,
         screen: Screen::Start,
-        fullscreen: o.fullscreen,
+        fullscreen: o.fullscreen.unwrap_or_else(|| settings.fullscreen()),
+        settings,
         vfs,
         gui,
         audio,
@@ -254,6 +296,48 @@ fn readback(device: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture, w: 
 }
 
 /// `--shot`: the menu, or a mission after `--ticks` quants, to a PNG.
+/// `--fxdemo`: next to the castle a level 15 death knight in the best
+/// armour and sword, a hunter and a mage with a pack of rats to shoot at,
+/// and the castle at 40 % health. Returns the knight.
+fn visuals_demo(game: &mut Game) -> Option<world::Id> {
+    use m2_game::items::Item;
+    let c = game.castle()?;
+    let cp = game.world.ents[&c].pos;
+    let p = game.world.player;
+    let at = |dx: f32, dy: f32| m2_sim::loco::V2::new(cp.x + dx, cp.y + dy);
+    println!("fx demo: {} actions with effects, {} unit looks", game.visuals.looks.actions.len(), game.visuals.looks.units.len());
+    let mut knight = None;
+    for (raw, dx, dy, lvl) in [("hero_death_knight", 16.0, 8.0, 15u32), ("hero_warrior", 17.0, 5.0, 12), ("hero_hunter", 18.0, 1.0, 8), ("hero_mage", 18.0, -2.0, 8)] {
+        let Some(id) = game.world.spawn_unit_at(raw, at(dx, dy), p, None) else {
+            println!("fx demo: no {raw}");
+            continue;
+        };
+        let e = game.world.ents.get_mut(&id)?;
+        e.fighter.level.level = lvl;
+        let class = e.def.name.clone();
+        if let Some(u) = game.visuals.looks.units.get(&class) {
+            let best = u.armour.keys().max().copied().unwrap_or(0);
+            game.world.give_item(id, Item::Armour { class: class.clone(), grade: best });
+        }
+        if raw == "hero_death_knight" {
+            game.world.give_item(id, Item::Weapon("hero_death_knight_sword05".into()));
+            knight = Some(id);
+        }
+        knight.get_or_insert(id);
+    }
+    let foe = (0..game.world.kingdoms.list.len()).find(|&k| Some(k) != p && p.is_some_and(|p| game.world.war.get(p).and_then(|w| w.get(k)).copied().unwrap_or(false)));
+    for k in 0..5 {
+        game.world.spawn_unit_at("beast_rat", at(28.0 + k as f32, 2.0 + k as f32), foe, None);
+    }
+    let e = game.world.ents.get_mut(&c)?;
+    e.hp = e.max_hp * 0.4;
+    // The knight's level up effect (the Level extender's notify 0x35).
+    if let Some(k) = knight {
+        game.world.events.push(world::Event::LevelUp(k, 15));
+    }
+    knight
+}
+
 fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
     let (w, h) = o.size;
     let g = gpu::Gpu::headless()?;
@@ -279,6 +363,7 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         let mut game = Game::load(vfs.clone(), &gui, map, o.seed, (w, h))?;
         println!("loaded {} in {:.1} s", game.scene.title, t0.elapsed().as_secs_f32());
         let mut r = Renderer::new(device.clone(), queue.clone(), &game.scene);
+        apply_shadows(&mut r, &options::Settings::load(&vfs, &SaveStore::default_profile().profile));
         let t1 = std::time::Instant::now();
         game.frame(world::TICK_MS);
         let castle = game.castle();
@@ -317,9 +402,15 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                 }
             }
         }
+        let demo = o.fxdemo.then(|| visuals_demo(&mut game)).flatten();
         for _ in 0..o.ticks {
             game.frame(world::TICK_MS);
+            if o.fxdemo {
+                // Pose the units every frame: effects ride on their bones.
+                game.upload(&mut r);
+            }
             for ev in std::mem::take(&mut game.events) {
+                game.hud.panels.log_event(&gui, &game.world, &ev);
                 match ev {
                     Event::Message(m) => {
                         let now = game.world.now();
@@ -372,6 +463,15 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                 game.hud.menu.group = "castle_build_in_progress".into();
             }
         }
+        if let Some(id) = demo.filter(|_| o.select.is_none()) {
+            game.focus(Some(id));
+            if let Some(fx) = &game.fx {
+                for (p, e) in fx.failed.iter().take(10) {
+                    println!("fx failed {p}: {e}");
+                }
+            }
+            println!("fx: {} running, {} particles, {} missiles in flight", game.fx.as_ref().map_or(0, |f| f.len()), game.fx.as_ref().map_or(0, |f| f.particle_count()), game.visuals.flights.len());
+        }
         if let Some(d) = o.distance {
             let c = &mut game.cam.cam;
             c.cfg.distance_min = c.cfg.distance_min.min(d);
@@ -381,6 +481,11 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         // `--menu` over a mission: one of the in-game windows.
         if !o.menu.eq_ignore_ascii_case("MENU_MAIN") {
             let mut d = Dialog::open(&gui, &vfs, &o.menu, Dialog::kind_of(&o.menu), (w as i32, h as i32))?;
+            match d.kind {
+                Kind::QuestLog => d.quests = Some(questlog::QuestLog::new(&game.world)),
+                Kind::Options => d.options = Some(optionswin::OptionsWin::new(&vfs, options::Settings::load(&vfs, &SaveStore::default_profile().profile), &[(1920, 1080), (1680, 1050), (1280, 1024), (1024, 768)])),
+                _ => {}
+            }
             if d.kind == Kind::Save || matches!(d.kind, Kind::Load { .. }) {
                 let store = SaveStore::default_profile();
                 d.missions = missions::single_missions(&vfs, &gui.loc);
@@ -422,6 +527,15 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                 game.pointer = spot;
             }
             game.hud.update(&game.world, game.sel);
+        }
+        game.bars_all |= o.bars;
+        if o.card {
+            game.hud.update(&game.world, game.sel);
+            game.hud.toggle_card();
+        }
+        if let Some((x, y)) = o.cursor {
+            game.hud.input(m2_ui::Input::Move { x, y });
+            game.hover(x as f32, y as f32, w, h);
         }
         game.upload(&mut r);
         r.render(&view, fmt, w, h, &game.view(w, h));
@@ -466,6 +580,24 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
     Ok(())
 }
 
+/// The shadow type of the player's `shadow_quality` (the map's size stays
+/// as the renderer made it).
+fn apply_shadows(r: &mut Renderer, s: &options::Settings) {
+    use m2_render::shadow::{ShadowQuality as Q, ShadowSettings};
+    let q = [Q::Off, Q::Low, Q::Medium, Q::High, Q::Highest][s.shadow_quality().min(4)];
+    r.shadow_settings.kind = ShadowSettings::for_quality(q).kind;
+}
+
+/// A key's name as the profile's `key_bindings` write it.
+fn key_name(k: &Key) -> Option<String> {
+    match k {
+        Key::Character(c) => Some(c.to_string()),
+        Key::Named(NamedKey::Space) => Some("Space".into()),
+        Key::Named(n) => Some(format!("{n:?}")),
+        _ => None,
+    }
+}
+
 /// Fullscreen is borderless windowed (Alt+Tab is instant); Alt+Enter toggles it.
 fn display_mode(fullscreen: bool) -> Option<Fullscreen> {
     fullscreen.then_some(Fullscreen::Borderless(None))
@@ -493,6 +625,8 @@ struct App {
     gfx: Option<Gfx>,
     screen: Screen,
     fullscreen: bool,
+    /// The player's options and hot keys.
+    settings: options::Settings,
     vfs: Arc<Vfs>,
     gui: Gui,
     audio: Option<audio::Audio>,
@@ -524,8 +658,10 @@ impl App {
 
     fn open_menu(&mut self, name: &str) -> Option<Menu> {
         let (w, h) = self.size();
+        let modes = self.modes();
         match Menu::new(&mut self.gui, &self.vfs, name, w as i32, h as i32, self.store.clone()) {
-            Ok(m) => {
+            Ok(mut m) => {
+                m.modes = modes;
                 if let Some(a) = &self.audio {
                     a.menu_music();
                 }
@@ -562,7 +698,8 @@ impl App {
         };
         match loaded {
             Ok(game) => {
-                let r = Renderer::new(g.device.clone(), g.queue.clone(), &game.scene);
+                let mut r = Renderer::new(g.device.clone(), g.queue.clone(), &game.scene);
+                apply_shadows(&mut r, &self.settings);
                 if let Some((img, _)) = &game.hud.minimap {
                     g.painter.update_image("minimap", img);
                 }
@@ -624,6 +761,7 @@ impl App {
     /// The in-game windows over the mission.
     fn overlay(&mut self, name: &str) {
         let (w, h) = self.size();
+        let modes = if name == "OPTIONS" { self.modes() } else { Vec::new() };
         let Screen::Game(g, _) = &mut self.screen else { return };
         let kind = match name {
             "LOAD_GAME" => Kind::Load { campaign: g.campaign.is_some() },
@@ -646,6 +784,8 @@ impl App {
                             d.sel = (!d.saves.is_empty()).then_some(0);
                         }
                     }
+                    Kind::QuestLog => d.quests = Some(questlog::QuestLog::new(&g.world)),
+                    Kind::Options => d.options = Some(optionswin::OptionsWin::new(&self.vfs, self.settings.clone(), &modes)),
                     _ => {}
                 }
                 d.refresh(&mut self.gui, &self.vfs);
@@ -686,7 +826,167 @@ impl App {
             }
             Act::MainMenu => self.leave_mission(),
             Act::Exit => self.screen = Screen::Start,
+            Act::Options(o) => self.options_act(o),
+            Act::Open(name) => {
+                if let Screen::Game(g, _) = &mut self.screen {
+                    g.overlay = None;
+                }
+                self.overlay(&name);
+            }
             _ => {}
+        }
+    }
+
+    /// A hot key in the game (the profile's `key_bindings`, defaults as
+    /// the game's own keys: docs/hud.md "Hot keys").
+    fn game_key(&mut self, k: &Key) {
+        use options::Bind as B;
+        let Some(bind) = key_name(k).and_then(|n| self.settings.keys.bind_of(&n)) else { return };
+        match bind {
+            // 0x626b30: F5 quick save (0x4ac480), F9 quick load (0x4abfb0).
+            B::QuickSave => {
+                self.save_game(None, SaveMethod::Quick);
+            }
+            B::QuickLoad => {
+                let Screen::Game(g, _) = &self.screen else { return };
+                let campaign = g.campaign.is_some();
+                if let Some(e) = self.store.quick(campaign) {
+                    self.relaunch(Launch::Save(e));
+                }
+            }
+            B::QuestLog => self.overlay("QUEST_LOG"),
+            _ => {
+                let Screen::Game(g, _) = &mut self.screen else { return };
+                match bind {
+                    B::Pause => {
+                        let p = g.world.clock.paused();
+                        g.command(Command::Pause(!p));
+                    }
+                    B::SpeedUp => {
+                        let s = (g.world.clock.speed * 2.0).min(4.0);
+                        g.command(Command::Speed(s));
+                    }
+                    B::SpeedDown => {
+                        let s = (g.world.clock.speed * 0.5).max(0.25);
+                        g.command(Command::Speed(s));
+                    }
+                    B::FocusPalace | B::BuildMenu => {
+                        let c = g.castle();
+                        g.sel = c;
+                        g.focus(c);
+                        if bind == B::BuildMenu {
+                            g.hud.update(&g.world, g.sel);
+                            g.hud.menu.group = "castle_build_guild".into();
+                        }
+                    }
+                    B::FocusSelection => {
+                        let s = g.sel;
+                        g.focus(s);
+                    }
+                    B::Info => {
+                        g.hud.update(&g.world, g.sel);
+                        g.hud.toggle_card();
+                    }
+                    B::Visitors => {
+                        if let Some(s) = g.sel {
+                            g.hud.panels.card = Some((s, panels::Tab::Visitors));
+                        }
+                    }
+                    B::FlagAttack | B::FlagProtect | B::FlagExplore | B::FlagFear => {
+                        use m2_game::targets::flags::FlagKind as F;
+                        let k = match bind {
+                            B::FlagAttack => F::Attack,
+                            B::FlagProtect => F::Protect,
+                            B::FlagExplore => F::Explore,
+                            _ => F::Fear,
+                        };
+                        g.hud.placing = None;
+                        g.hud.spell_mode = None;
+                        g.hud.flag_mode = Some(k);
+                    }
+                    B::Reward100 | B::Reward500 => {
+                        let by = if bind == B::Reward100 { 100.0 } else { 500.0 };
+                        let mine = g.sel.filter(|s| g.world.flags.iter().any(|f| f.id == *s && Some(f.kingdom) == g.world.player));
+                        if let Some(flag) = mine {
+                            g.command(Command::RaiseFlag { flag, by });
+                        }
+                    }
+                    B::Recruit => {
+                        if let Some(cmd) = g.recruit() {
+                            g.command(cmd);
+                        }
+                    }
+                    // The graveyard window is not carried out.
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// The display modes of the window's monitor (the options window's
+    /// resolution list).
+    fn modes(&self) -> Vec<(u32, u32)> {
+        let Some(g) = &self.gfx else { return vec![self.opts.size] };
+        let mon = g.window.current_monitor();
+        let mut v: Vec<(u32, u32)> = mon.map(|m| m.video_modes().map(|v| (v.size().width, v.size().height)).collect()).unwrap_or_default();
+        if v.is_empty() {
+            v.push(self.size());
+        }
+        v
+    }
+
+    /// Apply options: volumes, windowed or full screen (borderless, as
+    /// Alt+Enter), the window size when windowed, the health bar mode.
+    /// Graphics options the renderer reads at load (grass, reflection)
+    /// take effect with the next mission.
+    fn apply_settings(&mut self) {
+        let s = self.settings.clone();
+        if let Some(a) = &self.audio {
+            a.apply_options(&s.audio());
+        }
+        let full = s.fullscreen();
+        if let Some(g) = &self.gfx {
+            if full != self.fullscreen {
+                g.window.set_fullscreen(display_mode(full));
+            }
+            if !full {
+                if let Some((w, h)) = s.resolution() {
+                    let _ = g.window.request_inner_size(winit::dpi::PhysicalSize::new(w, h));
+                }
+            }
+        }
+        self.fullscreen = full;
+        if let Screen::Game(g, r) = &mut self.screen {
+            g.bars_all = s.bars_mode() == options::BarsMode::All;
+            apply_shadows(r, &s);
+        }
+    }
+
+    fn options_act(&mut self, a: optionswin::OptionsAct) {
+        use optionswin::OptionsAct as O;
+        let accept = matches!(a, O::Accept(_));
+        match a {
+            O::None => {}
+            O::Apply(s) => {
+                self.settings = *s;
+                self.apply_settings();
+            }
+            O::Accept(s) | O::Cancel(s) => {
+                self.settings = *s;
+                self.apply_settings();
+                // Accept writes m2_options.set (0x60dd40); Cancel only
+                // restores what the window opened with (0x60dd70).
+                if accept {
+                    if let Err(e) = self.settings.save(&self.store.profile) {
+                        eprintln!("options: {e:#}");
+                    }
+                }
+                // Back to the in-game menu it was opened from.
+                if let Screen::Game(g, _) = &mut self.screen {
+                    g.overlay = None;
+                }
+                self.overlay("MENU_INGAME");
+            }
         }
     }
 
@@ -735,6 +1035,7 @@ impl App {
                         self.screen = Screen::Loading(m, l);
                     }
                     MenuAction::Exit => self.screen = Screen::Start,
+                    MenuAction::Options(o) => self.options_act(o),
                     MenuAction::None => {}
                 }
             }
@@ -749,6 +1050,7 @@ impl App {
                 let (evs, over) = g.hud.input(input);
                 let acts: Vec<HudAction> = evs.iter().map(|e| g.hud.action(e)).collect();
                 let menu = acts.contains(&HudAction::Menu);
+                let quests = acts.contains(&HudAction::QuestLog);
                 let proceed = acts.contains(&HudAction::Proceed);
                 let replay = acts.contains(&HudAction::Replay);
                 for a in acts {
@@ -773,7 +1075,14 @@ impl App {
                             g.focus(c);
                         }
                         HudAction::Build { .. } | HudAction::CancelBuild | HudAction::CreateFlag(_) | HudAction::Command(_) | HudAction::BeginSpell(_) => g.hud_action(&a),
-                        HudAction::Menu | HudAction::Proceed | HudAction::Replay | HudAction::None => {}
+                        HudAction::Select { id, focus } => {
+                            g.sel = Some(id);
+                            if focus {
+                                g.focus(Some(id));
+                            }
+                        }
+                        HudAction::LookAt(x, y) => g.look_at(x, y),
+                        HudAction::QuestLog | HudAction::Menu | HudAction::Proceed | HudAction::Replay | HudAction::None => {}
                     }
                 }
                 if !over {
@@ -792,6 +1101,8 @@ impl App {
                 // The in-game menu button opens MENU_INGAME, as Escape.
                 if menu {
                     self.overlay("MENU_INGAME");
+                } else if quests {
+                    self.overlay("QUEST_LOG");
                 } else if proceed {
                     self.proceed();
                 } else if replay {
@@ -855,7 +1166,18 @@ impl App {
             }
             Screen::Game(gm, r) => {
                 gm.frame(ms.max(1));
-                for ev in std::mem::take(&mut gm.events) {
+                let events = std::mem::take(&mut gm.events);
+                if let Some(a) = &self.audio {
+                    // The listener first: 3-D sounds beyond their folder's
+                    // range from it do not start.
+                    a.listener(gm.cam.cam.eye(), gm.cam.cam.target);
+                    let eye = gm.cam.cam.eye().to_array();
+                    let view = sound::View { world: &gm.world, models: &gm.models, eye, selected: gm.sel };
+                    let ws = &mut gm.sound;
+                    a.engine(|e| ws.frame(e, &view, &events));
+                }
+                for ev in events {
+                    gm.hud.panels.log_event(&self.gui, &gm.world, &ev);
                     match ev {
                         Event::Message(key) => {
                             let now = gm.world.now();
@@ -889,9 +1211,6 @@ impl App {
                         Event::Unsupported(what) => eprintln!("mission script: {what} is not carried out yet"),
                         _ => {}
                     }
-                }
-                if let Some(a) = &self.audio {
-                    a.listener(gm.cam.cam.eye(), gm.cam.cam.target);
                 }
                 gm.hud.update(&gm.world, gm.sel);
                 gm.upload(r);
@@ -985,7 +1304,13 @@ impl ApplicationHandler for App {
                 }
                 g.window.request_redraw();
             }
-            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.modifiers = m.state();
+                // Holding Alt shows every health bar (0x628570).
+                if let Screen::Game(g, _) = &mut self.screen {
+                    g.bars_alt = self.modifiers.alt_key();
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 if let (Some(MouseButton::Middle | MouseButton::Right), Some((lx, ly)), Screen::Game(g, _)) = (self.drag, self.last, &mut self.screen) {
                     g.cam.cam.rotate_pixels((position.x - lx) as f32, (position.y - ly) as f32);
@@ -1064,52 +1389,46 @@ impl ApplicationHandler for App {
                         _ => {}
                     }
                 }
+                // The options window: Escape cancels, Enter accepts; the
+                // quest log closes on Enter, Escape and its own key (0x60a280).
+                let opts_dlg = match &self.screen {
+                    Screen::Game(g, _) => g.overlay.as_ref().and_then(|d| d.options.as_ref()),
+                    Screen::Menu(m) => m.dlg.options.as_ref(),
+                    _ => None,
+                };
+                let enter = matches!(event.logical_key, Key::Named(NamedKey::Enter));
+                if let (Some(o), true) = (opts_dlg, enter || matches!(event.logical_key, Key::Named(NamedKey::Escape))) {
+                    let a = o.key(enter);
+                    if let Screen::Menu(m) = &mut self.screen {
+                        m.open(&mut self.gui, &self.vfs, "MENU_MAIN").ok();
+                    }
+                    self.options_act(a);
+                    return;
+                }
+                let quest_log = matches!(&self.screen, Screen::Game(g, _) if g.overlay.as_ref().is_some_and(|d| d.kind == Kind::QuestLog));
+                if quest_log && (enter || key_name(&event.logical_key).is_some_and(|k| self.settings.keys.bind_of(&k) == Some(options::Bind::QuestLog))) {
+                    self.overlay_act(Act::Close);
+                    return;
+                }
                 let in_overlay = matches!(&self.screen, Screen::Game(g, _) if g.overlay.is_some());
                 match (&mut self.screen, &event.logical_key) {
                     // Escape closes the window over the game, else opens MENU_INGAME.
                     (Screen::Game(..), Key::Named(NamedKey::Escape)) if in_overlay => self.overlay_act(Act::Close),
                     (Screen::Game(..), Key::Named(NamedKey::Escape)) => self.overlay("MENU_INGAME"),
-                    // 0x626b30: F5 quick save (0x4ac480), F9 quick load (0x4abfb0).
-                    (Screen::Game(..), Key::Named(NamedKey::F5)) if !in_overlay => {
-                        self.save_game(None, SaveMethod::Quick);
-                    }
-                    (Screen::Game(g, _), Key::Named(NamedKey::F9)) if !in_overlay => {
-                        let campaign = g.campaign.is_some();
-                        if let Some(e) = self.store.quick(campaign) {
-                            self.relaunch(Launch::Save(e));
-                        }
-                    }
-                    (Screen::Game(..), _) if in_overlay => {}
                     (Screen::Menu(m), Key::Named(NamedKey::Escape)) => {
                         if m.back(&mut self.gui, &self.vfs) {
                             el.exit();
                         }
                     }
-                    (Screen::Game(g, _), Key::Named(NamedKey::Space)) => {
-                        let p = g.world.clock.paused();
-                        g.command(Command::Pause(!p));
-                    }
-                    (Screen::Game(g, _), Key::Named(NamedKey::Home)) => {
+                    (Screen::Game(g, _), Key::Named(NamedKey::Home)) if !in_overlay => {
                         let c = g.castle();
                         g.sel = c;
                         g.focus(c);
                     }
-                    (Screen::Game(g, _), Key::Character(c)) => match c.as_str() {
-                        "r" | "R" => {
-                            if let Some(cmd) = g.recruit() {
-                                g.command(cmd);
-                            }
-                        }
-                        "+" | "=" => {
-                            let s = (g.world.clock.speed * 2.0).min(4.0);
-                            g.command(Command::Speed(s));
-                        }
-                        "-" => {
-                            let s = (g.world.clock.speed * 0.5).max(0.25);
-                            g.command(Command::Speed(s));
-                        }
-                        _ => {}
-                    },
+                    (Screen::Game(..), k) if !in_overlay => {
+                        let k = k.clone();
+                        self.game_key(&k);
+                    }
                     _ => {}
                 }
             }

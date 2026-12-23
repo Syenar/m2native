@@ -17,6 +17,7 @@ The traced behaviour, with addresses, is in `docs/render/`:
 | Fog of war: maps, visors, exploring while playing | [render/fog.md](render/fog.md) | `fog.rs`, `crates/m2/src/world/fog.rs`, `crates/m2/src/game.rs` |
 | Sun shadows | [render/shadows.md](render/shadows.md) | `shadow.rs`, `gpu.rs`, `shader.wgsl` |
 | Effects: particle flows, sprites, decals, lights | [render/effects.md](render/effects.md) | `crates/m2-fx`, `effects.rs` |
+| Game effects (missiles, hits, fires, level ups, spells) and hero looks (equipment, texture modifiers) | [render/game-fx.md](render/game-fx.md) | `crates/m2/src/visuals.rs`, `crates/m2/src/models.rs` |
 | Building pieces: which parts show at load, under construction and when damaged; bone link placement | [render/buildings.md](render/buildings.md) | `crates/m2-world/src/pieces.rs`, `buildings.rs`, `scene.rs` |
 
 ## Conventions
