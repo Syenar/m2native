@@ -340,6 +340,33 @@ point, mip point only with 0x100afe9c), 0x1001a150.c (geometry types 5, 6 = SPRI
   `lerp(r_fogBrightness, 1, fogK)`; the game sets `r_fogBrightness` 0 and
   `r_fogHalfBrightness` 1; fog map = max(instant, overall·halfBrightness) [unconfirmed here; fog.md].
 
+Port (`m2_render::post::Glow`, gpu.rs): after the main pass the draws whose material
+has `luminosity_glow` are drawn again into a black target with the scene's depth (LessEqual,
+no write change), with the frame's `clip.w` = 1: no haze, the sun's term dropped (ambient
+only) [I: light 2 is read as the sun]. The target is scaled down by 8 with glow.hlsl's
+`DownscalePS` (max of the centre and four half-texel taps), thickened with `ThickenPS`
+(max over 4 × 4 taps 3 half texels apart), blurred with gauss_blur horizontally then
+vertically and added ONE/ONE × `video/glow` before the bloom. Only two material
+libraries use `luminosity_glow` (`entity/fx/fx_meshes/heal_base`, `star`; test
+`glow_and_uv_scroll_users`), so it shows on fx meshes only; nothing was compared with the
+running game.
+
+## UV animations
+
+`{animation {uv "name" {view V} {shiftU from to step [pingpong] [random_start_phase]}
+{shiftV ..} [autostart]}}` (scene.dll bone_ani_uv.cpp: key reader 0x10025da0, shift
+reader 0x10025c00 with the step × 50) builds an eUvAnimator (0x10026330, vtable
+0x1011c5f0, read_bytes `ev_969285b0bb1e4b6c71ceba580f5779ca5a5d9d3b358a1a8a9a107febbe06cc71`;
+function `ev_db4bf5aa959dd3176b410f172808a84bbdb7814b10034ad2d727f4ec0f7fb5dc`). Each
+quant (0x10026200) moves each shift by step·delta (0x10025ce0): past the end it jumps
+back to the start, or turns round with pingpong; the start value is `from`, or a random
+point of the range with `random_start_phase` (0x10026420). The offsets go to
+ePolyMesh::UVTransform. 78 defs have UV animations and 43 of them move (lava patches,
+fx meshes such as `big_light`, `magic_trap`); the water defs' `{uv "run" {view ..}}`
+has no shift, so water does not scroll from it [O]. The port (`UvAnim` in scene.rs)
+adds the offsets to the texture transform's translation for map entities; the random
+start comes from a hash of the placement [I].
+
 REA evidence: render-decomp 0x1004c4f0.c (copies draws with material bit 11, one pass, light id 2, saves light 2
 +0x54; clear to black), 0x1004c140.c (downscale, copy with a second shader, blur H and V, ONE/ONE with PS c1 =
 0x100a654c, light 2 +0x54 restored), 0x1004bbb0.c (blur H and V, SRCALPHA/INVSRCALPHA with PS c1 = 0x100a64e8).

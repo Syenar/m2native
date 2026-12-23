@@ -440,7 +440,7 @@ The playlist class has these parts:
 | startup | QUEUE | 0x4d3b60, if playStartupVideo (0xac0600) | each logo once, skippable |
 | mainMenu | SEQUENTIAL, NO_FOCUS | 0x4d3ac0 (unless 0xac0660 is set) | background loop behind the menu |
 | mainMenuIdle | QUEUE | 0x4d39b0 | see below |
-| winMission, loseMission | SEQUENTIAL, NO_FOCUS | 0x62e0c0 | loops behind the result screen |
+| winMission, loseMission | SEQUENTIAL, NO_FOCUS | 0x62e0c0 (from the aftermath window's 0x62e900) | loops behind the result screen; ported |
 | aftercredits | QUEUE | 0x62e020 | empty in every edition, so nothing plays |
 
 **Idle timer** (0x4d39b0). While a playlist is busy, the deadline keeps
@@ -617,8 +617,17 @@ video-oracle "<install>\rk_theora.dll" <movie.ogg>...
   game, which must not be started for this work. The DirectSound clock
   (play position, 0.3 s buffer) is left to the host through
   `Player::set_clock`.
-- Intermission movies between campaign levels: not traced (the intro,
-  the map background and the outros play, see play.md).
+- Between campaign levels the game is in GameStateCampaignIntermission
+  (ctor 0x5a1860), which only routes `evSelectCampaignMission`,
+  `evCampaign` and `evCampaignNew` to the next states [O exe-decomp]; it
+  starts no movie of its own. The movies around a level are the result
+  movie behind the aftermath window (winMission / loseMission, 0x62e0c0,
+  now played: `Hud::aftermath_movie`, test
+  `install_aftermath_plays_the_result_movie`), the campaign map background
+  and the outros (play.md). The aftermath window's root `texture` is
+  changed with an AutoChangeProperty (0x45f0d0) to a constant read as the
+  empty name, so the movie shows through [I]. The movie is silent here like
+  the other movies.
 - How campaign intros, outros and the map background are started was not
   traced past Campaign::Load. 0x63a570, which plays a movie inside a named
   GUI control, has no direct callers and is probably reached from script.

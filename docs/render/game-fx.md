@@ -105,8 +105,35 @@ drawn, bone world then entity matrix) with row 1 negated, which is how
 eLinker::UpdatePosition places a linked entity (scene.dll 0x1008b9f0, see
 `scene.rs`).
 
+The fires are not scaled by the building's health: 0x547320 only crosses the
+25/50/75 thresholds and links fxs of fixed size [O exe-decomp 0x547320]. A
+larger fire in grabs of the real game comes from more bones crossing, not
+from a scale.
+
 A breaking building piece spawns `building_broken_parts` at its position
-(0x540f60) [O exe-decomp]; not played yet.
+(0x540f60) [O exe-decomp]; not played yet. The piece fades as the
+BuildingPiece quant does (0x540f60): a broken piece goes from its opacity to
+0 at delta / 3 (3 s, flag +0x64), a new piece fades in at delta × 0.25 (4 s,
+flag +0x66) up to 0.99 − delta × 0.5 [O exe-decomp]. The port
+(`Models::site_at`) fades a piece out over 3 s when it goes and in over 4 s
+when it appears after the building was first seen; pieces present when the
+building comes into view do not fade in [I].
+
+## Entity opacity
+
+xEntity::xOpacity in scene.dll's eScene::Paint (0x1009faf0) [O]: an entity
+under 1e-5 is not drawn; below 1 its draws move to the `alphazwrite` layer
+with alpha round(o × 255), and only alpha ≥ 0x33 casts a shadow. The port
+(`models::fade_draws`, the shader's `misc.z`) multiplies the draws' output
+alpha by the opacity, turns opaque and alpha-tested draws into blended ones
+on that layer and drops their CAST flag under 0x33 / 255. Users:
+* fog of war: EntityOpacityHelper (0x59d000) moves an entity's opacity by
+  ± delta a second towards shown or hidden, a one second fade;
+* corpses: UnitDeath (quant 0x553e90, phases 0x553090) after the death clip
+  (notify 0x37) takes off delta / `unit_putrefaction` (1.5 s, death.inc
+  long_phases) [O]; the port fades from the end of the death clip;
+* building pieces (above). SoftDeleter (0x744ca0, 0x745080) fades by the
+  time left; the building ruin's 6 s (0x547eb0) is not used by the port.
 
 ## Hero equipment (ItemsAttachment)
 
@@ -167,7 +194,7 @@ oracle tools have no frame grab (D3D9 back-buffer read-back) [?].
   gfx (when and on which bone the game starts them).
 * Effects on the bones named in `FXAttachment` of missiles (played at the
   missile origin).
-* `building_broken_parts` debris, construction and upgrade effects beyond the
+* `building_broken_parts` debris (rigid-body pieces), construction and upgrade effects beyond the
   piece build-up ([buildings.md](buildings.md)), `RandomizerLootPickUpStrategy`
   painters, VisualPatchesManager mesh swaps (`visual_patches.xml`: the
   alternative castle and the evil and graft packs, shop items).

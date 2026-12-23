@@ -671,8 +671,33 @@ player 0x67a800 and the ask queue 0x67d810 [O]. REA callers of 0x67a800 (evidenc
   `ev_e11eb5ab62cb10a23ce12ba16877ebdce281e5b277ed065c60a4964d43c3d136`.
 * **Caravans** [O]: events 0x11/0x12 play `caravan_exited` /
   `caravan_arrived` (0xad0994 / 0xad0998) only for a caravan of the local
-  player (0x679e30 compares its kingdom with 0x6549f0); 0x428ff0 raises
-  0x12 on arrival. The port's world has no caravans, so neither plays.
+  player (0x679e30 compares its kingdom with 0x6549f0). CaravanBehaviour
+  (0x4e8d70, slot 21) raises 0x11 as the caravan leaves its trading post;
+  the PayDuty task's finish (0x428ff0, vtable 0x883af0 slot 3: xrefs
+  `ev_d1bdba5525711081f9bfd5db5a9ff83667caf115a0ff56ff3f83f96ceb75798d`,
+  read_bytes `ev_230078ae5cd1c3d8c07de80d3c2b4d3405252c61b289d0b168588eed187fa775`)
+  raises 0x12 when its owner has the class `caravan` (0x5720c0), then
+  removes it. The port raises `Event::Caravan` from `caravan_income`
+  (exited) and from the Pay purpose of a caravan (arrived); sound.rs plays
+  the template when the kingdom is the player's. Test
+  `install_caravan_pays_its_distance_money` checks the two events in order.
+* **Briefing voice** [O]: the loading screen (0x4083e0) calls the voice
+  player 0x49cdc0 with `Localization::GenerateBriefingKey` (0x409cc0):
+  `#<mission folder>_briefing`, for a new mission of a `.mi` map. The port
+  plays `music/voice/#<name>_briefing.mp3` when a map starts
+  (`sound::briefing_voice`, test `install_briefing_voices`: the tutorial
+  has one, single_01 none). The callers of 0x49cdc0 are 0x4083e0,
+  0x49cfe0 and 0x5de5f0 (the GAME_MSG box), callers
+  `ev_ffcec3ecf83279b0532f314b7b235a216d19d5b80b950d909fb0a23b1701c535`:
+  the event log (0x5ccca0) is not voiced, so nothing is missing there.
+* **Effect sounds** [I]: GlobalSoundDesc::InitLoad (0x496d20) reads the
+  effect → playlist pairs of snd_effect.xml into the descriptor at app+0x28
+  (+0x20); the code that reads that map back was not found (0x496520, the
+  only other lookup there, is the attack × hit table; its one caller is
+  0x4e21f0, `ev_06f5f3c7640ddb40a0dc0c74864992e8e03a9b4903dc6f1e7484fec3cda046ac`).
+  The port plays an effect's playlist at the point where any effect it
+  spawns starts (`Visuals::started` → `WorldSound::effect_sounds`): 180 of
+  the 537 pairs name action effects (test `install_action_effects_have_sounds`).
 
 Recording [R]: tools/oracle/record_sound.js hooks audio.dll's
 `eManager::Alloc` and logs each name, flags, position and Majesty2.exe
@@ -700,12 +725,10 @@ original yet.
 ## Gaps
 
 - **Miles' inner loops** were not read: mix accumulation, ramp length and resampler. The implementation is the natural reading of the traced set-up code.
-- **`M2Music`** is partly traced: the request, the advance and the track start, but not the per-frame driver. The script's `Play music` has a `type` (`action` in 9 map actions, `fallback` in 41): the type picks a parameter object (enum names at 0xad8a70, vtable call +0xc in 0x6e7xxx), `sc_play_fallback_music` reaches 0x6e8120, which builds the tag and calls 0x495a70 → 0x494d50 on the main music slot (0xa13388): that stores the tag and the pauses and stops the current track (0x494b80) when they differ. What `action` music does over the fallback (return to it after the track) is not traced; the port plays both as one request. Ambience uses the same name rules and replaces the previous track with a fade. Its exact fade is not traced.
+- **`M2Music`** [O]: the main music slot (0xa13388, ctor 0x494980) holds up to 15 tags; slot 0 is the `action` track, slots 1.. the `fallback` playlist. `Play music` of type `action` (9 map actions, one track with `Fade_in` / `Fade_out`) runs 0x6e8120 → 0x495a70 → 0x494d50 (eAtom_sc_play_action_music: ctor 0x6e8930 stores vtable 0x8bb81c, `ev_556473ad43d732370d3b6aa666c3b6beb72b5a39dbf553e51eb231cc741cebcd`; its slot 6 is 0x6e9990, read_bytes `ev_5109aa261f00df6f00928f1d607c9b05314715d7e10653fc076624a1ae416baf`, which calls 0x6e8120; the fallback atom, ctor 0x6e8990 with vtable 0x8bb854, `ev_e558df6adb33c86c1a2a4d71522cbb1e1b3c572753710d5e5614d0d433cdb4a9`, goes through 0x6ea340 to 0x6e8490): unless the same track and fades are set, it stops the playing track (0x494b80: over the action's fade out when the action plays, else 0.1 s), stores the track and fades in slot 0 and makes it current. Type `fallback` (41, a list with `Pause_min` / `Pause_max`) runs 0x6e8490 → 0x495a00 → 0x494ed0: unless the same list and pauses are set (0x4948e0), it stores the list in slots 1..; a playing action goes on, a playlist track stops after 0.1 s and the list starts again at its first track. On a track's end 0x494c90 goes from the action to slot 1 after 0.0001 s, and round the list with a random pause. 0x495200 starts a track: the action fades in over its `Fade_in`, a list track over 0.1 s. The per-frame caller of the timer was not read; the port runs it every audio update. A missing file stops the original's sequencer for good; the port moves to the next track [I]. Test `action_music_interrupts_the_fallback_playlist` (m2-audio install). Ambience uses the same name rules and replaces the previous track with a fade. Its exact fade is not traced.
 - **Pause/Preload** internals of `eBuffer` were not read. Preload decodes into the buffer cache.
 - **Merge precedence** for duplicate names (the first template wins) follows the linear lookups, not a traced merge rule.
 - **x87 precision.** Maths runs in f64 with f32 stores where the original stores floats. The original's x87 precision control under D3D9 (24- or 53-bit) was not checked.
 - **World sound** is checked against the original only for map emitters and timers (see "World sound"); hits, buildings, frame sounds and asks were not in the recorded run's view. Not ported:
-  * caravan exited/arrived (0x679e30; the world has no caravans);
-  * event-log voices beyond `#id` messages (VoiceNotifier);
-  * hero skill effect sounds (snd_effect.xml through the fx system);
   * motive and one-past-ill / one-to-full events (no data uses them [I]).
+  * Effect sounds follow snd_effect.xml at every effect start [I]: the original's reader of the table was not found.

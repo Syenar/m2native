@@ -107,7 +107,11 @@ were; 12 differences remain (below).
 ## Tools
 
 * `m2 --shot ... --camera X,Y,Z,YAW,PITCH,DIST` sets the camera after the
-  start position and prints the camera, castle and door.
+  start position and prints the camera, castle and door. The pitch does
+  apply: shots of single_01 at pitch 0.4 and 1.4 differ. Without
+  `--close-boxes` the mission's opening message box covers the whole frame,
+  so every camera gives the same picture (byte-identical PNGs at
+  640x360); pass `--close-boxes` when comparing cameras.
 * `m2tool ui tree` with `M2_UI_ALL_PROPS=1` prints every property.
 
 ## Round 2: units, doors, message boxes
