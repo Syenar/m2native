@@ -70,8 +70,35 @@ impl Ping {
     }
 }
 
+/// Where the hint panel's text comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintSrc {
+    Control(usize),
+    Entity(Id),
+}
+
+impl HintSrc {
+    fn pretime(self) -> f32 {
+        match self {
+            HintSrc::Control(_) => 0.0,
+            HintSrc::Entity(_) => 0.1,
+        }
+    }
+
+    fn holdtime(self) -> f32 {
+        match self {
+            HintSrc::Control(_) => 0.1,
+            HintSrc::Entity(_) => 0.2,
+        }
+    }
+}
+
 pub struct Hud {
     pub win: Window,
+    /// The world entity under the cursor (for the hint panel).
+    pub hovered: Option<Id>,
+    hint_pending: Option<(HintSrc, std::time::Instant)>,
+    hint_shown: Option<(HintSrc, std::time::Instant)>,
     /// Minimap pings.
     pub pings: Vec<Ping>,
     size: (i32, i32),
@@ -205,7 +232,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
+        Ok(Hud { win, hovered: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -731,15 +758,13 @@ impl Hud {
     /// PANEL_hint (HintPanel 0x5c4260, ShowInterfaceHint 0x5c5010): over
     /// an action button, its name (`#<userdata>_name`), what it does (the
     /// button's `#<texture>_hint`, autoHint 0x45b930) and its price.
-    fn fill_hint_panel(&mut self, gui: &Gui, w: &World) {
+    /// What the hint panel would show for the control under the cursor:
+    /// header, hot key, about, extra, footer.
+    fn control_hint(&self, gui: &Gui, w: &World) -> Option<(usize, [String; 5])> {
         let (x, y) = self.panels.cursor;
         let hit = self.win.root.find("place_but_action").and_then(|p| p.children.iter().position(|c| c.visible() && c.client.contains(x, y)));
-        let def = hit.and_then(|i| self.menu.controls.get(i).cloned().map(|d| (i, d)));
-        let Some((i, d)) = def else {
-            set_panel_visible(&mut self.win, "PANEL_hint", false);
-            return;
-        };
-        let c = &self.win.root.find("place_but_action").unwrap().children[i];
+        let (i, d) = hit.and_then(|i| self.menu.controls.get(i).cloned().map(|d| (i, d)))?;
+        let c = &self.win.root.find("place_but_action")?.children[i];
         let active = c.active();
         // The control's own texture: the icon of an auto-masked button.
         let tex = Some(c.props.str("icon_texture")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| c.props.str("texture"));
@@ -750,8 +775,7 @@ impl Hud {
         let about = gui.loc.get(&hint_key).map(str::to_owned).unwrap_or_default();
         let cost = c.props.str("text");
         if name.is_empty() && about.is_empty() {
-            set_panel_visible(&mut self.win, "PANEL_hint", false);
-            return;
+            return None;
         }
         let fields = m2_ui::hint::parse_tag(&about);
         let field = |k: &str| m2_ui::hint::tag_field(&fields, k).map(|v| gui.loc.resolve(v).to_owned());
@@ -763,13 +787,60 @@ impl Hud {
             Ok(_) => format!("<red>{}</red>", cost.trim()),
             Err(_) => String::new(),
         };
-        let win = &mut self.win;
-        win.set_var("hint_header_name", Value::Str(header));
-        win.set_var("hint_header_hotkey_text", Value::Str(field("hotkey").unwrap_or_default()));
-        win.set_var("hint_primary_about_text", Value::Str(primary));
-        win.set_var("hint_secondary_text", Value::Str(field("extra").unwrap_or_default()));
-        win.set_var("hint_footer_text", Value::Str(footer));
-        set_panel_visible(win, "PANEL_hint", true);
+        Some((i, [header, field("hotkey").unwrap_or_default(), primary, field("extra").unwrap_or_default(), footer]))
+    }
+
+    /// What the hint panel would show for a world entity: its name and
+    /// `#<raw>_desc` (HintPanel's entity hint, 0x5c4dd0).
+    fn entity_hint(gui: &Gui, w: &World, id: Id) -> Option<[String; 5]> {
+        let e = w.ents.get(&id)?;
+        if !e.visible() || !w.seen(e) {
+            return None;
+        }
+        let name = strip_tags(&crate::panels::entity_name(gui, &e.def.name));
+        let desc = gui.loc.get(&format!("#{}_desc", e.def.name)).map(str::to_owned).unwrap_or_default();
+        (!name.is_empty()).then(|| [name, String::new(), desc, String::new(), String::new()])
+    }
+
+    /// The hint panel (`PANEL_hint`, HintPanel 0x5c4260/0x5c4dd0): a
+    /// control's hint at once, held 0.1 s after the cursor leaves
+    /// (`pretime_interface 0`, `holdtime_interface 0.1`); a world entity's
+    /// after 0.1 s on it, held 0.2 s (`pretime_entity`, `holdtime_entity`,
+    /// `/set/ui_hint_panel.set`) [O].
+    fn fill_hint_panel(&mut self, gui: &Gui, w: &World) {
+        let now = std::time::Instant::now();
+        let (src, content) = match self.control_hint(gui, w) {
+            Some((i, c)) => (Some(HintSrc::Control(i)), Some(c)),
+            None => match self.hovered.and_then(|id| Hud::entity_hint(gui, w, id).map(|c| (id, c))) {
+                Some((id, c)) => (Some(HintSrc::Entity(id)), Some(c)),
+                None => (None, None),
+            },
+        };
+        if self.hint_pending.as_ref().map(|p| p.0) != src {
+            self.hint_pending = src.map(|s| (s, now));
+        }
+        let ready = match (&self.hint_pending, &content) {
+            (Some((s, since)), Some(_)) => now.duration_since(*since).as_secs_f32() >= s.pretime(),
+            _ => false,
+        };
+        if let (true, Some(c), Some(s)) = (ready, content, src) {
+            let win = &mut self.win;
+            let [header, hotkey, primary, extra, footer] = c;
+            win.set_var("hint_header_name", Value::Str(header));
+            win.set_var("hint_header_hotkey_text", Value::Str(hotkey));
+            win.set_var("hint_primary_about_text", Value::Str(primary));
+            win.set_var("hint_secondary_text", Value::Str(extra));
+            win.set_var("hint_footer_text", Value::Str(footer));
+            set_panel_visible(win, "PANEL_hint", true);
+            self.hint_shown = Some((s, now));
+            return;
+        }
+        // Nothing (yet): the last hint stays for its hold time.
+        let held = self.hint_shown.as_ref().is_some_and(|(s, at)| now.duration_since(*at).as_secs_f32() < s.holdtime());
+        if !held {
+            self.hint_shown = None;
+            set_panel_visible(&mut self.win, "PANEL_hint", false);
+        }
     }
 }
 
@@ -1018,6 +1089,14 @@ fn line(a: (f32, f32), b: (f32, f32), color: u32, clip: Rect) -> Vec<DrawCmd> {
 mod tests {
     use super::*;
     use m2_ui::MouseButton;
+
+    /// ui_hint_panel.set: controls at once, held 0.1 s; entities after
+    /// 0.1 s, held 0.2 s.
+    #[test]
+    fn hint_panel_times() {
+        assert_eq!((HintSrc::Control(0).pretime(), HintSrc::Control(0).holdtime()), (0.0, 0.1));
+        assert_eq!((HintSrc::Entity(1).pretime(), HintSrc::Entity(1).holdtime()), (0.1, 0.2));
+    }
 
     #[test]
     fn minimap_ping_grows_and_fades() {

@@ -734,6 +734,7 @@ impl Game {
             return list;
         }
         self.hud.fill_magic(gui, &vfs, &self.world);
+        self.hud.hovered = self.hovered;
         self.hud.fill_panels(gui, &vfs, &self.world);
         let t = self.cam.cam.target;
         let (w, h) = (self.hud.size().0 as u32, self.hud.size().1 as u32);
