@@ -697,7 +697,7 @@ fn read_stats(w: &World, save: &OrigSave) -> Vec<(usize, crate::stats::KingdomSt
 /// index, then the frame's flags and, for a command that suspends the
 /// thread, its state) and its `data` stack.
 struct ThreadNode {
-    evals: Vec<Vec<i64>>,
+    evals: Vec<Vec<f64>>,
     strings: Vec<String>,
     ints: Vec<f64>,
 }
@@ -707,7 +707,7 @@ impl ThreadNode {
         let mut t = ThreadNode { evals: Vec::new(), strings: Vec::new(), ints: Vec::new() };
         for c in n.children() {
             match c.name.as_str() {
-                "eval" => t.evals.push(c.values().filter_map(Value::as_i64).collect()),
+                "eval" => t.evals.push(c.values().filter_map(Value::as_f64).collect()),
                 "data" => match c.value(0).and_then(Value::as_str) {
                     Some("string") => t.strings.push(c.value(1).and_then(Value::as_str).unwrap_or("").to_owned()),
                     Some("int") | Some("float") => t.ints.extend(c.value(1).and_then(Value::as_f64)),
@@ -725,7 +725,7 @@ impl ThreadNode {
 }
 
 /// Is `c` a command that suspends a thread (a delay or a message box)?
-fn suspends(c: &m2_game::mission::Cmd) -> bool {
+pub(super) fn suspends(c: &m2_game::mission::Cmd) -> bool {
     use m2_game::mission::Cmd;
     matches!(c, Cmd::Delay(_) | Cmd::DelayDays(_)) || matches!(c, Cmd::Action(a) if a.name == "message box")
 }
@@ -785,12 +785,12 @@ fn read_threads(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> Vec<
         let found: Vec<(usize, usize)> = lists.iter().enumerate().filter_map(|(li, l)| matches(l.1).map(|i| (li, i))).collect();
         let pick = found.iter().find(|(li, _)| lists[*li].2).or(found.first()).copied();
         let Some((li, i)) = pick else {
-            notes.push(format!("script thread {k} (frames {:?}) matches no action list: not restored", t.evals.iter().map(|e| e[0]).collect::<Vec<_>>()));
+            notes.push(format!("script thread {k} (frames {:?}) matches no action list: not restored", t.evals.iter().map(|e| e[0] as i64).collect::<Vec<_>>()));
             continue;
         };
         let (owner, cmds) = (lists[li].0.clone(), Arc::new(lists[li].1.clone()));
         // The state of the suspending command (the frame's fifth value).
-        let state = deep.get(4).copied().unwrap_or(0);
+        let state = deep.get(4).copied().unwrap_or(0.0);
         match &cmds[i] {
             Cmd::Action(a) => {
                 let title = a.props.str("title").unwrap_or_default();
@@ -802,15 +802,15 @@ fn read_threads(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> Vec<
             Cmd::DelayDays(d) => {
                 // State = days already counted [S: 1 of 2 two days after it
                 // started]; the rest end on day changes from the next one.
-                let left = (*d as i64 - state.max(0)).max(1);
+                let left = (*d as i64 - state.max(0.0) as i64).max(1);
                 let until = w.days.deadline + (left - 1) * (super::LONG_DAY as f64 * 1000.0) as i64;
                 w.mission.resume(cmds.clone(), owner.clone(), i + 1, until, false);
             }
             Cmd::Delay(d) => {
-                // The state of a seconds delay was not seen in a save [U]:
-                // the whole delay runs again.
-                w.mission.resume(cmds.clone(), owner.clone(), i + 1, now + (*d * 1000.0) as i64, false);
-                notes.push(format!("{owner}: a delay of {d} s restarts"));
+                // State = seconds already waited [S: `delay 90` at 17.528 in
+                // a game quick save].
+                let left = (*d as f64 - state.max(0.0)).max(0.0);
+                w.mission.resume(cmds.clone(), owner.clone(), i + 1, now + (left * 1000.0).round() as i64, false);
             }
             _ => {}
         }

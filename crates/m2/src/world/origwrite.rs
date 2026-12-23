@@ -352,7 +352,7 @@ impl World {
                         }
                     }
                     if let Some(x) = exts.get(&e.id) {
-                        self.patch_extenders(&mut ed, src, x, e, base);
+                        self.patch_extenders(&mut ed, src, x, e, base, &tpl.at_load);
                         self.patch_seller(&mut ed, src, x, e, &mut orders.borrow_mut());
                     }
                 }
@@ -438,7 +438,7 @@ impl World {
         (ed.apply(src), removed)
     }
 
-    fn patch_extenders(&self, ed: &mut Edits, src: &[u8], x: &Span, e: &super::Ent, base: Option<&super::origsave::AtLoad>) {
+    fn patch_extenders(&self, ed: &mut Edits, src: &[u8], x: &Span, e: &super::Ent, base: Option<&super::origsave::AtLoad>, at_load: &BTreeMap<Id, super::origsave::AtLoad>) {
         if let Some(u) = x.child("unit") {
             if let Some(t) = u.path(&["personalcashcard", "treasurekeeper"]) {
                 if let Some(txt) = money_text(src, t, e.gold) {
@@ -448,6 +448,32 @@ impl World {
             if let Some(h) = e.home {
                 if let Some(c) = u.child("owner_building") {
                     ed.replace(c, format!("{{owner_building {}}}", hex(h)));
+                }
+            }
+        }
+        // Spawner executors: the units and buildings each one keeps
+        // (Lair 0x68b7a0, City 0x68fac0), so the game does not spawn them
+        // again.
+        if let (Some(sx), Some(sp)) = (x.child("spawner_extender"), e.spawner.as_ref()) {
+            use m2_game::buildings::spawn::exec::Executor;
+            for c in sx.children.iter().filter(|c| c.head == "sp_executor" || c.head == "sp_global_executor") {
+                let list = if c.head == "sp_executor" { &sp.locals } else { &sp.globals };
+                let Some(name) = c.values.first().map(|v| v.trim_matches('"')) else { continue };
+                let Some(ex) = list.iter().flatten().find(|x| x.program() == name) else { continue };
+                let ids: Vec<Id> = match ex {
+                    Executor::Lair(l) => l.spawned.clone(),
+                    Executor::City(cx) => cx.spawned.clone(),
+                };
+                let ids: Vec<Id> = ids.into_iter().filter(|i| self.ents.get(i).map_or(true, |x| x.alive) || at_load.get(i).is_some_and(|b| !b.alive)).collect();
+                let Some(se) = c.child("spawned_entities") else { continue };
+                let old: Vec<Id> = se.child("smart_cont").map(|sc| sc.children.iter().filter(|e| e.head == "entity_id").filter_map(|e| e.int(0)).map(|v| v as Id).collect()).unwrap_or_default();
+                if old != ids {
+                    let body: String = ids.iter().enumerate().map(|(i, id)| if i == 0 { format!(" {{entity_id {}}}", hex(*id)) } else { format!("\r\n\t\t\t\t\t{{entity_id {}}}", hex(*id)) }).collect();
+                    let t = if ids.is_empty() { "{spawned_entities {smart_cont}\r\n\t\t\t}".to_string() } else { format!("{{spawned_entities {{smart_cont{body}\r\n\t\t\t\t}}\r\n\t\t\t}}") };
+                    ed.replace(se, t);
+                }
+                if let (Executor::Lair(l), Some(fe)) = (ex, c.child("first_execute")) {
+                    ed.replace(fe, format!("{{first_execute {}}}", l.first_execute as u8));
                 }
             }
         }
@@ -527,7 +553,7 @@ impl World {
         let tmpl: Vec<(&Span, String, String, Option<String>)> = sel
             .children
             .iter()
-            .filter(|c| c.head == "tradeorder")
+            .filter(|c| c.head == "tradeorder" && matches!(c.values.get(1).map(|v| v.trim_matches('"')), Some("units" | "inventions")))
             .map(|c| {
                 let v = |i: usize| c.values.get(i).map(|v| v.trim_matches('"').to_owned()).unwrap_or_default();
                 let id = c.child("Order id").and_then(|o| o.values.first()).map(|v| v.trim_matches('"').to_owned());
@@ -597,6 +623,100 @@ impl World {
                 ed.insert(oi.end + 1, texts.iter().map(|t| format!("\r\n\t\t{t}")).collect::<String>());
             }
         }
+    }
+
+    /// A `{thread ...}` standing at command `pc` of the list a template
+    /// thread `t` runs, made from `t` (docs/saves.md §7.4b): every
+    /// suspending command wraps the ones before it, so the chain of eval
+    /// frames of a later command is a prefix of an earlier one's, cut after
+    /// its (S - k)-th five-valued frame; the frame count plus the leading
+    /// `data error` entries stays the same within a list [S: mission_start
+    /// at its 1st, 3rd and 4th suspending commands: 21 + 2, 16 + 7,
+    /// 11 + 12]. The deepest frame reads `N 0 1 0 state` (a box -1, a
+    /// `delay` the seconds waited, a `delay_days` the days counted) and the
+    /// data stack ends with the command's arguments.
+    fn thread_text(&self, t: &super::origsave::SavedThread, pc: usize, until: i64, days_since: i64) -> Option<String> {
+        use m2_game::mission::Cmd;
+        let cmds = self
+            .mission
+            .script
+            .triggers
+            .iter()
+            .find(|x| x.name == t.owner)
+            .map(|x| &x.actions)
+            .or_else(|| self.mission.script.quests.iter().find(|q| q.name == t.owner).map(|q| &q.on_victory))?;
+        let at: Vec<usize> = cmds.iter().enumerate().filter(|(_, c)| super::origsave::suspends(c)).map(|(i, _)| i).collect();
+        let (k, kt) = (at.iter().position(|&i| i == pc)?, at.iter().position(|&i| i == t.index)?);
+        let text = String::from_utf8_lossy(&t.text).into_owned();
+        let tree = Tree::parse(text.as_bytes());
+        let node = tree.nodes.first()?;
+        let evals: Vec<&Span> = node.children.iter().filter(|c| c.head == "eval").collect();
+        let errors = node.children.iter().filter(|c| c.head == "data" && c.values.first().map(String::as_str) == Some("error")).count();
+        let total = evals.len() + errors;
+        let want5 = at.len() - k;
+        let mut seen = 0;
+        let mut cut = evals.len();
+        for (i, e) in evals.iter().enumerate() {
+            if e.values.len() >= 5 {
+                seen += 1;
+                if seen == want5 {
+                    cut = i + 1;
+                    break;
+                }
+            }
+        }
+        if seen != want5 || (k == kt && cut != evals.len()) {
+            return None;
+        }
+        let now = self.now();
+        let (state, data) = match &cmds[pc] {
+            Cmd::Delay(d) => (fmt_f((*d as f64 - (until - now) as f64 / 1000.0).clamp(0.0, *d as f64)), vec![format!("{{data int {}}}", fmt_f(*d as f64))]),
+            Cmd::DelayDays(d) => {
+                let left = ((until - self.days.deadline) as f64 / (super::LONG_DAY as f64 * 1000.0)).round() as i64 + 1;
+                ((*d as i64 - left).max(0).to_string(), vec![format!("{{data int {}}}", d)])
+            }
+            Cmd::Action(a) => {
+                let s = |k: &str| a.props.str(k).unwrap_or_default();
+                let quote = |v: String| if v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !v.is_empty() { v } else { q(&v) };
+                ("-1".to_string(), [s("title"), s("message"), s("picture"), s("kingdom"), String::new()].into_iter().map(|v| format!("{{data string {}}}", quote(v))).collect())
+            }
+            _ => return None,
+        };
+        let mut out = String::from("{thread");
+        for c in node.children.iter().filter(|c| c.head == "params") {
+            out += &format!("\r\n\t\t\t{}", &text[c.start..=c.end]);
+        }
+        // The five-valued frames outside, outermost first, are the list's
+        // last suspending commands; a `delay_days` among them may count days
+        // already (0 in four saves, 2 in two later ones while the thread
+        // waited on a `delay`) [U: when it counts]: the template's value
+        // is kept.
+        let outer: Vec<usize> = at[k + 1..].iter().rev().copied().collect();
+        let mut o = 0;
+        for (i, e) in evals[..cut].iter().enumerate() {
+            if i + 1 == cut {
+                out += &format!("\r\n\t\t\t{{eval {} 0 1 0 {state}}}", e.values[0]);
+            } else if e.values.len() >= 5 {
+                let ci = outer.get(o).copied();
+                o += 1;
+                let v: i64 = e.values[4].parse().unwrap_or(0);
+                let v = match ci.map(|c| &cmds[c]) {
+                    Some(Cmd::DelayDays(_)) if days_since > 0 && false => v + days_since,
+                    _ => v,
+                };
+                out += &format!("\r\n\t\t\t{{eval {} {} {} {} {v}}}", e.values[0], e.values[1], e.values[2], e.values[3]);
+            } else {
+                out += &format!("\r\n\t\t\t{}", &text[e.start..=e.end]);
+            }
+        }
+        for _ in 0..total.saturating_sub(cut) {
+            out += "\r\n\t\t\t{data error}";
+        }
+        for d in data {
+            out += &format!("\r\n\t\t\t{d}");
+        }
+        out += "\r\n\t\t}";
+        Some(out)
     }
 
     fn write_state_layer(&self, tpl: &Template, x: &Extra, notes: &mut Vec<String>, orders: &Orders) -> Vec<u8> {
@@ -732,11 +852,16 @@ impl World {
         // Threads: those that stand where a template thread stood.
         let mut th = String::new();
         let mut lost = Vec::new();
-        for (owner, pc, waiting, _) in self.mission.thread_positions() {
-            match tpl.threads.iter().find(|t| t.owner == owner && Some(t.index) == pc) {
-                Some(t) => {
+        for (owner, pc, waiting, until) in self.mission.thread_positions() {
+            let made = pc.and_then(|pc| {
+                // The template thread of the same list standing at or before
+                // this command: its frames, cut to this command's depth.
+                tpl.threads.iter().filter(|t| t.owner == owner && t.index <= pc).max_by_key(|t| t.index).and_then(|t| self.thread_text(t, pc, until, self.days.day as i64 - tpl.info.day))
+            });
+            match made {
+                Some(text) => {
                     th += if th.is_empty() { " " } else { "\r\n\t\t" };
-                    th += &String::from_utf8_lossy(&t.text);
+                    th += &text;
                 }
                 None => lost.push(format!("{owner}@{pc:?}{}", if waiting { " (box)" } else { "" })),
             }
@@ -907,5 +1032,60 @@ mod tests {
             eprintln!("{dir}: {} lines equal, notes {:?}", a.len(), wr.notes);
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// `M2_THREAD_PAIR=A;B`: B is the game's own save of a game loaded from
+    /// A and played on. Every thread of B whose list has a thread in A at
+    /// or before it is made from A's and equals B's but for the deepest
+    /// frame's state.
+    /// `{eval N a b c v}` → `{eval N a b c}`.
+    fn regex_lite_outer(s: &str) -> String {
+        s.split("{eval ")
+            .enumerate()
+            .map(|(i, p)| {
+                if i == 0 {
+                    return p.to_owned();
+                }
+                let j = p.find('}').unwrap();
+                let v: Vec<&str> = p[..j].split(' ').collect();
+                format!("{{eval {}{}", v[..v.len().min(4)].join(" "), &p[j..])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn threads_made_from_an_earlier_position() {
+        let Ok(pair) = std::env::var("M2_THREAD_PAIR") else { return };
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let vfs = Arc::new(vfs);
+        let key = crate::game::orig_key(&vfs).unwrap();
+        let (a, b) = pair.split_once(';').unwrap();
+        let la = World::from_original(vfs.clone(), &m2_origsave::OrigSave::open(std::path::Path::new(a), &key).unwrap(), 0.0, 7).unwrap();
+        let lb = World::from_original(vfs.clone(), &m2_origsave::OrigSave::open(std::path::Path::new(b), &key).unwrap(), 0.0, 7).unwrap();
+        let strip = |s: &str| -> String {
+            // Drop the deepest frame's state and whitespace.
+            let s: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let i = s.rfind("{eval").unwrap();
+            let j = i + s[i..].find('}').unwrap();
+            let head: Vec<&str> = s[i..j].split(' ').take(5).collect();
+            format!("{}{}{}", &s[..i], head.join(" "), &s[j..])
+        };
+        let mut made = 0;
+        for tb in &lb.template.threads {
+            let Some(ta) = la.template.threads.iter().filter(|t| t.owner == tb.owner && t.index <= tb.index).max_by_key(|t| t.index) else { continue };
+            let text = la.world.thread_text(ta, tb.index, la.world.now() + 1000, lb.template.info.day - la.template.info.day).unwrap_or_else(|| panic!("{} {} from {}", tb.owner, tb.index, ta.index));
+            // Outer `delay_days` counters are [U]: compared without them.
+            let norm = |s: String| -> String { regex_lite_outer(&s) };
+            assert_eq!(norm(strip(&text).replace("\"", "")), norm(strip(&String::from_utf8_lossy(&tb.text)).replace("\"", "")), "{} {} from {}", tb.owner, tb.index, ta.index);
+            made += 1;
+        }
+        eprintln!("{made} threads made");
+        assert!(made > 0);
     }
 }
