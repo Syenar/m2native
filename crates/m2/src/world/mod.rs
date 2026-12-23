@@ -22,6 +22,7 @@ pub mod defs;
 pub mod fog;
 pub mod fight;
 pub mod heroes;
+pub mod jailer;
 pub mod items;
 pub mod magic;
 pub mod mp;
@@ -546,6 +547,9 @@ pub struct World {
     /// The safety field (`quest`), None before the first quant of a world
     /// without kingdoms.
     pub safety: Option<m2_game::targets::safety::SafetyField<usize>>,
+    /// The safety field was rebuilt this quant (event 0x6ad096); not saved
+    /// (cleared at the start of the next quant's field poll).
+    pub safety_updated: bool,
     /// The spells (`gamedata/magic/spells.xml`).
     pub spells: Rc<m2_game::magic::SpellDb>,
     /// The inventions DB (`gamedata/inventions/inventions.graphml`).
@@ -908,6 +912,7 @@ impl World {
             target_set,
             relation,
             safety,
+            safety_updated: false,
             spells: Rc::new(m2_game::magic::SpellDb::load(&vfs_spells)),
             invention_db: Rc::new(m2_game::buildings::hire::data::load_inventions(&vfs_spells).unwrap_or_default()),
             magic: magic::MagicState::default(),
@@ -1277,8 +1282,13 @@ impl World {
             if let Some(b) = b.as_mut() {
                 // What the unit's sensor and the safety field would report.
                 let sense = self.sensor_due(id, now);
-                let enemy = if sense { ai::find_enemy(self, id, ai::sight(self, id)) } else { None };
-                let danger = sense && ai::find_enemy(self, id, ai::DANGER).is_some();
+                // The sensor's enemy list scored by the unit's target manager
+                // (AttackEntity Evaluate 0x50ceb0, allure order 5.1), not the
+                // nearest enemy.
+                let enemy = if sense { ability::attack_target(self, id, false) } else { None };
+                // SafetyReflex reads the field (0x4ee060), on its update event.
+                let safe = self.is_safe(id);
+                let field_event = self.safety_updated;
                 let fights = matches!(
                     self.ents[&id].unit.as_ref().and_then(|u| u.class),
                     Some(TaskClass::Hero | TaskClass::HeroMonster | TaskClass::SecurityGuardMonster)
@@ -1303,19 +1313,24 @@ impl World {
                             b.on_hit(Some(ai::eid(a)), pct, &mut cx);
                             // Event 0x6ad122 for the owner: HealthReflex.
                             let (c, m) = cx.env.health();
-                            let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe: !danger };
+                            let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe };
                             if mods.as_ref().is_some_and(|mm| mm.on_health_event(true, &q, gate(b, &cx))) {
                                 b.enter_safety(&mut cx);
                             }
                         }
                     }
-                    if sense {
+                    let mut entered = false;
+                    if field_event {
                         // Event 0x6ad096 (the safety field was updated): SafetyReflex.
                         let (c, m) = cx.env.health();
-                        let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe: !danger };
+                        let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe };
                         if mods.as_ref().is_some_and(|mm| mm.on_safety_event(&q, gate(b, &cx))) {
                             b.enter_safety(&mut cx);
-                        } else if let (true, false, Some(e), false) = (fights, busy, enemy, b.current_strategy == m2_game::behaviour::ids::Strategy::Golem) {
+                            entered = true;
+                        }
+                    }
+                    if sense && !entered {
+                        if let (true, false, Some(e), false) = (fights, busy, enemy, b.current_strategy == m2_game::behaviour::ids::Strategy::Golem) {
                             // An enemy in sight starts a fight [I]. In the game
                             // notify 0x4a has one sender, Death's hit handler
                             // 0x43a420 (it tells an OrderFlag's protectors),

@@ -264,6 +264,15 @@ by 0x501160): owner check, game mode, !is_safe, not in safety mode, alive,
 not inside a building, party −1 → enter safety. is_safe is targets scope
 (SafetyField/SafetyEmitter). [O]
 
+Port (`World::is_safe`, world/quest.rs): is_safe 0x4ee060 is the kingdom's
+field at the unit plus its own emitter power (plus level for heroes) ≥ 0;
+the SafetyReflex runs only in the quant whose field poll rebuilt the field
+(event 0x6ad096), and HealthReflex, GoSafetyBuilding's stay and the
+behaviour port's `is_safe` read the same query. The sensed enemy a unit
+reacts to is the AttackEntity choice over the sensor's enemy list in allure
+order (`ability::attack_target`), not the nearest. [O; I: the peasants'
+GoSafetyBuilding evaluate still asks for an enemy within 12 m]
+
 #### 3.1.5 Behaviour properties
 
 `.sleep_in_guild` (reader 0x513cb0; 31 components, exactly the heroes),
@@ -636,7 +645,18 @@ REA evidence (3.11): all addresses here are function entries in exe-decomp; 0x51
 - [U] HealthReflex default health_percent (uninitialised).
 - [U] Whether the hero potion handler filters the event entity.
 - CommuteValue and EmotionsManager are loaded but not simulated (cosmetic
-  or unused here).
+  or unused here). [O] EmotionsManager (ctor 0x4ed860, size with +8 current
+  and +0xc previous emotion eName, +0x10 time) is set only through 0x4edc30
+  (24 callers, the task starts such as 0x504ab0 / 0x5031c0), which swaps the
+  names and stamps `current` time (0x4edb80); its save writer 0x4ed930 stores
+  the name. Nothing reads it back for a decision, so the port keeps no state
+  for it (the icon over a unit's head).
+- Knockback (`Game::Knockback`, start 0x70a9c0, end 0x70b100, simulation.md
+  §4.7): the flight is a rigid-body throw (force 300..800 along
+  normalize(n.x, n.y, 1)) integrated by the physics scene, so the landing
+  point depends on the scene's solver; the port does not model it. [I] The
+  rule-level parts (hit stored and applied at the end, Health/Mana floors,
+  Level lock, `test_knockback`) would only matter together with the flight.
 
 REA evidence (3.12): 0x44a180, 0x716950 and 0x7172c0 are function entries in exe-decomp; 0x4b6980.c shows the lock test reading 0x44a180(owner) +0x18 and the 0x415590 gate before 0x716950. The unknowns stay unknown.
 
@@ -993,6 +1013,12 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   path) are economy's.
 - [O] GoHomeTask (+0x3c GoHomeMovement 0x883ab4, +0x5c UseBuilding); params
   point + building; reaction 1; notify 0x57 ends the stay.
+  Created only into the hero / hero-monster golem groups (ctor 0x510dd0 callers
+  0x4e5200, 0x4e6da0 [O ev_6b6295f615cd2ab684f006bf1a1b3f7d7d6127c8ce5b1594b27d9f6796929134]),
+  so it runs by order. Port: a visit to the living home with a door. Guard,
+  Pursue and UseBuilding are in no group list: they run only as sub-tasks
+  (Patrol, AttackEntity's chase, the visits), which the port models inside
+  those tasks.
 - [O] GoSafetyBuildingTask (+0x3c stay, +0x40 UseBuilding, +0x100
   GoSafetyBuildingMovement 0x894064). Params +4 to_castle, +5 stay.
   Candidates 0x512bc0: to_castle → first own castle in building-observer
@@ -2204,6 +2230,10 @@ Tags: [O] observed in decompile/asm (address given),
   list contains its type and, when Building +0xb0 is set, >= 1 free slot) gets notify 0x56, then that
   building as owner (0x716fc0). [O] 0x449ef0 has no kingdom check and every castle gets the event
   ([I] a hero in one kingdom's castle could join another kingdom's guild).
+- Port (`world/jailer.rs` over `guards::jailer`): 0x6ad110 after each completed construction,
+  0x6ad11c when a hero with a home dies; occupants = units inside the castle (entity id
+  order [I]); FindHome = the first own guild that sells the hero's type [I: free slots not
+  tested]; notify 0x56 ends the stay inside.
 
 #### Sewers (`Game::Sewers`, vt 0x896f50, size 0x4c; a Game::Guild, iface vt 0x896f04 at +0x18)
 
