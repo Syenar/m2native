@@ -108,16 +108,23 @@ the player's living heroes by RawId, rows `TMP_LIST_INDEX` with
 `unit_state_RIP_vis`, `unit_marker_task` (`IMG_InBuilding` inside,
 `img_state_homeless` without a home), tag = entity id [R]. Left click
 selects and centres (0x5d09a0), right click opens the card (0x5dd930) [R].
-`but_entity_index_open` slides the list away; the port hides
-`PANEL_entity_index` instead [I]. `BUTTON_allheroes` /
+`but_entity_index_open` slides the list (toggle 0x5d1300, close 0x5d0c10,
+tick 0x5d1be0): `ENTITY_INDEX`'s `right` moves to 0 or minus its width at
+`speed_up` / `speed_down` px/s (ctor default 500, the skin's 800) and
+`entity_index_container` shows or hides at once; ShowAllHero / ShowParty
+slide it in [O]. `ENTITY_INDEX` has `can_be_outside` false, so the layout
+keeps it inside its parent and only `right` changes on screen [O: 0x7bd220]. `BUTTON_allheroes` /
 `BUTTON_party` (EntityListPanel_ShowAllHero / _ShowParty, 0x5d1340 /
 0x5d1370) set the mode 0/1 and 0x5d0f80 shows only that list [O]. Mode 1
 (0x5d0640) fills `party_LIST` with a `TMP_PARTY_INDEX` row per party of the
 player's kingdom, tag `"<party id> name{}"`, its `party_member_<n>` panels
-filled like hero rows and the unused ones hidden (0x46dc80) [O]. Not done:
-the slide animation (`speed_up`/`speed_down`), clicks on a party member
-(EntityListPanel_EntityItemSelect on `party_member_<n>`), the
-`BUTTON_inhouse` / `BUTTON_local_goods` filters (hidden in the skin).
+filled like hero rows and the unused ones hidden (0x46dc80) [O]. A click on a
+`party_member_<n>` panel takes that member like a hero row (left selects
+and centres, right opens the card) [O: EntityListPanel_EntityItemSelect].
+The `BUTTON_inhouse` / `BUTTON_local_goods` buttons do nothing in the
+original: their actions (ShowInHouse / ShowLocalGoods) are not registered
+in the exe, which has only EntityItemSelect, EntityMouseEnter / Exit,
+PartyItemSelect, Show, ShowAllHero and ShowParty [O, by search].
 
 ## Event log (EventLogPanel)
 
@@ -142,9 +149,14 @@ every `attack_day` days; on a new day past `treasure_day` days since the
 last such row, a treasury at or under `min_catle_money` gives
 `#ui_Log_treasure` (the game adds an advisor line #MoreTaxes_Adviser_ask /
 #TreasuryEmplty_Adviser_ask drawn from xRnd::std; the port leaves it out
-so the world's draws stay untouched [I]). Not done: lords
-(`#ui_Log_lord<block>%s</block>`), `#ui_Log_buildingjoin`. The port fades
-by game time [I].
+so the world's draws stay untouched [I]). A summoned lord
+(0x61a3f0 raises 0x6ad13f) gives `#ui_Log_lord<block>%s</block>` with the
+lord's name; a script `change fraction` (0x6988b0 raises 0x6ad0c3) of a
+building to the player gives `#ui_Log_buildingjoin` and of a hero
+`#ui_Log_herojoin` (handler 0x5ccca0, jump table 0x5cf4b8; tags "building"
+0xacb730 / "hero" 0xacb734) [O, `ev_5be45c85…`, `ev_145fe837…`]. The
+game's `#LordCame_Adviser_ask` line is left out [I]. The port fades by game
+time [I].
 
 ## Entity card (EntityCardPanel)
 
@@ -298,9 +310,19 @@ over a world entity the panel shows its name and `#<RawId>_desc` after
 port's reading of 0x5c4dd0 [I]). The "slide" is a height reveal (0x5c5a40:
 the shown height +0x124 moves to the target +0x120 at `speed_up` px/s when
 growing and `speed_down` when shrinking; 0x5c32e0 sets `height` and shows
-each section as the height allows) [O]. Not done: that reveal,
-`holdtime_message`, the panel's background in the
-shots, perk and zone hints; the tool tip's width is the layout's.
+each section as the height allows) [O]. The port sizes
+the panel to its text like HintPanel 0x5c37b0 / 0x5c32e0: each section's
+text height at the panel's width (header: the larger of the name and the
+hot key; `defence_LIST` / `defenceEx_LIST` 0), the panel `max(50, sum +
+10)` high, sections stacked header, primary, the two lists, secondary,
+footer, a section hidden when it does not fit [O]. The shipped skin has
+`active_resize_show` 0 (+0x150), so the height jumps to the target and the
+speed reveal never runs [O]; +0x188 is `update_time` (the hint refreshes
+every 1 s). `holdtime_message` (+0x14c) is used only by 0x5c5250, the
+control-leave path for a message hint (texts cleared, shown after
+`pretime_message`, hidden after `holdtime_message`); the port has no
+message hints, so it is not used [O]. Not done: the panel's background in
+the shots, perk and zone hints; the tool tip's width is the layout's.
 
 ## Quest log (QuestlogWindow, `questlog.rs`)
 
@@ -356,8 +378,16 @@ blocking load, then over the loaded (paused) game until Start. Shot:
 `--menu LOADING_SCR --map single_01`. Compared with the real frames
 `m2oracle-17112-s2` / `m2oracle-53728-b0`: the same picture set, the
 description box top right, the logo, a tip and Start at the bottom [R].
-Not done: the caching progress (`#uiLoadCaching`, 0x407e20), the
-multiplayer `#uiWaiting` state, the legal text panel.
+A multiplayer launch shows `#uiWaiting` at 100 % without Start until the
+session runs (0x4081a0 MP branch) [O]. `info_panel_vis` and
+`panel_background_vis` show when the playlist's `@background` is off
+(0x4083e0: playlist +0x11 background, +0x15 logo, +0x14 legal) [O,
+`ev_9316b32c…`]; `CONTENT_MSG` shows `#uiContentVerificationFailed`
+(0x880a04) only after a failed content check, which the port has not [O].
+Not done: the caching progress (`#uiLoadCaching`, raised by
+eDefaultSceneIODetector 0x407e20 on resource-cache events; the port has no
+cache step); the legal panel's text is not localized in the shipped data
+(`#UILEGALPARADOX …`).
 
 ## Menus
 
@@ -444,9 +474,33 @@ saves them in the `game_statistic` section (0x86e340, string 0x8b13a0,
 **Races and teams**: SelectRaceHuman/Monster exist only with the Monster
 Kingdom edition (0x5eb290 tests FUN_00729b00() > 2 and hands the race
 string to Game::Multiplayer::SelectRace; the rows show
-`img_kingdom_human/monster`) [O]; how a race changes the loaded kingdom
-was not traced, so the port does not apply it. BUTTON_sendTEAM is team
+`img_kingdom_human/monster`) [O]; the race changes nothing
+in the loaded game: the choice goes to the lobby's client map (0x5ee170
+"OnChangePlayerRace", event 0x6c5683 from Multiplayer.dll
+LanSessionClientService::ProcessSelectRace), which only the lobby code
+reads (0x5ebd20, 0x5ebea0, 0x5ec2e0, 0x5ec470, 0x5ec6a0, 0x5ece50 for the
+row image and name and the two buttons) [O, callers `ev_03062d8b…`];
+Multiplayer.dll exports `ClientRace` (0x1000b510) but no shipped module
+imports it [O, by search]. So the port shows the race and does not apply
+it, like the original. BUTTON_sendTEAM is team
 chat; no alliance setting was found in the lobby code [O, by search].
+
+## Edition chooser (`launcher.rs`)
+
+The original's Launcher (Launcher/Launcher.cpp) [O]: GameStateInitEngine
+(0x4d41f0) tests the folders `resource.expansion_1..3` (0x74c930); when one
+exists it hides the splash and runs `M2_LauncherWindow` (0x40e4f0, built by
+0x40e000): `launcher_bg<n>.bmp` (n = 1 + the expansions shown) with
+`m2_closebutton` at (405, 68) 32×32, `but_m2` at (100, 100) 300×80 and
+`but_mp1..3` for the installed expansions from y 190 in steps of 90, each
+`localization\launcher\<name>_n.bmp` / `_h.bmp` under the mouse
+(0x40e7c0). A left release (0x40dbd0) picks 0 (`but_m2`) or N
+(`but_mpN`), stored as the edition (0x729b00 +0; `> 2` is the Monster
+Kingdom test); close quits. The port opens its window on the same
+images, centred, when no `--expansion` / `--map` is given, then mounts the
+pick, reloads the interface, options and sound and opens the main menu
+(the original's is a separate desktop window [I]). Shot: `--menu
+LAUNCHER [--cursor X,Y]`.
 
 ## Options (`options.rs`, `optionswin.rs`)
 

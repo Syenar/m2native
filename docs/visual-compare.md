@@ -94,9 +94,19 @@ were; 12 differences remain (below).
   0xffdd9bff in the map; the real roof looks player blue [R] (kingdom or
   ownership not traced).
 * Options: the V-sync box is now grey while windowed, as in the real game
-  (round 3) [O][R]. Still different: the real dark track behind the
-  sliders, and the real grey backdrop instead of the scene (the port dims
-  the scene to half through the root's TRANS50DARK) [R].
+  (round 3) [O][R]. The dark track behind the sliders
+  now draws (round 4): texture-set tracks keep their own size and add an
+  unnormalised `autocoef` share (TexturesSet resize 0x797d70), so
+  `m2_scroll_hs_bar`'s one autosize row of coefficient 0 stays 20 px high
+  instead of collapsing [O]; port shot checked against
+  `real_g11_options` [R]. Still different: the real grey backdrop
+  instead of the scene (the port dims the scene to half through the root's
+  TRANS50DARK) [R].
+* Waiting bars: the magenta is the real game's too. GUI::ProgressBar
+  0x7e9da0 tints its `bar` child with `color AND bar_color` (`and eax, edi`
+  at 0x7e9f5d) and `bar_frame` with `color`; the waiting bar's
+  M2_ACTION_BUT_NORMAL 0xFFFFFFA0 AND FUCHSIA gives 0xFFFF00A0, so FUCHSIA
+  is no colour key [O, `ev_6cb8d21a…`]. The port draws the same.
 * In-game menu: the first button is now focused and lit, as in the real
   game (round 3) [R].
 * Fires: the real castle at 20-30 % burns with more and larger flames and
