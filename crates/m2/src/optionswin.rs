@@ -153,6 +153,10 @@ impl OptionsWin {
             let on = if path == "video/glow" { s.float(path, 0.0) > 0.0 } else { s.bool(path) };
             set(win, name, "checked", Value::Bool(on != inv));
         }
+        // 0x60e550 / 0x60f3c0: the V-sync box is active only in full
+        // screen (`ToggleVsinc` active = `screen/full_screen`) [O]; the real
+        // game, windowed, showed it grey [R].
+        set(win, "ToggleVsinc_CHECKBOX", "active", Value::Bool(s.bool("video/screen/full_screen")));
         // Anisotropy: off, 2x .. 16x; antialiasing as the game lists it.
         let an = options::enum_index(&s.word("video/anisotropy"), &options::ANISOTROPY).unwrap_or(0);
         if let Some(c) = win.root.find_mut("COUNTER_Anisotropy") {
