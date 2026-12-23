@@ -720,11 +720,25 @@ impl Gui {
         }
     }
 
-    /// Draw text with a bitmap font inside a rectangle.
-    #[allow(clippy::too_many_arguments)]
     /// Height of a label's caption laid out in its own width (the
     /// ScrollText "height" the credits window reads, 0x62ae10).
     pub fn caption_height(&mut self, vfs: &Vfs, c: &Component) -> i32 {
+        let font = c.props.str("font");
+        let shown = self.loc.resolve(&c.props.str("caption")).to_owned();
+        if shown.is_empty() || font.is_empty() {
+            return 0;
+        }
+        for p in text::parse_tagged(&shown, &font, 0xffff_ffff, &self.skin) {
+            if let text::Piece::Run(run) = p {
+                self.font(vfs, &run.font);
+            }
+        }
+        self.text_height(c)
+    }
+
+    /// [`Gui::caption_height`] with the fonts loaded so far only (a font
+    /// not drawn yet counts as missing).
+    pub fn text_height(&self, c: &Component) -> i32 {
         let font = c.props.str("font");
         let shown = self.loc.resolve(&c.props.str("caption")).to_owned();
         if shown.is_empty() || font.is_empty() {
@@ -748,8 +762,9 @@ impl Gui {
         let mut fonts: HashMap<String, Font> = HashMap::new();
         for p in &runs {
             if let text::Piece::Run(run) = p {
-                if let Some(f) = self.font(vfs, &run.font) {
-                    fonts.insert(run.font.to_ascii_uppercase(), f);
+                let key = run.font.trim().to_ascii_uppercase();
+                if let Some(Some(f)) = self.fonts.get(&key) {
+                    fonts.insert(run.font.to_ascii_uppercase(), f.clone());
                 }
             }
         }
@@ -764,6 +779,8 @@ impl Gui {
         lines.iter().map(|l| line_h(l) + o.spacing as f32 + l.after).sum::<f32>().ceil() as i32
     }
 
+    /// Draw text with a bitmap font inside a rectangle.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_text(&mut self, vfs: &Vfs, s: &str, font: &str, color: u32, r: Rect, o: &text::Options, clip: Rect, list: &mut DrawList) {
         let runs = text::parse_tagged(s, font, color, &self.skin);
         let mut fonts: HashMap<String, Font> = HashMap::new();

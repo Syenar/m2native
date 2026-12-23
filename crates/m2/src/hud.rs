@@ -236,6 +236,66 @@ fn set_panel_visible(win: &mut Window, name: &str, on: bool) {
     }
 }
 
+/// `min_height` and `margin_bottom` of `/set/ui_hint_panel.set` [O].
+const HINT_MIN_HEIGHT: i32 = 50;
+const HINT_MARGIN_BOTTOM: i32 = 10;
+
+/// The hint panel's sections stacked by their text (HintPanel 0x5c37b0 and
+/// 0x5c32e0) [O]: each label's text height at the panel's width (header
+/// the taller of name and hot key; the defence lists their skin height
+/// when filled, which the port never does), the panel `max(min_height,
+/// sum + margin_bottom)` tall. Shipped `active_resize_show 0` makes the
+/// height jump to the target, so the `speed_up`/`speed_down` reveal of
+/// 0x5c5a40 never runs. Each section is put at the running top; one that
+/// does not fit gets height 0; the text sections stay visible when they
+/// have text, the lists only with room left.
+fn layout_hint_panel(win: &mut Window, gui: &Gui) {
+    let top_hint = |c: &&m2_ui::Component| c.name.eq_ignore_ascii_case("PANEL_hint");
+    let Some(panel) = win.root.children.iter().find(top_hint) else { return };
+    if !panel.visible() {
+        return;
+    }
+    let width = panel.client.w;
+    let text_h = |name: &str| -> i32 {
+        let Some(c) = panel.find(name) else { return 0 };
+        let mut c = c.clone();
+        c.client.w = width;
+        gui.text_height(&c)
+    };
+    let header = text_h("panel_hint_header_name").max(text_h("panel_hint_header_hotkey_text"));
+    let primary = text_h("panel_hint_primary_about_text");
+    let secondary = text_h("panel_hint_secomdary_text");
+    let footer = text_h("panel_hint_footer_text");
+    let (defence, defence_ex) = (0, 0);
+    let h = HINT_MIN_HEIGHT.max(header + primary + defence + defence_ex + secondary + footer + HINT_MARGIN_BOTTOM);
+    let Some(panel) = win.root.children.iter_mut().find(|c| c.name.eq_ignore_ascii_case("PANEL_hint")) else { return };
+    panel.props.set("height", Value::Int(h));
+    // (name, section height, top, visible), in 0x5c32e0's order.
+    let mut left = h;
+    let mut rows = Vec::new();
+    let mut top = 0;
+    for (name, sh, list) in [
+        ("panel_hint_header", header, false),
+        ("panel_hint_primary", primary, false),
+        ("defence_LIST", defence, true),
+        ("defenceEx_LIST", defence_ex, true),
+        ("panel_hint_secondary", secondary, false),
+        ("panel_hint_footer", footer, false),
+    ] {
+        left -= sh;
+        let vis = if list { left >= 1 && sh >= 1 } else { sh > 0 };
+        rows.push((name, if left < 0 { 0 } else { sh }, top, vis));
+        top += sh;
+    }
+    for (name, sh, top, vis) in rows {
+        if let Some(c) = panel.find_mut(name) {
+            c.props.set("height", Value::Int(sh));
+            c.props.set("top", Value::Int(top));
+            c.props.set("visible", Value::Bool(vis));
+        }
+    }
+}
+
 /// `hero_hunter` → `Hero hunter`.
 pub fn pretty(def: &str) -> String {
     let s = def.replace('_', " ");
@@ -841,6 +901,7 @@ impl Hud {
         }
         self.bp.update(&mut self.win, gui, vfs, w, self.sel);
         self.fill_hint_panel(gui, w);
+        layout_hint_panel(&mut self.win, gui);
         self.chat.fill(&mut self.win);
         self.waiting.fill(&mut self.win);
         self.win.layout(self.size.0, self.size.1);
@@ -1258,6 +1319,38 @@ mod tests {
             let list = hud.draw(&mut gui, &vfs, &w, None);
             assert!(list.cmds.iter().any(|c| matches!(c, DrawCmd::Image { key, .. } if key == AFTERMATH_MOVIE)));
         }
+    }
+
+    /// The hint panel stacks its sections by their text and sizes itself
+    /// `max(min_height, sum + margin_bottom)` (0x5c37b0, 0x5c32e0).
+    #[test]
+    fn install_hint_panel_sizes_to_its_text() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 1024, 768).unwrap();
+        hud.win.set_var("hint_header_name", Value::Str("Guard tower".into()));
+        hud.win.set_var("hint_header_hotkey_text", Value::Str(String::new()));
+        hud.win.set_var("hint_primary_about_text", Value::Str("A tower.".into()));
+        hud.win.set_var("hint_secondary_text", Value::Str(String::new()));
+        hud.win.set_var("hint_footer_text", Value::Str(String::new()));
+        set_panel_visible(&mut hud.win, "PANEL_hint", true);
+        hud.win.layout(1024, 768);
+        let c = hud.win.root.children.iter().find(|c| c.name == "PANEL_hint").and_then(|p| p.find("panel_hint_header_name")).unwrap().clone();
+        assert_eq!(c.props.str("caption"), "Guard tower");
+        let line = gui.caption_height(&vfs, &c);
+        assert!(line > 0);
+        layout_hint_panel(&mut hud.win, &gui);
+        hud.win.layout(1024, 768);
+        let p = hud.win.root.children.iter().find(|c| c.name == "PANEL_hint").unwrap();
+        let h = p.props.int("height");
+        let head = p.find("panel_hint_header").unwrap();
+        let prim = p.find("panel_hint_primary").unwrap();
+        assert_eq!(head.props.int("height"), line);
+        assert_eq!(prim.props.int("top"), line);
+        assert_eq!(h, HINT_MIN_HEIGHT.max(line + prim.props.int("height") + HINT_MARGIN_BOTTOM));
+        assert!(!p.find("panel_hint_footer").unwrap().visible());
+        assert!(!p.find("defence_LIST").unwrap().visible());
+        assert_eq!(p.client.y + p.client.h, 768 - 280, "anchored at the bottom");
     }
 
     /// The castle's action panel: the build categories, a category's
