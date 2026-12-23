@@ -9,7 +9,19 @@ use super::*;
 
 #[test]
 fn commands_survive_encoding() {
-    for c in [Command::Pause(true), Command::Pause(false), Command::Speed(2.0), Command::Recruit { guild: 0x593 }] {
+    for c in [
+        Command::Pause(true),
+        Command::Pause(false),
+        Command::Speed(2.0),
+        Command::Recruit { guild: 0x593 },
+        Command::Build { seller: 7, raw: "guild_warrior".into(), x: 1.5, y: -2.0, fx: 0.0, fy: 1.0 },
+        Command::Upgrade { building: 9 },
+        Command::Hire { guild: 3, raw: "hero_warrior".into() },
+        Command::Flag { kind: 3, x: 4.0, y: 5.0, target: None, reward: 200.0 },
+        Command::Flag { kind: 0, x: 4.0, y: 5.0, target: Some(12), reward: 200.0 },
+        Command::RaiseFlag { flag: 4, by: 100.0 },
+        Command::DeleteFlag { flag: 4 },
+    ] {
         assert_eq!(Command::decode(&c.encode()), Some(c));
     }
     assert_eq!(Command::decode(&[]), None);
@@ -93,8 +105,16 @@ fn install_recruit_a_warrior() {
     let before = w.ents.values().filter(|e| e.def.name == hero).count();
     let f = Frame { tick: 1, inputs: vec![(0, vec![Command::Recruit { guild }.encode()])], left: Vec::new() };
     w.run_tick(&f);
-    assert_eq!(w.ents.values().filter(|e| e.def.name == hero).count(), before + 1);
+    // Paid at once, out of the door after `Production time` (10 s).
     assert_eq!(w.treasury(w.player), gold - price);
+    assert_eq!(w.ents[&guild].hire.len(), 1);
+    assert_eq!(w.ents.values().filter(|e| e.def.name == hero).count(), before);
+    let t0 = w.now();
+    while w.ents[&guild].hire.len() == 1 && w.now() - t0 < 20_000 {
+        w.quant(TICK_MS);
+    }
+    assert!((9_500..11_000).contains(&(w.now() - t0)), "{}", w.now() - t0);
+    assert_eq!(w.ents.values().filter(|e| e.def.name == hero).count(), before + 1);
     let h = w.ents.values().find(|e| e.def.name == hero).unwrap();
     assert_eq!(h.home, Some(guild));
     // (stamina 15 + maxHealth 12) x (level 1 + 2) x 1.2
@@ -260,20 +280,43 @@ fn install_heroes_destroy_rogue_houses() {
 fn install_save_and_load_continue_identically() {
     let Some(mut a) = single_01(11) else { return };
     let vfs = a.vfs.clone();
+    let k = a.player.unwrap();
     let guild = a.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == a.player).map(|e| e.id).expect("warrior guild");
+    let castle = a.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    let cpos = a.ents[&castle].pos;
+    // Where the market goes is worked out on the world just before (the
+    // same in every run of the script).
+    let at = std::cell::Cell::new(V2::new(0.0, 0.0));
+    let enemy = a.ents.values().filter(|e| e.alive && ai::at_war(&a, Some(k), e.kingdom)).map(|e| e.id).min().expect("an enemy");
+    let epos = a.ents[&enemy].pos;
+    // Shortly before the save: a market under construction, a hero ordered
+    // at the guild and then its upgrade begun (no orders while it is being
+    // built), an attack flag and an explore flag.
     let script = |t: u32| match t {
         50 | 900 => vec![Command::Recruit { guild }],
         400 => vec![Command::Speed(2.0)],
         1300 => vec![Command::Speed(1.0)],
+        1500 => vec![Command::Build { seller: castle, raw: "market".into(), x: at.get().x, y: at.get().y, fx: 1.0, fy: 0.0 }],
+        1595 => vec![Command::Upgrade { building: guild }],
+        1560 => vec![Command::Flag { kind: 0, x: epos.x, y: epos.y, target: Some(enemy), reward: 100.0 }],
+        1570 => vec![Command::Flag { kind: 3, x: cpos.x + 40.0, y: cpos.y + 40.0, target: None, reward: 50.0 }],
+        1590 => vec![Command::Hire { guild, raw: "hero_warrior".into() }],
         _ => Vec::new(),
     };
     const N: u32 = 1600;
     const M: u32 = 1600;
     for t in 0..N {
+        if t == 1500 {
+            at.set(free_spot(&mut a, "market", cpos).expect("room for a market"));
+        }
         a.run_tick(&frame(t, &script(t)));
     }
     let hired = a.ents.values().filter(|e| e.def.name == "hero_warrior").count();
     assert!(hired >= 1, "a recruited hero is in the saved world");
+    assert!(a.owned(k, "market").any(|m| m.in_build), "a market under construction is saved");
+    assert!(a.ents[&guild].in_build, "the guild's upgrade is saved");
+    assert!(!a.ents[&guild].hire.is_empty(), "the guild's hire queue is saved");
+    assert!(!a.flags.is_empty(), "the flags are saved");
     let saved = a.state().expect("save");
     let mut b = World::restore(vfs.clone(), 0.0, &saved).expect("load");
     assert_eq!(b.state_hash(), a.state_hash(), "loaded world differs");
@@ -294,4 +337,124 @@ fn install_save_and_load_continue_identically() {
     }
     assert_eq!(c.state_hash(), b.state_hash());
     eprintln!("save: {} bytes, {} entities, hash {:016x}", saved.len(), b.ents.len(), b.state_hash());
+}
+
+/// A spot near `p` where `raw` can stand.
+fn free_spot(w: &mut World, raw: &str, p: V2) -> Option<V2> {
+    for ring in 3..40 {
+        for k in 0..16 {
+            let a = k as f32 * std::f32::consts::TAU / 16.0;
+            let q = V2::new(p.x + a.cos() * ring as f32 * 2.0, p.y + a.sin() * ring as f32 * 2.0);
+            if w.can_place(raw, q) {
+                return Some(q);
+            }
+        }
+    }
+    None
+}
+
+/// Buying a building at the castle: the button states follow the
+/// treasury, the price leaves it, the building stands at a tenth of its
+/// health under construction and the castle's peasants build it up.
+#[test]
+fn install_buy_and_build_a_market() {
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    // Not sold at the castle: hidden.
+    assert_eq!(w.build_offer(castle, "hero_warrior").offer, build::Offer::Hidden);
+    let st = w.build_offer(castle, "market");
+    let cost = st.cost.expect("the castle sells markets");
+    assert!(cost > 0.0);
+    // Without the gold the button shows, greyed.
+    let gold = w.treasury(Some(k));
+    w.kingdoms.list[k].add(Treasure::Money, -gold).unwrap();
+    assert_eq!(w.build_offer(castle, "market").offer, build::Offer::Inactive);
+    w.kingdoms.list[k].add(Treasure::Money, cost + 500.0).unwrap();
+    assert_eq!(w.build_offer(castle, "market").offer, build::Offer::Active);
+    let cpos = w.ents[&castle].pos;
+    let at = free_spot(&mut w, "market", cpos).expect("room for a market");
+    w.run_tick(&frame(1, &[Command::Build { seller: castle, raw: "market".into(), x: at.x, y: at.y, fx: 1.0, fy: 0.0 }]));
+    assert_eq!(w.treasury(Some(k)), 500.0);
+    let m = w.owned(k, "market").next().expect("the market stands").id;
+    let e = &w.ents[&m];
+    assert!(e.in_build && e.spawned);
+    assert!(e.hp < e.max_hp * 0.2, "{} of {}", e.hp, e.max_hp);
+    // A second market costs more (m2BuildingCostChangeCoefficient).
+    if let Some(c2) = w.build_offer(castle, "market").cost {
+        assert!(c2 > cost, "{c2} after {cost}");
+    }
+    let mut built = false;
+    let t0 = w.now();
+    for _ in 0..(240_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        if w.events.drain(..).any(|ev| ev == Event::Built(m)) {
+            built = true;
+            break;
+        }
+    }
+    assert!(built, "peasants did not build it: {} of {}", w.ents[&m].hp, w.ents[&m].max_hp);
+    let took = w.now() - t0;
+    eprintln!("market {} hp built in {took} ms", w.ents[&m].max_hp);
+    // 90 % of its health at 45 per second per peasant.
+    assert!(took as f32 > w.ents[&m].max_hp * 0.9 / 45.0 / 8.0 * 1000.0, "{took}");
+    assert!(!w.ents[&m].in_build);
+}
+
+/// Flags: the reward leaves the treasury, a raise adds to it, and the
+/// hero who kills an attack flag's target takes the prize.
+#[test]
+fn install_attack_flag_pays_the_killer() {
+    let Some(mut w) = single_01(5) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    w.kingdoms.list[k].add(Treasure::Money, 1000.0).unwrap();
+    let gold = w.treasury(Some(k));
+    let enemy = w.ents.values().find(|e| e.alive && ai::at_war(&w, Some(k), e.kingdom)).map(|e| e.id).expect("an enemy");
+    let pos = w.ents[&enemy].pos;
+    w.run_tick(&frame(1, &[Command::Flag { kind: 0, x: pos.x, y: pos.y, target: Some(enemy), reward: 150.7 }]));
+    assert_eq!(w.flags.len(), 1);
+    assert_eq!(w.flags[0].reward, 150.0);
+    let f = w.flags[0].id;
+    w.run_tick(&frame(2, &[Command::RaiseFlag { flag: f, by: 100.0 }]));
+    assert_eq!(w.treasury(Some(k)), gold - 250.0);
+    // A second attack order on the same target is refused.
+    w.run_tick(&frame(3, &[Command::Flag { kind: 0, x: pos.x, y: pos.y, target: Some(enemy), reward: 100.0 }]));
+    assert_eq!(w.flags.len(), 1);
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", pos, Some(k), Some(guild)).unwrap();
+    let before = w.ents[&hero].gold;
+    w.kill(enemy, Some(hero));
+    assert!(w.flags.is_empty());
+    assert!(w.ents[&hero].gold >= before + 250.0);
+}
+
+/// Upgrading the warrior guild: the slot's cost is paid, max health rises
+/// by the slot's health with the value kept, and peasants build the rest.
+#[test]
+fn install_upgrade_the_warrior_guild() {
+    let Some(mut w) = single_01(2) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let g = w.owned(k, "guild_warrior").next().unwrap().id;
+    let st = w.upgrade_offer(g);
+    assert_eq!(st.offer, build::Offer::Active);
+    assert_eq!(st.cost, Some(200.0));
+    let (gold, hp, max) = (w.treasury(Some(k)), w.ents[&g].hp, w.ents[&g].max_hp);
+    w.run_tick(&frame(1, &[Command::Upgrade { building: g }]));
+    let e = &w.ents[&g];
+    assert_eq!(w.treasury(Some(k)), gold - 200.0);
+    assert_eq!((e.hp, e.max_hp, e.upgrade, e.in_build), (hp, max + 500.0, Some(1), true));
+    // Not again while it is being built.
+    assert_eq!(w.upgrade_offer(g).offer, build::Offer::Inactive);
+    for _ in 0..(120_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        if !w.ents[&g].in_build {
+            break;
+        }
+    }
+    assert!(!w.ents[&g].in_build, "{} of {}", w.ents[&g].hp, w.ents[&g].max_hp);
+    // The second level costs 1000; guild_warrior's `Max upgrade` is 3.
+    assert_eq!(w.upgrade_offer(g).cost, Some(1000.0));
 }

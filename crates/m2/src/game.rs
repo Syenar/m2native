@@ -13,7 +13,7 @@ use m2_render::{Renderer, Scene, View};
 use m2_ui::Gui;
 use m2_vfs::Vfs;
 
-use crate::hud::Hud;
+use crate::hud::{Hud, HudAction};
 use crate::models::Models;
 use crate::world::{Command, Event, Id, Kind, World};
 
@@ -107,6 +107,8 @@ pub struct Game {
     /// MENU_INGAME, SAVE_GAME or LOAD_GAME over the game; the world waits
     /// while one is open.
     pub overlay: Option<crate::dialogs::Dialog>,
+    /// The ground under the cursor (placing a building or a flag).
+    pub pointer: Option<m2_sim::loco::V2>,
 }
 
 /// `single_01` → `map/single_missions/single_01`; a path stays a path.
@@ -193,6 +195,7 @@ impl Game {
             fog_seen: None,
             campaign: None,
             overlay: None,
+            pointer: None,
         })
     }
 
@@ -223,7 +226,7 @@ impl Game {
 
     fn after_quant(&mut self) {
         self.events.append(&mut self.world.events);
-        if self.sel.is_some_and(|s| !self.world.ents.contains_key(&s)) {
+        if self.sel.is_some_and(|s| !self.world.ents.contains_key(&s) && !self.world.flags.iter().any(|f| f.id == s)) {
             self.sel = None;
         }
     }
@@ -235,6 +238,15 @@ impl Game {
             None => Dynamic::default(),
         };
         self.models.build(&self.vfs, r, &self.world, &mut d);
+        // The building being placed, finished, where it would stand.
+        if let (Some((_, raw)), Some(p)) = (self.hud.placing.clone(), self.pointer) {
+            let vfs = self.vfs.clone();
+            if let Some(def) = self.world.defs.get(&vfs, &raw) {
+                let fwd = self.facing(p);
+                // As it will stand once built.
+                self.models.site_at(&vfs, r, &def.name, &def.dir, 0, Some((100.0, 100.0, false)), p, self.world.ground(p), fwd, &mut d);
+            }
+        }
         r.set_dynamic(&d);
         self.upload_fog(r);
     }
@@ -273,6 +285,114 @@ impl Game {
         Some(((x * 0.5 + 0.5) * w as f32, (0.5 - y * 0.5) * h as f32))
     }
 
+    /// The ground point under a screen pixel: the eye ray walked down to
+    /// the land (or the water).
+    pub fn ground_at(&self, x: f32, y: f32, w: u32, h: u32) -> Option<m2_sim::loco::V2> {
+        let v = self.view(w, h);
+        let inv = (v.proj * v.view).inverse();
+        let (nx, ny) = (x / w as f32 * 2.0 - 1.0, 1.0 - y / h as f32 * 2.0);
+        let a = inv * Vec4::new(nx, ny, 0.0, 1.0);
+        let b = inv * Vec4::new(nx, ny, 1.0, 1.0);
+        let (a, b) = (a.truncate() / a.w, b.truncate() / b.w);
+        let dir = (b - a).normalize_or_zero();
+        let water = self.scene.water_altitude;
+        let ground = |p: Vec3| self.world.heightmap.ground(p.x, p.y).max(water);
+        let mut p = a;
+        let mut step = 1.0;
+        for _ in 0..4000 {
+            let q = p + dir * step;
+            if q.z <= ground(q) {
+                if step < 0.05 {
+                    return Some(m2_sim::loco::V2::new(q.x, q.y));
+                }
+                step *= 0.5;
+                continue;
+            }
+            p = q;
+        }
+        None
+    }
+
+    /// The way a placed building faces: towards the camera.
+    pub fn facing(&self, p: m2_sim::loco::V2) -> m2_sim::loco::V2 {
+        let e = self.cam.cam.eye();
+        let (dx, dy) = (e.x - p.x, e.y - p.y);
+        let l = (dx * dx + dy * dy).sqrt();
+        if l > 1e-3 { m2_sim::loco::V2::new(dx / l, dy / l) } else { m2_sim::loco::V2::new(1.0, 0.0) }
+    }
+
+    /// Act on a HUD action the world or the game handles.
+    pub fn hud_action(&mut self, a: &HudAction) {
+        match a {
+            HudAction::Build { .. } => self.hud.flag_mode = None,
+            HudAction::CancelBuild => self.hud.end_placing(&self.world),
+            HudAction::CreateFlag(_) => {
+                self.hud.placing = None;
+            }
+            HudAction::Command(c) => self.command(c.clone()),
+            _ => {}
+        }
+    }
+
+    /// The cursor moved over the world.
+    pub fn hover(&mut self, x: f32, y: f32, w: u32, h: u32) {
+        self.pointer = if self.hud.placing.is_some() || self.hud.flag_mode.is_some() { self.ground_at(x, y, w, h) } else { None };
+    }
+
+    /// Right click in the world: drop the building or flag being placed.
+    pub fn cancel(&mut self) -> bool {
+        let busy = self.hud.placing.is_some() || self.hud.flag_mode.is_some();
+        if self.hud.placing.is_some() {
+            self.hud.end_placing(&self.world);
+        }
+        self.hud.flag_mode = None;
+        busy
+    }
+
+    /// Left click in the world: place the building or flag in hand, or
+    /// select what is under the cursor.
+    pub fn world_click(&mut self, x: f32, y: f32, w: u32, h: u32) {
+        if let Some((seller, raw)) = self.hud.placing.clone() {
+            let Some(p) = self.ground_at(x, y, w, h) else { return };
+            if !self.world.can_place(&raw, p) {
+                return;
+            }
+            let f = self.facing(p);
+            self.command(Command::Build { seller, raw, x: p.x, y: p.y, fx: f.x, fy: f.y });
+            self.hud.end_placing(&self.world);
+            return;
+        }
+        if let Some(kind) = self.hud.flag_mode.take() {
+            let Some(p) = self.ground_at(x, y, w, h) else { return };
+            let old = self.sel;
+            self.click(x, y, w, h);
+            let target = self.sel.filter(|s| self.world.ents.contains_key(s));
+            self.sel = old;
+            let reward = self.world.flag_cost(kind);
+            self.command(Command::Flag { kind: kind as u8, x: p.x, y: p.y, target, reward });
+            return;
+        }
+        self.click(x, y, w, h);
+    }
+
+    /// The footprint ring of the building being placed, green where it can
+    /// stand and red where not, as screen points.
+    pub fn footprint(&mut self, w: u32, h: u32) -> Option<(Vec<(f32, f32)>, bool)> {
+        let ((_, raw), p) = (self.hud.placing.clone()?, self.pointer?);
+        let vfs = self.vfs.clone();
+        let r = self.world.defs.get(&vfs, &raw)?.radius.max(2.0);
+        let ok = self.world.can_place(&raw, p);
+        let v = self.view(w, h);
+        let pts = (0..48)
+            .filter_map(|k| {
+                let a = k as f32 / 48.0 * std::f32::consts::TAU;
+                let q = m2_sim::loco::V2::new(p.x + a.cos() * r, p.y + a.sin() * r);
+                Self::project(&v, Vec3::new(q.x, q.y, self.world.ground(q) + 0.2), w, h)
+            })
+            .collect();
+        Some((pts, ok))
+    }
+
     /// Left click in the world: select the unit or building under the cursor.
     pub fn click(&mut self, x: f32, y: f32, w: u32, h: u32) {
         let v = self.view(w, h);
@@ -293,13 +413,48 @@ impl Game {
                 best = Some((score, e.id));
             }
         }
+        for f in &self.world.flags {
+            let Some((sx, sy)) = Self::project(&v, Vec3::new(f.pos.x, f.pos.y, self.world.ground(f.pos) + 1.5), w, h) else { continue };
+            let d = ((sx - x).powi(2) + (sy - y).powi(2)).sqrt();
+            if d <= 24.0 && best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, f.id));
+            }
+        }
         self.sel = best.map(|b| b.1);
     }
 
     /// The HUD over the frame.
     pub fn hud_list(&mut self, gui: &mut Gui) -> m2_ui::DrawList {
         let t = self.cam.cam.target;
+        let (w, h) = (self.hud.size().0 as u32, self.hud.size().1 as u32);
+        let ring = self.footprint(w, h);
+        // Flags stand as billboards (`{"flagview" {"offset" 0 0 1.8}}` in
+        // entity/items/flags/*.def) of texture/fx/billboards/factionflags.
+        let mut under = m2_ui::DrawList::default();
+        let v = self.view(w, h);
+        let clip = m2_ui::Rect { x: 0, y: 0, w: w as i32, h: h as i32 };
+        for f in &self.world.flags {
+            let base = Vec3::new(f.pos.x, f.pos.y, self.world.ground(f.pos));
+            let (Some((x0, y0)), Some((_, y1))) = (Self::project(&v, base, w, h), Self::project(&v, base + Vec3::Z * 3.6, w, h)) else { continue };
+            let ht = (y0 - y1).clamp(12.0, 160.0);
+            let kind = match f.kind {
+                m2_game::targets::flags::FlagKind::Attack => "attack",
+                m2_game::targets::flags::FlagKind::Protect => "protect",
+                m2_game::targets::flags::FlagKind::Fear => "fear",
+                m2_game::targets::flags::FlagKind::Explore => "explore",
+            };
+            let color = if self.sel == Some(f.id) { 0xffff_ffff } else { 0xffe0_e0e0 };
+            gui.draw_image_file(&self.vfs, &format!("texture/fx/billboards/factionflags/flag_{kind}_bl.dds"), [x0 - ht * 0.35, y0 - ht, x0 + ht * 0.35, y0], color, clip, &mut under);
+        }
         let mut list = self.hud.draw(gui, &self.vfs, &self.world, self.sel, (t.x, t.y));
+        list.cmds.splice(0..0, under.cmds);
+        if let Some((pts, ok)) = ring {
+            let color = if ok { 0xff40_e040 } else { 0xffe0_3030 };
+            let clip = m2_ui::Rect { x: 0, y: 0, w: w as i32, h: h as i32 };
+            let dots = pts.iter().map(|&(x, y)| m2_ui::DrawCmd::Fill { dst: [x - 2.0, y - 2.0, x + 2.0, y + 2.0], color, clip });
+            // Under the interface.
+            list.cmds.splice(0..0, dots);
+        }
         if let Some(o) = &self.overlay {
             list.cmds.extend(o.draw(gui, &self.vfs).cmds);
         }

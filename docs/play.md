@@ -6,7 +6,8 @@ from the player's install at run time, like every other part of m2native.
 
 ```
 m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]
-m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]] [--menu NAME] [--size WxH]
+m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]
+    [--build RAW] [--flag KIND] [--open GROUP] [--place RAW]] [--menu NAME] [--size WxH]
 m2 --map NAME --ticks N --headless
 ```
 
@@ -110,12 +111,83 @@ health is destroyed and its occupants come out. Annihilation quests such as
 single_01's `destroy_roug_houses` are won when every tagged entity is gone.
 
 The world changes only through its clock and `Command`s (pause, speed,
-recruit). The program queues the player's commands as encoded lockstep
+recruit, build, upgrade, hire, place, raise and delete a flag). The program queues the player's commands as encoded lockstep
 inputs and applies them at the next quant; `World` implements
 `m2_net::lockstep::Simulation` (`run_tick` at the session's 50 ms, the state
 hash over the clock, the generators, the treasuries and every entity), and a
 test runs two worlds from the same seed and inputs and compares their hashes
 every 100 ticks.
+
+## Building, hiring and flags
+
+Selecting one of the player's buildings fills the action panel with the
+game's own control group `<raw>_main` (`castle_main`, `guild_warrior_main`,
+`market_main`...; see [ui.md](ui.md), "Dynamic menus"); a selected flag
+shows `flag_main`. Buttons switch groups (`transition`) and each control's
+look follows its state action every frame (`hud.rs`, `world/build.rs`):
+
+* **Build menu.** `castle_main` has the castle's upgrade and the four
+  categories (guilds, standard, defence, temples). A category lists its
+  buildings with `CheckBuildAvailableAction`: hidden when the castle's
+  shop (`set/trading/shops.set`) does not sell the entity; otherwise the
+  price on the button (GetCost 0x4ce130: the shops.set cost raised by
+  `1/m2BuildingCostChangeCoefficient` for each one the kingdom already has,
+  rounded to 10), active only when the treasury holds it and the
+  prerequisites pass (0x4ce5c0: `gold`, `heroes count`, `buildings`,
+  inventions, and `Max count` 0x43f7c0), greyed (the disabled frame)
+  otherwise. A `buildings` entry `name_N` needs a finished `name` at level N
+  ([I]: the helper is a virtual call, 0x43f030); inventions are never
+  researched in this build, so buildings that need one stay greyed.
+* **Placing.** A building button switches to `castle_build_in_progress`
+  (its button cancels, as does the right mouse button) and the building
+  follows the cursor, finished, facing the camera, with a footprint ring:
+  green where it can stand, red where not. It can stand on explored, dry,
+  walkable land clear of other buildings (the spawn probe of
+  `world/spawn.rs`). A left click sends `Command::Build`: the kingdom pays,
+  and the building appears (BuyBuildingOrderCallback 0x586580) at 10 % of
+  its health (`{"Health" {value_new {rpg_building}}}`, loader 0x56d2e0) and
+  `in_build`, with its spawner off.
+* **Construction.** Peasants pick RepairBuildingTask (their class asks for
+  it first, 0x4e4c60): their home if it is hurt, else the building missing
+  the most health. They walk to its side and add `delta x m2Repair_Speed`
+  (45 per second, 0x51bb70) each quant. At full health the building is
+  complete (`Event::Built`), its spawner starts. The building is drawn
+  from the pieces its def's `structure` puts on its model's bones, as
+  `m2_render::buildings` does for the map's: pieces mode from the first
+  quant at 10 %, pieces built in z order as the health rises (0x547a30),
+  scaffolds gone at completion (0x544420). A building a spawn program
+  raises stands finished (static mode).
+* **Upgrades.** `BuildUpgradeAction` with `CheckBuildUpgradebleAction`: the
+  next slot of the def's `Upgrades` (its `cost`), hidden at the top level
+  (the def's slots, `max_upgrade`, the castle shop's `Max upgrade`),
+  greyed while building or short of gold or of the level's `Upgrades
+  prerequsity`. Starting one (GotoNextUpgrade 0x53bcf0) pays, raises max
+  health by the slot's `health` with the value kept, and peasants build it.
+* **Hiring.** `RecruitHeroAction` with the guild's unit commodity: the
+  price on the button, greyed while the guild is building, when the queue
+  holds 4 (ProductionManager), when the guild's heroes of the type with
+  those ordered reach `Max count` ([I]), or short of gold. The price is paid
+  at once; the hero steps out after the commodity's `Production time`
+  (10 s for warriors; the seller quant 0x589810 adds `dt / time`). R on a
+  selected guild orders its first hero.
+* **Flags.** The four flag buttons over the minimap (`CreateFlagAction`)
+  arm a flag; the next click on the map places it: attack and protect on
+  the unit or building clicked (an enemy, or not, and one order per
+  kingdom and target, 0x4d0db0), fear and explore on explored land
+  (0x4d09a0), each for the kingdom's `defflagcosts` reward, withdrawn as
+  whole gold (AddOrder 0x598160, `trunc(money)` 0x4d0ab0). `flag_main` adds
+  100 or 500 (`IncreaseFlagRewardAction` with `CheckMoneyAction`) or
+  deletes the flag. When an attack flag's target dies, the hero who killed
+  it takes the reward (0x598620). Flags stand as the
+  `texture/fx/billboards/factionflags` billboards.
+
+Off screen: `--build RAW` buys RAW at the castle on a free spot nearby
+before `--ticks` run (and selects it), `--flag attack|protect|fear|explore`
+places a flag, `--open GROUP` shows a group for the selection, and
+`--place RAW` shows the castle placing RAW. The shot prints the panel's
+controls and their states. For example
+`m2 --shot rogue.png --map single_01 --ticks 300 --build guild_rogue --distance 30`
+shows the rogue guild two thirds built.
 
 ## Not yet, or simplified
 
@@ -139,13 +211,22 @@ every 100 ticks.
   with a mana cost, buffs, heals and summons are not used; units carry no
   items and no random stat block. Destroyed map buildings keep their model
   (the static scene is not rebuilt); buildings raised in the game vanish.
-* Tasks the world cannot run (quests, spells, buffs, healing, repairs,
+* Tasks the world cannot run (quests, spells, buffs, healing,
   waypoints) never evaluate, so the behaviour picks among the others.
 * Task internals draw from a generator of their own (`World::task_rng`); the
   game draws behaviour and task decisions from one generator.
-* Buildings raised in the game appear finished at once and are not obstacles
-  for the path network; construction, upgrades and the building panels are
-  not shown. Recruiting is R on a selected guild of the player's.
+* Buildings raised in the game are not obstacles for the path network, and
+  the placement check does not see the map's trees and props. Upgrades of
+  the map's own buildings (the castle) are paid and built but their model
+  does not change (the static scene is not rebuilt); upgraded spawned ones
+  show the new level's pieces. Research (`InventAction`), spells, temple and
+  market items, parties, the hall of lords and graveyard buttons show
+  greyed. No demolish or repair button exists in the shipped menus (the
+  game repairs with peasants only). The game hides a disabled commodity by
+  version and mission filters (0x4cf230) that are not applied here.
+  Heroes do not seek flags yet: rewards are paid only for attack flags,
+  to the hero who kills the target; protect, fear and explore flags have no
+  effect beyond their cost.
 * The path network holds the placed entities' obstacles, not the terrain
   regions the game also inserts (water, steep slopes); water is kept out of
   destinations instead.

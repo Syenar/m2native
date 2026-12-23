@@ -142,13 +142,20 @@ state, the next id, the kingdoms with their treasuries and inventories, the
 player, the day counter, mission locals, the building place finder, the war
 table, hits, missiles, the mission run (trigger and quest states, running
 threads with their frames, `Counter-days` counters, `ended`, `reported`),
-the outcome, the quants and the fog explored maps. What the install gives
+the outcome, the quants, the fog explored maps, the bounty flags, and on
+each building its construction or upgrade state (`in_build`, `site`) and
+its hire queue (orders with their progress). What the install gives
 (defs, globals, terrain, navigation, zones, shops, the mission script) is
 loaded again from the map folder; defs are found by name. A load checks the
-version, the folder and the seed.
+version (now 2), the folder and the seed. A `Counter days` term is keyed by
+the term's place in the running lists, so an `If` condition is evaluated in
+its list, not on a copy (`mission::tests::day_counter_in_if_counts_and_saves`).
 
 **Identical play.** `world::tests::install_save_and_load_continue_identically`
-plays single_01 for 1600 ticks (recruits, speed changes), saves, restores,
+plays single_01 for 1600 ticks (recruits, speed changes, and just before
+the save a market bought and under construction, a hero ordered at the
+warrior guild, the guild's upgrade begun, an attack and an explore flag),
+saves, restores,
 plays 1600 more and compares the state hash every 100 ticks and the state
 bytes at the end with the saved world and with an uninterrupted 3200-tick
 run. `saves::tests::install_game_save_round_trip` does the same through the
@@ -224,7 +231,5 @@ statistics are not done.
   game's saves, nor the game m2's.
 * `sshot.dds` is not written; Save/Load show the mission picture instead.
 * Shop missions are listed when present, without an ownership check.
-* `Counter-days` terms inside `If` are keyed by a temporary's address and
-  are dropped on save (they restart counting after a load).
 * Campaign saves record the campaign and level; loading one plays on, and
   winning it completes the level.

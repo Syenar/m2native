@@ -1,11 +1,17 @@
 //! The in-game interface: the game's `GAME_WINDOW` layout with the
-//! treasury, the day, the selection panel and the advisor's messages.
+//! treasury, the day, the selection panel, the advisor's messages, and
+//! the action panel: the game's dynamic button groups
+//! (`interface/dynamic/menu/*.xml`, see `m2_ui::dynamic`) for the
+//! selected building or flag, and the flag buttons.
 
 use anyhow::Result;
+use m2_game::targets::flags::FlagKind;
+use m2_ui::dynamic::{ControlDef, Menus};
 use m2_ui::{DrawCmd, DrawList, Gui, Image, Input, Rect, UiEvent, Value, Window};
 use m2_vfs::Vfs;
 
-use crate::world::{ai, Id, World};
+use crate::world::build::{Offer, OfferState};
+use crate::world::{ai, Command, Id, Kind, World};
 
 /// Panels the HUD keeps hidden: ones whose content the game fills from
 /// systems this build does not run (the entity card, hints, the graveyard).
@@ -22,6 +28,14 @@ pub struct Hud {
     /// The `AFTERMATH` window once the mission is over (victory or defeat),
     /// over everything and taking every click.
     pub aftermath: Option<Window>,
+    /// The game's control groups and property blocks.
+    pub menus: Menus,
+    pub menu: ActionMenu,
+    /// Building being placed: (seller, raw). The panel shows
+    /// `castle_build_in_progress` meanwhile.
+    pub placing: Option<(Id, String)>,
+    /// A flag button was pressed: the next world click places it.
+    pub flag_mode: Option<FlagKind>,
 }
 
 /// What a click on the HUD asks for.
@@ -37,6 +51,14 @@ pub enum HudAction {
     Proceed,
     /// The aftermath window's Replay (`AftermathWindowReplyLevel`).
     Replay,
+    /// CastleMenuItemClickAction: lay out building `raw` bought from `seller`.
+    Build { seller: Id, raw: String },
+    /// CastleMenuBuildCancelAction.
+    CancelBuild,
+    /// CreateFlagAction: place a flag of this kind with the next click.
+    CreateFlag(FlagKind),
+    /// A world command (upgrade, hire, flag reward, delete flag).
+    Command(Command),
     None,
 }
 
@@ -81,7 +103,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, size: (w, h), message: None, minimap: None, aftermath: None })
+        Ok(Hud { win, size: (w, h), message: None, minimap: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -109,6 +131,10 @@ impl Hud {
         let u = (x - r.x) as f32 / r.w.max(1) as f32;
         let v = (y - r.y) as f32 / r.h.max(1) as f32;
         ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then(|| (m[0] + u * (m[2] - m[0]), m[1] + v * (m[3] - m[1])))
+    }
+
+    pub fn size(&self) -> (i32, i32) {
+        self.size
     }
 
     pub fn resize(&mut self, w: i32, h: i32) {
@@ -161,8 +187,19 @@ impl Hud {
             }
             None => set_panel_visible(win, "PANEL_advisor_msg", false),
         }
+        let flag = sel.and_then(|id| w.flags.iter().find(|f| f.id == id));
         let e = sel.and_then(|id| w.ents.get(&id));
-        set_panel_visible(win, "panel_sel_obj", e.is_some());
+        set_panel_visible(win, "panel_sel_obj", e.is_some() || flag.is_some());
+        if let Some(f) = flag {
+            set_caption(win, "sel_obj_name", flag_name(f.kind));
+            set_caption(win, "obj_hp_text", "");
+            set_caption(win, "obj_gold_text", &format!("{}", f.reward as i64));
+            set_caption(win, "obj_task_text", "Reward");
+            set_caption(win, "obj_lvl_text", "");
+            for n in ["panel_obj_mana", "panel_target", "marker_lord_status", "marker_leader_status"] {
+                set_visible(win, n, false);
+            }
+        }
         if let Some(e) = e {
             set_caption(win, "sel_obj_name", &pretty(&e.def.name));
             set_caption(win, "obj_hp_text", &format!("{}/{}", e.hp.max(0.0).round() as i64, e.max_hp.round() as i64));
@@ -181,14 +218,89 @@ impl Hud {
                 }
             } else {
                 let k = e.kingdom.and_then(|k| w.kingdoms.list.get(k)).map(|k| k.name.clone()).unwrap_or_default();
-                match w.guild_hero(e.id) {
-                    Some((hero, price)) if e.kingdom == w.player => format!("Recruit {} for {} (R)", pretty(&hero), price as i64),
-                    _ => k,
+                let queued = e.hire.first().map(|o| format!("Training {} ({}%), {} queued", pretty(&o.name), (o.progress * 100.0) as i32, e.hire.len()));
+                if e.in_build {
+                    format!("Under construction ({}%)", (e.hp / e.max_hp * 100.0) as i32)
+                } else if let Some(q) = queued {
+                    q
+                } else {
+                    k
                 }
             };
             set_caption(win, "obj_task_text", &task);
             let lvl = if e.is_unit() { e.level } else { e.upgrade.unwrap_or(0) + 1 };
             set_caption(win, "obj_lvl_text", &format!("Level {lvl}"));
+        }
+        self.update_menu(w, sel);
+    }
+
+    /// Fill `place_but_action` with the selection's control group and set
+    /// every control's state (hidden, greyed or active, with its cost).
+    pub fn update_menu(&mut self, w: &World, sel: Option<Id>) {
+        let owner = sel.filter(|&s| main_group(w, s).is_some());
+        if owner != self.menu.owner {
+            self.menu.owner = owner;
+            self.menu.group = owner.and_then(|o| main_group(w, o)).unwrap_or_default();
+            if self.placing.as_ref().is_some_and(|p| Some(p.0) != owner) {
+                self.placing = None;
+            }
+        }
+        let group = self.menu.owner.and_then(|_| self.menus.group(&self.menu.group)).cloned();
+        let mut children = Vec::new();
+        self.menu.controls.clear();
+        if let (Some(g), Some(o)) = (group, self.menu.owner) {
+            for (mut c, def) in self.menus.build(&g).into_iter().zip(g.controls.iter()) {
+                let st = control_state(w, o, def);
+                c.props.set("visible", Value::Bool(st.offer != Offer::Hidden));
+                c.props.set("active", Value::Bool(st.offer == Offer::Active));
+                // 0x61fd90: the cost, truncated, when there is one.
+                if let Some(cost) = st.cost.filter(|c| *c >= 0.0) {
+                    c.props.set("text", Value::Str(format!("{}", cost.trunc() as i64)));
+                }
+                children.push(c);
+                self.menu.controls.push(def.clone());
+            }
+        }
+        if let Some(p) = self.win.root.find_mut("place_but_action") {
+            p.children = children;
+        }
+        self.win.layout(self.size.0, self.size.1);
+    }
+
+    /// A click on a dynamic control: switch groups, or ask for its action.
+    fn control_click(&mut self, name: &str) -> HudAction {
+        let Some(p) = self.win.root.find("place_but_action") else { return HudAction::None };
+        let Some(i) = p.children.iter().position(|c| c.name == name) else { return HudAction::None };
+        let (Some(c), Some(owner)) = (self.menu.controls.get(i).cloned(), self.menu.owner) else { return HudAction::None };
+        let act = match c.action.as_deref() {
+            Some("CastleMenuItemClickAction") => {
+                self.placing = Some((owner, c.userdata.clone()));
+                HudAction::Build { seller: owner, raw: c.userdata.clone() }
+            }
+            Some("CastleMenuBuildCancelAction") => {
+                self.placing = None;
+                HudAction::CancelBuild
+            }
+            Some("BuildUpgradeAction") => HudAction::Command(Command::Upgrade { building: owner }),
+            Some("RecruitHeroAction") => HudAction::Command(Command::Hire { guild: owner, raw: c.userdata.clone() }),
+            Some("IncreaseFlagRewardAction") => HudAction::Command(Command::RaiseFlag { flag: owner, by: c.userdata.trim().parse().unwrap_or(0.0) }),
+            Some("DeleteFlagAction") => HudAction::Command(Command::DeleteFlag { flag: owner }),
+            _ => HudAction::None,
+        };
+        if let Some(t) = &c.transition {
+            if self.menus.group(t).is_some() {
+                self.menu.group = t.clone();
+            }
+        }
+        act
+    }
+
+    /// Placing ended (built, or cancelled with the right button): back to
+    /// the seller's main group.
+    pub fn end_placing(&mut self, w: &World) {
+        self.placing = None;
+        if let Some(o) = self.menu.owner {
+            self.menu.group = main_group(w, o).unwrap_or_default();
         }
     }
 
@@ -250,11 +362,21 @@ impl Hud {
 
     /// What the events ask for.
     pub fn action(&mut self, ev: &UiEvent) -> HudAction {
-        let UiEvent::Message { action: Some(a), message, .. } = ev else { return HudAction::None };
+        let UiEvent::Message { action: Some(a), message, component } = ev else { return HudAction::None };
         if !message.eq_ignore_ascii_case("MT_MOUSELCLICK") {
             return HudAction::None;
         }
+        if component.ends_with("_dynamic") {
+            return self.control_click(component);
+        }
         match a.as_str() {
+            "CreateFlagAction" => match flag_button(component) {
+                Some(k) => {
+                    self.flag_mode = Some(k);
+                    HudAction::CreateFlag(k)
+                }
+                None => HudAction::None,
+            },
             "ToggleGamePauseAction" => HudAction::TogglePause,
             "MinimapClickAction" => HudAction::Minimap,
             "FocusCameraOnSelectionAction" => HudAction::FocusSelection,
@@ -268,6 +390,63 @@ impl Hud {
             }
             _ => HudAction::None,
         }
+    }
+}
+
+/// The action panel: the dynamic control group shown for the selection.
+#[derive(Debug, Clone, Default)]
+pub struct ActionMenu {
+    /// The building or flag the group acts on.
+    pub owner: Option<Id>,
+    /// The group shown (`castle_main`, `castle_build_guild`...).
+    pub group: String,
+    /// Its controls, in the order of `place_but_action`'s children.
+    pub controls: Vec<ControlDef>,
+}
+
+/// The `<raw>_main` group of a selection (0x622a10), `flag_main` for a flag.
+pub fn main_group(w: &World, id: Id) -> Option<String> {
+    if w.flags.iter().any(|f| f.id == id && Some(f.kingdom) == w.player) {
+        return Some("flag_main".into());
+    }
+    let e = w.ents.get(&id)?;
+    (e.kind == Kind::Building && e.alive && e.kingdom.is_some() && e.kingdom == w.player).then(|| format!("{}_main", e.def.name.to_ascii_lowercase()))
+}
+
+/// A control's state from its `stateAction` (the Check*Action classes,
+/// see `world::build`). State actions of systems this build does not run
+/// (research, spells, parties) leave the button greyed.
+pub fn control_state(w: &World, owner: Id, c: &ControlDef) -> OfferState {
+    match c.state_action.as_deref() {
+        None => OfferState { offer: Offer::Active, cost: None },
+        Some("CheckBuildAvailableAction") => w.build_offer(owner, &c.userdata),
+        Some("CheckBuildUpgradebleAction") => w.upgrade_offer(owner),
+        Some("CheckRecruitAction") => w.hire_offer(owner, &c.userdata),
+        Some("CheckMoneyAction") => {
+            let need: f32 = c.userdata.trim().parse().unwrap_or(0.0);
+            OfferState { offer: if w.treasury(w.player) >= need { Offer::Active } else { Offer::Inactive }, cost: None }
+        }
+        Some(_) => OfferState { offer: Offer::Inactive, cost: None },
+    }
+}
+
+/// The flag type a `CreateFlagAction` button makes, by its name.
+pub fn flag_button(name: &str) -> Option<FlagKind> {
+    match name.to_ascii_lowercase().as_str() {
+        "but_create_flag" => Some(FlagKind::Attack),
+        "but_create_flag_protect" => Some(FlagKind::Protect),
+        "but_create_flag_fear" => Some(FlagKind::Fear),
+        "but_create_flag_explore" => Some(FlagKind::Explore),
+        _ => None,
+    }
+}
+
+pub fn flag_name(k: FlagKind) -> &'static str {
+    match k {
+        FlagKind::Attack => "Attack flag",
+        FlagKind::Protect => "Protect flag",
+        FlagKind::Fear => "Fear flag",
+        FlagKind::Explore => "Explore flag",
     }
 }
 
@@ -307,5 +486,50 @@ mod tests {
         assert!(wx.abs() < 2.0 && (-80.0..-50.0).contains(&wy), "({wx}, {wy})");
         let (acts, over) = press(&mut hud, 640, 300);
         assert!(!over && acts.is_empty());
+    }
+
+    /// The castle's action panel: the build categories, a category's
+    /// buildings with their prices, a building to place, and back.
+    #[test]
+    fn install_castle_build_menu() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == w.player).unwrap().id;
+        let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+        hud.update(&w, Some(castle));
+        assert_eq!(hud.menu.group, "castle_main");
+        let click = |hud: &mut Hud, w: &World, i: usize| {
+            let r = hud.win.root.find("place_but_action").unwrap().children[i].client;
+            let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+            let mut acts = Vec::new();
+            for inp in [Input::Move { x, y }, Input::Down { x, y, button: MouseButton::Left }, Input::Up { x, y, button: MouseButton::Left }] {
+                let (evs, _) = hud.input(inp);
+                acts.extend(evs.iter().map(|e| hud.action(e)).filter(|a| *a != HudAction::None));
+            }
+            hud.update(w, Some(castle));
+            acts
+        };
+        // Row 2, Button_1: the guilds.
+        let i = hud.menu.controls.iter().position(|c| c.transition.as_deref() == Some("castle_build_guild")).unwrap();
+        assert!(click(&mut hud, &w, i).is_empty());
+        assert_eq!(hud.menu.group, "castle_build_guild");
+        let p = hud.win.root.find("place_but_action").unwrap();
+        let rogue = hud.menu.controls.iter().position(|c| c.userdata == "guild_rogue").unwrap();
+        let c = &p.children[rogue];
+        assert!(c.visible() && c.active());
+        assert_eq!(c.props.str("text"), format!("{}", w.build_offer(castle, "guild_rogue").cost.unwrap() as i64));
+        // The buttons sit in the panel's 51-pixel grid.
+        let panel = p.client;
+        assert_eq!((c.client.x - panel.x, c.client.y - panel.y), (51, 0));
+        let elf = hud.menu.controls.iter().position(|c| c.userdata == "guild_elf").unwrap();
+        assert!(!p.children[elf].active(), "elves need castle level 2 and a market");
+        assert_eq!(click(&mut hud, &w, rogue), [HudAction::Build { seller: castle, raw: "guild_rogue".into() }]);
+        assert_eq!(hud.menu.group, "castle_build_in_progress");
+        assert_eq!(hud.placing, Some((castle, "guild_rogue".into())));
+        assert_eq!(click(&mut hud, &w, 0), [HudAction::CancelBuild]);
+        assert_eq!(hud.placing, None);
     }
 }

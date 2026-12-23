@@ -34,7 +34,7 @@ use super::defs::{DefData, Defs};
 use super::{fight, fog, Ent, Id, World};
 
 /// Version of the state layout; a save of another version is refused.
-pub const STATE_VERSION: u32 = 1;
+pub const STATE_VERSION: u32 = 2;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -83,6 +83,7 @@ struct StateOut<'a> {
     missiles: &'a Vec<fight::Missile>,
     quants: u64,
     fog: &'a Option<fog::WorldFog>,
+    flags: &'a Vec<super::build::Flag>,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +109,7 @@ struct StateIn {
     missiles: Vec<fight::Missile>,
     quants: u64,
     fog: Option<fog::WorldFog>,
+    flags: Vec<super::build::Flag>,
 }
 
 /// The map folder and seed a state was saved with, without loading it.
@@ -150,6 +152,7 @@ impl World {
             missiles: &self.missiles,
             quants: self.quants,
             fog: &self.fog,
+            flags: &self.flags,
         };
         postcard::to_allocvec(&out).map_err(|e| anyhow!("save state: {e}"))
     }
@@ -196,6 +199,7 @@ impl World {
         self.missiles = s.missiles;
         self.quants = s.quants;
         self.fog = s.fog;
+        self.flags = s.flags;
         self.events.clear();
         Ok(())
     }

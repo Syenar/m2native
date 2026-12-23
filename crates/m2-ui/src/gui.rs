@@ -490,6 +490,13 @@ impl Gui {
         }
     }
 
+    /// Draw a whole image file from the packs (a `.dds`) over `dst`.
+    pub fn draw_image_file(&mut self, vfs: &Vfs, path: &str, dst: [f32; 4], color: u32, clip: Rect, list: &mut DrawList) {
+        if self.load_image(vfs, path) {
+            list.cmds.push(DrawCmd::Quad(Quad { texture: path.to_owned(), uv: [0.0, 0.0, 1.0, 1.0], dst, color, filtering: true, clip }));
+        }
+    }
+
     /// Draw a named texture (set, unit or whole file) over a rectangle.
     pub fn draw_texture(&mut self, vfs: &Vfs, name: &str, r: Rect, color: u32, clip: Rect, list: &mut DrawList) {
         let key = name.to_ascii_uppercase();

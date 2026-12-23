@@ -10,7 +10,8 @@
 //!
 //! ```text
 //! m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]
-//! m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]] [--menu NAME] [--size WxH]
+//! m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]
+//!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW]] [--menu NAME] [--size WxH]
 //! m2 --map NAME --ticks N --headless      (the world tick alone; prints its state hash and explored share)
 //! ```
 //!
@@ -54,7 +55,7 @@ use painter::UiPainter;
 use world::{Command, Event};
 
 const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]\n       \
-                     m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]] [--menu NAME] [--size WxH]\n       \
+                     m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW]] [--menu NAME] [--size WxH]\n       \
                      m2 --map NAME --ticks N --headless";
 
 struct Opts {
@@ -71,6 +72,14 @@ struct Opts {
     select: Option<String>,
     distance: Option<f32>,
     headless: bool,
+    /// Shots: buy this building at the castle before the ticks run.
+    build: Option<String>,
+    /// Shots: place a flag (attack, protect, fear, explore) before the ticks.
+    flag: Option<String>,
+    /// Shots: show this control group for the selection.
+    open: Option<String>,
+    /// Shots: be placing this building, the cursor at the screen's centre.
+    place: Option<String>,
 }
 
 fn parse() -> Result<Opts> {
@@ -88,6 +97,10 @@ fn parse() -> Result<Opts> {
         select: None,
         distance: None,
         headless: false,
+        build: None,
+        flag: None,
+        open: None,
+        place: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -100,6 +113,10 @@ fn parse() -> Result<Opts> {
             "--menu" => o.menu = args.next().context("--menu NAME")?,
             "--select" => o.select = Some(args.next().context("--select DEF")?),
             "--distance" => o.distance = Some(args.next().context("--distance M")?.parse()?),
+            "--build" => o.build = Some(args.next().context("--build RAW")?),
+            "--flag" => o.flag = Some(args.next().context("--flag KIND")?),
+            "--open" => o.open = Some(args.next().context("--open GROUP")?),
+            "--place" => o.place = Some(args.next().context("--place RAW")?),
             "--seed" => o.seed = args.next().context("--seed N")?.parse()?,
             "--size" => {
                 let s = args.next().context("--size WxH")?;
@@ -263,6 +280,43 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         println!("loaded {} in {:.1} s", game.scene.title, t0.elapsed().as_secs_f32());
         let mut r = Renderer::new(device.clone(), queue.clone(), &game.scene);
         let t1 = std::time::Instant::now();
+        game.frame(world::TICK_MS);
+        let castle = game.castle();
+        let mut built = None;
+        if let (Some(raw), Some(c)) = (&o.build, castle) {
+            let cpos = game.world.ents[&c].pos;
+            let spot = (3..40).flat_map(|ring| (0..16).map(move |k| (ring, k))).find_map(|(ring, k)| {
+                let a = k as f32 * std::f32::consts::TAU / 16.0;
+                let q = m2_sim::loco::V2::new(cpos.x + a.cos() * ring as f32 * 2.0, cpos.y + a.sin() * ring as f32 * 2.0);
+                game.world.can_place(raw, q).then_some(q)
+            });
+            let st = game.world.build_offer(c, raw);
+            println!("build {raw}: {:?}, cost {:?}, spot {spot:?}", st.offer, st.cost);
+            if let Some(q) = spot {
+                let f = game.facing(q);
+                built = game.world.build(c, raw, q, f);
+            }
+        }
+        if let Some(kind) = &o.flag {
+            let k = ["attack", "protect", "fear", "explore"].iter().position(|n| n.eq_ignore_ascii_case(kind)).context("--flag attack|protect|fear|explore")?;
+            let kind = m2_game::targets::flags::FlagKind::from_code(k as i32).unwrap();
+            let p = game.world.player;
+            let target = match kind {
+                m2_game::targets::flags::FlagKind::Attack => game.world.ents.values().filter(|e| e.alive && world::ai::at_war(&game.world, p, e.kingdom)).map(|e| e.id).next(),
+                m2_game::targets::flags::FlagKind::Protect => castle,
+                _ => None,
+            };
+            let at = target.or(castle).and_then(|t| game.world.ents.get(&t)).map(|e| m2_sim::loco::V2::new(e.pos.x + 12.0, e.pos.y + 6.0)).unwrap_or(m2_sim::loco::V2::new(0.0, 0.0));
+            let reward = game.world.flag_cost(kind).max(100.0);
+            let id = game.world.place_flag(kind, at, target, reward);
+            println!("flag {kind:?}: {id:?} on {target:?}");
+            if o.select.is_none() {
+                game.sel = id;
+                if let Some(f) = game.world.flags.iter().find(|f| Some(f.id) == id) {
+                    game.look_at(f.pos.x, f.pos.y);
+                }
+            }
+        }
         for _ in 0..o.ticks {
             game.frame(world::TICK_MS);
             for ev in std::mem::take(&mut game.events) {
@@ -302,6 +356,22 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             game.sel = id;
             game.focus(id);
         }
+        if let (Some(b), None) = (built, &o.select) {
+            if game.world.ents.contains_key(&b) {
+                game.sel = Some(b);
+                game.focus(Some(b));
+                let e = &game.world.ents[&b];
+                println!("{} at {:.0}% ({} of {} hp){}", e.def.name, e.hp / e.max_hp * 100.0, e.hp as i64, e.max_hp as i64, if e.in_build { ", under construction" } else { "" });
+            }
+        }
+        if let Some(raw) = &o.place {
+            game.sel = castle;
+            game.hud.update(&game.world, game.sel);
+            if let Some(c) = castle {
+                game.hud.placing = Some((c, raw.clone()));
+                game.hud.menu.group = "castle_build_in_progress".into();
+            }
+        }
         if let Some(d) = o.distance {
             let c = &mut game.cam.cam;
             c.cfg.distance_min = c.cfg.distance_min.min(d);
@@ -325,6 +395,34 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             game.overlay = Some(d);
         }
         game.hud.update(&game.world, game.sel);
+        if let Some(g) = &o.open {
+            game.hud.menu.group = g.clone();
+            game.hud.update(&game.world, game.sel);
+        }
+        if let Some(p) = game.hud.win.root.find("place_but_action") {
+            if !p.children.is_empty() {
+                println!("action panel: {}", game.hud.menu.group);
+            }
+            for (c, d) in p.children.iter().zip(&game.hud.menu.controls) {
+                let state = if !c.visible() { "hidden" } else if c.active() { "active" } else { "greyed" };
+                println!("  {} {} {state} {}", d.action.as_deref().or(d.transition.as_deref()).unwrap_or(""), d.userdata, c.props.str("text"));
+            }
+        }
+        if let (Some(raw), Some(c)) = (&o.place, castle) {
+            // The cursor on a free spot near the castle, or the screen's centre.
+            let cpos = game.world.ents[&c].pos;
+            let spot = (3..40).flat_map(|ring| (0..16).map(move |k| (ring, k))).find_map(|(ring, k)| {
+                let a = k as f32 * std::f32::consts::TAU / 16.0;
+                let q = m2_sim::loco::V2::new(cpos.x + a.cos() * ring as f32 * 2.0, cpos.y + a.sin() * ring as f32 * 2.0);
+                game.world.can_place(raw, q).then_some(q)
+            });
+            game.hover(w as f32 * 0.5, h as f32 * 0.45, w, h);
+            if let Some(q) = spot {
+                game.look_at(q.x, q.y);
+                game.pointer = spot;
+            }
+            game.hud.update(&game.world, game.sel);
+        }
         game.upload(&mut r);
         r.render(&view, fmt, w, h, &game.view(w, h));
         if let Some((img, _)) = &game.hud.minimap {
@@ -669,11 +767,21 @@ impl App {
                             g.sel = c;
                             g.focus(c);
                         }
+                        HudAction::Build { .. } | HudAction::CancelBuild | HudAction::CreateFlag(_) | HudAction::Command(_) => g.hud_action(&a),
                         HudAction::Menu | HudAction::Proceed | HudAction::Replay | HudAction::None => {}
                     }
                 }
+                if !over {
+                    match input {
+                        Input::Move { x, y } => g.hover(x as f32, y as f32, w, h),
+                        Input::Down { button: UiButton::Right, .. } => {
+                            g.cancel();
+                        }
+                        _ => {}
+                    }
+                }
                 if let (false, Some((x, y))) = (over, world_click) {
-                    g.click(x, y, w, h);
+                    g.world_click(x, y, w, h);
                 }
                 self.sounds(&evs);
                 // The in-game menu button opens MENU_INGAME, as Escape.

@@ -38,7 +38,7 @@ pub const CTYPE_INVENTION: usize = 3;
 pub const CTYPE_TEMPORARY_ACTION: usize = 4;
 
 /// A TradeOrder in a seller list (vt 0x886378): name +0x24, type +0x40, progress +0x1c [O].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct TradeOrder {
     /// Commodity name the order is for (+0x24).
     pub name: String,

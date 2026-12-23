@@ -317,14 +317,17 @@ impl Mission {
                 return;
             }
             budget -= 1;
-            let cmd = match frame {
+            // The list the command came from: an `If` condition is evaluated
+            // in place, so its `Counter days` terms keep one address (the key
+            // of their counters, which a save maps to the list's terms).
+            let (cmd, from): (Cmd, Option<(Arc<Vec<Cmd>>, usize)>) = match frame {
                 Frame::Block { cmds, pc } => {
                     if *pc >= cmds.len() {
                         t.frames.pop();
                         continue;
                     }
                     *pc += 1;
-                    cmds[*pc - 1].clone()
+                    (cmds[*pc - 1].clone(), Some((cmds.clone(), *pc - 1)))
                 }
                 Frame::While { cond, body } => {
                     let (cond, body) = (cond.clone(), body.clone());
@@ -364,7 +367,14 @@ impl Mission {
                     }
                 }
                 Cmd::If { cond, body } => {
-                    if self.eval(w, &cond, t.subject) {
+                    let held = match &from {
+                        Some((list, i)) => match &list[*i] {
+                            Cmd::If { cond, .. } => self.eval(w, cond, t.subject),
+                            _ => self.eval(w, &cond, t.subject),
+                        },
+                        None => self.eval(w, &cond, t.subject),
+                    };
+                    if held {
                         t.frames.push(Frame::Block {
                             cmds: Arc::new(body),
                             pc: 0,

@@ -19,6 +19,7 @@
 //! 0x400000), see `docs/ui.md`.
 
 pub mod draw;
+pub mod dynamic;
 pub mod gui;
 pub mod image;
 pub mod list;

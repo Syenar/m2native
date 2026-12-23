@@ -186,6 +186,9 @@ impl SpawnWorld for SpawnAdapter<'_> {
             inside: None,
             spawned: true,
             visor: d.fog.visor(None, 1.0),
+            in_build: false,
+            site: None,
+            hire: Vec::new(),
         };
         self.w.ents.insert(id, e);
         self.w.events.push(Event::Spawned(id));

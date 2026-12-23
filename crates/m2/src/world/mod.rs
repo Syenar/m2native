@@ -14,6 +14,7 @@
 //! `SpawnWorld`/`PlaceWorld` in [`spawn`], the behaviour `Env` (tasks,
 //! unit, party ports) in [`ai`].
 
+pub mod build;
 pub mod ai;
 pub mod defs;
 pub mod fog;
@@ -144,6 +145,14 @@ pub struct Ent {
     pub spawned: bool,
     /// Its FogVisor (def, then the `.mi` entity's inline extenders).
     pub visor: Option<m2_render::fog::VisorDef>,
+    /// Under construction or being upgraded (`in_build`, cleared by the
+    /// building quant 0x546400 at 100 %): peasants raise its health.
+    pub in_build: bool,
+    /// Health percent the current construction or upgrade started at
+    /// (None: the building was never built in this session).
+    pub site: Option<f32>,
+    /// Heroes ordered at this guild, front first (the seller's unit list).
+    pub hire: Vec<m2_game::buildings::hire::production::TradeOrder>,
 }
 
 impl Ent {
@@ -166,33 +175,121 @@ pub enum Command {
     Pause(bool),
     /// Game speed factor (1.0 normal).
     Speed(f32),
-    /// Recruit the hero a guild sells, paid from its kingdom's treasury.
+    /// Recruit the first hero a guild sells, paid from its kingdom's treasury.
     Recruit { guild: Id },
+    /// Buy building `raw` from `seller` and lay it out at (x, y) facing (fx, fy).
+    Build { seller: Id, raw: String, x: f32, y: f32, fx: f32, fy: f32 },
+    /// Start a building's next upgrade.
+    Upgrade { building: Id },
+    /// Order hero `raw` at a guild.
+    Hire { guild: Id, raw: String },
+    /// Place a flag (kind code of `FlagKind`) on a target or a spot.
+    Flag { kind: u8, x: f32, y: f32, target: Option<Id>, reward: f32 },
+    RaiseFlag { flag: Id, by: f32 },
+    DeleteFlag { flag: Id },
+}
+
+/// Little-endian reader of a command's bytes.
+struct Rd<'a>(&'a [u8]);
+
+impl Rd<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Some(a)
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn f32(&mut self) -> Option<f32> {
+        Some(f32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+    fn str(&mut self) -> Option<String> {
+        let n = self.u8()? as usize;
+        String::from_utf8(self.take(n)?.to_vec()).ok()
+    }
+    fn end<T>(&self, v: T) -> Option<T> {
+        self.0.is_empty().then_some(v)
+    }
 }
 
 impl Command {
     pub fn encode(&self) -> Vec<u8> {
+        let mut v = Vec::new();
+        let s = |v: &mut Vec<u8>, s: &str| {
+            let b = &s.as_bytes()[..s.len().min(255)];
+            v.push(b.len() as u8);
+            v.extend_from_slice(b);
+        };
         match self {
-            Command::Pause(p) => vec![1, *p as u8],
-            Command::Speed(s) => {
-                let mut v = vec![2];
-                v.extend_from_slice(&s.to_le_bytes());
-                v
+            Command::Pause(p) => v.extend([1, *p as u8]),
+            Command::Speed(x) => {
+                v.push(2);
+                v.extend_from_slice(&x.to_le_bytes());
             }
             Command::Recruit { guild } => {
-                let mut v = vec![3];
+                v.push(3);
                 v.extend_from_slice(&guild.to_le_bytes());
-                v
+            }
+            Command::Build { seller, raw, x, y, fx, fy } => {
+                v.push(4);
+                v.extend_from_slice(&seller.to_le_bytes());
+                s(&mut v, raw);
+                for f in [x, y, fx, fy] {
+                    v.extend_from_slice(&f.to_le_bytes());
+                }
+            }
+            Command::Upgrade { building } => {
+                v.push(5);
+                v.extend_from_slice(&building.to_le_bytes());
+            }
+            Command::Hire { guild, raw } => {
+                v.push(6);
+                v.extend_from_slice(&guild.to_le_bytes());
+                s(&mut v, raw);
+            }
+            Command::Flag { kind, x, y, target, reward } => {
+                v.extend([7, *kind]);
+                for f in [x, y] {
+                    v.extend_from_slice(&f.to_le_bytes());
+                }
+                v.extend_from_slice(&target.unwrap_or(u32::MAX).to_le_bytes());
+                v.extend_from_slice(&reward.to_le_bytes());
+            }
+            Command::RaiseFlag { flag, by } => {
+                v.push(8);
+                v.extend_from_slice(&flag.to_le_bytes());
+                v.extend_from_slice(&by.to_le_bytes());
+            }
+            Command::DeleteFlag { flag } => {
+                v.push(9);
+                v.extend_from_slice(&flag.to_le_bytes());
             }
         }
+        v
     }
     pub fn decode(b: &[u8]) -> Option<Command> {
-        match b.split_first()? {
-            (1, [p]) => Some(Command::Pause(*p != 0)),
-            (2, r) if r.len() == 4 => Some(Command::Speed(f32::from_le_bytes(r.try_into().ok()?))),
-            (3, r) if r.len() == 4 => Some(Command::Recruit { guild: u32::from_le_bytes(r.try_into().ok()?) }),
-            _ => None,
-        }
+        let (&op, rest) = b.split_first()?;
+        let mut r = Rd(rest);
+        let c = match op {
+            1 => Command::Pause(r.u8()? != 0),
+            2 => Command::Speed(r.f32()?),
+            3 => Command::Recruit { guild: r.u32()? },
+            4 => Command::Build { seller: r.u32()?, raw: r.str()?, x: r.f32()?, y: r.f32()?, fx: r.f32()?, fy: r.f32()? },
+            5 => Command::Upgrade { building: r.u32()? },
+            6 => Command::Hire { guild: r.u32()?, raw: r.str()? },
+            7 => Command::Flag { kind: r.u8()?, x: r.f32()?, y: r.f32()?, target: Some(r.u32()?).filter(|&t| t != u32::MAX), reward: r.f32()? },
+            8 => Command::RaiseFlag { flag: r.u32()?, by: r.f32()? },
+            9 => Command::DeleteFlag { flag: r.u32()? },
+            _ => return None,
+        };
+        r.end(c)
     }
 }
 
@@ -213,6 +310,8 @@ pub enum Event {
     MissionEnd { victory: bool },
     /// A script term or action the port does not carry out (once each).
     Unsupported(String),
+    /// A building under construction (or an upgrade) is complete.
+    Built(Id),
 }
 
 /// A circle zone of the mission (`helper/zones`).
@@ -269,6 +368,8 @@ pub struct World {
     pub quants: u64,
     /// Explored maps and visors; None without a haze box.
     pub fog: Option<fog::WorldFog>,
+    /// Bounty flags.
+    pub flags: Vec<build::Flag>,
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -465,6 +566,9 @@ impl World {
                 inside: None,
                 spawned: false,
                 visor: d.fog.visor(x0.node.as_ref(), e.scale),
+                in_build: false,
+                site: None,
+                hire: Vec::new(),
             };
             if ent.is_unit() {
                 ent.unit = Some(Box::new(new_unit(&d, None)));
@@ -542,6 +646,7 @@ impl World {
             events: Vec::new(),
             quants: 0,
             fog,
+            flags: Vec::new(),
         };
         let ids: Vec<Id> = w.ents.keys().copied().collect();
         for id in ids {
@@ -648,6 +753,9 @@ impl World {
             inside: None,
             spawned: true,
             visor: d.fog.visor(None, 1.0),
+            in_build: false,
+            site: None,
+            hire: Vec::new(),
         };
         self.ents.insert(id, e);
         self.events.push(Event::Spawned(id));
@@ -667,6 +775,28 @@ impl World {
             Command::Recruit { guild } => {
                 self.recruit(*guild);
             }
+            Command::Build { seller, raw, x, y, fx, fy } => {
+                if self.build(*seller, raw, V2::new(*x, *y), V2::new(*fx, *fy)).is_none() {
+                    self.events.push(Event::Message(format!("cannot build {raw} there")));
+                }
+            }
+            Command::Upgrade { building } => {
+                self.upgrade(*building);
+            }
+            Command::Hire { guild, raw } => {
+                self.order_hero(*guild, raw);
+            }
+            Command::Flag { kind, x, y, target, reward } => {
+                if let Some(k) = m2_game::targets::flags::FlagKind::from_code(*kind as i32) {
+                    self.place_flag(k, V2::new(*x, *y), *target, *reward);
+                }
+            }
+            Command::RaiseFlag { flag, by } => {
+                self.raise_flag(*flag, *by);
+            }
+            Command::DeleteFlag { flag } => {
+                self.delete_flag(*flag);
+            }
         }
     }
 
@@ -680,23 +810,16 @@ impl World {
         })
     }
 
-    /// Recruit at a guild: the kingdom pays the shop price and the hero
-    /// steps out of the door with the guild as home.
-    pub fn recruit(&mut self, guild: Id) -> Option<Id> {
-        let (raw, price) = self.guild_hero(guild)?;
-        let g = self.ents.get(&guild)?;
-        if !g.alive {
-            return None;
-        }
-        let k = g.kingdom?;
-        let at = g.approach.or(g.door).unwrap_or(g.pos);
-        let king = self.kingdoms.list.get_mut(k)?;
-        if king.money() < price {
+    /// Recruit the guild's first hero: the kingdom pays the shop price now
+    /// and the hero steps out of the door with the guild as home once its
+    /// production time has run (see `build::order_hero`).
+    pub fn recruit(&mut self, guild: Id) -> bool {
+        let Some((raw, price)) = self.guild_hero(guild) else { return false };
+        let ok = self.order_hero(guild, &raw);
+        if !ok && self.ents.get(&guild).is_some_and(|g| self.treasury(g.kingdom) < price) {
             self.events.push(Event::Message(format!("not enough gold for {raw} ({price})")));
-            return None;
         }
-        king.add(Treasure::Money, -price).ok()?;
-        self.spawn_unit_at(&raw, at, Some(k), Some(guild))
+        ok
     }
 
     /// Kingdom money (the HUD's treasury).
@@ -718,8 +841,10 @@ impl World {
         }
         script::run(self, now);
         self.spawners(delta);
+        self.production(delta);
         self.combat_quant(now, delta);
         self.units(now, delta);
+        self.construction();
         self.reap(now);
         self.update_fog();
     }
@@ -958,6 +1083,7 @@ impl World {
         }
         let building = e.kind == Kind::Building;
         self.events.push(Event::Died(id));
+        self.flag_target_died(id, killer);
         if building {
             // Destroyed (BuildingDeath vt 0x8988d0): the units inside come out.
             let inside: Vec<Id> = self.ents.values().filter(|u| u.inside == Some(id)).map(|u| u.id).collect();

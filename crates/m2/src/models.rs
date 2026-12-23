@@ -10,6 +10,8 @@ use m2_render::scene::{Draw, SkinClip};
 use m2_render::{LoadOptions, Renderer, Scene, Vertex};
 use m2_vfs::Vfs;
 
+use m2_world::pieces::{self, BuildingState, Part, PieceFlags};
+
 use crate::world::{Ent, World};
 
 /// What a unit is doing, for its clip.
@@ -40,6 +42,8 @@ pub struct Model {
 
 #[derive(Default)]
 pub struct Models {
+    sites: HashMap<String, Option<Site>>,
+    index: Option<m2_render::scene::DefIndex>,
     cache: HashMap<String, Option<Model>>,
     pose: Vec<Vertex>,
 }
@@ -95,24 +99,105 @@ impl Models {
         }
     }
 
-    /// A building put up during the game: its finished first level, the
-    /// `NAME_l0` model next to the def (the map's buildings are assembled
-    /// from pieces instead; construction is not shown).
+    /// A building put up during the game, assembled from the pieces its
+    /// def's `structure` places on the bones of its model, as the map's
+    /// buildings are (m2_render::buildings). One raised by a spawn program
+    /// stands finished (first quant at full health: static mode). One
+    /// bought is built up: its first quant ran at 10 % (pieces mode),
+    /// then each rise from the percent its construction started at builds
+    /// pieces in order (0x547a30), and completion takes the scaffolds away
+    /// (0x544420).
     fn building(&mut self, vfs: &Vfs, r: &mut Renderer, e: &Ent, d: &mut Dynamic) {
-        let name = &e.def.name;
-        let key = format!("{name}#building");
-        if !self.cache.contains_key(&key) {
-            let l0 = format!("{}/{name}_l0", e.def.dir);
-            let dir = if vfs.exists(&format!("{l0}/{name}_l0.mdl")) { l0 } else { e.def.dir.clone() };
-            let m = load_static(vfs, r, &dir);
-            if m.is_none() {
-                eprintln!("no model for building {name} ({dir})");
+        let pct = if e.max_hp > 0.0 { e.hp / e.max_hp * 100.0 } else { 100.0 };
+        self.site_at(vfs, r, &e.def.name, &e.def.dir, e.upgrade.unwrap_or(0) as i32, e.site.map(|from| (from, pct, e.in_build)), e.pos, e.z, e.fwd, d);
+    }
+
+    /// Draw building `name` (def folder `dir`) at a spot. `site`: the
+    /// percent construction started at, the percent now and whether it is
+    /// still under construction; `None` for a finished building.
+    #[allow(clippy::too_many_arguments)]
+    pub fn site_at(&mut self, vfs: &Vfs, r: &mut Renderer, name: &str, dir: &str, upgrade: i32, site: Option<(f32, f32, bool)>, pos: m2_sim::loco::V2, z: f32, fwd: m2_sim::loco::V2, d: &mut Dynamic) {
+        let key = name.to_ascii_lowercase();
+        if !self.sites.contains_key(&key) {
+            let s = self.load_site(vfs, r, &key, dir);
+            if s.is_none() {
+                eprintln!("no pieces for building {name} ({dir})");
             }
-            self.cache.insert(key.clone(), m);
+            self.sites.insert(key.clone(), s);
         }
-        if let Some(m) = self.cache[&key].as_ref() {
-            place(m, &m.scene.vertices, e, d);
+        let Some(s) = self.sites[&key].as_ref() else { return };
+        let mut parts: Vec<Part> = s
+            .pieces
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let mut flags = PieceFlags::new(&p.name, p.keys);
+                // Lower levels were built before this construction.
+                if site.is_some() && flags.level < upgrade {
+                    flags.built = true;
+                }
+                Part { flags, id: i as u32, pos: p.bone.pos }
+            })
+            .collect();
+        let state = match site {
+            None => {
+                pieces::complete(&mut parts, upgrade);
+                BuildingState::first_quant(s.upgrades, s.health, s.has_static, upgrade, 100.0)
+            }
+            Some((from, pct, in_build)) => {
+                let mut st = BuildingState::first_quant(s.upgrades, s.health, s.has_static, upgrade, crate::world::build::START_HEALTH as f64 * 100.0);
+                if pct > from {
+                    pieces::rise(&mut parts, upgrade, from, pct, &mut -1.0);
+                } else if from >= 100.0 {
+                    // A finished preview: every piece up.
+                    pieces::rise(&mut parts, upgrade, crate::world::build::START_HEALTH * 100.0, 100.0, &mut -1.0);
+                }
+                if !in_build {
+                    pieces::complete(&mut parts, upgrade);
+                }
+                st.set_health(pct as f64);
+                st
+            }
+        };
+        let f = glam::Vec3::new(fwd.x, fwd.y, 0.0).normalize_or(glam::Vec3::X);
+        let rot = Mat3::from_cols(f, Vec3::new(-f.y, f.x, 0.0), Vec3::Z);
+        let at = Vec3::new(pos.x, pos.y, z);
+        for (p, part) in s.pieces.iter().zip(&parts) {
+            if !pieces::drawn(&state, &part.flags) {
+                continue;
+            }
+            let Some(m) = self.cache.get(&format!("{}#piece", p.name)).and_then(Option::as_ref) else { continue };
+            // The linked piece's matrix is the bone's with y negated
+            // (eLinker::UpdatePosition, see m2_render::scene): in the
+            // parent's mirrored model space the bone is M * bone * M.
+            let b = p.bone;
+            let mir = |v: [f32; 3]| [v[0], -v[1], v[2]];
+            let xf = |v: [f32; 3]| mir(b.transform(mir(v)));
+            let xd = |v: [f32; 3]| mir(b.rotate(mir(v)));
+            place_with(m, &m.scene.vertices, rot, at, &xf, &xd, d);
         }
+    }
+
+    fn load_site(&mut self, vfs: &Vfs, r: &mut Renderer, key: &str, dir: &str) -> Option<Site> {
+        let index = self.index.get_or_insert_with(|| m2_render::scene::DefIndex::new(vfs));
+        let info = m2_render::scene::DefInfo::load(vfs, index.path(key));
+        let bdef = info.building?;
+        let model = m2_render::scene::Model::load(vfs, dir)?;
+        let world = model.skeleton.world();
+        let mut pieces = Vec::new();
+        for (bone, piece) in &bdef.places {
+            let Some(b) = model.skeleton.find(bone) else { continue };
+            let pname = piece.to_ascii_lowercase();
+            let Some(ppath) = index.path(&pname).map(str::to_owned) else { continue };
+            let pinfo = m2_render::scene::DefInfo::load(vfs, Some(&ppath));
+            let pkey = format!("{pname}#piece");
+            if !self.cache.contains_key(&pkey) {
+                let pdir = ppath.rsplit_once('/').map_or("", |p| p.0);
+                self.cache.insert(pkey, load_static(vfs, r, pdir));
+            }
+            pieces.push(SitePiece { name: pname, bone: world[b], keys: pinfo.piece.map(|p| p.keys).unwrap_or_default() });
+        }
+        Some(Site { has_static: bdef.has_static, upgrades: bdef.upgrades, health: bdef.health, pieces })
     }
 
     pub fn height(&self, def: &str) -> f32 {
@@ -194,6 +279,49 @@ fn place(m: &Model, pose: &[Vertex], e: &Ent, d: &mut Dynamic) {
         nd.material.cube = map(nd.material.cube);
         nd.material.volume = map(nd.material.volume);
         nd.center = (rot * Vec3::from(dr.center) + at).into();
+        d.draws.push(nd);
+    }
+}
+
+/// What drawing a building's pieces needs from its def and model.
+struct Site {
+    has_static: bool,
+    upgrades: bool,
+    health: bool,
+    pieces: Vec<SitePiece>,
+}
+
+struct SitePiece {
+    /// Piece def (lower case).
+    name: String,
+    /// The bone's world matrix in the building model.
+    bone: m2_world::Matrix34,
+    keys: m2_world::pieces::PieceKeys,
+}
+
+/// [`place`] with a model-space transform applied first.
+fn place_with(m: &Model, pose: &[Vertex], rot: Mat3, at: Vec3, xf: &dyn Fn([f32; 3]) -> [f32; 3], xd: &dyn Fn([f32; 3]) -> [f32; 3], d: &mut Dynamic) {
+    let base = d.vertices.len() as u32;
+    let first = d.indices.len() as u32;
+    for v in pose {
+        let mut o = *v;
+        o.pos = (rot * Vec3::from(xf(v.pos)) + at).into();
+        o.normal = (rot * Vec3::from(xd(v.normal))).into();
+        let t = rot * Vec3::from(xd([v.tangent[0], v.tangent[1], v.tangent[2]]));
+        o.tangent = [t.x, t.y, t.z, v.tangent[3]];
+        d.vertices.push(o);
+    }
+    d.indices.extend(m.scene.indices.iter().map(|i| i + base));
+    for dr in &m.scene.draws {
+        let mut nd: Draw = dr.clone();
+        nd.first_index += first;
+        let map = |t: Option<usize>| t.map(|i| m.tex.get(i).copied().unwrap_or(0));
+        for t in nd.material.textures.iter_mut() {
+            *t = map(*t);
+        }
+        nd.material.cube = map(nd.material.cube);
+        nd.material.volume = map(nd.material.volume);
+        nd.center = (rot * Vec3::from(xf(dr.center)) + at).into();
         d.draws.push(nd);
     }
 }

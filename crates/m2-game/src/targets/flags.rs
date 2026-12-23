@@ -15,7 +15,7 @@ use super::consts::Settings;
 
 /// Flag type codes used by the user actions and kingdom
 /// `defflagcosts[type]` (kingdom+0x4053c + 4*type).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FlagKind {
     /// 0: attack order (target is an enemy of the kingdom).
     Attack = 0,

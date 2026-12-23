@@ -76,6 +76,8 @@ pub enum Body {
     Visit { purpose: Purpose, walk: Option<WalkTask>, until: i64 },
     Attack,
     Sleep { until: i64 },
+    /// RepairBuildingTask: walk to the building, then raise its health.
+    Repair { walk: Option<WalkTask> },
 }
 
 /// A fight: the target and the chase.
@@ -121,6 +123,7 @@ pub fn label(kind: TaskKind) -> &'static str {
         K::CollectDuty => "Collecting taxes",
         K::PayDuty => "Paying taxes",
         K::Sleep => "Sleeping",
+        K::RepairBuilding => "Repairing",
         _ => "Busy",
     }
 }
@@ -278,6 +281,19 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
             }
             nearest_building(w, id, |b| tags.iter().any(|t| b.has_class(t))).map(Some)
         }
+        K::RepairBuilding => {
+            // PeasantTargetManager's RepairBuildingTask score: the home
+            // first (1000), else the building missing the most health.
+            let hurt = |b: &super::Ent| b.kind == Kind::Building && b.alive && b.kingdom.is_some() && b.kingdom == me.kingdom && b.hp < b.max_hp;
+            if let Some(h) = me.home.filter(|h| w.ents.get(h).is_some_and(hurt)) {
+                return Some(Some(h));
+            }
+            w.ents
+                .values()
+                .filter(|b| hurt(b))
+                .max_by(|a, b| (a.max_hp - a.hp).total_cmp(&(b.max_hp - b.hp)).then(dist(me.pos, b.pos).total_cmp(&dist(me.pos, a.pos))))
+                .map(|b| Some(b.id))
+        }
         _ => None,
     }
 }
@@ -364,6 +380,15 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
                 Some(wk)
             });
             t.body = Body::Visit { purpose, walk, until: 0 };
+        }
+        K::RepairBuilding => {
+            let at = t.target.and_then(|b| w.ents.get(&b)).map(|b| site_point(b, pos));
+            let walk = at.and_then(|at| {
+                let mut wk = WalkTask::new(WalkParams { point: p2(at), distance: 1.0, stop_at_end: true });
+                with_mover(w, id, |mv, _| wk.on_start(mv))?;
+                Some(wk)
+            });
+            t.body = Body::Repair { walk };
         }
         _ => t.body = Body::Idle,
     }
@@ -589,6 +614,37 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 settle(w, id, *purpose, b);
                 leave(w, id);
                 Status::Done
+            }
+        }
+        Body::Repair { walk } => {
+            let Some(b) = t.target else { return Status::Failed };
+            let Some((alive, hp, max)) = w.ents.get(&b).map(|b| (b.alive, b.hp, b.max_hp)) else { return Status::Failed };
+            if !alive || hp >= max {
+                if let Some(wk) = walk {
+                    stop_walk(w, id, wk);
+                }
+                Status::Done
+            } else if let Some(wk) = walk {
+                match walk_status(w, id, wk) {
+                    Status::Working => Status::Working,
+                    st => {
+                        stop_walk(w, id, wk);
+                        *walk = None;
+                        if st == Status::Failed && !near_site(w, id, b) {
+                            Status::Failed
+                        } else {
+                            Status::Working
+                        }
+                    }
+                }
+            } else {
+                // RepairBuildingTask (0x51bb70): each quant adds
+                // f32(delta * m2Repair_Speed) to the building's health.
+                let step = (w.clock.delta * w.task_set.repair_speed) as f32;
+                if let Some(e) = w.ents.get_mut(&b) {
+                    e.hp = (e.hp + step).min(e.max_hp);
+                }
+                Status::Working
             }
         }
         Body::Attack => Status::Done,
@@ -862,4 +918,20 @@ impl PartyPort for UnitEnv<'_> {
 /// GuardPoint state lives with the unit (the game keeps it on the post).
 pub fn guard_point() -> GuardPoint {
     GuardPoint::default()
+}
+
+/// Where a peasant stands to build: the side of the building facing it,
+/// just outside the footprint.
+fn site_point(b: &super::Ent, from: V2) -> V2 {
+    let d = V2::new(from.x - b.pos.x, from.y - b.pos.y);
+    let l = (d.x * d.x + d.y * d.y).sqrt();
+    let dir = if l > 1e-3 { V2::new(d.x / l, d.y / l) } else { b.fwd };
+    let r = b.def.radius.max(2.0) + 1.5;
+    V2::new(b.pos.x + dir.x * r, b.pos.y + dir.y * r)
+}
+
+/// Close enough to the building to work on it.
+fn near_site(w: &World, id: Id, b: Id) -> bool {
+    let (Some(e), Some(b)) = (w.ents.get(&id), w.ents.get(&b)) else { return false };
+    dist(e.pos, b.pos) < b.def.radius.max(2.0) + 4.0
 }
