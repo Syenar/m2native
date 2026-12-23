@@ -720,7 +720,11 @@ impl World {
                 owner_of.push(id);
             }
             let gameplay = d.is_building() && (d.spawner.is_some() || x0.nationality.is_some() || d.generator.is_some()) || d.loot_pickup;
-            if !(gameplay || d.is_unit() && d.behaviour.is_some()) {
+            // A tagged map object stays too: scripts name it (34_skeleton_king's
+            // `Protect entity {Protected_tag temple1}` on a `place_temple`; without
+            // it the temple guards had nothing to protect and marched on the castle).
+            let tagged = !x0.tags.is_empty() && !d.is_unit();
+            if !(gameplay || tagged || d.is_unit() && d.behaviour.is_some()) {
                 continue;
             }
             let kingdom = x0.nationality.as_deref().and_then(|k| kingdoms.find(k));
