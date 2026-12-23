@@ -14,6 +14,8 @@
 //!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo]] [--menu NAME] [--size WxH]
 //! m2 --map NAME --ticks N --headless      (the world tick alone; prints its state hash and explored share)
 //! m2 --headless --mp host|join [--map MP] ...  (a multiplayer player without a screen; docs/net.md)
+//! m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F]  (a bot plays one mission; docs/playthrough.md)
+//! m2 --playthrough [--jobs N] [--minutes N] [--assist] [--out DIR] [--only S]  (every mission, in parallel)
 //! ```
 //!
 //! Window: borderless fullscreen by default, Alt+Enter toggles windowed.
@@ -24,6 +26,7 @@
 //! button) opens the in-game menu: save, load, restart, leave.
 
 mod audio;
+mod autoplay;
 mod bars;
 mod bpanels;
 mod loadscr;
@@ -74,6 +77,8 @@ use world::{Command, Event};
 const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]\n       \
                      m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo]] [--menu NAME] [--size WxH]\n       \
                      m2 --map NAME --ticks N --headless\n       \
+                     m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F] [--stall-minutes N] [--no-desync] [--no-save-check]\n       \
+                     m2 --playthrough [--jobs N] [--minutes N] [--assist] [--out DIR] [--only S] [--wall S]\n       \
                      m2 --headless --mp host|join [--map MP] [--players N] [--seconds S] [--leave-at T | --crash-at T] [--save-at T]\n       \
                         [--room CODE] [--name N] [--brokers A,B] [--stun A,B] [--relay H:P] [--net-fast] [--tick-ms MS] [--stall-secs S]";
 
@@ -127,6 +132,24 @@ struct Opts {
     /// `--relay H:P`, `--bind`, `--net-fast`, `--tick-ms`, `--stall-secs`
     /// (else m2native.ini).
     net: mpnet::NetOpts,
+    /// `--autoplay` and `--playthrough` (docs/playthrough.md).
+    ap: AutoArgs,
+}
+
+#[derive(Default)]
+struct AutoArgs {
+    autoplay: Option<String>,
+    playthrough: bool,
+    minutes: Option<u32>,
+    report: Option<String>,
+    stall_minutes: Option<u32>,
+    no_desync: bool,
+    no_save_check: bool,
+    assist: bool,
+    jobs: Option<usize>,
+    out: Option<String>,
+    only: Option<String>,
+    wall: Option<u64>,
 }
 
 fn parse() -> Result<Opts> {
@@ -163,6 +186,7 @@ fn parse() -> Result<Opts> {
         mp_bot_every: 20,
         mp_desync_at: None,
         net: mpnet::NetOpts::from_config(),
+        ap: AutoArgs::default(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -202,6 +226,18 @@ fn parse() -> Result<Opts> {
             "--windowed" => o.fullscreen = Some(false),
             "--mute" => o.mute = true,
             "--headless" => o.headless = true,
+            "--autoplay" => o.ap.autoplay = Some(args.next().context("--autoplay MISSION")?),
+            "--playthrough" => o.ap.playthrough = true,
+            "--minutes" => o.ap.minutes = Some(args.next().context("--minutes N")?.parse()?),
+            "--report" => o.ap.report = Some(args.next().context("--report OUT.json")?),
+            "--stall-minutes" => o.ap.stall_minutes = Some(args.next().context("--stall-minutes N")?.parse()?),
+            "--no-desync" => o.ap.no_desync = true,
+            "--no-save-check" => o.ap.no_save_check = true,
+            "--assist" => o.ap.assist = true,
+            "--jobs" => o.ap.jobs = Some(args.next().context("--jobs N")?.parse()?),
+            "--out" => o.ap.out = Some(args.next().context("--out DIR")?),
+            "--only" => o.ap.only = Some(args.next().context("--only TEXT")?),
+            "--wall" => o.ap.wall = Some(args.next().context("--wall SECONDS")?.parse()?),
             "--fxdemo" => o.fxdemo = true,
             "--mp" => o.mp = Some(args.next().context("--mp host|join")?),
             "--players" => o.mp_players = args.next().context("--players N")?.parse()?,
@@ -244,7 +280,44 @@ fn default_install() -> Option<PathBuf> {
 fn main() -> Result<()> {
     let o = parse()?;
     let game = o.game.clone().or_else(default_install).context("Majesty 2 install not found; pass --game DIR")?;
+    if o.ap.playthrough {
+        let out = PathBuf::from(o.ap.out.clone().unwrap_or_else(|| "target/playthrough".into()));
+        let jobs = o.ap.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().max(2) - 1));
+        let reps = autoplay::playthrough(&std::env::current_exe()?, &game, jobs, o.ap.minutes.unwrap_or(60), &out, o.ap.only.as_deref(), o.ap.wall.unwrap_or(3600), o.ap.assist)?;
+        println!("{}", autoplay::TABLE_HEAD);
+        for r in &reps {
+            println!("{}", autoplay::table_row(r));
+        }
+        println!("reports in {}", out.display());
+        return Ok(());
+    }
     let vfs = Arc::new(Vfs::mount_install(&game, o.edition)?);
+    if let (true, Some(m)) = (o.headless, &o.ap.autoplay) {
+        let dir = game::map_dir(&vfs, m)?;
+        let ao = autoplay::Opts {
+            minutes: o.ap.minutes.unwrap_or(60),
+            seed: o.seed,
+            stall_minutes: o.ap.stall_minutes.unwrap_or(15),
+            desync: !o.ap.no_desync,
+            save_check: !o.ap.no_save_check,
+            assist: o.ap.assist,
+        };
+        let r = autoplay::run_caught(vfs, o.edition, &dir, &ao);
+        println!("{}\n{}", autoplay::TABLE_HEAD, autoplay::table_row(&r));
+        for l in &r.log {
+            println!("  {l}");
+        }
+        for q in r.quests.iter().filter(|q| q.state != "won") {
+            println!("  open quest {} ({}{}): {}", q.name, q.state, if q.main { ", main" } else { "" }, q.goal);
+        }
+        for e in &r.script_errors {
+            println!("  script error: {e}");
+        }
+        if let Some(f) = &o.ap.report {
+            std::fs::write(f, serde_json::to_vec_pretty(&r)?)?;
+        }
+        return Ok(());
+    }
     if let (true, Some(role)) = (o.headless, &o.mp) {
         let net = mpnet::MpNet::connect(o.net.clone())?;
         let h = mprun::HeadlessMp {

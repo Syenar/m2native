@@ -151,8 +151,17 @@ impl Adapter<'_> {
                 }
             }
             if let Some(id) = self.w.spawn_unit_at(&raw, at, kingdom, None) {
-                if let (Some(t), Some(e)) = (&tag, self.w.ents.get_mut(&id)) {
-                    e.tags.push(t.clone());
+                if let Some(e) = self.w.ents.get_mut(&id) {
+                    if let Some(t) = &tag {
+                        e.tags.push(t.clone());
+                    }
+                    // A spawned def with a spawner extender (08_exp_03's
+                    // `null_spawner`, then given programs by "Set spawn
+                    // prog") runs it like a map building's [I].
+                    if let Some((l, g)) = e.def.spawner.clone() {
+                        e.spawner = Some(m2_game::buildings::spawn::exec::SpawnerExtender::new(&l, &g));
+                        e.spawner_on = true;
+                    }
                 }
             }
         }

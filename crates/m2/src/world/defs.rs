@@ -86,6 +86,9 @@ pub struct DefData {
     pub parts_builder: bool,
     /// A `GraveExtender` (the graveyard).
     pub grave: bool,
+    /// A `zones` node with `body {permit body}`: buildings may stand on
+    /// it (place_tradepost, place_temple).
+    pub permit_body: bool,
     /// `.citizen_options` (reader 0x63ff30): the castle and market panels'
     /// citizen rows (`LIST_sitizens`, 0x5d6520).
     pub citizens: Vec<m2_game::behaviour::data::CitizenInfo>,
@@ -313,6 +316,7 @@ impl Defs {
             loot_pickup: def.component("LootPickup").is_some(),
             parts_builder: def.component("parts_builder").is_some(),
             grave: def.component("grave_extender").is_some(),
+            permit_body: m2_game::defs::zones(&def).iter().any(|z| z.permit.iter().any(|p| p.eq_ignore_ascii_case("body"))),
             citizens: find_node(&def.nodes, ".citizen_options").map(|n| m2_game::behaviour::data::CitizenOptionsDef::parse(n).infos).unwrap_or_default(),
             crowd: def.component("entityspawner").and_then(super::caravan::Crowd::from_node),
             splash: {

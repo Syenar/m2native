@@ -22,6 +22,7 @@ pub mod defs;
 pub mod fog;
 pub mod fight;
 pub mod heroes;
+pub mod jailer;
 pub mod items;
 pub mod magic;
 pub mod mp;
@@ -549,6 +550,9 @@ pub struct World {
     /// The safety field (`quest`), None before the first quant of a world
     /// without kingdoms.
     pub safety: Option<m2_game::targets::safety::SafetyField<usize>>,
+    /// The safety field was rebuilt this quant (event 0x6ad096); not saved
+    /// (cleared at the start of the next quant's field poll).
+    pub safety_updated: bool,
     /// The spells (`gamedata/magic/spells.xml`).
     pub spells: Rc<m2_game::magic::SpellDb>,
     /// The inventions DB (`gamedata/inventions/inventions.graphml`).
@@ -559,6 +563,10 @@ pub struct World {
     pub script: mstate::ScriptState,
     /// Loot chests, the dead, parties and lords (`heroes`).
     pub heroes: heroes::Heroes,
+    /// Map objects whose zones permit a building body (`place_tradepost`,
+    /// `place_temple`): centre and radius. Their obstacles do not stop a
+    /// building being put there (map data, not saved).
+    pub permits: Vec<(V2, f32)>,
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -719,6 +727,7 @@ impl World {
         let mut outlines = Vec::new();
         let mut owner_of: Vec<i64> = Vec::new();
         let mut max_id = 0i64;
+        let mut permits = Vec::new();
         for e in &all.entities {
             max_id = max_id.max(e.id.unwrap_or(0));
             let (Some(id), Some([x, y])) = (e.id, e.xy) else { continue };
@@ -741,8 +750,15 @@ impl World {
                 outlines.push(Outline { name: o.name.clone(), radius: o.radius, verts: verts.collect() });
                 owner_of.push(id);
             }
+            if d.permit_body && !d.obstacles.is_empty() {
+                permits.push((V2::new(x, y), d.radius * e.scale.max(1e-3)));
+            }
             let gameplay = d.is_building() && (d.spawner.is_some() || x0.nationality.is_some() || d.generator.is_some()) || d.loot_pickup;
-            if !(gameplay || d.is_unit() && d.behaviour.is_some()) {
+            // A tagged map object stays too: scripts name it (34_skeleton_king's
+            // `Protect entity {Protected_tag temple1}` on a `place_temple`; without
+            // it the temple guards had nothing to protect and marched on the castle).
+            let tagged = !x0.tags.is_empty() && !d.is_unit();
+            if !(gameplay || tagged || d.is_unit() && d.behaviour.is_some()) {
                 continue;
             }
             let kingdom = x0.nationality.as_deref().and_then(|k| kingdoms.find(k));
@@ -899,11 +915,13 @@ impl World {
             target_set,
             relation,
             safety,
+            safety_updated: false,
             spells: Rc::new(m2_game::magic::SpellDb::load(&vfs_spells)),
             invention_db: Rc::new(m2_game::buildings::hire::data::load_inventions(&vfs_spells).unwrap_or_default()),
             magic: magic::MagicState::default(),
             script: mstate::ScriptState::load(&vfs_spells, docs),
             heroes: heroes::Heroes::new(&vfs_spells),
+            permits,
         };
         let ids: Vec<Id> = w.ents.keys().copied().collect();
         for id in ids {
@@ -1267,8 +1285,13 @@ impl World {
             if let Some(b) = b.as_mut() {
                 // What the unit's sensor and the safety field would report.
                 let sense = self.sensor_due(id, now);
-                let enemy = if sense { ai::find_enemy(self, id, ai::sight(self, id)) } else { None };
-                let danger = sense && ai::find_enemy(self, id, ai::DANGER).is_some();
+                // The sensor's enemy list scored by the unit's target manager
+                // (AttackEntity Evaluate 0x50ceb0, allure order 5.1), not the
+                // nearest enemy.
+                let enemy = if sense { ability::attack_target(self, id, false) } else { None };
+                // SafetyReflex reads the field (0x4ee060), on its update event.
+                let safe = self.is_safe(id);
+                let field_event = self.safety_updated;
                 let fights = matches!(
                     self.ents[&id].unit.as_ref().and_then(|u| u.class),
                     Some(TaskClass::Hero | TaskClass::HeroMonster | TaskClass::SecurityGuardMonster)
@@ -1293,19 +1316,24 @@ impl World {
                             b.on_hit(Some(ai::eid(a)), pct, &mut cx);
                             // Event 0x6ad122 for the owner: HealthReflex.
                             let (c, m) = cx.env.health();
-                            let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe: !danger };
+                            let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe };
                             if mods.as_ref().is_some_and(|mm| mm.on_health_event(true, &q, gate(b, &cx))) {
                                 b.enter_safety(&mut cx);
                             }
                         }
                     }
-                    if sense {
+                    let mut entered = false;
+                    if field_event {
                         // Event 0x6ad096 (the safety field was updated): SafetyReflex.
                         let (c, m) = cx.env.health();
-                        let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe: !danger };
+                        let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe };
                         if mods.as_ref().is_some_and(|mm| mm.on_safety_event(&q, gate(b, &cx))) {
                             b.enter_safety(&mut cx);
-                        } else if let (true, false, Some(e), false) = (fights, busy, enemy, b.current_strategy == m2_game::behaviour::ids::Strategy::Golem) {
+                            entered = true;
+                        }
+                    }
+                    if sense && !entered {
+                        if let (true, false, Some(e), false) = (fights, busy, enemy, b.current_strategy == m2_game::behaviour::ids::Strategy::Golem) {
                             // An enemy in sight starts a fight [I]. In the game
                             // notify 0x4a has one sender, Death's hit handler
                             // 0x43a420 (it tells an OrderFlag's protectors),
