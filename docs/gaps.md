@@ -67,7 +67,7 @@ side in `world/ability.rs`). Target choice follows the allure order (5.1).
 | Bounty flags: attack, protect and explore scores and payouts | done-verified | gameplay.md §8.0 (1,021 quest scores) | – |
 | Fear flag effect | partial | play.md: only its cost is charged | S |
 | Construction by peasants, building pieces as health rises | done-unverified | world/build.rs; m2-game building | – |
-| Kingdom spells (magic panel), research, hero mana | done-unverified | gameplay.md §6.19; world/magic.rs (BldMoneyPercentMulti → Unsupported, magic.rs:307) | – |
+| Kingdom spells (magic panel), research, hero mana | done; research and cost multipliers verified | gameplay.md §6.19; world/magic.rs (BldMoneyPercentMulti → Unsupported); `install_research_replay`: 4/4 research prices and completions within a quant, 840 recorded cost multipliers | – |
 | Hero shopping, potions, weapon and armour upgrades | done-unverified | gameplay.md §7.5.3–7.5.5 (no purchase recording) | M (verify) |
 | Guard towers shooting (StationaryAttackTask) | done-verified | world/ability.rs `World::towers`; gameplay.md 4.3.5; oracle_abilities (5,035 tower targets = first living enemy of the gather, 2,714 retries ≥ 0.8 s) | – |
 | Heals (HealEntityTask) and buffs (BuffEntityTask) with help/buff UnitActions, mana spent per action | done-verified (rules) | world/ability.rs, ai.rs `Body::Cast`; oracle_abilities (202 heal hand-overs ≤ 90 %, 18 buffs, 134 mana spends bit-exact); AoE heals cast single-target, summons not cast. CastingTask is the tavern party casting (needs parties, below) | S (AoE, summons) |
@@ -81,7 +81,7 @@ side in `world/ability.rs`). Target choice follows the allure order (5.1).
 | Perks, elixirs, artefacts, enchants (hero items beyond weapon, armour and potions) | partial | gameplay.md §7.5.7 [U]; exe@0x66baf0 PerksStorage | L |
 | Hero abilities (`Ability`, `ShooterAbility`) and splash damage (`.splash_hit`, 14 defs) | missing | exe@0x44ebc0, @0x5664f0; no `splash` in crates | M |
 | Knockback (107 defs) | partial | m2-game/src/combat.rs reads it; world has no knockback | S |
-| Sensor lists and safety field instead of a fixed sight and 12 m danger | partial | play.md "Not yet"; m2-game targets/sensor.rs and safety.rs not wired | M |
+| Sensor lists and safety field instead of a fixed sight and 12 m danger | partial | play.md "Not yet"; m2-game targets/sensor.rs and safety.rs not wired. The sensor sends no notify 0x4a (its one sender is Death 0x43a420); the port's enemy-in-sight reaction [I] is now off for units on an order (missions.md §8) | M |
 | Building attack by allure order (fights take the nearest enemy) | partial | play.md "Fights take the nearest attackable enemy" | S |
 | Single generator for behaviour and task draws (port uses `World::task_rng`) | partial | play.md; needed for exact replays | M |
 | Emotions and emoticons (EmotionsManager, `.emotiocons` 33 defs) | missing | exe@0x4ed860 | S |
@@ -162,13 +162,13 @@ Script command use counts are over all `.mi` scripts. The handled set is in
 | Spawn (364), Set spawn prog, advisor and message (251+152), music and ambient, gold, diplomacy, fraction, delete | done-unverified | world/script.rs | – |
 | Fog of war script command (reveal) and autofog zones | done-unverified | missions.md §5; world/mstate.rs | – |
 | Cut-scenes (`css.play`, 44 css defs) and `camera.linked_trajectory`: script side, cut-scene mode, health lock | done-unverified (world) / missing (camera playback on screen: `Event::Script` is not drawn yet) | missions.md §5 | M (screen) |
-| `Waypoint`, `Protect entity`, `Attack entity`, spawn programs' AI tasks | done, partly verified | missions.md §5, §8 (order time matches the game in single_01; the ogre's walk does not yet) | – |
+| `Waypoint`, `Protect entity`, `Attack entity`, `Go safety building`, spawn programs' AI tasks | done, partly verified | missions.md §5, §8 (single_01's ogre: den, leave time, path within 3.3 m and the mage quest within 1.1 s of the game, `install_single_01_ogre_replay`) | – |
 | `Message box` stops the script until closed | done (world) / partial (screen: closed when the advisor panel goes away) | missions.md §5 | S (modal box) |
 | `Experience`, `Unit action`, `Unit perk`, `Health lock`, `Pocket`, `player.regal_artefact`, `Cast spell`, `Link zone`, `Link fx`, `entity.spawn`, `gui.lock_item`, `Update behaviour` | done-unverified | missions.md §5 | – |
 | `Unit artefact`, `Unit elixir` | partial: kept per entity, no artefact or elixir items in the port | missions.md §5 | S |
 | Terms `Check level`, `AI task active`, `Flag exist`, `Invention exist`, `Player spell casted`, tags counter | done-unverified | missions.md §4; every script item of every mission is known (`install_every_mission_script_runs`) | – |
 | Message box with tutorial video (`{Video …}`, 5 uses) | missing | data; m2-video exists | S |
-| single_01 winnable in live play | done-unverified | buildings are attackable since b686372; the ogre walks and its quest launches (later than in the game, missions.md §8) | – |
+| single_01 winnable in live play | done-unverified | buildings are attackable since b686372; the ogre walks and its quest launches (about 1 s after the game, missions.md §8) | – |
 | Campaign flow: map, open levels, completion | partial | saves.md §5 | – |
 | Campaign medals | done: every won level completes with gold (result 3), as 0x62d010 / 0x5a2d00 pass to CompleteLevel 0x760920; the game computes no silver or bronze | main.rs proceed | – |
 | Level's starting shop | partial: the mission's `upgrades_limitations` cap upgrades [I]; `hasStartingShop` is never read by the game | world/build.rs | S |

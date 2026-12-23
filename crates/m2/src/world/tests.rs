@@ -688,8 +688,10 @@ fn install_spells_load() {
     assert!(db.get("magic_extortion").is_some_and(|e| e.instant && e.percent == 30.0));
     assert!(db.get("magic_summon_beast").is_some_and(|s| s.spawn.as_deref() == Some("summon_bear") && s.live_time == 60.0));
     assert!(db.ranges.len() >= 7, "{:?}", db.ranges);
-    assert_eq!(db.range_multiplier(10.0), 1.0);
-    assert_eq!(db.range_multiplier(30.0), 3.0);
+    // Squared bounds (0x4de320): 26 m costs x3, 210 m x10 (record_research.js) [R].
+    assert_eq!(db.range_multiplier(30.0), 1.0);
+    assert_eq!(db.range_multiplier(676.0), 3.0);
+    assert_eq!(db.range_multiplier(44335.777), 10.0);
     let names: std::collections::HashSet<&str> = db.spells.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names.len(), db.spells.len());
     assert!(db.spells.len() <= 50, "{} spells (the game keeps 50)", db.spells.len());
@@ -720,6 +722,116 @@ fn install_research_at_a_guild() {
     assert!((14_500..16_000).contains(&(w.now() - t0)), "{}", w.now() - t0);
     assert_eq!(w.invent_offer(guild, "magic_call_to_arms").offer, build::Offer::Hidden);
     assert!(w.magic.labs.is_empty());
+}
+
+/// Research against a real-game recording (`tools/oracle/record_research.js`):
+/// `M2_RESEARCH_RECORDING` names one or more `m2oracle-<pid>-research*.jsonl`
+/// (`;`-separated). Each recorded order (`apply`: money before/after) is
+/// given to the player's building of the same name at the same offset from
+/// the first order; the price and the completion time (the lab quant that
+/// pops the queue, `lab`) must match, queued research included (it starts
+/// when the one before it is done). Spell cost multipliers (`mult`, nearest
+/// dependee d2 and the result) are checked against `SpellDb::cost_multiplier`.
+#[test]
+fn install_research_replay() {
+    let Ok(paths) = std::env::var("M2_RESEARCH_RECORDING") else { return };
+    let Some(mut w) = single_01(3) else { return };
+    let f = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap_or(0) as u32);
+    let rows: Vec<serde_json::Value> = paths.split(';').flat_map(|p| std::fs::read_to_string(p).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect::<Vec<_>>()).collect();
+    let t = |r: &serde_json::Value| r["t"].as_i64().unwrap_or(0);
+    // Multipliers: every recorded point.
+    let mut mults = 0;
+    for r in rows.iter().filter(|r| r["ev"] == "mult") {
+        let d2 = r["d2s"].as_array().map(|a| a.iter().map(f).fold(f32::MAX, f32::min)).filter(|d| *d < f32::MAX);
+        assert_eq!(w.spells.cost_multiplier(d2), f(&r["mult"]), "{} multiplier at d2 {d2:?}", r["spell"]);
+        mults += 1;
+    }
+    // Orders: (offset ms, building, invention, price, done at offset).
+    let applies: Vec<&serde_json::Value> = rows.iter().filter(|r| r["ev"] == "apply").collect();
+    let acts: Vec<&serde_json::Value> = rows.iter().filter(|r| r["ev"] == "act").collect();
+    let pops: Vec<&serde_json::Value> = rows.iter().filter(|r| r["ev"] == "lab").collect();
+    let Some(t0) = applies.first().map(|r| t(r)) else {
+        eprintln!("{mults} multipliers, no research");
+        return;
+    };
+    let mut orders = Vec::new();
+    let mut used = vec![false; pops.len()];
+    for a in &applies {
+        let bld = acts.iter().find(|x| t(x) == t(a) && x["line"].as_str().is_some_and(|l| l.ends_with(a["inv"].as_str().unwrap_or("?")))).and_then(|x| x["bld"].as_str()).unwrap_or("").to_string();
+        let price = f(&a["money0"]) - f(&a["money1"]);
+        // This order's pop: the first unused pop of that building after it.
+        let done = pops.iter().enumerate().find(|(i, p)| !used[*i] && p["n"] == bld.as_str() && t(p) > t(a)).map(|(i, p)| {
+            used[i] = true;
+            t(p) - t0
+        });
+        orders.push((t(a) - t0, bld, a["inv"].as_str().unwrap_or("").to_string(), price, done));
+    }
+    let k = w.player.unwrap();
+    // The recording used buildings the port's single_01 player has not got
+    // at the start (a guild_hunter, the map's guild_mage): build them.
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).expect("castle");
+    for o in &orders {
+        if w.owned(k, &o.1).next().is_none() {
+            let _ = w.kingdoms.list[k].add(Treasure::Money, 20_000.0);
+            if w.build_offer(w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).unwrap().id, &o.1).offer == build::Offer::Active {
+                built(&mut w, &o.1, castle, k);
+            }
+        }
+    }
+    let _ = w.kingdoms.list[k].add(Treasure::Money, 100_000.0);
+    let start = w.now();
+    let end = orders.iter().filter_map(|o| o.4).max().unwrap_or(0) + 2_000;
+    let mut tick = 0;
+    let mut placed: Vec<Option<(Id, i64)>> = vec![None; orders.len()];
+    let mut done_at: Vec<Option<i64>> = vec![None; orders.len()];
+    while w.now() - start <= end {
+        let rel = w.now() - start;
+        let mut cmds = Vec::new();
+        for (i, o) in orders.iter().enumerate() {
+            if placed[i].is_none() && o.0 <= rel {
+                let b = w.ents.values().filter(|e| e.alive && e.kingdom == Some(k) && e.def.name == o.1).map(|e| e.id).min();
+                match b {
+                    Some(b) => {
+                        let gold = w.treasury(Some(k));
+                        let st = w.invent_offer(b, &o.2);
+                        eprintln!("order {} at {} ({}): offer {:?} cost {:?} (game {})", o.2, rel, o.1, st.offer, st.cost, o.3);
+                        cmds.push(Command::Invent { building: b, invention: o.2.clone() });
+                        placed[i] = Some((b, (gold * 100.0) as i64));
+                    }
+                    None => {
+                        eprintln!("order {} ({}): the player has no such building", o.2, o.1);
+                        placed[i] = Some((0, -1));
+                    }
+                }
+            }
+        }
+        let gold0 = w.treasury(Some(k));
+        w.run_tick(&frame(tick, &cmds));
+        tick += 1;
+        if !cmds.is_empty() {
+            let paid = gold0 - w.treasury(Some(k));
+            let price: f32 = orders.iter().zip(&placed).filter(|(o, p)| o.0 <= rel && p.is_some_and(|p| p.1 >= 0) && cmds.iter().any(|c| matches!(c, Command::Invent { invention, .. } if *invention == o.2))).map(|(o, _)| o.3).sum();
+            assert_eq!(paid, price, "price paid at {rel}");
+        }
+        for ev in std::mem::take(&mut w.events) {
+            if let Event::Invented { name, building } = ev {
+                if let Some(i) = orders.iter().enumerate().position(|(i, o)| o.2 == name && placed[i].is_some_and(|p| p.0 == building) && done_at[i].is_none()) {
+                    done_at[i] = Some(w.now() - start);
+                }
+            }
+        }
+    }
+    let mut matched = 0;
+    for (i, o) in orders.iter().enumerate() {
+        eprintln!("{} at {}: done {:?} vs game {:?}", o.2, o.1, done_at[i], o.4);
+        if placed[i].is_some_and(|p| p.1 >= 0) {
+            let (Some(got), Some(want)) = (done_at[i], o.4) else { panic!("{} not done ({:?} vs {:?})", o.2, done_at[i], o.4) };
+            assert!((got - want).abs() <= 2 * TICK_MS as i64, "{} done at {got}, game {want}", o.2);
+            matched += 1;
+        }
+    }
+    eprintln!("{mults} multipliers, {matched}/{} research orders matched", orders.len());
+    assert!(matched > 0);
 }
 
 /// An enemy the player can see, for the spell tests.
@@ -1489,4 +1601,70 @@ fn install_hall_of_lords() {
     let bytes = n.state().unwrap();
     let b = World::restore(n.vfs.clone(), 0.0, &bytes).unwrap();
     assert_eq!(b.lord_id(lord), Some("single_01"));
+}
+
+/// single_01's ogre against a real-game recording (`tools/oracle/record_ogre.js`
+/// and `record_quests.js`, run together): `M2_OGRE_RECORDING` names the
+/// `m2oracle-<pid>-ogre.jsonl`; the quests log is read from the same folder.
+/// The ogre waits inside its den (GoSafetyBuildingTask, stay) until the
+/// script's waypoint order, then walks its waypoints past the player's mill
+/// to the mage; the "Speak with the Mage" quest starts when it arrives.
+#[test]
+fn install_single_01_ogre_replay() {
+    let Ok(path) = std::env::var("M2_OGRE_RECORDING") else { return };
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let rows = |p: &str| -> Vec<serde_json::Value> { std::fs::read_to_string(p).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect() };
+    let ogre = rows(&path);
+    let quests = rows(&path.replace("-ogre.jsonl", "-quests.jsonl"));
+    let t = |r: &serde_json::Value| r["t"].as_i64().unwrap_or(0);
+    // The scripted ogre is the one given the go-safety order.
+    let id = ogre.iter().find(|r| r["ev"] == "order" && r["kind"] == "go_safety").map(|r| r["e"].clone()).expect("a go_safety order");
+    let order = ogre.iter().find(|r| r["ev"] == "order" && r["kind"] == "waypoint").map(t).expect("a waypoint order");
+    let mage = quests.iter().find(|r| r["ev"] == "quest" && r["name"] == "Speak with the Mage" && r["launched"] == 1).map(t).expect("the mage quest");
+    let track: Vec<(i64, V2, bool)> = ogre
+        .iter()
+        .filter(|r| r["ev"] == "q" && r["e"] == id)
+        .map(|r| (t(r), V2::new(r["pos"][0].as_f64().unwrap_or(0.0) as f32, r["pos"][1].as_f64().unwrap_or(0.0) as f32), r["in"][0].as_i64() == Some(1)))
+        .collect();
+    let den = track.iter().rev().find(|s| s.0 < order && s.2).map(|s| s.1).expect("inside the den before the order");
+
+    let mut w = World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+    let (mut started, mut launched, mut inside_at) = (None, None, None);
+    let mut errs = Vec::new();
+    let mut k = 0;
+    for _ in 0..((mage + 10_000) / TICK_MS as i64) {
+        w.quant(TICK_MS);
+        while w.mission.close_message() {}
+        for ev in std::mem::take(&mut w.events) {
+            if let Event::Quest { name, state: None, .. } = ev {
+                if name == "visit_mage" {
+                    launched.get_or_insert(w.now());
+                }
+            }
+        }
+        let Some(o) = w.ents.values().find(|e| e.alive && e.def.name == "giant_ogre") else { continue };
+        let walking = o.unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| format!("{:?}", t.kind) == "WaypointBold");
+        if walking && started.is_none() {
+            started = Some(w.now());
+        }
+        if o.inside.is_some() && inside_at.is_none() {
+            inside_at = Some(o.pos);
+        }
+        // The path between leaving the den and the mage, sample by sample.
+        while k < track.len() && track[k].0 <= w.now() {
+            let (rt, rp, _) = track[k];
+            if rt >= order + 3_000 && rt <= mage {
+                errs.push(super::nav::dist(rp, o.pos));
+            }
+            k += 1;
+        }
+    }
+    let (started, launched) = (started.expect("the ogre never left"), launched.expect("visit_mage never started"));
+    let worst = errs.iter().copied().fold(0.0f32, f32::max);
+    let mean = errs.iter().sum::<f32>() / errs.len().max(1) as f32;
+    eprintln!("den {:?} vs {:?}; leaves {started} vs order {order}; mage {launched} vs {mage}; path {} samples mean {mean:.2} m worst {worst:.2} m", inside_at, den, errs.len());
+    assert!(inside_at.is_some_and(|p| super::nav::dist(p, den) < 5.0), "the ogre waits inside its den");
+    assert!((started - order).abs() <= 2_000, "the ogre leaves at the waypoint order");
+    assert!((launched - mage).abs() <= 2_500, "the ogre reaches the mage in time");
+    assert!(errs.len() > 100 && mean < 3.0 && worst < 6.0, "the ogre's path");
 }

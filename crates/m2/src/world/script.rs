@@ -492,10 +492,14 @@ impl MissionWorld for Adapter<'_> {
             "go safety building" => {
                 let Some(lair) = p.str("logovo_tag") else { return true };
                 let Some(home) = self.tagged(&lair).into_iter().next() else { return true };
+                // 0x4c7c30: a golem GoSafetyBuildingTask order into the
+                // lair (the game's ogre walks in and waits there until its
+                // waypoint order, record_ogre.js) [O][R].
                 for id in self.targets(p, subject) {
                     if let Some(e) = self.w.ents.get_mut(&id) {
                         e.home = Some(home);
                     }
+                    super::orders::give(self.w, id, super::orders::Order::GoSafety { building: home });
                 }
             }
             "change player gold" | "player.change_gold" | "add gold" => {

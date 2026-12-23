@@ -2860,6 +2860,11 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
   flags, dependees, filter, invention) [R].
 * `ranges` {min max multi}: the cost multiplier bands (shipped: 0-25 ×1,
   25-50 ×3, 50-100 ×5, 100-150 ×7, 150-200 ×9, 200-250 ×10, 250-10000 ×15).
+  The loader 0x4de320 keeps at most 10, defaults min 0, max 10000, multi 1,
+  and stores min and max SQUARED (`min*min`, `max*max`, f32) [O,
+  ev_8630c821f4b282ecff6472ca3ea552e76388e75de73d97d1b72d4f606cf5dcb3].
+  (Corrected: the port compared the squared distance with the unsquared
+  bounds.)
 
 #### Casting
 1. **Wand** (PointSpellWand 0x6582a0 [O E7]): a point spell snaps to the
@@ -2880,14 +2885,22 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
    multiplier 0x4de790 and sends SpellCastUserAction.
 5. **Cost multiplier** 0x4de790 [O E1, E4]: 1 when the kingdom has no
    finished building with a `cost_dependees` class (CostCache 0x4de800);
-   else the band (0x4de2e0: first with `min <= d2 < max`, else 1) of the
+   else the band (0x4de2e0: first with `min <= d2 <= max`, both ends
+   inclusive, ev_908c96f3...; corrected from `< max`, else 1) of the
    SQUARED 2-D distance to the nearest one (0x4de4e0: no square root,
    start 3.4028235e38, strict less; the distance stays unrounded in x87
    until passed on as an f32, which the port now does in f64). [R] With no
    dependee building of the caster (cost cache empty) the multiplier is 1
    (38 casts); the banded case was not recorded (the only magic building,
    a guild_mage, belonged to another kingdom, which the cache add 0x4deb60
-   skips).
+   skips). `record_research.js` `mult` then spawned a player guild_mage
+   (`m2SpawnCrowd`) and asked 0x4de790 at points 0..150 m from it: 840
+   multipliers (magic_lightning, magic_tunderstorm) all match
+   `SpellDb::cost_multiplier` [R]: d2 625 ×1, 676 ×3, 2500 ×3, 2601 ×5,
+   10000 ×5, 10201 ×7, 22322 ×7, 36662 ×9, 39635 ×9, 44336 ×10 (the
+   boundary belongs to the lower band). magic_heal and magic_recon have no
+   dependees (×1). Test `install_research_replay`
+   (`M2_RESEARCH_RECORDING`).
 6. **Apply** 0x5ad550 [O E3]: multiplier 1 for `instant` spells, else the
    sent one; refused when the treasury is below `cost_money × mult`; cast
    0x47f400 [O E2]; the kingdom pays `f32(cost_money × mult)` [R: 36
@@ -2938,6 +2951,25 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
   `World::invent`, the one set that unlocks spells, shop items (§7.5) and
   `{invention}` prerequisites. [I] Inventions are per kingdom, not per
   laboratory; a destroyed building's queue is dropped.
+* Recorded (`tools/oracle/record_research.js`, pid 47992, single_01, orders
+  built with the InventUserAction ctor 0x634d20(entity id, invention, kd
+  id) and applied through Game::ApplyUserAction; the UI path 0x5aeea0 and
+  the Kingdom Bot 0x673120 build it from entity +0xa8) [R]:
+  magic_call_to_arms at the guild_warrior 300, magic_recon at a
+  guild_hunter 150, magic_lightning then mage_fireball_attack at a
+  guild_mage 200 each. The price leaves the treasury in the order's quant,
+  also for an order queued behind another; StartInvent 0x642370 for a
+  queued one runs in the quant its predecessor completes. Each takes 15.0 s
+  of Inventor steps (243 real-time quants, first the quant after the
+  order) and the Laboratory quant marks it invented (0x432180) in the
+  quant it reaches 1: done 15.025 s after the order, the queued fireball
+  30.0 s after the lightning. Level-2 research (warrior_imp_attack,
+  warrior_maim_attack, hunter_imp_attack) is refused before the guild's
+  upgrade. InventUserAction does not check that the building is the
+  orderer's: the map's guild_mage belonged to another kingdom. The port
+  (`install_research_replay`): 4/4 prices and completions within one quant
+  (15.050 vs 15.025 s, 24.950 vs 24.926, 97.300 vs 97.283, 112.350 vs
+  112.320 s from the first order).
 * Prerequisites `{invention X}` (build, hire) now need the invention.
 
 #### Hero mana (Game::Mana, vt 0x89af5c)
@@ -2954,8 +2986,7 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
   (`the_exref+0x504`): `f32(v + dt)` clamped [R: 4,390 quants of 3 mages
   after their mana was lowered through the game's setter 0x5694d0].
 * Not recorded: mana spent by hero actions (no mage cast in 15 minutes),
-  research (the Kingdom Bot researched nothing in 10 minutes, and
-  InventUserAction needs the building's entity id, not found), the area
+  the area
   gather radius, the target filter codes against the port's relations,
   extortion amounts.
 * CanUse 0x4a2780 [O E7] → 0x4a2190 [O E1]: an action with a mana cost above
