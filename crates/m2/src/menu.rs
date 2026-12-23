@@ -37,6 +37,18 @@ pub struct Menu {
     frame: Option<Image>,
     pub store: SaveStore,
     campaigns: Option<Vec<Campaign>>,
+    /// The movie file shown (empty: the main menu movie) and the looping
+    /// one that follows a campaign's intro.
+    movie_file: String,
+    after: Option<String>,
+}
+
+/// A movie of `video/`, playing.
+fn open_video(vfs: &Vfs, file: &str, looping: bool) -> Result<Player> {
+    let path = format!("video/{}", m2_vfs::normalize(file));
+    let mut p = Player::open(vfs.read(&path)?, PlayerOptions { looping, pacing: Pacing::Game, mute: true }).with_context(|| format!("opening {path}"))?;
+    p.play();
+    Ok(p)
 }
 
 /// The main menu movie: the first entry of `video/mainmenu.playlist`.
@@ -59,7 +71,7 @@ impl Menu {
                 None
             }
         };
-        let mut m = Menu { dlg, size: (w, h), movie, frame: None, store, campaigns: None };
+        let mut m = Menu { dlg, size: (w, h), movie, frame: None, store, campaigns: None, movie_file: String::new(), after: None };
         m.open(gui, vfs, name)?;
         Ok(m)
     }
@@ -75,6 +87,9 @@ impl Menu {
         if let Kind::CampaignMap { .. } = kind {
             let i = self.continue_campaign(vfs).unwrap_or(0);
             return self.open_map(gui, vfs, i);
+        }
+        if !self.movie_file.is_empty() {
+            self.set_movie(vfs, "", true);
         }
         let mut d = Dialog::open(gui, vfs, name, kind.clone(), self.size)?;
         let set_active = |d: &mut Dialog, n: &str, on: bool| {
@@ -136,6 +151,14 @@ impl Menu {
                 eprintln!("campaign progress: {e:#}");
             }
         }
+        // The map's background movie (`s_video`), after the intro if one plays.
+        if !c.video.is_empty() {
+            if self.after.is_some() {
+                self.after = Some(c.video.clone());
+            } else if self.movie_file != c.video {
+                self.set_movie(vfs, &c.video.clone(), true);
+            }
+        }
         let mut d = Dialog::open(gui, vfs, "CAMPAIGN_MAP", Kind::CampaignMap { campaign: i }, self.size)?;
         d.campaigns = all;
         d.progress = Some(p);
@@ -171,6 +194,12 @@ impl Menu {
         if let Err(e) = self.store.set_campaign(c, &p) {
             eprintln!("campaign progress: {e:#}");
         }
+        // A new campaign shows its `s_videoINTRO` first (0x458550), then
+        // the map with its own movie.
+        let (intro, bg) = (c.video_intro.clone(), c.video.clone());
+        if !intro.is_empty() && self.set_movie(vfs, &intro, false) {
+            self.after = Some(bg);
+        }
         self.open_map(gui, vfs, i)
     }
 
@@ -180,6 +209,39 @@ impl Menu {
             self.dlg.resize(w, h);
         }
     }
+    /// Show movie `file` of `video/` (empty: the main menu movie); false
+    /// when it cannot be opened (the old one stays).
+    fn set_movie(&mut self, vfs: &Vfs, file: &str, looping: bool) -> bool {
+        let p = if file.is_empty() { open_movie(vfs) } else { open_video(vfs, file, looping) };
+        match p {
+            Ok(p) => {
+                self.movie = Some(p);
+                self.frame = None;
+                self.movie_file = file.to_owned();
+                self.after = None;
+                true
+            }
+            Err(e) => {
+                eprintln!("movie {file}: {e:#}");
+                false
+            }
+        }
+    }
+
+    /// The campaign intro is playing (a click skips it).
+    pub fn intro_playing(&self) -> bool {
+        self.after.is_some()
+    }
+
+    /// Skip the campaign intro to the movie after it.
+    pub fn skip_intro(&mut self, vfs: &Vfs) {
+        if let Some(next) = self.after.take() {
+            if !self.set_movie(vfs, &next, true) {
+                self.set_movie(vfs, "", true);
+            }
+        }
+    }
+
     /// Advance the movie by `dt` seconds; true when its picture changed.
     pub fn advance(&mut self, dt: f64) -> bool {
         let Some(p) = &mut self.movie else { return false };
@@ -201,8 +263,13 @@ impl Menu {
 
     /// The interface over the movie (the movie as the first command, key `movie`).
     pub fn draw(&mut self, gui: &mut Gui, vfs: &Vfs) -> DrawList {
+        // The intro ended: the map's own movie.
+        if self.after.is_some() && self.movie.as_ref().is_some_and(|p| matches!(p.state(), m2_video::PlayState::Finished | m2_video::PlayState::Error)) {
+            self.skip_intro(vfs);
+        }
         let (w, h) = self.size;
-        let mut list = self.dlg.draw(gui, vfs);
+        // The intro plays alone, full screen.
+        let mut list = if self.intro_playing() { DrawList::default() } else { self.dlg.draw(gui, vfs) };
         if let Some(f) = &self.frame {
             let r = m2_video::letterbox(f.width, f.height, w as u32, h as u32);
             let dst = [r.x as f32, r.y as f32, (r.x + r.width) as f32, (r.y + r.height) as f32];
@@ -213,6 +280,13 @@ impl Menu {
 
     /// Route a mouse event and follow what it asks for.
     pub fn input(&mut self, gui: &mut Gui, vfs: &Vfs, input: Input) -> (Vec<UiEvent>, MenuAction) {
+        // A click skips the campaign intro.
+        if self.intro_playing() {
+            if let Input::Down { .. } = input {
+                self.skip_intro(vfs);
+                return (Vec::new(), MenuAction::None);
+            }
+        }
         let (evs, act) = self.dlg.input(gui, vfs, &self.store.clone(), input);
         // The window's own answer, else the plain menu buttons.
         let own = act != Act::None;
@@ -273,6 +347,29 @@ impl Menu {
             Act::LoadSave(e) => MenuAction::Launch(Launch::Save(e)),
             Act::StartCampaign(i) => {
                 if let Err(e) = self.start_campaign(gui, vfs, i) {
+                    eprintln!("campaign: {e:#}");
+                }
+                MenuAction::None
+            }
+            Act::Briefing { campaign, level } => {
+                // StartSelectedCampaignMissionAction plays the level from
+                // the briefing; movie-only levels have none.
+                let all = self.campaigns(vfs);
+                match Dialog::open(gui, vfs, "BRIEFING", Kind::Briefing { campaign, level }, self.size) {
+                    Ok(mut d) => {
+                        d.campaigns = all;
+                        d.refresh(gui, vfs);
+                        self.dlg = d;
+                        MenuAction::None
+                    }
+                    Err(e) => {
+                        eprintln!("BRIEFING: {e:#}");
+                        self.follow(gui, vfs, Act::PlayLevel { campaign, level })
+                    }
+                }
+            }
+            Act::ShowMap(i) => {
+                if let Err(e) = self.open_map(gui, vfs, i) {
                     eprintln!("campaign: {e:#}");
                 }
                 MenuAction::None

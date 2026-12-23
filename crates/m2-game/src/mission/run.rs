@@ -47,6 +47,13 @@ pub trait MissionWorld {
     fn day(&self) -> i64;
     /// Is this kingdom name the local player's (`player`, or its descriptor)?
     fn is_player_kingdom(&self, name: &str) -> bool;
+    /// The commands of cut-scene `name` (`entity/css/NAME.def`, its `{css
+    /// ...}` block), which `css.play` runs as a script of their own
+    /// (SC_PlayCSS 0x6937e0 spawns the CSS entity; the CSS manager plays
+    /// it). None when there is no such cut-scene.
+    fn css_commands(&mut self, _name: &str) -> Option<Vec<Cmd>> {
+        None
+    }
 }
 
 /// What the script reports to the presentation.
@@ -431,6 +438,17 @@ impl Mission {
                 match self.script.quest(&name) {
                     Some(i) => self.quests[i].disabled = !on,
                     None => self.unsupported(&format!("Update quest: no quest {name}")),
+                }
+            }
+            // SC_PlayCSS (0x6937e0): the cut-scene's own commands run as a
+            // separate script; the caller does not wait for them [O].
+            "css.play" => {
+                let ok = w.action(a, subject);
+                let name = a.props.str("css").or_else(|| a.args.first().and_then(|v| v.as_str()).map(str::to_owned));
+                match name.and_then(|n| w.css_commands(&n).map(|c| (n, c))) {
+                    Some((n, cmds)) => self.start(w, Arc::new(cmds), format!("css {n}"), now),
+                    None if !ok => self.unsupported(&a.name),
+                    None => {}
                 }
             }
             "win mission" | "lose mission" => {

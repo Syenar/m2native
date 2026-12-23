@@ -20,6 +20,8 @@ pub enum Kind {
     InGame,
     Campaigns,
     CampaignMap { campaign: usize },
+    /// BRIEFING (BriefingWindow 0x62c6c0) of a campaign level.
+    Briefing { campaign: usize, level: usize },
 }
 
 /// What a dialog asks the program to do.
@@ -35,6 +37,10 @@ pub enum Act {
     SaveAs(String),
     StartCampaign(usize),
     PlayLevel { campaign: usize, level: usize },
+    /// A level picked on the campaign map: its briefing first.
+    Briefing { campaign: usize, level: usize },
+    /// Back to campaign `campaign`'s map.
+    ShowMap(usize),
     OpenSave,
     OpenLoad,
     Restart,
@@ -227,6 +233,16 @@ impl Dialog {
                 set(&mut self.win, "but_start", "active", Value::Bool(c.is_some()));
             }
             Kind::CampaignMap { campaign } => self.place_battles(gui, campaign),
+            // The level's `#<name>_name` and `#<name>_desc` texts (0x62c6c0) [O].
+            Kind::Briefing { campaign, level } => {
+                if let Some(l) = self.campaigns.get(campaign).and_then(|c| c.levels.get(level)) {
+                    let title = gui.loc.resolve(&format!("#{}_name", l.name)).to_owned();
+                    let desc = gui.loc.resolve(&format!("#{}_desc", l.name)).to_owned();
+                    caption(&mut self.win, "win_title_text", &title);
+                    caption(&mut self.win, "mission_description", &desc);
+                    set(&mut self.win, "mission_description", "word_wrap", Value::Bool(true));
+                }
+            }
             _ => {}
         }
         self.win.layout(self.size.0, self.size.1);
@@ -432,7 +448,7 @@ impl Dialog {
             let campaign = *campaign;
             let hit = self.battles.iter().find(|(n, _, open)| *open && self.win.rect_of(n).is_some_and(|r| r.contains(x, y))).map(|b| b.1);
             if let Some(level) = hit {
-                return (evs, Act::PlayLevel { campaign, level });
+                return (evs, Act::Briefing { campaign, level });
             }
         }
         let mut act = Act::None;
@@ -464,6 +480,8 @@ impl Dialog {
                 ("SelectCampaignStartAction", _) => self.sel.map_or(Act::None, Act::StartCampaign),
                 ("SelectCampaignBackAction", _) => Act::Open("MENU_CAMPAIGN".into()),
                 ("OpenIngameMenuAction", Kind::CampaignMap { .. }) => Act::Open("MENU_CAMPAIGN".into()),
+                ("StartSelectedCampaignMissionAction", Kind::Briefing { campaign, level }) => Act::PlayLevel { campaign: *campaign, level: *level },
+                ("BackAction" | "OpenCampaignStrategicMapAction", Kind::Briefing { campaign, .. }) => Act::ShowMap(*campaign),
                 _ => Act::None,
             };
             if act != Act::None {

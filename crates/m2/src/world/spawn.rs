@@ -136,6 +136,7 @@ impl SpawnWorld for SpawnAdapter<'_> {
             u.ai_task = req.ai_task.task.clone();
             u.ai_zone = req.ai_task.target_zone.clone();
         }
+        super::orders::from_spawn(self.w, id, &req.ai_task);
         Some(id)
     }
     fn raise_unit_gold(&mut self, unit: EntityId, gold: f32) {

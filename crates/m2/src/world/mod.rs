@@ -21,7 +21,9 @@ pub mod fog;
 pub mod fight;
 pub mod items;
 pub mod magic;
+pub mod mstate;
 pub mod nav;
+pub mod orders;
 pub mod origsave;
 pub mod quest;
 pub mod save;
@@ -354,6 +356,9 @@ pub enum Event {
     Invented { name: String, building: Id },
     /// A kingdom cast a spell (event 0x6ddd29).
     SpellCast { kingdom: usize, spell: String },
+    /// A presentation command of the mission script (camera, cut-scene,
+    /// effects, interface locks).
+    Script(mstate::ScriptFx),
 }
 
 /// A circle zone of the mission (`helper/zones`).
@@ -431,6 +436,8 @@ pub struct World {
     pub invention_db: Rc<m2_game::buildings::hire::research::InventionDb>,
     /// Research queues, spell cooldowns and summons.
     pub magic: magic::MagicState,
+    /// Script orders, locks, links, autofog and cut-scenes (`mstate`).
+    pub script: mstate::ScriptState,
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -755,6 +762,7 @@ impl World {
             spells: Rc::new(m2_game::magic::SpellDb::load(&vfs_spells)),
             invention_db: Rc::new(m2_game::buildings::hire::data::load_inventions(&vfs_spells).unwrap_or_default()),
             magic: magic::MagicState::default(),
+            script: mstate::ScriptState::load(&vfs_spells, docs),
         };
         let ids: Vec<Id> = w.ents.keys().copied().collect();
         for id in ids {
@@ -963,6 +971,7 @@ impl World {
         if let Some(day) = self.days.quant(now, true, LONG_DAY) {
             self.new_day(day);
         }
+        self.script_quant(now);
         script::run(self, now);
         quest::quant(self, now);
         self.spawners(delta);

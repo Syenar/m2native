@@ -975,3 +975,114 @@ fn install_mana_potion() {
     assert!(want > 0.0);
     assert!(!w.drink_mana_potion(id), "only one potion");
 }
+
+/// Every mission of the base game and the three expansions: its script's
+/// terms and actions are all known to the world, and the mission runs
+/// headless (`M2_SCRIPT_SECS` game seconds, 60 by default) without a term
+/// or action going unsupported. Prints the quests launched and finished.
+#[test]
+fn install_every_mission_script_runs() {
+    let Some(base) = m2_game::install::vfs() else { return };
+    let root = base.install().to_path_buf();
+    let secs: u32 = std::env::var("M2_SCRIPT_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+    let only = std::env::var("M2_SCRIPT_ONLY").ok();
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut missions, mut failed_loads) = (0, Vec::new());
+    let mut unknown: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut unsupported: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for ed in [m2_vfs::Edition::Base, m2_vfs::Edition::Expansion(1), m2_vfs::Edition::Expansion(2), m2_vfs::Edition::Expansion(3)] {
+        let Ok(vfs) = m2_vfs::Vfs::mount_install(&root, ed) else { continue };
+        let vfs = Arc::new(vfs);
+        let names: Vec<String> = vfs.names().into_iter().filter(|n| n.starts_with("map/") && n.ends_with(".mi")).map(str::to_owned).collect();
+        for name in names {
+            let dir = name.rsplit_once('/').map_or("", |d| d.0).to_owned();
+            if !seen.insert(dir.clone()) || only.as_deref().is_some_and(|o| !dir.contains(o)) {
+                continue;
+            }
+            if !mission_file(&vfs, &dir).eq_ignore_ascii_case(&name) {
+                continue;
+            }
+            let mut w = match World::load(vfs.clone(), &dir, 0.0, 1) {
+                Ok(w) => w,
+                Err(e) => {
+                    failed_loads.push(format!("{dir}: {e}"));
+                    continue;
+                }
+            };
+            missions += 1;
+            // Static: every term and action once, on a world of its own.
+            if let Ok(mut probe) = World::load(vfs.clone(), &dir, 0.0, 1) {
+                for m in script::coverage(&mut probe) {
+                    unknown.entry(m).or_default().push(dir.clone());
+                }
+            }
+            // Dynamic: the mission runs.
+            let mut log = Vec::new();
+            for _ in 0..(secs * 1000 / TICK_MS) {
+                w.quant(TICK_MS);
+                for ev in std::mem::take(&mut w.events) {
+                    match ev {
+                        Event::Unsupported(what) => unsupported.entry(what).or_default().push(dir.clone()),
+                        Event::Quest { name, state, .. } => log.push(format!("{:.1}s {name} {}", w.now() as f64 / 1000.0, match state {
+                            None => "launched",
+                            Some(true) => "won",
+                            Some(false) => "lost",
+                        })),
+                        Event::MissionEnd { victory } => log.push(format!("{:.1}s mission {}", w.now() as f64 / 1000.0, if victory { "won" } else { "lost" })),
+                        _ => {}
+                    }
+                }
+                if w.outcome.is_some() {
+                    break;
+                }
+            }
+            eprintln!("{dir}: {}", log.join(", "));
+        }
+    }
+    eprintln!("{missions} missions run ({secs} s each); {} failed to load", failed_loads.len());
+    for f in &failed_loads {
+        eprintln!("load failed: {f}");
+    }
+    for (what, dirs) in &unknown {
+        eprintln!("unknown {what}: {} missions ({})", dirs.len(), dirs.first().unwrap());
+    }
+    for (what, dirs) in &unsupported {
+        eprintln!("unsupported at run time {what}: {} missions ({})", dirs.len(), dirs.first().unwrap());
+    }
+    assert!(only.is_some() || missions >= 70, "only {missions} missions ran");
+    assert!(unknown.is_empty(), "{} script items unknown", unknown.len());
+    assert!(unsupported.is_empty(), "{} script items unsupported at run time", unsupported.len());
+}
+
+/// single_01: on day 3 the script sends the giant ogre (`first_ogre`)
+/// along `ogre_path` (Waypoint, aggressive); its arrival in `ogre_appear`
+/// fires `ogre_near_castle`, which launches `destroy_ogre_logo`.
+#[test]
+fn install_single_01_ogre_walks_its_waypoints() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let mut w = World::load(vfs, "map/single_missions/single_01", 0.0, 1).unwrap();
+    let (mut ordered, mut launched) = (None, None);
+    for _ in 0..(240 * 1000 / TICK_MS) {
+        w.quant(TICK_MS);
+        for ev in std::mem::take(&mut w.events) {
+            if let Event::Quest { name, state: None, .. } = ev {
+                if name == "destroy_ogre_logo" {
+                    launched = Some(w.now());
+                }
+            }
+        }
+        if ordered.is_none() {
+            let ogre = w.ents.values().find(|e| e.alive && e.tags.iter().any(|t| t.eq_ignore_ascii_case("first_ogre")));
+            if ogre.is_some_and(|o| o.unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::WaypointBold)) {
+                ordered = Some(w.now());
+            }
+        }
+        if launched.is_some() {
+            break;
+        }
+    }
+    eprintln!("ogre on its waypoints at {ordered:?} ms, destroy_ogre_logo launched at {launched:?} ms");
+    assert!(ordered.is_some(), "the ogre never took its waypoint order");
+    assert!(launched.is_some(), "destroy_ogre_logo never launched");
+}

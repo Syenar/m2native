@@ -705,9 +705,11 @@ impl App {
         if let (true, Some(c)) = (won, all.iter().find(|c| c.name == cname)) {
             if let Some(i) = c.level(&level) {
                 let mut p = self.store.campaign(c).unwrap_or_else(|| c.start());
-                // The medal of the level [I]: the game grades by its
-                // ExtraConditions; a won level counts as bronze here.
-                c.complete(&mut p, i, 1, &|_| true);
+                // Every won level completes with result 3, gold: the
+                // victory handlers 0x5a2d00 / 0x62d010 pass 3 to
+                // CompleteLevel 0x760920 → MakeComplete 0x759d70; the game
+                // computes no silver or bronze [O].
+                c.complete(&mut p, i, 3, &|_| true);
                 if let Err(e) = self.store.set_campaign(c, &p) {
                     eprintln!("campaign progress: {e:#}");
                 }
