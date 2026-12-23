@@ -471,6 +471,15 @@ impl MissionWorld for Adapter<'_> {
                     self.w.events.push(Event::Ambient(s));
                 }
             }
+            // type action: sc_play_action_music (0x6e8120); fallback or
+            // none: sc_play_fallback_music (0x6e8490).
+            "play music" if p.str("type").is_some_and(|t| t.eq_ignore_ascii_case("action")) => {
+                if let Some(track) = p.list("music").into_iter().next() {
+                    let fade_in = p.num("fade_in").unwrap_or(0.0) as f32;
+                    let fade_out = p.num("fade_out").unwrap_or(0.0) as f32;
+                    self.w.events.push(Event::MusicAction { track, fade_in, fade_out });
+                }
+            }
             "play music" => {
                 let tracks = p.list("music");
                 let pause_min = p.num("pause_min").unwrap_or(20.0) as f32;

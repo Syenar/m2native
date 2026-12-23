@@ -152,6 +152,46 @@ struct PipeKey {
     format: wgpu::TextureFormat,
 }
 
+/// Texture sampling of the video options, as xRender::SetFiltering
+/// (render.dll 0x10059bd0, values from 0x1005b170) sets it: magnification
+/// linear; minification anisotropic when `anisotropy` is on, else linear;
+/// mip filter linear only for `trilinear` ("none" and "bilinear" both point);
+/// max anisotropy max(1, anisotropy).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Filtering {
+    pub trilinear: bool,
+    /// 0 (off), 2, 4, 8 or 16.
+    pub anisotropy: u16,
+}
+
+impl Default for Filtering {
+    fn default() -> Self {
+        Filtering { trilinear: true, anisotropy: 4 }
+    }
+}
+
+impl Filtering {
+    fn samplers(&self, device: &wgpu::Device) -> (wgpu::Sampler, wgpu::Sampler) {
+        let aniso = self.anisotropy.clamp(1, 16);
+        // wgpu takes anisotropy only with every filter linear: a point mip
+        // filter with anisotropy becomes linear [deviation].
+        let mip = if self.trilinear || aniso > 1 { wgpu::MipmapFilterMode::Linear } else { wgpu::MipmapFilterMode::Nearest };
+        let sampler = |mode: wgpu::AddressMode| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: mode,
+                address_mode_v: mode,
+                address_mode_w: mode,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: mip,
+                anisotropy_clamp: aniso,
+                ..Default::default()
+            })
+        };
+        (sampler(wgpu::AddressMode::Repeat), sampler(wgpu::AddressMode::ClampToEdge))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct MatKey {
     t: [usize; 3],
@@ -214,6 +254,7 @@ pub struct Renderer {
     wrap: wgpu::Sampler,
     clamp: wgpu::Sampler,
     materials: HashMap<MatKey, wgpu::BindGroup>,
+    filtering: Filtering,
     stat: Geometry,
     dynamic: Geometry,
     draw_buf: wgpu::Buffer,
@@ -424,20 +465,9 @@ impl Renderer {
             bind_group_layouts: &[Some(&caster_frame_layout), Some(&material_layout), Some(&draw_layout)],
             immediate_size: 0,
         });
-        let sampler = |mode: wgpu::AddressMode| {
-            device.create_sampler(&wgpu::SamplerDescriptor {
-                address_mode_u: mode,
-                address_mode_v: mode,
-                address_mode_w: mode,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                // Video options: trilinear with 4x anisotropy (default_options.set).
-                anisotropy_clamp: 4,
-                ..Default::default()
-            })
-        };
-        let (wrap, clamp) = (sampler(wgpu::AddressMode::Repeat), sampler(wgpu::AddressMode::ClampToEdge));
+        // Video options: trilinear with 4x anisotropy (default_options.set).
+        let filtering = Filtering::default();
+        let (wrap, clamp) = filtering.samplers(&device);
         let mut views: Vec<wgpu::TextureView> = Vec::with_capacity(scene.textures.len() + 3);
         let mut kinds = Vec::new();
         for t in &scene.textures {
@@ -608,6 +638,7 @@ impl Renderer {
             wrap,
             clamp,
             materials: HashMap::new(),
+            filtering,
             stat,
             dynamic,
             draw_buf,
@@ -693,24 +724,43 @@ impl Renderer {
             clamp: m.clamp,
         };
         if !self.materials.contains_key(&key) {
-            let v = &self.views;
-            let s0 = if key.clamp { &self.clamp } else { &self.wrap };
-            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.material_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&v[key.t[0]]) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&v[key.t[1]]) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&v[key.t[2]]) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&v[key.cube]) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&v[key.volume]) },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(s0) },
-                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.wrap) },
-                ],
-            });
+            let bind = self.material_bind(&key);
             self.materials.insert(key, bind);
         }
         GpuDraw { draw: d.clone(), bind: key }
+    }
+
+    fn material_bind(&self, key: &MatKey) -> wgpu::BindGroup {
+        let v = &self.views;
+        let s0 = if key.clamp { &self.clamp } else { &self.wrap };
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.material_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&v[key.t[0]]) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&v[key.t[1]]) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&v[key.t[2]]) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&v[key.cube]) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&v[key.volume]) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(s0) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.wrap) },
+            ],
+        })
+    }
+
+    /// The video options' texture filtering and anisotropy: new samplers and
+    /// every material bind group made again with them.
+    pub fn set_filtering(&mut self, f: Filtering) {
+        if f == self.filtering {
+            return;
+        }
+        self.filtering = f;
+        (self.wrap, self.clamp) = f.samplers(&self.device);
+        let keys: Vec<MatKey> = self.materials.keys().cloned().collect();
+        for k in keys {
+            let b = self.material_bind(&k);
+            self.materials.insert(k, b);
+        }
     }
 
     /// Replace the per-frame geometry.

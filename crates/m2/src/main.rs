@@ -653,6 +653,9 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         if let Some(img) = game.boxes.advance(0.04) {
             painter.update_image(msgbox::VIDEO_KEY, img);
         }
+        if let Some(img) = game.hud.advance_movie(0.04) {
+            painter.update_image(hud::AFTERMATH_MOVIE, img);
+        }
         let list = game.hud_list(&mut gui);
         if let Some((img, _)) = &game.hud.minimap_fog {
             painter.update_image("minimap_fog", img);
@@ -702,11 +705,17 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
 }
 
 /// The shadow type of the player's `shadow_quality` (the map's size stays
-/// as the renderer made it).
+/// as the renderer made it), the texture filtering and the glow.
 fn apply_shadows(r: &mut Renderer, s: &options::Settings) {
     use m2_render::shadow::{ShadowQuality as Q, ShadowSettings};
     let q = [Q::Off, Q::Low, Q::Medium, Q::High, Q::Highest][s.shadow_quality().min(4)];
     r.shadow_settings.kind = ShadowSettings::for_quality(q).kind;
+    // xRender::SetFiltering (render.dll 0x10059bd0): trilinear or not, and
+    // the anisotropy ("off", "2x" .. "16x").
+    let aniso = s.word("video/anisotropy").trim_end_matches('x').parse::<u16>().unwrap_or(0);
+    r.set_filtering(m2_render::gpu::Filtering { trilinear: s.word("video/texture_filtering") == "trilinear", anisotropy: aniso });
+    // The glow pass's amount (video/glow, 0 turns it off).
+    r.glow_amount = s.float("video/glow", m2_render::post::GLOW_AMOUNT).max(0.0);
 }
 
 /// A key's name as the profile's `key_bindings` write it.
@@ -1526,6 +1535,11 @@ impl App {
                                 a.game_music(tracks, pause_min, pause_max);
                             }
                         }
+                        Event::MusicAction { track, fade_in, fade_out } => {
+                            if let Some(a) = &self.audio {
+                                a.action_music(&track, fade_in, fade_out);
+                            }
+                        }
                         Event::Ambient(name) => {
                             if let Some(a) = &self.audio {
                                 a.ambient(&name);
@@ -1559,6 +1573,9 @@ impl App {
                 r.render(&view, g.config.format, w, h, &gm.view(w, h));
                 if let Some(img) = gm.boxes.advance(ms as f64 / 1000.0) {
                     g.painter.update_image(msgbox::VIDEO_KEY, img);
+                }
+                if let Some(img) = gm.hud.advance_movie(ms as f64 / 1000.0) {
+                    g.painter.update_image(hud::AFTERMATH_MOVIE, img);
                 }
                 let list = gm.hud_list(&mut self.gui);
                 if let Some((img, _)) = &gm.hud.minimap_fog {

@@ -20,6 +20,21 @@ use crate::world::{ai, Command, Id, Kind, World};
 /// entity card and the hint panel are shown by `panels` when wanted.
 const HIDDEN: [&str; 6] = ["ENTITY_CARD", "PANEL_hint", "GRAVEYARD", "FLAG_LIST", "panel_party_manager", "Lord_selection"];
 
+/// The painter key of the aftermath window's movie.
+pub const AFTERMATH_MOVIE: &str = "aftermath_movie";
+
+/// The result movie: the first entry of `video/winmission.playlist` or
+/// `video/losemission.playlist`, looping (a SEQUENTIAL list of one entry
+/// loops) and silent like the other movies here.
+fn aftermath_movie(vfs: &Vfs, victory: bool) -> Option<m2_video::Player> {
+    let list = vfs.read(if victory { "video/winmission.playlist" } else { "video/losemission.playlist" }).ok()?;
+    let first = m2_video::playlist::parse(&list).into_iter().next()?;
+    let path = m2_vfs::normalize(first.path().trim_start_matches('/'));
+    let mut p = m2_video::Player::open(vfs.read(&path).ok()?, m2_video::PlayerOptions { looping: true, pacing: m2_video::Pacing::Game, mute: true }).ok()?;
+    p.play();
+    Some(p)
+}
+
 /// The lists of the building windows (`bpanels`) and the action a row
 /// click stands for.
 const PANEL_LISTS: [(&str, &str); 7] = [
@@ -46,6 +61,11 @@ pub struct Hud {
     /// The `AFTERMATH` window once the mission is over (victory or defeat),
     /// over everything and taking every click.
     pub aftermath: Option<Window>,
+    /// The win or lose movie looping behind the aftermath window
+    /// (0x62e0c0: `/video/winMission.playlist` or `loseMission`, SEQUENTIAL
+    /// and NO_FOCUS) and its last picture, uploaded under
+    /// [`AFTERMATH_MOVIE`].
+    pub aftermath_movie: Option<(m2_video::Player, Option<Image>)>,
     /// The game's control groups and property blocks.
     pub menus: Menus,
     pub menu: ActionMenu,
@@ -165,7 +185,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
+        Ok(Hud { win, size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -225,10 +245,31 @@ impl Hud {
         if multiplayer {
             set_visible(&mut win, "but_replay", false);
         }
+        // 0x62e900 → 0x62e0c0: the result movie, and the window's own
+        // background (root `texture`, MAP_M2_WORLD) changed to the empty
+        // name so the movie shows through [I: DAT_0087fd07 read as ""].
+        self.aftermath_movie = aftermath_movie(vfs, victory).map(|p| (p, None));
+        if self.aftermath_movie.is_some() {
+            win.root.props.set("texture", Value::Str(String::new()));
+        }
         win.layout(self.size.0, self.size.1);
         self.message = None;
         self.aftermath = Some(win);
         Ok(())
+    }
+
+    /// Advance the result movie by `dt` seconds; the new picture to upload
+    /// under [`AFTERMATH_MOVIE`] when it changed.
+    pub fn advance_movie(&mut self, dt: f64) -> Option<&Image> {
+        let (p, frame) = self.aftermath_movie.as_mut()?;
+        let u = p.update(dt);
+        if u.new_picture || frame.is_none() {
+            let r = p.movie().picture_rect();
+            let f = p.picture()?;
+            *frame = Some(Image { width: r.width, height: r.height, rgba: f.to_rgba_region(r) });
+            return frame.as_ref();
+        }
+        None
     }
 
     /// A multiplayer game (0x627f40: no big pause button; 0x623090: the
@@ -449,6 +490,13 @@ impl Hud {
             list.cmds.extend(gui.draw(vfs, h, self.size).cmds);
         }
         if let Some(a) = after {
+            // The movie is full screen, letterboxed, under the window.
+            if let Some(f) = self.aftermath_movie.as_ref().and_then(|m| m.1.as_ref()) {
+                let (w, h) = (self.size.0.max(1) as u32, self.size.1.max(1) as u32);
+                let r = m2_video::letterbox(f.width, f.height, w, h);
+                let dst = [r.x as f32, r.y as f32, (r.x + r.width) as f32, (r.y + r.height) as f32];
+                list.cmds.push(DrawCmd::Image { key: AFTERMATH_MOVIE.into(), dst, clip: Rect { x: 0, y: 0, w: w as i32, h: h as i32 } });
+            }
             list.cmds.extend(a.cmds);
         }
         list
@@ -973,6 +1021,25 @@ mod tests {
         assert!(wx.abs() < 2.0 && (-80.0..-50.0).contains(&wy), "({wx}, {wy})");
         let (acts, over) = press(&mut hud, 640, 300);
         assert!(!over && acts.is_empty());
+    }
+
+    /// The result screen plays the win or lose movie full screen under the
+    /// aftermath window (0x62e0c0).
+    #[test]
+    fn install_aftermath_plays_the_result_movie() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        for victory in [true, false] {
+            let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+            hud.finish(&gui, &vfs, victory, false).unwrap();
+            assert!(hud.aftermath_movie.is_some(), "victory {victory}");
+            let img = hud.advance_movie(0.04).expect("a first picture");
+            assert_eq!((img.width, img.height), (1024, 576));
+            let list = hud.draw(&mut gui, &vfs, &w, None);
+            assert!(list.cmds.iter().any(|c| matches!(c, DrawCmd::Image { key, .. } if key == AFTERMATH_MOVIE)));
+        }
     }
 
     /// The castle's action panel: the build categories, a category's

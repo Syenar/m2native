@@ -427,6 +427,9 @@ pub const VIDEO_PICTURE: &str = "video:";
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Music { tracks: Vec<String>, pause_min: f32, pause_max: f32 },
+    /// `Play music` of type `action` (eAtom_sc_play_action_music, 0x6e8120):
+    /// one track with its fades, then the playlist again.
+    MusicAction { track: String, fade_in: f32, fade_out: f32 },
     Ambient(String),
     Spawned(Id),
     Died(Id),
