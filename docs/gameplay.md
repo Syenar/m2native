@@ -1130,6 +1130,7 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   `head_fx_point`. The hero TM's theft relations are `unit ×7` (only
   corpses), so next to a living enemy building AttackEntity (loot relation
   `building ×2`) usually scores higher.
+- [R] Run 7140 (8.0): towers take the first living enemy of the gather; heals start at ≤ 90 %; buffs mode 2; mana spent per Execute; every recorded theft was from a corpse.
 - [I] Port choices: heal and buff casts are single-target (the AoE of
   priest_hot_heal etc. is not spread); other help and buff actions only carry
   their perks (no damage, no experience); summon actions are not cast; a unit
@@ -3670,6 +3671,7 @@ Recorded on single_01 in one hidden game (Majesty2.exe at its image base, scene.
 | Flag quests (5.4.4) | `oracle_targets` (`M2_TARGETS_RECORDING`) | second run (Kingdom Bot placing flags): 1,021 AttackQuest / ProtectQuest / ExploreQuest scores with the reward inputs (prize, heroes + 1, divisor, reward value, statue factor), 27 attack, 142 protect and 852 explore reward values; 33 Order::AddHero, 23 RemoveHero | the MakeOffer path tests; which quest a hero then starts (only the joins are logged) |
 | Prizes and gold (5.4.3, 7.4.4, 7.4.5) | `oracle_targets` | 1 flag payout, 94 splits, 85 takes, 421 GiveMoney | protect and explore payouts; building cash machine takes |
 | Areas (2) | `oracle_areas` (`M2_AREAS_RECORDING`) | 1,485 area costs, 148,514 sums | calls with a walker entity; class flags |
+| Abilities (4.3.5) | `oracle_abilities` (`M2_ABILITIES_RECORDING`) | run 7140 (single_01, Kingdom Bot, crowds of rats, priests and rogues, 536 game s): 5,035 tower targets = the first living entity of the sensor's enemy list; 2,714 tower retries ≥ 800 ms after an empty gather (most 810–1010 ms, by the quant length); 202 HealEntity hand-overs in mode 1 at ≤ 90 % health (max exactly 90.0 %); 18 BuffEntity hand-overs in mode 2 (warrior and mage self-buffs); 134 Execute mana spends `mana − cost` to the bit (hero_cleric heals, cost 15; closes the mana-spending gap of 6.19); 14 steals, all from corpses (ratman 5, zombie 10, guard skeleton 15, a fallen fellow rogue 25), one GiveMoney each | building thefts (none chosen: the `unit ×7` theft relation), heal amounts (applied when the missile lands, not logged), AoE heals, summons |
 | Building health (6.5) | `oracle_buildings` (`M2_BUILDINGS_RECORDING`, `;`) | 19,337 calls with their draws, 18,004 with the direction | fire-threshold draws (8.4 item 4) |
 | Place finder (6.11) | `oracle_finder` (`M2_FINDER_RECORDING`) | 21 requests and shuffles, 2,998 place tests, 20 deliveries, the table build | a search that runs off the table |
 | Prices and Pay (7.2) | `oracle_economy` (`M2_ECONOMY_RECORDING`) | 25 building prices, 40 payments | taxes and duty (8.5.2), income and days (8.5.3) |

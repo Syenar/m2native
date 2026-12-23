@@ -53,8 +53,10 @@ results are not counted here.
 
 ## 1. Gameplay (world rules)
 
-The 33 `TaskKind`s are in `crates/m2-game/src/tasks/framework.rs`. Only 17 of
-them are evaluated by the running world (`world/ai.rs:235-318`, `_ => None`).
+The 33 `TaskKind`s are in `crates/m2-game/src/tasks/framework.rs`. The running
+world evaluates 20 of them (`world/ai.rs::evaluate`, `_ => None`; HealEntity,
+BuffEntity and Theft added by par/abilities, StationaryAttack runs on the tower
+side in `world/ability.rs`). Target choice follows the allure order (5.1).
 
 | Feature | Status | Evidence | Effort |
 |---|---|---|---|
@@ -67,9 +69,9 @@ them are evaluated by the running world (`world/ai.rs:235-318`, `_ => None`).
 | Construction by peasants, building pieces as health rises | done-unverified | world/build.rs; m2-game building | – |
 | Kingdom spells (magic panel), research, hero mana | done-unverified | gameplay.md §6.19; world/magic.rs (BldMoneyPercentMulti → Unsupported, magic.rs:307) | – |
 | Hero shopping, potions, weapon and armour upgrades | done-unverified | gameplay.md §7.5.3–7.5.5 (no purchase recording) | M (verify) |
-| **Guard towers shooting (StationaryAttackTask)** | missing | exe@0x51f130; not evaluated in world/ai.rs; `tower_active() → true` stub ai.rs:1042 | M |
-| **Hero spell casting (CastingTask), buffs (BuffEntityTask), healing others (HealEntityTask)**: mages, clerics, healers | missing | exe@0x50ed50, @0x50d850, @0x508d00; play.md "buffs, heals and summons are not used" | L |
-| **Theft (rogues stealing, TheftTask)** | missing | exe@0x520020; no `theft` in crates/m2 | M |
+| Guard towers shooting (StationaryAttackTask) | done-verified | world/ability.rs `World::towers`; gameplay.md 4.3.5; oracle_abilities (5,035 tower targets = first living enemy of the gather, 2,714 retries ≥ 0.8 s) | – |
+| Heals (HealEntityTask) and buffs (BuffEntityTask) with help/buff UnitActions, mana spent per action | done-verified (rules) | world/ability.rs, ai.rs `Body::Cast`; oracle_abilities (202 heal hand-overs ≤ 90 %, 18 buffs, 134 mana spends bit-exact); AoE heals cast single-target, summons not cast. CastingTask is the tavern party casting (needs parties, below) | S (AoE, summons) |
+| Theft (rogues stealing, TheftTask) | done-verified (rules) | world/ability.rs `theft_target`, `World::steal`; oracle_abilities: 14 recorded steals, all from corpses, one GiveMoney each. Whether a corpse killed by a hero keeps its purse is open (the port empties it into the killer) | S |
 | **Loot and chests (CollectLootTask, LootPickupStrategy, random chests)** | missing | exe@0x5288f0, @0x415130; console `m2RandomChestGoldFX` | M |
 | **Caravans (CaravanBehaviour) and trading-post income** | missing | exe@0x4e8840; 5 defs; gameplay.md §7.4.3; no `caravan` in crates/m2 | M |
 | **Parties (PartsBuilder, party panel, Inn/Tavern)** | missing | exe@0x4619e0 (PartyControl); `PartyPort` stubs in ai.rs:1048-1053 | L |

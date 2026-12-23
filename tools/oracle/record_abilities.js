@@ -6,18 +6,19 @@
 // `m2KingdomAI 1` for towers). Only reads memory.
 //
 // Lines of <tmp>/m2oracle-<pid>-abilities.jsonl (floats as raw u32 bits,
-// pointers hex strings):
-//   {ev:"enemies", t, task, owner, on, list:[{e,n,hp,dead,inb}]}
+// pointers hex strings; run 7140 wrote `alive` as `dead` and `valive` as
+// `vdead`):
+//   {ev:"enemies", t, task, owner, on, list:[{e,n,hp,max,alive}]}
 //       StationaryAttack gather 0x51fd90 (from 0x51f790): the owner's
 //       sensor enemy list (+0x6c..+0x70) in order, before the filter
 //   {ev:"start", t, kind, task, owner, on, target, tn, mode, thp, tmax}
 //       the attacker hand-over 0x52bf90(target, mode) inside an OnStart:
 //       kind "tower" (0x51f760), "heal" (0x509850), "buff" (0x50e6e0)
-//   {ev:"fellows", t, kind, owner, on, list:[{e,n,hp,max,dead}]}
+//   {ev:"fellows", t, kind, owner, on, list:[{e,n,hp,max,alive}]}
 //       at the heal / buff OnStart: the owner's fellow list (+0x9c..+0xa0)
 //   {ev:"exec", t, owner, on, target, tn, st, mana_cost, cd, type, f24,
 //    align, aoe, mana0, mana1, thp0, thp1}  (run 7140 wrote +0x24 as type)   UnitAction::Execute 0x4a3820
-//   {ev:"steal", t, thief, thn, victim, vn, vdead, give:[amount..], ret}
+//   {ev:"steal", t, thief, thn, victim, vn, valive, give:[amount..], ret}
 //       the steal 0x4d2fd0 with the GiveMoney 0x718280 amounts inside it
 //   {ev:"theft_offer", t, task, owner, on, target, tn, ret}   0x520910
 'use strict';
@@ -52,7 +53,8 @@ function ext(e, idx) {
 const HEALTH = 0xa0f118, DEATH = 0xa0f780, SENSOR = 0xac0588, MANA = 0xa13158;
 const hp = (e) => { const h = ext(e, HEALTH); return h.isNull() ? null : u32(h, 0x1c); };
 const maxHp = (e) => { const h = ext(e, HEALTH); return h.isNull() ? null : u32(h, 0x24); };
-const dead = (e) => { const d = ext(e, DEATH); return d.isNull() ? null : d.add(0x18).readU8(); };
+// Death extender +0x18: 1 while alive (0x43b6e0).
+const alive = (e) => { const d = ext(e, DEATH); return d.isNull() ? null : d.add(0x18).readU8(); };
 const mana = (e) => { const m = ext(e, MANA); return m.isNull() ? null : u32(m, 0x1c); };
 // 0x415590 +0x20: inside a building.
 function list(b, end, f) {
@@ -60,7 +62,7 @@ function list(b, end, f) {
   try { for (let p = b; p.compare(end) < 0 && a.length < 200; p = p.add(4)) a.push(f(p.readPointer())); } catch (e) { /* */ }
   return a;
 }
-const brief = (e) => ({ e: hex(e), n: nameOf(e), hp: hp(e), max: maxHp(e), dead: dead(e) });
+const brief = (e) => ({ e: hex(e), n: nameOf(e), hp: hp(e), max: maxHp(e), alive: alive(e) });
 
 // StationaryAttack CollectCandidates 0x51f790 -> 0x51fd90(out, begin, end, pred).
 const inGather = {};
@@ -131,7 +133,7 @@ const stealing = {};
 Interceptor.attach(at(0x4d2fd0), {
   onEnter() {
     const thief = this.context.esp.add(4).readPointer(), victim = this.context.esp.add(8).readPointer();
-    stealing[this.threadId] = this.r = { ev: 'steal', t: now(), thief: hex(thief), thn: nameOf(thief), victim: hex(victim), vn: nameOf(victim), vdead: dead(victim), give: [] };
+    stealing[this.threadId] = this.r = { ev: 'steal', t: now(), thief: hex(thief), thn: nameOf(thief), victim: hex(victim), vn: nameOf(victim), valive: alive(victim), give: [] };
   },
   onLeave(r) { this.r.ret = r.toUInt32(); delete stealing[this.threadId]; log(this.r); },
 });

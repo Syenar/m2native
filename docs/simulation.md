@@ -1177,7 +1177,7 @@ ghosts; recordings `combat4a/4b-55792.jsonl`) gives [R]:
 - [I] Heroes placed by a map (not spawned) keep a zero random block in the port; a save
   carrying `unitclassrandomization` clears the module's roll flag (0x66cc40) so a
   loaded hero keeps its saved block [O].
-- [U] Mana use by actions (actions with a mana cost are not chosen in the port).
+- [R] Mana use by actions: Execute (0x4a3820) spends the cost through 0x4a4640(−cost); 134 recorded spends match `mana − cost` to the bit (gameplay.md 8.0, run 7140). Heal and buff actions are chosen by HealEntity / BuffEntity (gameplay.md 4.3.5).
 - [unconfirmed] The ruin's look for its 6 s (section 4.8a); the port shows the fallen pieces.
 
 - [O] Relation codes 2 vs 3: the relation enum is read by 0x556760: `neutral` 0, `enemy` 1, `ally` 2, `same` 3 (MCP procedure_pseudo_code ev_710548070539691e5dffeeb6fdb627193ee9984f87dc906f0bbc8690a5c38200). 2 is an allied kingdom, 3 the same kingdom.
