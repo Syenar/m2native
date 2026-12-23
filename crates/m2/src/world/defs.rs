@@ -47,6 +47,8 @@ pub struct DefData {
     pub radius: f32,
     /// What the def (and its model) says about the fog of war: its FogVisor.
     pub fog: m2_render::fog::FogDef,
+    /// The `Upgrades` extender (levels, their cost and health).
+    pub upgrades: Option<m2_game::buildings::upgrades::UpgradesDef>,
 }
 
 impl DefData {
@@ -195,6 +197,7 @@ impl Defs {
             door,
             radius,
             fog: m2_render::fog::FogDef::load(vfs, Some(&path)),
+            upgrades: def.component("Upgrades").map(m2_game::buildings::upgrades::UpgradesDef::from_node),
         })
     }
 }

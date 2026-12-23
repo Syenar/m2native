@@ -81,3 +81,28 @@ fn main_menu_lays_out_draws_and_routes_a_click() {
     }));
     assert!(events.contains(&UiEvent::Sound("PUSH_BUTTON".into())));
 }
+
+#[test]
+fn dynamic_menus_load_with_their_textures() {
+    let Some(g) = game() else { return };
+    let vfs = Vfs::mount_install(&g, Edition::Base).unwrap();
+    let gui = Gui::load(&vfs).unwrap();
+    let m = m2_ui::dynamic::Menus::load(&vfs);
+    assert!(m.blocks.contains_key("action_but"));
+    for id in ["castle_main", "castle_build_guild", "guild_warrior_main", "flag_main", "market_main"] {
+        assert!(m.group(id).is_some(), "{id}");
+    }
+    let g = m.group("castle_build_guild").unwrap();
+    let raws: Vec<&str> = g.controls.iter().filter(|c| c.action.as_deref() == Some("CastleMenuItemClickAction")).map(|c| c.userdata.as_str()).collect();
+    assert!(raws.contains(&"guild_warrior") && raws.contains(&"hall_of_lords"), "{raws:?}");
+    // Every icon and frame is a skin texture.
+    for c in m.groups.values().flat_map(|g| m.build(g)) {
+        for k in ["icon_texture", "texture", "disabled_texture"] {
+            let t = c.props.str(k).to_ascii_uppercase();
+            if t.is_empty() {
+                continue;
+            }
+            assert!(gui.skin.sets.contains_key(&t) || gui.skin.units.contains_key(&t) || gui.skin.textures.contains_key(&t), "{} {k} {t}", c.name);
+        }
+    }
+}

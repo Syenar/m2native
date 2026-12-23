@@ -1,0 +1,367 @@
+//! What the action panel asks of the world: buying and placing buildings,
+//! upgrades, hiring heroes at guilds and bounty flags. The building then
+//! stands at a tenth of its health, `in_build`, and peasants raise it
+//! (`ai`, RepairBuildingTask).
+//!
+//! The menu states follow the game's state actions (Majesty2.exe):
+//!
+//! * CheckBuildAvailableAction (vt 0x8a9998, execute 0x621f20 -> 0x603330 ->
+//!   0x6031f0): the seller's building list must hold the entity (else the
+//!   button is hidden); visible commodities (vt[0x38] 0x4cf230) show, active
+//!   when 0x6018d0 says the kingdom can buy: GetCost 0x4ce130 not above the
+//!   treasury and the prerequisites 0x4ce5c0 (gold, heroes count, buildings,
+//!   inventions, `Max count` 0x43f7c0). The cost is written on the button
+//!   (0x61fd90, `trunc(cost)`).
+//! * CheckBuildUpgradebleAction (0x6222b0 -> 0x6026c0): hidden at the top
+//!   level (0x53bc70 answers 1 or 2), else the slot's cost, active when it
+//!   can be paid and the building is ready.
+//! * CheckRecruitAction (0x6224e0 -> 0x602860): the guild's unit commodity
+//!   with its price.
+
+use m2_game::buildings::hire::production::{trade_progress_step, TradeOrder, CTYPE_UNIT, MAX_QUEUE};
+use m2_game::economy::prices::building_cost;
+use m2_game::economy::trading::{Commodity, CommodityKind, CommodityType, Prerequisites};
+use m2_game::economy::treasure::{Keeper, Kind as Treasure};
+use m2_game::targets::flags::FlagKind;
+use m2_sim::loco::V2;
+
+use super::spawn::SpawnAdapter;
+use super::{Event, Id, Kind, World};
+use m2_game::buildings::spawn::PlaceWorld;
+
+/// Health a bought building starts with, as a share of its max: the
+/// `{"Health" {value_new {rpg_building}}}` loader (0x56d2e0) sets the value
+/// to 10 % of the RPG row's maximum.
+pub const START_HEALTH: f32 = 0.1;
+
+/// A button state (0x6031f0 and the state actions: 0 hidden, 1 shown but
+/// inactive, 2 active).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offer {
+    Hidden,
+    Inactive,
+    Active,
+}
+
+/// A state and the cost the button shows (`None`: no text).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OfferState {
+    pub offer: Offer,
+    pub cost: Option<f32>,
+}
+
+impl OfferState {
+    pub const HIDDEN: OfferState = OfferState { offer: Offer::Hidden, cost: None };
+    fn of(ok: bool, cost: f32) -> OfferState {
+        OfferState { offer: if ok { Offer::Active } else { Offer::Inactive }, cost: Some(cost) }
+    }
+}
+
+/// A bounty flag (`Game::OrderFlag` with its order, or a fear/explore flag).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Flag {
+    pub id: Id,
+    pub kind: FlagKind,
+    pub pos: V2,
+    /// The entity an attack or protect flag stands on.
+    pub target: Option<Id>,
+    /// The prize, whole gold (`OrderInfo::prize = trunc(money)`, 0x4d0ab0).
+    pub reward: f32,
+    pub kingdom: usize,
+}
+
+/// `name_N` of a prerequisite: the entity and the level it must reach.
+pub fn split_level(s: &str) -> (&str, Option<i64>) {
+    match s.rsplit_once('_') {
+        Some((name, n)) if !name.is_empty() && n.parse::<i64>().is_ok() => (name, n.parse().ok()),
+        _ => (s, None),
+    }
+}
+
+impl World {
+    /// The living buildings of def `raw` a kingdom owns.
+    pub fn owned<'a>(&'a self, k: usize, raw: &'a str) -> impl Iterator<Item = &'a super::Ent> + 'a {
+        self.ents.values().filter(move |e| e.kind == Kind::Building && e.alive && e.kingdom == Some(k) && e.def.name.eq_ignore_ascii_case(raw))
+    }
+
+    /// Heroes of a kingdom (the `heroes count` prerequisite, 0x43ea60).
+    pub fn heroes(&self, k: usize) -> usize {
+        self.ents.values().filter(|e| e.is_unit() && e.alive && e.kingdom == Some(k) && e.has_class("hero")).count()
+    }
+
+    /// The prerequisite chain of 0x4ce5c0 the world can answer. A
+    /// `buildings` entry `name_N` needs a finished `name` at level N (level
+    /// 1 is the building as bought) [I: the helper is called through a
+    /// vtable, 0x43f030]; inventions are never researched here.
+    pub fn prerequisites_met(&self, k: usize, p: &Prerequisites) -> bool {
+        if p.gold.is_some_and(|g| self.treasury(Some(k)) < g) {
+            return false;
+        }
+        if p.heroes_count.is_some_and(|n| (self.heroes(k) as i64) < n) {
+            return false;
+        }
+        let built = |s: &String| {
+            let (name, level) = split_level(s);
+            self.owned(k, name).any(|e| !e.in_build && level.is_none_or(|l| e.upgrade.unwrap_or(0) + 1 >= l))
+        };
+        p.buildings.iter().all(built) && p.inventions.is_empty()
+    }
+
+    fn seller_commodity(&self, seller: Id, t: CommodityType, f: impl Fn(&Commodity) -> bool) -> Option<&Commodity> {
+        let s = self.ents.get(&seller)?;
+        self.shops.by_entity(&s.def.name)?.list(t).iter().find(|c| f(c))
+    }
+
+    /// GetCost (0x4ce130): the price raised for each one the kingdom has.
+    pub fn building_price(&self, k: usize, c: &Commodity) -> f32 {
+        let CommodityKind::Building { entity, .. } = &c.kind else { return c.money() };
+        let n = self.owned(k, entity).count() as u32;
+        let coef = m2_game::economy::consts::Settings::shipped().building_cost_coefficient;
+        building_cost(&c.base_cost(), n, coef).map_or(c.money(), |t| t.get(Treasure::Money))
+    }
+
+    /// CheckBuildAvailableAction for building `raw` at `seller`.
+    pub fn build_offer(&self, seller: Id, raw: &str) -> OfferState {
+        let Some(s) = self.ents.get(&seller).filter(|s| s.alive && !s.in_build) else { return OfferState::HIDDEN };
+        let Some(k) = s.kingdom else { return OfferState::HIDDEN };
+        let Some(c) = self.seller_commodity(seller, CommodityType::Buildings, |c| matches!(&c.kind, CommodityKind::Building { entity, .. } if entity.eq_ignore_ascii_case(raw))) else {
+            return OfferState::HIDDEN;
+        };
+        let CommodityKind::Building { max_count, prerequisites, .. } = &c.kind else { return OfferState::HIDDEN };
+        let cost = self.building_price(k, c);
+        let room = max_count.is_none_or(|m| (self.owned(k, raw).count() as i64) < m);
+        OfferState::of(self.treasury(Some(k)) >= cost && room && self.prerequisites_met(k, prerequisites), cost)
+    }
+
+    /// The building can stand at `pos`: dry walkable land clear of other
+    /// buildings (the spawn probe), explored by the player.
+    pub fn can_place(&mut self, raw: &str, pos: V2) -> bool {
+        if self.fog.as_ref().zip(self.player).is_some_and(|(f, p)| f.fogged(p, pos.x, pos.y)) {
+            return false;
+        }
+        let mut a = SpawnAdapter { w: self };
+        let Some(probe) = a.probe_create(raw) else { return false };
+        a.probe_fits(probe, [pos.x, pos.y, 0.0], 0)
+    }
+
+    /// Buy building `raw` from `seller` and lay it out at `pos` facing
+    /// `fwd`: the kingdom pays GetCost (BuyBuildingOrderCallback 0x586580
+    /// spawns it), it starts at [`START_HEALTH`] and `in_build`.
+    pub fn build(&mut self, seller: Id, raw: &str, pos: V2, fwd: V2) -> Option<Id> {
+        if self.build_offer(seller, raw).offer != Offer::Active || !self.can_place(raw, pos) {
+            return None;
+        }
+        let k = self.ents.get(&seller)?.kingdom?;
+        let c = self.seller_commodity(seller, CommodityType::Buildings, |c| matches!(&c.kind, CommodityKind::Building { entity, .. } if entity.eq_ignore_ascii_case(raw)))?;
+        let cost = self.building_price(k, c);
+        self.kingdoms.list.get_mut(k)?.add(Treasure::Money, -cost).ok()?;
+        let req = m2_game::buildings::spawn::BuildingSpawn {
+            raw,
+            owner: seller,
+            relation: Some(m2_game::buildings::spawn::data::Relation::Same),
+            pos: [pos.x, pos.y, self.ground(pos)],
+            dir: [fwd.x, fwd.y, 0.0],
+        };
+        let id = m2_game::buildings::spawn::SpawnWorld::spawn_building(&mut SpawnAdapter { w: self }, &req)?;
+        let e = self.ents.get_mut(&id)?;
+        e.hp = e.max_hp * START_HEALTH;
+        e.in_build = true;
+        e.site = Some(START_HEALTH * 100.0);
+        // Nothing comes out of a building site.
+        e.spawner_on = false;
+        self.place_approach(id);
+        Some(id)
+    }
+
+    /// CheckBuildUpgradebleAction: the next level's cost, hidden at the top.
+    pub fn upgrade_offer(&self, b: Id) -> OfferState {
+        let Some(e) = self.ents.get(&b).filter(|e| e.alive && e.kind == Kind::Building) else { return OfferState::HIDDEN };
+        let (Some(k), Some(def)) = (e.kingdom, e.def.upgrades.as_ref()) else { return OfferState::HIDDEN };
+        let cur = e.upgrade.unwrap_or(0);
+        // `Max upgrade` of the castle's offer caps the def's slots (0x4cf510).
+        let shop_max = self.shops.all(CommodityType::Buildings).find_map(|(_, c)| match &c.kind {
+            CommodityKind::Building { entity, max_upgrade, .. } if entity.eq_ignore_ascii_case(&e.def.name) => *max_upgrade,
+            _ => None,
+        });
+        let max = (def.slots.len() as i64).min(if def.max_upgrade >= 0 { def.max_upgrade as i64 } else { i64::MAX }).min(shop_max.map_or(i64::MAX, |m| m - 1));
+        let Some(slot) = def.slots.get(cur as usize).filter(|_| cur < max) else { return OfferState::HIDDEN };
+        let cost: f32 = slot.cost.iter().filter(|(r, _)| r.eq_ignore_ascii_case("money")).map(|(_, v)| *v).sum();
+        let pre = self.shops.all(CommodityType::Buildings).find_map(|(_, c)| match &c.kind {
+            CommodityKind::Building { entity, upgrade_prerequisites, .. } if entity.eq_ignore_ascii_case(&e.def.name) => {
+                upgrade_prerequisites.iter().find(|(l, _)| *l == cur + 1).map(|(_, p)| p.clone())
+            }
+            _ => None,
+        });
+        let ok = !e.in_build && self.treasury(Some(k)) >= cost && pre.is_none_or(|p| self.prerequisites_met(k, &p));
+        OfferState::of(ok, cost)
+    }
+
+    /// GotoNextUpgrade (0x53bcf0): pay, raise max health by the slot's
+    /// health (the value stays, so peasants build the new part) and mark it
+    /// `in_build`.
+    pub fn upgrade(&mut self, b: Id) -> bool {
+        if self.upgrade_offer(b).offer != Offer::Active {
+            return false;
+        }
+        let e = &self.ents[&b];
+        let (k, cur) = (e.kingdom.unwrap(), e.upgrade.unwrap_or(0));
+        let slot = e.def.upgrades.as_ref().unwrap().slots[cur as usize].clone();
+        let cost: f32 = slot.cost.iter().filter(|(r, _)| r.eq_ignore_ascii_case("money")).map(|(_, v)| *v).sum();
+        if self.kingdoms.list[k].add(Treasure::Money, -cost).is_err() {
+            return false;
+        }
+        let e = self.ents.get_mut(&b).unwrap();
+        e.max_hp += slot.health;
+        e.upgrade = Some(cur + 1);
+        e.in_build = true;
+        e.site = Some(e.hp / e.max_hp * 100.0);
+        true
+    }
+
+    /// CheckRecruitAction for hero `raw` at `guild`: its price, active when
+    /// the guild is built, the treasury holds the price, the queue has room
+    /// (ProductionManager, [`MAX_QUEUE`]) and the guild's heroes of the type
+    /// with those ordered stay under `Max count` [I].
+    pub fn hire_offer(&self, guild: Id, raw: &str) -> OfferState {
+        let Some(g) = self.ents.get(&guild).filter(|g| g.alive) else { return OfferState::HIDDEN };
+        let Some(k) = g.kingdom else { return OfferState::HIDDEN };
+        let Some(c) = self.seller_commodity(guild, CommodityType::Units, |c| matches!(&c.kind, CommodityKind::Unit { entity, .. } if entity.eq_ignore_ascii_case(raw))) else {
+            return OfferState::HIDDEN;
+        };
+        let CommodityKind::Unit { max_count, buildings, .. } = &c.kind else { return OfferState::HIDDEN };
+        let price = c.money();
+        let have = self.ents.values().filter(|e| e.alive && e.home == Some(guild) && e.def.name.eq_ignore_ascii_case(raw)).count() + g.hire.iter().filter(|o| o.name.eq_ignore_ascii_case(raw)).count();
+        let room = g.hire.len() < MAX_QUEUE && max_count.is_none_or(|m| (have as i64) < m);
+        let extra = buildings.as_ref().is_none_or(|b| self.prerequisites_met(k, &Prerequisites { buildings: vec![b.clone()], ..Default::default() }));
+        OfferState::of(!g.in_build && room && extra && self.treasury(Some(k)) >= price, price)
+    }
+
+    /// RecruitHeroAction: pay and queue the hero; it comes out of the door
+    /// when its `Production time` has run (RecruitHeroOrderCallback 0x5862a0).
+    pub fn order_hero(&mut self, guild: Id, raw: &str) -> bool {
+        let st = self.hire_offer(guild, raw);
+        if st.offer != Offer::Active {
+            return false;
+        }
+        let Some(c) = self.seller_commodity(guild, CommodityType::Units, |c| matches!(&c.kind, CommodityKind::Unit { entity, .. } if entity.eq_ignore_ascii_case(raw))) else { return false };
+        let time = c.production_time.unwrap_or(0.0);
+        let k = self.ents[&guild].kingdom.unwrap();
+        if self.kingdoms.list[k].add(Treasure::Money, -st.cost.unwrap_or(0.0)).is_err() {
+            return false;
+        }
+        self.ents.get_mut(&guild).unwrap().hire.push(TradeOrder { name: raw.to_owned(), ctype: CTYPE_UNIT, progress: 0.0, time });
+        true
+    }
+
+    /// The seller quant (0x589810) for hire queues: the front order moves
+    /// by `dt / time`; at 1 the hero steps out.
+    pub(super) fn production(&mut self, delta: f32) {
+        let ids: Vec<Id> = self.ents.iter().filter(|(_, e)| !e.hire.is_empty()).map(|(i, _)| *i).collect();
+        for id in ids {
+            let e = self.ents.get_mut(&id).unwrap();
+            if !e.alive || e.hp <= 0.0 {
+                continue;
+            }
+            let front = &mut e.hire[0];
+            front.progress = trade_progress_step(front.progress, delta, front.time);
+            if front.progress >= 1.0 {
+                let o = e.hire.remove(0);
+                let (k, at) = (e.kingdom, e.approach.or(e.door).unwrap_or(e.pos));
+                self.spawn_unit_at(&o.name, at, k, Some(id));
+            }
+        }
+    }
+
+    /// Buildings under construction reaching full health are complete.
+    pub(super) fn construction(&mut self) {
+        let done: Vec<Id> = self.ents.values().filter(|e| e.in_build && e.alive && e.hp >= e.max_hp).map(|e| e.id).collect();
+        for id in done {
+            let e = self.ents.get_mut(&id).unwrap();
+            e.in_build = false;
+            e.hp = e.max_hp;
+            e.spawner_on = true;
+            self.events.push(Event::Built(id));
+        }
+    }
+
+    /// A flag's default reward (kingdom `defflagcosts`).
+    pub fn flag_cost(&self, kind: FlagKind) -> f32 {
+        self.player.and_then(|k| self.kingdoms.list.get(k)).map_or(0.0, |k| k.flag_costs[kind as usize])
+    }
+
+    /// Place a flag for the player's kingdom (0x4d0db0 / 0x4d09a0): the
+    /// treasury must hold the reward; attack flags go on an enemy, protect
+    /// flags on a friend, one order per kingdom and target; fear and explore
+    /// flags on explored land. The reward is withdrawn (AddOrder 0x598160).
+    pub fn place_flag(&mut self, kind: FlagKind, pos: V2, target: Option<Id>, reward: f32) -> Option<Id> {
+        let k = self.player?;
+        let reward = reward.trunc();
+        let money = self.treasury(Some(k));
+        let ok = match kind {
+            FlagKind::Attack | FlagKind::Protect => {
+                let t = self.ents.get(&target?)?;
+                let enemy = super::ai::at_war(self, Some(k), t.kingdom);
+                let has = self.flags.iter().any(|f| f.target == target && f.kingdom == k);
+                t.alive && m2_game::targets::flags::can_place_order(kind, money, reward, enemy, has)
+            }
+            _ => {
+                let explored = !self.fog.as_ref().is_some_and(|f| f.fogged(k, pos.x, pos.y));
+                m2_game::targets::flags::can_place_flag(kind, money, reward, self.fog.is_some(), explored)
+            }
+        };
+        if !ok || money < reward {
+            return None;
+        }
+        self.kingdoms.list[k].add(Treasure::Money, -reward).ok()?;
+        let id = self.alloc_id();
+        let pos = target.and_then(|t| self.ents.get(&t)).map_or(pos, |t| t.pos);
+        self.flags.push(Flag { id, kind, pos, target: if matches!(kind, FlagKind::Attack | FlagKind::Protect) { target } else { None }, reward, kingdom: k });
+        Some(id)
+    }
+
+    /// IncreaseFlagRewardAction: raise a flag's prize by `by` (paid now).
+    pub fn raise_flag(&mut self, flag: Id, by: f32) -> bool {
+        let Some(i) = self.flags.iter().position(|f| f.id == flag) else { return false };
+        let k = self.flags[i].kingdom;
+        if self.treasury(Some(k)) < by || self.kingdoms.list[k].add(Treasure::Money, -by).is_err() {
+            return false;
+        }
+        self.flags[i].reward += by;
+        true
+    }
+
+    /// DeleteFlagAction: the flag goes; its prize stays spent [I].
+    pub fn delete_flag(&mut self, flag: Id) -> bool {
+        let n = self.flags.len();
+        self.flags.retain(|f| f.id != flag);
+        self.flags.len() != n
+    }
+
+    /// An attack flag's target died: the killer's kingdom's flag pays the
+    /// prize to the killing hero (payout on death 0x598620, one recipient).
+    pub(super) fn flag_target_died(&mut self, id: Id, killer: Option<Id>) {
+        let (paid, kept): (Vec<Flag>, Vec<Flag>) = std::mem::take(&mut self.flags).into_iter().partition(|f| f.target == Some(id));
+        self.flags = kept;
+        for f in paid {
+            if f.kind != FlagKind::Attack {
+                continue;
+            }
+            if let Some(h) = killer.and_then(|k| self.ents.get_mut(&k)).filter(|h| h.has_class("hero") && h.kingdom == Some(f.kingdom)) {
+                h.gold += f.reward;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_suffixes() {
+        assert_eq!(split_level("castle_2"), ("castle", Some(2)));
+        assert_eq!(split_level("guild_warrior_1"), ("guild_warrior", Some(1)));
+        assert_eq!(split_level("market"), ("market", None));
+        assert_eq!(split_level("statue_x"), ("statue_x", None));
+    }
+}

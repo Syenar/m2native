@@ -225,6 +225,79 @@ hit; it shows its disabled texture. It produces:
 
 The main menu's Campaign button yields `OpenCampaignMenuAction`.
 
+## Dynamic menus: the action panel
+
+The buttons in the bottom-right of the game window are not in any layout.
+`GUI::Dynamic::ControlGroupManager` builds them at run time into the
+`place_but_action` panel of `GAME_WINDOW` (inside `PANEL_but_action`,
+204x152 at 1024x768) from control groups. `m2_ui::dynamic` reads them:
+
+- 0x6281c0 loads `interface/dynamic/propertyBlocks/propertyBlocks.xml` and
+  then every `interface/dynamic/menu/*.xml` through the scene extender
+  `ui_control_group_mgr_helper` (load 0x5a9900, "can not load XGML file").
+- 0x5a93e0 parses `<controlGroup id=...>`: `controlsLayout/rectangularLayout`
+  (ctor 0x45e4b0: `columns`, default 10; `offset`, default 0), then each
+  `Row` gives four controls from the name table at 0x9bcb28 (`Button_1` ..
+  `Button_4`). A missing name is a `DUMMY` that keeps its cell; a present one
+  is a `BUTTONWITHTEXT` (0x45b930). A second group with the same id is
+  warned about and skipped.
+- 0x45b2e0 creates the group in the panel, naming each control
+  `<group>_<index>_<action>_dynamic` (DUMMY entries make no control;
+  gameWindow.cpp line 699 warns when the panel is missing).
+- RectangularLayout (vtable 0x8882b8, place 0x45e880): controls left to
+  right, `width + offset` apart; after `columns` controls the next line,
+  `offset` plus the tallest control lower. The shipped groups use 4 columns
+  and offset 3 with 48-pixel buttons, so cell (row, column) is at
+  (51 column, 51 row).
+- `appearance` (0x45c4a0): `propertyBlock` names the block whose properties
+  the control gets (`action_but`: 48x48, no borders, `text_dx -7`,
+  `text_dy 30`, `TAL_RIGHT`, `minion_small_c` labels in the
+  `m2_action_but_*` colours, the `select_button`/`push_button` sounds).
+  `autoTexture` is `TEX_SINGLE` 0, `TEX_AUTONAMES` 1 or `TEX_MASK` 2; with
+  `TEX_MASK` the appearance texture becomes the `icon_texture` and the four
+  state textures are `m2_butaction_state_default`, `_hilited`, `_pressed`
+  and `_disabled`. `userdata` is kept for the actions.
+- Buttons draw (0x7cc580) the state texture of their state (slots at +0x18b4:
+  normal, disabled, highlight, down; `disabled_texture` is property
+  0xa0d780, `icon_texture` 0xa0d788, read by 0x7cbc60), then the icon over
+  the client rectangle unchanged: a greyed button is the disabled frame and
+  the disabled label colour, not a greyed icon.
+- The group of a selected entity is its raw id plus `_main` (0x622a10,
+  string 0x8a94fc; also 0x464380); menu creation is 0x61f820 (manager
+  singleton 0x5a8ba0, find 0x5a8590). `transition` switches group,
+  `stateAction` decides each control's look every update.
+
+The state actions share 0x620200 (visible = state != 0, active = state ==
+2) and 0x61fd90 (the button `text` becomes `trunc(cost)` when the cost is
+not negative; it starts at -1.0). Its callers are the executes of the
+Check*Action classes: 0x621f20 (CheckBuildAvailableAction, vtable
+0x8a9998: an empty userdata hides the button, else 0x603330 -> 0x6031f0
+looks the entity up in the seller's building list: absent or invisible
+(commodity vt[0x38]) hides, else 1 + can-buy 0x6018d0), 0x622090 (0x602f70,
+the same lookup with a fog test; [U] which action), 0x6222b0 (CheckBuildUpgradebleAction, 0x6026c0),
+0x622300 (the same with the smithy's `*_4` items), 0x6224e0
+([I] CheckRecruitAction: 0x602860 finds and prices a commodity of the
+selected seller) and 0x6225a0.
+
+REA evidence: Majesty2.exe decompile-all
+`ev_9aafb6b411f7bd09c1e4f4b31e51c855a5c83c6e4214b91b5f92cf9f66ac2f97` (every
+address above); MCP sessions on Majesty2.exe (sha256 76655838...):
+0x61f820 `ev_2d47fbe199e7a63471f445528442f0227675ea9bdc18f338cf55c7c234f20f87`,
+0x622a10 `ev_26700a32d2aaf5baf98920e98e20f6f41ebc8ca69fe5afb9daef9f16ee124ba6`,
+string 0x8a94fc `ev_328f6c28cdea85e93ef2257750717e725817d14cf29724a16909204561a16fbc`,
+name table 0x9bcb28 `ev_bd7e2c70ab71444328dd80c6bcc3394607e99f6f5d3fb3c1fbcd6c8b7f456967`,
+callers of 0x5a93e0 `ev_caa16d85de215d2134fa0ff0991f94670d9ebf47278acd94a24e0b1fff387e26`,
+RectangularLayout vtable 0x8882b8 `ev_8a41a65286380776fc9bdefa54899518e8156969b760d7ca79560160600c2efa`
+and its bytes `ev_d26813193206917185100b8bb0dd673ae0aa3f6b713fa33e05d02fac3e6b801f`,
+CheckBuildAvailableAction vtable 0x8a9998 `ev_85e373ed918f20f2f501c570f0313fc6471d6ae2770ad12aeb6352a38c5d53eb`
+and bytes `ev_a665e27edab59d7c9729d0f790352012b8410e8d7b8f6a0c570d0fbecfdb6ce2`,
+callers of 0x620200 `ev_d09e51dbf6e90fee4b6fe778fe0e3e6a233175844c277ace2e1f9cd73681d096`.
+
+What the playable game does with the groups is in [play.md](play.md)
+("Building, hiring and flags"). The install test
+`dynamic_menus_load_with_their_textures` loads every group and checks that
+every icon and frame is a skin texture.
+
 ## Validation
 
 `m2tool ui check` runs over all four editions. In each, it parses all 103
