@@ -2157,6 +2157,14 @@ procedures; MCP read_bytes ev_8bbe2dadfd4532fcc4e2b98408e5d3ed9c31cae1722ca52009
 (`xRnd::std`), each returning `(s >> 8) % n` and making no draw when n = 0. MCP procedure_assembly
 ev_f1fb4ecfbda6112e207d70423b5f6000359389a1e2b5b3dbfe0a07e5b2703c8e (0x56e2cb draw in 0x56e280).
 
+Port: `World::building_pieces` (each quant, before construction) and the
+hit path in `fight::apply_hit` run `HpTracker::update` with the stored
+percent (`Ent::hp_last`, Building +0xc0), so items 1 (piece draws only)
+and 2 are made. [R] single_03 (rng-single_03-54328): game 2,078 piece
+triples in 221 s, port 2,313 in 240 s (about 2,256 scaled to 240 s). [I]
+The load quant makes no piece draws (the first percent is taken without
+drawing). Items 3, 4 and the effect-variant draws of item 1 are not made.
+
 ### 6.15 Not covered / open
 
 - BuildingConstructor, BuildingObserver (beyond the city-value list), BuildingCondition,

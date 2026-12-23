@@ -42,6 +42,11 @@ fn r1(v: f32) -> f32 {
 /// closed at once) and trace it.
 pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
     let water = crate::mprun::water(&vfs, dir)?;
+    // `M2_RNG_LOG=1`: the synced counter after the load and after each quant
+    // that moved it, and the draws by port source line (any generator) at
+    // the load and over the run, on stderr (compare tools/oracle/record_rng.js).
+    let rng_log = std::env::var_os("M2_RNG_LOG").is_some();
+    m2_sim::num::draw_sites::enable(rng_log);
     let mut w = World::load(vfs.clone(), dir, water, seed).with_context(|| format!("loading {dir}"))?;
     let mut out = Vec::new();
     let mut known: HashMap<u32, (String, f32, bool)> = HashMap::new();
@@ -53,6 +58,14 @@ pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
     // `M2_SIEGE_KILL=raw@seconds`: kill every unit or building of that
     // def at that game time (an experiment, not a recording input).
     let kill = std::env::var("M2_SIEGE_KILL").ok().and_then(|s| s.split_once('@').map(|(r, t)| (r.to_owned(), t.parse::<f64>().unwrap_or(0.0) as i64 * 1000)));
+    let mut sites: BTreeMap<String, u64> = BTreeMap::new();
+    if rng_log {
+        eprintln!("rng load c={} s={}", w.rng.counter, w.rng.state);
+        for (k, n) in m2_sim::num::draw_sites::take() {
+            eprintln!("rng load site {k} {n}");
+        }
+    }
+    let mut rng_c = w.rng.counter;
     loop {
         if let Some((raw, at)) = &kill {
             if w.now() <= *at && w.now() + world::TICK_MS as i64 > *at {
@@ -67,6 +80,19 @@ pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
         }
         w.quant(world::TICK_MS);
         let t = w.now();
+        if rng_log && w.rng.counter != rng_c {
+            eprintln!("rng t={t} c={} +{}", w.rng.counter, w.rng.counter.wrapping_sub(rng_c));
+            rng_c = w.rng.counter;
+        }
+        if rng_log {
+            let q = m2_sim::num::draw_sites::take();
+            if t <= 2000 && !q.is_empty() {
+                eprintln!("rng quant t={t} {}", q.iter().map(|(k, n)| format!("{}:{n}", k.rsplit(['/', '\\']).take(2).collect::<Vec<_>>().join("<"))).collect::<Vec<_>>().join(" "));
+            }
+            for (k, n) in q {
+                *sites.entry(k).or_default() += n;
+            }
+        }
         let mut hit_seen = std::collections::HashSet::new();
         for ev in std::mem::take(&mut w.events) {
             if let world::Event::Hit { target, attacker } = ev {
@@ -121,6 +147,8 @@ pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
                 let label = task.map(|t| world::ai::label(t.kind)).unwrap_or("-");
                 let fight = task.and_then(|t| t.fight.as_ref()).and_then(|f| w.ents.get(&f.target)).map(|x| format!("{}#{}", x.def.name, x.id));
                 let strat = u.and_then(|u| u.behaviour.as_ref()).map(|b| format!("{:?}", b.current_strategy)).unwrap_or_default();
+                let offers: Vec<String> = world::ability::attack_offers(&w, e.id).iter().take(6).map(|(a, c)| format!("{}#{c}:{a:.1}", w.ents.get(c).map_or("?", |x| x.def.name.as_str()))).collect();
+                eprintln!("  offers {offers:?}");
                 eprintln!("{:.1}s {}#{} ({:.0},{:.0}) hp {:.0} task {label} target {:?} fight {fight:?} {strat} order {:?}", t as f64 / 1000.0, raw, e.id, e.pos.x, e.pos.y, e.hp, task.and_then(|t| t.target).and_then(|x| w.ents.get(&x)).map(|x| x.def.name.clone()), w.script.orders.get(&e.id).is_some());
             }
         }
@@ -139,6 +167,12 @@ pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
             break;
         }
     }
+    let mut v: Vec<_> = sites.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    for (k, n) in v {
+        eprintln!("rng run site {k} {n}");
+    }
+    m2_sim::num::draw_sites::enable(false);
     Ok(out)
 }
 
