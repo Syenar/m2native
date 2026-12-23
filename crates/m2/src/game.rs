@@ -310,6 +310,27 @@ impl Game {
         Ok(g)
     }
 
+    /// Write this game as a save of the original game into `dir` (a new,
+    /// empty folder; docs/saves.md §7.8). Returns what could not be written.
+    pub fn save_orig(&self, dir: &std::path::Path, name: &str, method: i64) -> Result<Vec<String>> {
+        let key = orig_key(&self.vfs)?;
+        let tpl = match &self.orig_template {
+            Some(t) => t.clone(),
+            None => crate::world::origwrite::template_of_map(&self.world)?,
+        };
+        let x = crate::world::origwrite::Extra {
+            name: name.to_owned(),
+            method,
+            systime: crate::saves::now(),
+            camera: Some([self.cam.cam.target.x, self.cam.cam.target.y, self.cam.cam.distance, self.cam.cam.yaw]),
+            stats: &self.stats.kingdoms,
+            sshot: crate::world::origwrite::sshot_of(&self.world),
+        };
+        let w = self.world.to_original(&tpl, &x);
+        m2_origsave::write_save(dir, &key, &w.files)?;
+        Ok(w.notes)
+    }
+
     /// What `info.sav` says about this game.
     pub fn save_info(&self, name: &str, method: crate::saves::SaveMethod) -> crate::saves::SaveInfo {
         let mi = crate::world::mission_file(&self.vfs, &self.world.dir);
