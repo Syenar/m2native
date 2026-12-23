@@ -30,6 +30,7 @@ pub mod mstate;
 pub mod nav;
 pub mod orders;
 pub mod origsave;
+pub mod origwrite;
 pub mod quest;
 pub mod save;
 pub mod script;

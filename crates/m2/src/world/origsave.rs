@@ -47,6 +47,59 @@ pub struct Loaded {
     pub notes: Vec<String>,
     /// The camera: target x, y and distance (`camera_serializer`).
     pub camera: Option<[f32; 3]>,
+    /// The camera's `yaw` (radians).
+    pub yaw: Option<f32>,
+    /// `game_statistic`: kingdom index and its record.
+    pub stats: Vec<(usize, crate::stats::KingdomStats)>,
+    /// What a save written back for the original game starts from.
+    pub template: Template,
+}
+
+/// A save of the original game the port writes starts from this: the
+/// layers' text, the entities the port made of them, and the script
+/// threads it understood (docs/saves.md §7.8).
+#[derive(Clone, Default)]
+pub struct Template {
+    pub info: m2_origsave::OrigInfo,
+    /// Map, mission and state layer text.
+    pub texts: [Vec<u8>; 3],
+    /// Entities of the template that the world holds as units or
+    /// buildings: one of them gone from the world was removed in play.
+    pub tracked: std::collections::BTreeSet<Id>,
+    /// Script threads of the state layer and where they stood.
+    pub threads: Vec<SavedThread>,
+    /// What the world made of each tracked entity: the writer leaves a
+    /// field the template does not have alone while it holds this value
+    /// (the game leaves out what the prototype gives).
+    pub at_load: std::collections::BTreeMap<Id, AtLoad>,
+}
+
+/// An entity's state as loaded from the template.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AtLoad {
+    pub items: Vec<m2_game::items::Item>,
+    pub alive: bool,
+    pub max_hp: f32,
+    pub hp: f32,
+    pub level: u32,
+    pub exp: f32,
+}
+
+impl Template {
+    pub fn snapshot(w: &World) -> std::collections::BTreeMap<Id, AtLoad> {
+        w.ents.values().map(|e| (e.id, AtLoad { items: e.fighter.items.clone(), alive: e.alive, max_hp: e.max_hp, hp: e.hp, level: e.fighter.level.level, exp: e.fighter.level.exp })).collect()
+    }
+}
+
+/// One `{thread ...}` of `trigger.script_threads` read back.
+#[derive(Clone, Debug)]
+pub struct SavedThread {
+    /// Trigger or quest whose action list it runs.
+    pub owner: String,
+    /// The top-level command it waits on.
+    pub index: usize,
+    /// The thread node's text as the game wrote it.
+    pub text: Vec<u8>,
 }
 
 fn f(n: &Node, name: &str) -> Option<f64> {
@@ -210,24 +263,355 @@ impl World {
                 }
             }
         }
-        for (block, what) in [
-            ("trigger.script_threads", "running mission script threads"),
-            ("production_manager", "production orders (hires, inventions)"),
-        ] {
+        for (block, what) in [("production_manager", "production orders (hires, inventions)")] {
             if OrigSave::block(&save.state, block).is_some_and(|n| n.children().next().is_some()) {
                 notes.push(format!("{what} are not restored ({block})"));
             }
         }
-        notes.push("unit tasks, behaviour and motivator state, items and spells start as at a mission start".into());
+        notes.push("unit tasks and behaviour state start as at a mission start".into());
 
         let camera = OrigSave::block(&save.state, "camera_serializer").and_then(|c| c.child("camera")).and_then(|c| {
             let p: Vec<f32> = c.child("pos")?.values().filter_map(Value::as_f64).map(|v| v as f32).collect();
             let d = f(c, "distance")? as f32;
             (p.len() >= 2).then(|| [p[0], p[1], d])
         });
+        let yaw = OrigSave::block(&save.state, "camera_serializer").and_then(|c| c.child("camera")).and_then(|c| f(c, "yaw")).map(|v| v as f32);
+        let mut tracked: std::collections::BTreeSet<Id> = w.ents.keys().copied().collect();
+        read_items(&mut w, save, &mut notes);
+        read_research(&mut w, save);
+        let threads = read_threads(&mut w, save, &mut notes);
+        let stats = read_stats(&w, save);
+        // The end screen's statistics carry on from the save's records.
+        w.stats.kingdoms = vec![crate::stats::KingdomStats { days: 1, ..Default::default() }; w.kingdoms.list.len()];
+        for (k, s) in &stats {
+            if let Some(slot) = w.stats.kingdoms.get_mut(*k) {
+                *slot = s.clone();
+            }
+        }
+        tracked.retain(|id| w.ents.contains_key(id));
         w.update_fog();
-        Ok(Loaded { world: w, notes, camera })
+        let template = Template { info: save.info.clone(), texts: save.texts.clone(), tracked, threads, at_load: Template::snapshot(&w) };
+        Ok(Loaded { world: w, notes, camera, yaw, stats, template })
     }
+}
+
+
+/// `{key "money" N}` style or `{key N}`: the first number.
+fn num(n: &Node, name: &str) -> Option<f64> {
+    n.child(name).and_then(|c| c.values().find_map(Value::as_f64))
+}
+
+fn text<'a>(n: &'a Node, name: &str) -> Option<&'a str> {
+    n.child(name).and_then(|c| c.value(0)).and_then(Value::as_str)
+}
+
+/// One `allitems` entry of `m2inventory` as an [`Item`]. The class heads
+/// and fields are those of the item writers (Majesty2.exe): Weapon
+/// 0x58d380 (`w_base`, `weapon_name`), Armour 0x64ac40 (`type class
+/// grade`, `inventoryitem`), HealthPotion 0x650400 / ManaPotion 0x64f620
+/// (`bottle_base {inventory_base} {cost}`, `effect`), Elixir 0x64dfb0
+/// (`bottle_base`, `perk`, `type`), Artefact 0x64ce10 (`base_inventory`,
+/// `name`, `perk`), Enchant 0x4f8ff0 (`base_inventory`, `cost`, `name`,
+/// `perk`, `type`).
+fn item_of(w: &World, n: &Node) -> Option<m2_game::items::Item> {
+    use m2_game::items::{BottleKind, Item};
+    Some(match n.name.to_ascii_lowercase().as_str() {
+        "weapon" => Item::Weapon(text(n, "weapon_name")?.to_owned()),
+        "armour" => {
+            let t = n.child("type")?;
+            Item::Armour { class: t.value(0)?.as_str()?.to_owned(), grade: t.value(1).and_then(Value::as_i64).unwrap_or(0) as i32 }
+        }
+        "healthpotion" | "manapotion" => {
+            let kind = if n.name.eq_ignore_ascii_case("healthpotion") { BottleKind::HealthPotion } else { BottleKind::ManaPotion };
+            let effect = num(n, "effect").unwrap_or(0.0) as f32;
+            let cost = n.child("bottle_base").and_then(|b| b.child("cost")).and_then(money).unwrap_or(0.0) as f32;
+            // The shops.set name: the bottle of that kind and effect.
+            let name = w.defs.bottles.list.iter().find(|b| b.kind == kind && b.effect == effect).or_else(|| w.defs.bottles.list.iter().find(|b| b.kind == kind)).map(|b| b.name.clone()).unwrap_or_default();
+            Item::Bottle { kind, name, effect, cost }
+        }
+        "elixir" => {
+            let kind = text(n, "type").and_then(|t| m2_game::items::ELIXIR_TYPES.iter().position(|e| e.eq_ignore_ascii_case(t))).unwrap_or(0) as u8;
+            let perk = text(n, "perk")?.to_owned();
+            let name = w.defs.perk_items.elixirs.iter().find(|e| e.2.eq_ignore_ascii_case(&perk)).map(|e| e.0.clone()).unwrap_or_else(|| perk.clone());
+            Item::Elixir { name, kind, perk }
+        }
+        "artefact" => Item::Artefact { name: text(n, "name")?.to_owned(), perk: text(n, "perk")?.to_owned() },
+        "enchant" => Item::Enchant {
+            name: text(n, "name")?.to_owned(),
+            kind: text(n, "type").and_then(m2_game::items::enchant_type).unwrap_or(m2_game::items::ENCHANT_STATIC),
+            perk: text(n, "perk")?.to_owned(),
+        },
+        _ => return None,
+    })
+}
+
+/// Per unit: items, the actions it has (`actionmanager`), the motivator;
+/// per building: the upgrade level.
+fn read_items(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) {
+    use m2_game::behaviour::ids::Motive;
+    let mut unknown_items = std::collections::BTreeSet::new();
+    let ext: HashMap<Id, &Node> = save.mission.nodes().filter(|n| n.name == "extenders").filter_map(|n| Some((n.value(0)?.as_i64()? as Id, n))).collect();
+    let inline: HashMap<Id, &Node> = save.mission.nodes().filter(|n| n.name == "entity").filter_map(|n| Some((n.value(1)?.as_i64()? as Id, n))).collect();
+    let ids: Vec<Id> = w.ents.keys().copied().collect();
+    for id in ids {
+        if let Some(up) = inline.get(&id).and_then(|n| quoted(n, "upgrades")).and_then(|u| f(u, "currentupgrade")) {
+            let e = w.ents.get_mut(&id).unwrap();
+            if e.def.upgrades.is_some() {
+                e.upgrade = Some(up as i64);
+            }
+        }
+        let Some(x) = ext.get(&id).copied() else { continue };
+        if let Some(all) = quoted(x, "m2inventory").and_then(|i| i.child("allitems")) {
+            let mut items = Vec::new();
+            for n in all.children() {
+                match item_of(w, n) {
+                    Some(i) => items.push(i),
+                    None => {
+                        unknown_items.insert(n.name.clone());
+                    }
+                }
+            }
+            let now = w.now();
+            let db = w.defs.perks.clone();
+            let e = w.ents.get_mut(&id).unwrap();
+            e.fighter.items.clear();
+            for it in items {
+                // Activate as the delivery does: an artefact's or a static
+                // enchant's perk goes on the owner.
+                match &it {
+                    m2_game::items::Item::Artefact { perk, .. } | m2_game::items::Item::Enchant { kind: m2_game::items::ENCHANT_STATIC, perk, .. } => e.fighter.perks.add(&db, perk, now),
+                    _ => {}
+                }
+                e.fighter.items.push(it);
+            }
+            w.items_changed(id);
+        }
+        if let Some(acts) = quoted(x, "actionmanager").and_then(|a| a.child("actions")) {
+            let names: Vec<String> = acts.children().filter_map(|a| text(a, "name")).map(str::to_ascii_lowercase).collect();
+            let e = w.ents.get_mut(&id).unwrap();
+            let def = e.def.clone();
+            for (i, a) in def.actions.iter().enumerate() {
+                if let Some(on) = e.fighter.active.get_mut(i) {
+                    *on = names.contains(&a.name.to_ascii_lowercase());
+                }
+            }
+        }
+        let Some(m) = inline.get(&id).and_then(|n| quoted(n, "motivator")) else { continue };
+        let Some(mv) = w.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).and_then(|u| u.motivator.as_mut()) else { continue };
+        let motive = |s: &str| Motive::from_name(&s.to_ascii_lowercase());
+        if let Some(c) = text(m, "current_motive").and_then(motive) {
+            mv.current = c;
+        }
+        if let Some(c) = text(m, "previous_motive").and_then(motive) {
+            mv.previous = Some(c);
+        }
+        for (block, put) in [("task_counters", 0), ("source_motives", 1), ("change_factors", 2)] {
+            let Some(b) = m.child(block) else { continue };
+            for c in b.children() {
+                let Some(i) = motive(&c.name).map(|m| m.index()) else { continue };
+                match put {
+                    0 => mv.counters[i] = c.value(0).and_then(Value::as_i64).unwrap_or(0) as i32,
+                    1 => {
+                        // {Value v UseMin 1 Min 0 UseMax 1 Max 100}: pairs.
+                        let v: Vec<&Value> = c.values().collect();
+                        for p in v.chunks(2) {
+                            let (Some(k), Some(x)) = (p[0].as_str(), p.get(1).and_then(|x| x.as_f64())) else { continue };
+                            let vb = &mut mv.values[i];
+                            match k.to_ascii_lowercase().as_str() {
+                                "value" => vb.value = x as f32,
+                                "min" => vb.min = x as f32,
+                                "max" => vb.max = x as f32,
+                                "usemin" => vb.use_min = x != 0.0,
+                                "usemax" => vb.use_max = x != 0.0,
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => mv.factors[i] = c.value(0).and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                }
+            }
+        }
+        if let Some(u) = m.child("update_motives") {
+            mv.refresh = [false; 2];
+            for c in u.children() {
+                if let Some(i) = motive(&c.name).map(|m| m.index()) {
+                    mv.refresh[i] = true;
+                }
+            }
+        }
+    }
+    if !unknown_items.is_empty() {
+        notes.push(format!("items not read: {unknown_items:?}"));
+    }
+}
+
+/// Research done: each building's `laboratory {inventedinvention N}` counts
+/// for its kingdom.
+fn read_research(w: &mut World, save: &OrigSave) {
+    for x in save.mission.nodes().filter(|n| n.name == "extenders") {
+        let (Some(id), Some(lab)) = (x.value(0).and_then(Value::as_i64), quoted(x, "laboratory")) else { continue };
+        let Some(k) = w.ents.get(&(id as Id)).and_then(|e| e.kingdom) else { continue };
+        for i in lab.children().filter(|c| c.name.eq_ignore_ascii_case("inventedinvention")) {
+            if let Some(name) = i.value(0).and_then(Value::as_str) {
+                w.invent(k, name);
+            }
+        }
+    }
+}
+
+/// `game_statistic {stat_record {kingdom {kingdomdescriptor K}} {days_count}
+/// {money_count} {player_heroes} {enemy_heroes} {player_buildings}
+/// {enemy_buildings} {monsters} {loseFlag}}` (record writer 0x675690:
+/// money +0x14, player_heroes +0x18, enemy_heroes +0x1c, monsters +0x20,
+/// player_buildings +0x24, enemy_buildings +0x28, loseFlag +0x2c).
+fn read_stats(w: &World, save: &OrigSave) -> Vec<(usize, crate::stats::KingdomStats)> {
+    let mut out = Vec::new();
+    let Some(g) = OrigSave::block(&save.state, "game_statistic") else { return out };
+    for r in g.children().filter(|c| c.name.eq_ignore_ascii_case("stat_record")) {
+        let Some(k) = r.child("kingdom").and_then(|k| text(k, "kingdomdescriptor")).and_then(|n| w.kingdoms.find(n)) else { continue };
+        let n = |key: &str| num(r, key).unwrap_or(0.0);
+        out.push((
+            k,
+            crate::stats::KingdomStats {
+                days: n("days_count") as i32,
+                money: n("money_count") as f32,
+                own_heroes: n("player_heroes") as u32,
+                enemy_heroes: n("enemy_heroes") as u32,
+                monsters: n("monsters") as u32,
+                own_buildings: n("player_buildings") as u32,
+                enemy_buildings: n("enemy_buildings") as u32,
+            },
+        ));
+    }
+    out
+}
+
+/// A `{thread ...}` of `trigger.script_threads`: its `eval` frames (node
+/// index, then the frame's flags and, for a command that suspends the
+/// thread, its state) and its `data` stack.
+struct ThreadNode {
+    evals: Vec<Vec<i64>>,
+    strings: Vec<String>,
+    ints: Vec<f64>,
+}
+
+impl ThreadNode {
+    fn parse(n: &Node) -> ThreadNode {
+        let mut t = ThreadNode { evals: Vec::new(), strings: Vec::new(), ints: Vec::new() };
+        for c in n.children() {
+            match c.name.as_str() {
+                "eval" => t.evals.push(c.values().filter_map(Value::as_i64).collect()),
+                "data" => match c.value(0).and_then(Value::as_str) {
+                    Some("string") => t.strings.push(c.value(1).and_then(Value::as_str).unwrap_or("").to_owned()),
+                    Some("int") | Some("float") => t.ints.extend(c.value(1).and_then(Value::as_f64)),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        t
+    }
+    /// Frames of commands that suspend (five values: node, flags, state).
+    fn suspended(&self) -> usize {
+        self.evals.iter().filter(|e| e.len() >= 5).count()
+    }
+}
+
+/// Is `c` a command that suspends a thread (a delay or a message box)?
+fn suspends(c: &m2_game::mission::Cmd) -> bool {
+    use m2_game::mission::Cmd;
+    matches!(c, Cmd::Delay(_) | Cmd::DelayDays(_)) || matches!(c, Cmd::Action(a) if a.name == "message box")
+}
+
+/// The running script threads (`trigger.script_threads`, eStack load
+/// script.dll 0x100166a0 via eInstance::Load 0x10017a50, scene
+/// 0x100d64e0). The game compiles an action list so that every command
+/// that suspends (a delay, a message box) wraps the commands before it:
+/// a thread waiting on the i-th suspending command of a list with S of
+/// them has S - i suspending frames, the deepest the command itself
+/// [S: three saves, mission_start at its message box and at its second
+/// `delay_days`, 4houses and 5houses at their message boxes]. The owner is
+/// the list whose command there matches the data stack (a box's title and
+/// message, a delay's length).
+fn read_threads(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> Vec<SavedThread> {
+    use m2_game::mission::Cmd;
+    let mut out = Vec::new();
+    let Some(st) = OrigSave::block(&save.state, "trigger.script_threads") else { return out };
+    let Some(inh) = st.child("inherited") else { return out };
+    // The thread nodes' text, in order, for writing them back.
+    let tree = m2_origsave::edit::Tree::parse(&save.texts[2]);
+    let spans: Vec<&m2_origsave::edit::Span> = tree
+        .nodes
+        .iter()
+        .find(|n| n.head == "trigger.script_threads")
+        .and_then(|n| n.child("inherited"))
+        .map(|i| i.children.iter().filter(|c| c.head == "thread").collect())
+        .unwrap_or_default();
+    let script = w.mission.script.clone();
+    let mut lists: Vec<(String, &Vec<Cmd>, bool)> = Vec::new();
+    for (i, t) in script.triggers.iter().enumerate() {
+        lists.push((t.name.clone(), &t.actions, w.mission.triggers[i].on));
+    }
+    for (i, q) in script.quests.iter().enumerate() {
+        let done = w.mission.quests[i].state != m2_game::mission::QuestState::Active;
+        lists.push((q.name.clone(), &q.on_victory, done));
+        lists.push((q.name.clone(), &q.on_defeat, done));
+    }
+    let now = w.now();
+    for (k, tn) in inh.children().filter(|c| c.name == "thread").enumerate() {
+        let t = ThreadNode::parse(tn);
+        let s = t.suspended();
+        let deep = t.evals.last().cloned().unwrap_or_default();
+        let matches = |cmds: &Vec<Cmd>| -> Option<usize> {
+            let at: Vec<usize> = cmds.iter().enumerate().filter(|(_, c)| suspends(c)).map(|(i, _)| i).collect();
+            if s == 0 || at.len() < s {
+                return None;
+            }
+            let i = at[at.len() - s];
+            let ok = match &cmds[i] {
+                Cmd::Action(a) => a.props.str("message").is_some_and(|m| t.strings.get(1).is_some_and(|d| d.eq_ignore_ascii_case(&m))),
+                Cmd::Delay(d) | Cmd::DelayDays(d) => t.ints.last().is_some_and(|v| v == d),
+                _ => false,
+            };
+            ok.then_some(i)
+        };
+        let found: Vec<(usize, usize)> = lists.iter().enumerate().filter_map(|(li, l)| matches(l.1).map(|i| (li, i))).collect();
+        let pick = found.iter().find(|(li, _)| lists[*li].2).or(found.first()).copied();
+        let Some((li, i)) = pick else {
+            notes.push(format!("script thread {k} (frames {:?}) matches no action list: not restored", t.evals.iter().map(|e| e[0]).collect::<Vec<_>>()));
+            continue;
+        };
+        let (owner, cmds) = (lists[li].0.clone(), Arc::new(lists[li].1.clone()));
+        // The state of the suspending command (the frame's fifth value).
+        let state = deep.get(4).copied().unwrap_or(0);
+        match &cmds[i] {
+            Cmd::Action(a) => {
+                let title = a.props.str("title").unwrap_or_default();
+                let msg = a.props.str("message").unwrap_or_default();
+                let pic = a.props.str("picture").unwrap_or_default();
+                w.script.boxes.push((title, msg, pic));
+                w.mission.resume(cmds.clone(), owner.clone(), i + 1, now, true);
+            }
+            Cmd::DelayDays(d) => {
+                // State = days already counted [S: 1 of 2 two days after it
+                // started]; the rest end on day changes from the next one.
+                let left = (*d as i64 - state.max(0)).max(1);
+                let until = w.days.deadline + (left - 1) * (super::LONG_DAY as f64 * 1000.0) as i64;
+                w.mission.resume(cmds.clone(), owner.clone(), i + 1, until, false);
+            }
+            Cmd::Delay(d) => {
+                // The state of a seconds delay was not seen in a save [U]:
+                // the whole delay runs again.
+                w.mission.resume(cmds.clone(), owner.clone(), i + 1, now + (*d * 1000.0) as i64, false);
+                notes.push(format!("{owner}: a delay of {d} s restarts"));
+            }
+            _ => {}
+        }
+        if let Some(sp) = spans.get(k) {
+            out.push(SavedThread { owner, index: i, text: save.texts[2][sp.start..=sp.end].to_vec() });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -304,6 +688,19 @@ mod tests {
                 assert!(wf.map(k).unwrap().count() >= set, "kingdom {k}: {} < {set}", wf.map(k).unwrap().count());
             }
             assert!(w.mission.triggers.iter().any(|t| t.on), "mission_start is on");
+            // Items: every inventory entry is in the unit's item list.
+            for x in save.mission.nodes().filter(|n| n.name == "extenders") {
+                let (Some(id), Some(all)) = (x.value(0).and_then(Value::as_i64), quoted(x, "m2inventory").and_then(|i| i.child("allitems"))) else { continue };
+                let Some(e) = w.ents.get(&(id as Id)) else { continue };
+                assert_eq!(e.fighter.items.len(), all.children().count(), "{id:#x} items {:?}", e.fighter.items);
+            }
+            // Script threads: every saved thread found its action list or
+            // is named in the notes.
+            let saved = OrigSave::block(&save.state, "trigger.script_threads").and_then(|t| t.child("inherited")).map(|i| i.children().count()).unwrap_or(0);
+            let lost = l.notes.iter().filter(|n| n.starts_with("script thread ")).count();
+            assert_eq!(l.template.threads.len() + lost, saved, "threads {:?}", l.template.threads.iter().map(|t| (&t.owner, t.index)).collect::<Vec<_>>());
+            assert!(w.mission.threads.len() >= l.template.threads.len());
+            eprintln!("threads {:?}, stats {:?}", l.template.threads.iter().map(|t| (&t.owner, t.index)).collect::<Vec<_>>(), l.stats);
             eprintln!("{dir}: {} entities, {heroes} heroes, notes: {:?}", w.ents.len(), l.notes);
             for _ in 0..400 {
                 w.quant(super::super::TICK_MS);

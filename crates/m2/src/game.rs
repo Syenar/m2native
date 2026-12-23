@@ -126,6 +126,9 @@ pub struct Game {
     marker: crate::selection::Marker,
     /// The entity under the cursor.
     pub hovered: Option<Id>,
+    /// The original save this game was loaded from: a save for the original
+    /// game starts from it (docs/saves.md §7.8).
+    pub orig_template: Option<crate::world::origsave::Template>,
     /// Cut-scenes and linked camera trajectories on screen.
     pub cinema: crate::cinema::Cinema,
     /// Script message boxes (GAME_MSG), oldest first.
@@ -351,13 +354,27 @@ impl Game {
         let key = orig_key(&vfs)?;
         let save = m2_origsave::OrigSave::open(dir, &key)?;
         let map = crate::world::origsave::map_dir(&vfs, &save)?;
-        let (mut notes, mut camera) = (Vec::new(), None);
+        let (mut notes, mut camera, mut yaw, mut stats, mut template) = (Vec::new(), None, None, Vec::new(), None);
         let mut g = Game::build(vfs, gui, &map, size, |vfs, water| {
             let l = World::from_original(vfs, &save, water, seed)?;
             notes = l.notes;
             camera = l.camera;
+            yaw = l.yaw;
+            stats = l.stats;
+            template = Some(l.template);
             Ok(l.world)
         })?;
+        g.orig_template = template;
+        if let Some(y) = yaw {
+            g.cam.cam.yaw = y;
+        }
+        let n = g.world.kingdoms.list.len();
+        g.world.stats.kingdoms.resize(n, crate::stats::KingdomStats { days: 1, ..Default::default() });
+        for (k, s) in stats {
+            if k < n {
+                g.world.stats.kingdoms[k] = s;
+            }
+        }
         for n in &notes {
             eprintln!("original save {}: {n}", dir.display());
         }
@@ -367,6 +384,27 @@ impl Game {
             g.cam.cam.distance = d;
         }
         Ok(g)
+    }
+
+    /// Write this game as a save of the original game into `dir` (a new,
+    /// empty folder; docs/saves.md §7.8). Returns what could not be written.
+    pub fn save_orig(&self, dir: &std::path::Path, name: &str, method: i64) -> Result<Vec<String>> {
+        let key = orig_key(&self.vfs)?;
+        let tpl = match &self.orig_template {
+            Some(t) => t.clone(),
+            None => crate::world::origwrite::template_of_map(&self.world)?,
+        };
+        let x = crate::world::origwrite::Extra {
+            name: name.to_owned(),
+            method,
+            systime: crate::saves::now(),
+            camera: Some([self.cam.cam.target.x, self.cam.cam.target.y, self.cam.cam.distance, self.cam.cam.yaw]),
+            stats: &self.world.stats.kingdoms,
+            sshot: crate::world::origwrite::sshot_of(&self.world),
+        };
+        let w = self.world.to_original(&tpl, &x);
+        m2_origsave::write_save(dir, &key, &w.files)?;
+        Ok(w.notes)
     }
 
     /// What `info.sav` says about this game.
@@ -444,6 +482,7 @@ impl Game {
             bars_alt: false,
             marker: Default::default(),
             hovered: None,
+            orig_template: None,
             cinema: Default::default(),
             boxes,
             lords: None,

@@ -43,7 +43,7 @@ impl World {
 
     /// Recompute an entity's item cache block after its items changed and
     /// fold the perks back on top.
-    fn items_changed(&mut self, id: Id) {
+    pub(super) fn items_changed(&mut self, id: Id) {
         let decour = self.defs.decour.clone();
         let perks = self.defs.perks.clone();
         if let Some(e) = self.ents.get_mut(&id) {

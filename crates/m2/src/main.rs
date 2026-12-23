@@ -262,6 +262,10 @@ fn parse() -> Result<Opts> {
             "--windowed" => o.fullscreen = Some(false),
             "--mute" => o.mute = true,
             "--headless" => o.headless = true,
+            // Read in main (docs/saves.md §7.8).
+            "--orig-save" | "--orig-load" => {
+                args.next().context("--orig-save DIR / --orig-load DIR")?;
+            }
             "--autoplay" => o.ap.autoplay = Some(args.next().context("--autoplay MISSION")?),
             "--siege" => o.ap.siege = Some(args.next().context("--siege MISSION")?),
             "--compare" => o.ap.compare = Some(args.next().context("--compare RECORDING")?),
@@ -332,6 +336,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let vfs = Arc::new(Vfs::mount_install(&game, o.edition)?);
+    // `--orig-save OUT` (headless): write the world as an original save
+    // (docs/saves.md §7.8), from `--map` or `--orig-load DIR`.
+    let argv: Vec<String> = std::env::args().collect();
+    let after = |k: &str| argv.iter().position(|a| a == k).and_then(|i| argv.get(i + 1)).cloned();
+    if let (true, Some(out)) = (o.headless, after("--orig-save")) {
+        let load = after("--orig-load").map(PathBuf::from);
+        return world::origwrite::headless(vfs, o.map.as_deref(), load.as_deref(), o.ticks, o.seed, std::path::Path::new(&out));
+    }
     if let (true, Some(m)) = (o.headless, &o.ap.siege) {
         let dir = game::map_dir(&vfs, m)?;
         let lines = siege::play(vfs, &dir, o.seed, o.ap.minutes.unwrap_or(15) as i64 * 60_000)?;
