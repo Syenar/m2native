@@ -791,7 +791,7 @@ impl Hud {
     }
 
     /// What the hint panel would show for a world entity: its name and
-    /// `#<raw>_desc` (HintPanel's entity hint, 0x5c4dd0).
+X
     fn entity_hint(gui: &Gui, w: &World, id: Id) -> Option<[String; 5]> {
         let e = w.ents.get(&id)?;
         if !e.visible() || !w.seen(e) {
