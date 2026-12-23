@@ -88,6 +88,16 @@ other windows.
     newer recorders match nested calls by the call in progress on the thread,
     not by return address.
     | `record_combat.js` | ComputeHit (with both sides' random and cache blocks), ApplyHit, AddExperience, Health SetMax and SetValue, the hero spawn stat roll 0x66c840 with the generator before and after; load it before units spawn | `oracle_combat` and `oracle_items` in m2-game (`M2_COMBAT_RECORDING`, `;`) |
+    | `record_combat.js` | ComputeHit, ApplyHit, AddExperience, Health SetMax and SetValue | `oracle_combat` in m2-game (`M2_COMBAT_RECORDING`) |
+    | `record_spells.js` | The spell table (0xac0ce0); casts it drives from `<tmp>/m2oracle-<pid>-casts.txt` through the sender's own calls (cooldown 0x65bba0, multiplier 0x4de790, SpellCastUserAction 0x5ad4a0 + ApplyUserAction): candidates with defence, cooldown fraction before/after, price inputs, money; health changes 0x47ed40, filter 0x481ef0, cooldown clock 0x65ba10 | `oracle_spells` in m2-game (`M2_SPELLS_RECORDING`, files of one run joined by `;`) |
+    | `record_mana.js` | Game::Mana first sighting, level notify 0x35/7, regen 0x442fe0, set 0x5694d0; Inventor 0x478300, Laboratory 0x642b50, InventUserAction 0x635000 | `oracle_mana` in m2-game (`M2_MANA_RECORDING`) |
+
+    `record_spells.js` casts one line every 40 frames: `<spell> <unit name
+    substring|self>` (the target nearest the first hero), `!<console
+    command>`, `wait`, and `+<line>` for the same frame as the line before.
+    It replaces `GetMessageA`, so unload `exec.js` first. x87 float returns
+    (0x4de790, 0x65bc90, the RPG defence getter) are read through a small
+    CModule caller; Frida's `'float'` return type gave garbage here.
 
     `M2_TARGETS_RECORDING` and `M2_BUILDINGS_RECORDING` take several files
     joined by `;`. The recordings are large and are not committed.
