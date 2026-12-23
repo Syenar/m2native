@@ -40,8 +40,8 @@ pub struct Hud {
     /// The map's `minimap.dds` and the world rectangle it covers
     /// (x0, y0, x1, y1): the terrain, centred in the square image.
     pub minimap: Option<(Image, [f32; 4])>,
-    /// The render fog map as an RGBA overlay (black, alpha 255 - fog) and
-    /// the world rectangle it covers; `None` without a fog of war.
+    /// The minimap with the fog laid over it ([`fog_minimap`]), drawn in
+    /// place of the bare one; `None` without a fog of war.
     pub minimap_fog: Option<(Image, [f32; 4])>,
     /// The `AFTERMATH` window once the mission is over (victory or defeat),
     /// over everything and taking every click.
@@ -405,15 +405,25 @@ impl Hud {
             let clip = r;
             let to = |x: f32, y: f32| (r.x as f32 + (x - m[0]) / (m[2] - m[0]) * r.w as f32, r.y as f32 + (y - m[1]) / (m[3] - m[1]) * r.h as f32);
             let mut under = DrawList { cmds: vec![DrawCmd::Image { key: "minimap".into(), dst: [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32], clip }] };
-            if let Some((_, fr)) = &self.minimap_fog {
-                let (x0, y0) = to(fr[0], fr[1]);
-                let (x1, y1) = to(fr[2], fr[3]);
-                under.cmds.push(DrawCmd::Image { key: "minimap_fog".into(), dst: [x0, y0, x1, y1], clip });
+            if self.minimap_fog.is_some() {
+                under.cmds[0] = DrawCmd::Image { key: "minimap_fog".into(), dst: [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32], clip };
             }
+            // Sign sizes 0x9be4d8: 12 x 12, a unit's 5 x 5 (0x9be4e0).
             let mut sign = |gui: &mut Gui, tex: &str, x: f32, y: f32, color: u32| {
-                let (sw, sh) = gui.unit_size(vfs, tex).unwrap_or((8, 8));
+                let (sw, sh) = if tex == "SIGN_MINIMAP_HERO" { (5, 5) } else { (12, 12) };
                 let (sx, sy) = to(x, y);
-                gui.draw_texture(vfs, tex, Rect { x: sx as i32 - sw / 2, y: sy as i32 - sh / 2, w: sw, h: sh }, color, clip, &mut under);
+                let at = Rect { x: sx as i32 - sw / 2, y: sy as i32 - sh / 2, w: sw, h: sh };
+                let mut one = DrawList::default();
+                gui.draw_texture(vfs, tex, at, color, clip, &mut one);
+                for c in one.cmds {
+                    match c {
+                        DrawCmd::Quad(mut q) => {
+                            q.dst = [at.x as f32, at.y as f32, (at.x + sw) as f32, (at.y + sh) as f32];
+                            under.cmds.push(DrawCmd::Quad(q));
+                        }
+                        c => under.cmds.push(c),
+                    }
+                }
             };
             let nation = |k: Option<usize>| k.and_then(|k| w.kingdoms.list.get(k)).map_or(0xff00_ffff, |k| k.color | 0xff00_0000);
             for e in w.ents.values().filter(|e| e.visible() && w.seen(e) && e.kingdom.is_some()) {
@@ -430,7 +440,7 @@ impl Hud {
                 let p: Vec<(f32, f32)> = v.iter().map(|&(x, y)| to(x, y)).collect();
                 under.cmds.extend(quad_fill(&p, 0x2aff_ff00, clip));
                 for i in 0..4 {
-                    under.cmds.extend(line(p[i], p[(i + 1) % 4], 0xffff_ff00, clip));
+                    under.cmds.extend(line(p[i], p[(i + 1) % 4], 0x80ff_ff00, clip));
                 }
             }
             list.cmds.splice(0..0, under.cmds);
@@ -858,6 +868,39 @@ pub fn flag_name(k: FlagKind) -> &'static str {
     }
 }
 
+
+/// The minimap under the render fog map (0x5e1380): the fog sprite is
+/// drawn over the map with the blend `2 * src * dst`. The recording (real
+/// single_01, explored ground bright yellow, unexplored black) fits a fog
+/// texel of colour (f, f, 0) for fog f [I: the disc colour is not traced],
+/// so red and green are doubled by f and blue drops. `m` is the world
+/// rectangle of the minimap, `rect` the fog map's.
+pub fn fog_minimap(img: &Image, m: [f32; 4], fog: &[u8], rect: m2_render::fog::Rect) -> Image {
+    let n = m2_render::fog::MAP_SIZE;
+    let (w, h) = (img.width as usize, img.height as usize);
+    let mut rgba = vec![0u8; w * h * 4];
+    let (sx, sy) = ((rect.max[0] - rect.min[0]) / n as f32, (rect.max[1] - rect.min[1]) / n as f32);
+    for y in 0..h {
+        let wy = m[1] + (y as f32 + 0.5) / h as f32 * (m[3] - m[1]);
+        let fy = (wy - rect.min[1]) / sy - 0.5;
+        for x in 0..w {
+            let wx = m[0] + (x as f32 + 0.5) / w as f32 * (m[2] - m[0]);
+            let fx = (wx - rect.min[0]) / sx - 0.5;
+            // Bilinear, clamped to the edge (the sampler clamps).
+            let at = |i: i32, j: i32| fog[(j.clamp(0, n as i32 - 1) as usize) * n + i.clamp(0, n as i32 - 1) as usize] as f32 / 255.0;
+            let (i0, j0) = (fx.floor(), fy.floor());
+            let (tx, ty) = (fx - i0, fy - j0);
+            let (i0, j0) = (i0 as i32, j0 as i32);
+            let f = (at(i0, j0) * (1.0 - tx) + at(i0 + 1, j0) * tx) * (1.0 - ty) + (at(i0, j0 + 1) * (1.0 - tx) + at(i0 + 1, j0 + 1) * tx) * ty;
+            let o = (y * w + x) * 4;
+            rgba[o] = (img.rgba[o] as f32 * 2.0 * f).min(255.0) as u8;
+            rgba[o + 1] = (img.rgba[o + 1] as f32 * 2.0 * f).min(255.0) as u8;
+            rgba[o + 2] = 0;
+            rgba[o + 3] = img.rgba[o + 3];
+        }
+    }
+    Image { width: img.width, height: img.height, rgba }
+}
 
 /// A convex quad filled row by row (the painter draws rectangles only).
 fn quad_fill(p: &[(f32, f32)], color: u32, clip: Rect) -> Vec<DrawCmd> {

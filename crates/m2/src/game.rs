@@ -756,11 +756,10 @@ impl Game {
             under.cmds.extend(gui.draw(&self.vfs, &bw, (w as i32, h as i32)).cmds);
         }
         // The minimap's fog overlay and the camera footprint.
-        self.hud.minimap_fog = self.fog_map.as_ref().map(|f| {
-            let rgba = f.texture().iter().flat_map(|&v| [0, 0, 0, 255 - v]).collect();
-            let r = f.rect();
-            (m2_ui::Image { width: m2_render::fog::MAP_SIZE as u32, height: m2_render::fog::MAP_SIZE as u32, rgba }, [r.min[0], r.min[1], r.max[0], r.max[1]])
-        });
+        self.hud.minimap_fog = match (&self.fog_map, &self.hud.minimap) {
+            (Some(f), Some((img, m))) => Some((crate::hud::fog_minimap(img, *m, f.texture(), f.rect()), *m)),
+            _ => None,
+        };
         let corners = [(0.0, 0.0), (w as f32, 0.0), (w as f32, h as f32), (0.0, h as f32)].map(|(x, y)| self.ground_at(x, y, w, h));
         let view = if corners.iter().all(Option::is_some) { Some(corners.map(|c| c.map(|p| (p.x, p.y)).unwrap())) } else { let _ = t; None };
         let mut list = self.hud.draw(gui, &self.vfs, &self.world, view);
