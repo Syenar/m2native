@@ -87,6 +87,7 @@ other windows.
     one loaded script (it came back as the hooked address itself), so the
     newer recorders match nested calls by the call in progress on the thread,
     not by return address.
+    | `record_quests.js` | quest launches and results with the game time, script orders (Waypoint, Protect, Attack); `CLOSE_BOXES` closes message boxes at once | compared by hand with `install_single_01_ogre_walks_its_waypoints` (docs/missions.md §8) |
     | `record_combat.js` | ComputeHit (with both sides' random and cache blocks), ApplyHit, AddExperience, Health SetMax and SetValue, the hero spawn stat roll 0x66c840 with the generator before and after; load it before units spawn | `oracle_combat` and `oracle_items` in m2-game (`M2_COMBAT_RECORDING`, `;`) |
     | `record_combat.js` | ComputeHit, ApplyHit, AddExperience, Health SetMax and SetValue | `oracle_combat` in m2-game (`M2_COMBAT_RECORDING`) |
     | `record_spells.js` | The spell table (0xac0ce0); casts it drives from `<tmp>/m2oracle-<pid>-casts.txt` through the sender's own calls (cooldown 0x65bba0, multiplier 0x4de790, SpellCastUserAction 0x5ad4a0 + ApplyUserAction): candidates with defence, cooldown fraction before/after, price inputs, money; health changes 0x47ed40, filter 0x481ef0, cooldown clock 0x65ba10 | `oracle_spells` in m2-game (`M2_SPELLS_RECORDING`, files of one run joined by `;`) |

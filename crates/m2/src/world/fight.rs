@@ -290,7 +290,8 @@ impl World {
         let now = self.now();
         let killed = {
             let t = self.ents.get_mut(&target).unwrap();
-            let mut hp = Health { value: t.hp, min: 0.0, max: t.max_hp, locked: false };
+            // Health lock (script `Health lock`, cut-scenes' global lock).
+            let mut hp = Health { value: t.hp, min: 0.0, max: t.max_hp, locked: self.script.hp_locked(target) };
             hp.add(-h.dmg);
             t.hp = hp.value;
             for e in &act.effects {

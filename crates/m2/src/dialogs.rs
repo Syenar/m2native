@@ -20,6 +20,12 @@ pub enum Kind {
     InGame,
     Campaigns,
     CampaignMap { campaign: usize },
+    /// BRIEFING (BriefingWindow 0x62c6c0) of a campaign level.
+    Briefing { campaign: usize, level: usize },
+    /// QUEST_LOG over the game (`questlog`).
+    QuestLog,
+    /// OPTIONS (`optionswin`).
+    Options,
 }
 
 /// What a dialog asks the program to do.
@@ -35,11 +41,17 @@ pub enum Act {
     SaveAs(String),
     StartCampaign(usize),
     PlayLevel { campaign: usize, level: usize },
+    /// A level picked on the campaign map: its briefing first.
+    Briefing { campaign: usize, level: usize },
+    /// Back to campaign `campaign`'s map.
+    ShowMap(usize),
     OpenSave,
     OpenLoad,
     Restart,
     MainMenu,
     Exit,
+    /// The options window's answer.
+    Options(crate::optionswin::OptionsAct),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +80,10 @@ pub struct Dialog {
     battles: Vec<(String, usize, bool)>,
     /// Scroll the list to keep the selection in view (off after the wheel).
     follow: bool,
+    /// The quest log's rows (Kind::QuestLog).
+    pub quests: Option<crate::questlog::QuestLog>,
+    /// The options being edited (Kind::Options).
+    pub options: Option<crate::optionswin::OptionsWin>,
 }
 
 fn set(win: &mut Window, name: &str, prop: &str, v: Value) {
@@ -100,6 +116,8 @@ impl Dialog {
             "MENU_INGAME" => Kind::InGame,
             "CAMPAIGN_SELECT" => Kind::Campaigns,
             "CAMPAIGN_MAP" => Kind::CampaignMap { campaign: 0 },
+            "QUEST_LOG" => Kind::QuestLog,
+            "OPTIONS" => Kind::Options,
             _ => Kind::Plain,
         }
     }
@@ -124,6 +142,8 @@ impl Dialog {
             last_click: None,
             battles: Vec::new(),
             follow: true,
+            quests: None,
+            options: None,
         })
     }
 
@@ -227,6 +247,28 @@ impl Dialog {
                 set(&mut self.win, "but_start", "active", Value::Bool(c.is_some()));
             }
             Kind::CampaignMap { campaign } => self.place_battles(gui, campaign),
+            // The level's `#<name>_name` and `#<name>_desc` texts (0x62c6c0) [O].
+            Kind::Briefing { campaign, level } => {
+                if let Some(l) = self.campaigns.get(campaign).and_then(|c| c.levels.get(level)) {
+                    let title = gui.loc.resolve(&format!("#{}_name", l.name)).to_owned();
+                    let desc = gui.loc.resolve(&format!("#{}_desc", l.name)).to_owned();
+                    caption(&mut self.win, "win_title_text", &title);
+                    caption(&mut self.win, "mission_description", &desc);
+                    set(&mut self.win, "mission_description", "word_wrap", Value::Bool(true));
+                }
+            }
+            Kind::QuestLog => {
+                if let Some(q) = &self.quests {
+                    self.win.layout(self.size.0, self.size.1);
+                    q.fill(&mut self.win, gui, vfs);
+                }
+            }
+            Kind::Options => {
+                if let Some(o) = &self.options {
+                    self.win.layout(self.size.0, self.size.1);
+                    o.fill(&mut self.win, gui, vfs);
+                }
+            }
             _ => {}
         }
         self.win.layout(self.size.0, self.size.1);
@@ -335,6 +377,11 @@ impl Dialog {
 
     /// The mouse wheel scrolls the list a row per notch.
     pub fn wheel(&mut self, gui: &mut Gui, vfs: &Vfs, notches: i32) {
+        if let Some(o) = &mut self.options {
+            o.wheel(&mut self.win, gui, vfs, notches);
+            self.win.layout(self.size.0, self.size.1);
+            return;
+        }
         if list_name(&self.kind).is_none() {
             return;
         }
@@ -408,6 +455,18 @@ impl Dialog {
             return (evs, Act::None);
         }
         let evs = self.win.handle(input);
+        if let Some(o) = &mut self.options {
+            let a = o.input(&mut self.win, gui, vfs, input, &evs);
+            self.win.layout(self.size.0, self.size.1);
+            if a != crate::optionswin::OptionsAct::None {
+                return (evs, Act::Options(a));
+            }
+        }
+        if let Some(q) = &mut self.quests {
+            if q.input(&self.win, input) {
+                self.refresh(gui, vfs);
+            }
+        }
         // List rows: a press selects; a second press on the same row soon
         // after is the double click (MT_ITEM_DBL_CLICK).
         if let (Input::Down { x, y, .. }, Some(l)) = (input, list_name(&self.kind)) {
@@ -432,7 +491,7 @@ impl Dialog {
             let campaign = *campaign;
             let hit = self.battles.iter().find(|(n, _, open)| *open && self.win.rect_of(n).is_some_and(|r| r.contains(x, y))).map(|b| b.1);
             if let Some(level) = hit {
-                return (evs, Act::PlayLevel { campaign, level });
+                return (evs, Act::Briefing { campaign, level });
             }
         }
         let mut act = Act::None;
@@ -457,6 +516,8 @@ impl Dialog {
                 },
                 ("CloseWindow" | "MissionLoadBackAction", _) => Act::Close,
                 ("IngameSaveMissionAction", _) => Act::OpenSave,
+                // but_options of MENU_INGAME and MENU_MAIN.
+                ("IngameOpenOptionsAction" | "OpenOptionsWindowAction", _) => Act::Open("OPTIONS".into()),
                 ("IngameLoadMissionAction", _) => Act::OpenLoad,
                 ("MissionRestartAction", _) => Act::Restart,
                 ("OpenMainMenuAction", _) => Act::MainMenu,
@@ -464,6 +525,8 @@ impl Dialog {
                 ("SelectCampaignStartAction", _) => self.sel.map_or(Act::None, Act::StartCampaign),
                 ("SelectCampaignBackAction", _) => Act::Open("MENU_CAMPAIGN".into()),
                 ("OpenIngameMenuAction", Kind::CampaignMap { .. }) => Act::Open("MENU_CAMPAIGN".into()),
+                ("StartSelectedCampaignMissionAction", Kind::Briefing { campaign, level }) => Act::PlayLevel { campaign: *campaign, level: *level },
+                ("BackAction" | "OpenCampaignStrategicMapAction", Kind::Briefing { campaign, .. }) => Act::ShowMap(*campaign),
                 _ => Act::None,
             };
             if act != Act::None {

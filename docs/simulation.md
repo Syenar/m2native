@@ -1170,7 +1170,8 @@ ghosts; recordings `combat4a/4b-55792.jsonl`) gives [R]:
 
 ### 4.11 Open combat questions
 
-- [I] Target choice in the port is the nearest attackable enemy, not the allure order.
+- [O] Target choice follows Evaluate (gameplay.md 5.1, 4.3.5): the sensor list in gather order, ranked by the unit's target manager (hero or hero-monster), scores ≤ 0 skipped; units without a manager (towers, guards) take the first candidate. Port: `world::ability::attack_target`.
+- [O] Attacker range (4.5): a ranged action reaches `dstDe`, a melee one the mean of both `h2hDe` (0x4f7ea0); the `Da` values are where the unit walks to. Port: `World::max_reach` (guard towers have Da ≈ 0.0003 and dstDe 17).
 - [I] Where a hero's four spawn-roll draws fall among the other synced draws of a hire
   (the roll itself is recording-checked, section 4.12).
 - [I] Heroes placed by a map (not spawned) keep a zero random block in the port; a save

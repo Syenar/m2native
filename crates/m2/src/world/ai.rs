@@ -91,6 +91,9 @@ pub enum Body {
     /// Theft (0x5203a0): walk to the victim (a building's door) within
     /// the melee distance, steal (0x4d2fd0), done.
     Theft { victim: Id, walk: Option<WalkTask> },
+    /// A golem order: Waypoint, ProtectEntity, AttackEntity(InZone)
+    /// given by the mission script or a spawn program (`orders`).
+    Scripted(super::orders::Run),
 }
 
 /// A fight: the target and the chase.
@@ -118,6 +121,11 @@ pub struct Task {
 }
 
 impl Task {
+    /// A golem order's task, started by its order (`orders::execute`).
+    pub fn scripted(kind: TaskKind, body: Body) -> Task {
+        Task { kind, params: TaskParams::None, target: None, body, fight: None, started: true, ok: false }
+    }
+
     fn new(kind: TaskKind, params: TaskParams, target: Option<Id>) -> Task {
         Task { kind, params, target, body: Body::Idle, fight: None, started: false, ok: false }
     }
@@ -177,7 +185,7 @@ impl Mover for WMover<'_> {
 }
 
 /// Run `f` with the unit's mover and the task generator.
-fn with_mover<R>(w: &mut World, id: Id, f: impl FnOnce(&mut WMover<'_>, &mut Lcg) -> R) -> Option<R> {
+pub(super) fn with_mover<R>(w: &mut World, id: Id, f: impl FnOnce(&mut WMover<'_>, &mut Lcg) -> R) -> Option<R> {
     let World { nav, ents, heightmap, water, task_rng, .. } = w;
     let e = ents.get_mut(&id)?;
     let (pos, fwd) = (e.pos, e.fwd);
@@ -484,11 +492,11 @@ fn at_door(w: &World, id: Id, b: Id) -> bool {
     dist(e.pos, door) < 4.0 || dist(e.pos, b.pos) < b.def.radius + 3.0
 }
 
-fn walk_status(w: &mut World, id: Id, wk: &WalkTask) -> Status {
+pub(super) fn walk_status(w: &mut World, id: Id, wk: &WalkTask) -> Status {
     with_mover(w, id, |mv, _| wk.process(mv)).unwrap_or(Status::Failed)
 }
 
-fn stop_walk(w: &mut World, id: Id, wk: &mut WalkTask) {
+pub(super) fn stop_walk(w: &mut World, id: Id, wk: &mut WalkTask) {
     with_mover(w, id, |mv, _| wk.on_stop(mv));
 }
 
@@ -702,7 +710,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
         }
         // The fight was a sub-task of a roam: the roam ends with it. A
         // quest goes on (its Process looks at the target and the order).
-        if !matches!(t.body, Body::AttackQuest | Body::Guard { .. }) {
+        if !matches!(t.body, Body::AttackQuest | Body::Guard { .. } | Body::Scripted(_)) {
             t.ok = s == Status::Done;
             return s;
         }
@@ -827,6 +835,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
         Body::AttackQuest => quest_attack(w, id, t),
         Body::Guard { walk } => quest_guard(w, id, t, walk),
         Body::Explore { walk } => quest_explore(w, id, t, walk),
+        Body::Scripted(r) => super::orders::process(w, id, &mut t.fight, r),
         Body::Attack => Status::Done,
         Body::Cast { target, buff, cast: c, walk, repath } => cast(w, id, *target, *buff, c, walk, repath),
         Body::Theft { victim, walk } => theft(w, id, *victim, walk),
@@ -1008,6 +1017,7 @@ impl UnitEnv<'_> {
             | Body::Explore { walk: Some(wk) }
             | Body::Cast { walk: Some(wk), .. }
             | Body::Theft { walk: Some(wk), .. } => stop_walk(self.w, id, wk),
+            Body::Scripted(r) => super::orders::halt(self.w, id, r),
             Body::Hunting(HuntingTask { sub: Some(m2_game::tasks::wander::RoamSub::Walk(wk)), .. })
             | Body::Search(SearchAdventureTask { sub: Some(m2_game::tasks::wander::RoamSub::Walk(wk)), .. }) => stop_walk(self.w, id, wk),
             _ => {}
@@ -1047,7 +1057,20 @@ impl TaskPort for UnitEnv<'_> {
     fn succeeded(&mut self) -> bool {
         self.unit().and_then(|u| u.task.as_ref()).is_some_and(|t| t.ok)
     }
-    fn handles_react(&mut self, _e: Option<EntityId>) -> bool {
+    fn handles_react(&mut self, e: Option<EntityId>) -> bool {
+        let id = self.id;
+        if let Some(mut t) = self.unit_mut().and_then(|u| u.task.take()) {
+            if let Body::Scripted(r) = &mut t.body {
+                let took = super::orders::react(self.w, id, &mut t.fight, r, e.map(uid));
+                if let Some(u) = self.unit_mut() {
+                    u.task = Some(t);
+                }
+                return took;
+            }
+            if let Some(u) = self.unit_mut() {
+                u.task = Some(t);
+            }
+        }
         self.current() == Some(TaskKind::AttackEntity) || self.unit().and_then(|u| u.task.as_ref()).is_some_and(|t| t.fight.is_some())
     }
     fn label(&self) -> String {
@@ -1105,7 +1128,9 @@ impl TaskPort for UnitEnv<'_> {
     fn evaluate(&mut self, kind: TaskKind, params: &TaskParams) -> Option<Option<EntityId>> {
         evaluate(self.w, self.id, kind, params).map(|t| t.map(eid))
     }
-    fn execute_order(&mut self) {}
+    fn execute_order(&mut self) {
+        super::orders::execute(self.w, self.id);
+    }
 }
 
 impl UnitPort for UnitEnv<'_> {
@@ -1237,4 +1262,16 @@ fn site_point(b: &super::Ent, from: V2) -> V2 {
 fn near_site(w: &World, id: Id, b: Id) -> bool {
     let (Some(e), Some(b)) = (w.ents.get(&id), w.ents.get(&b)) else { return false };
     dist(e.pos, b.pos) < b.def.radius.max(2.0) + 4.0
+}
+
+/// Put `t` in place of the unit's current task (ExecuteOrder 0x4b4e40).
+pub fn replace_task(w: &mut World, id: Id, t: Task) {
+    let mut env = UnitEnv { w, id };
+    if let Some(old) = env.unit_mut().and_then(|u| u.task.take()) {
+        env.halt(old);
+    }
+    if let Some(u) = env.unit_mut() {
+        u.pending = None;
+        u.task = Some(t);
+    }
 }

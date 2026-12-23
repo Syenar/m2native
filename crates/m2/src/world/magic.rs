@@ -297,13 +297,14 @@ impl World {
         self.cast_effects(k, &s, at, &targets);
         let _ = self.kingdoms.list[k].add(Treasure::Money, -price);
         self.events.push(Event::SpellCast { kingdom: k, spell: s.name.clone() });
+        self.script.last_spell = Some(s.name.clone());
         self.events.push(Event::SpellFx { spell: s.name.clone(), at, targets: targets.clone() });
         Ok(())
     }
 
     /// 0x47f400: extortion, summon, then per target the perk and the
     /// health change.
-    fn cast_effects(&mut self, k: usize, s: &Spell, at: V2, targets: &[Id]) {
+    pub(super) fn cast_effects(&mut self, k: usize, s: &Spell, at: V2, targets: &[Id]) {
         if let Some(f) = m2_game::economy::duty::extortion_fraction(s.percent) {
             self.extort(k, f, targets);
         }

@@ -1,0 +1,169 @@
+//! The quest log (`QUEST_LOG`, Game::Ui::QuestlogWindow, ctor 0x609ac0;
+//! opened by QuestlogOpenAction 0x60a3f0 from `but_qlog` or J, filled by
+//! 0x60a5e0, a row picked by QuestSelectAction 0x60a410 → 0x609b60).
+//!
+//! The player's launched, visible quests: main quests in `LIST_mainquest`,
+//! the others in `LIST_quest`, active ones first. A row shows the title in
+//! the status colour (`GUI_QUEST_STATUS_ACTIVE/COMPLETE/FAILED`) and the
+//! status icon (`ICON_QUEST_STATUS_*`); the picked quest's title, status
+//! (`#uiQuestStatusActive/Complete/Failed`), counter text and description
+//! fill the right side. Enter, Escape and J close it (0x60a280).
+
+use m2_game::mission::QuestState;
+use m2_ui::{Gui, Input, ListItem, Value, Window};
+use m2_vfs::Vfs;
+
+use crate::world::World;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuestRow {
+    /// Index into the mission's quests.
+    pub index: usize,
+    pub main: bool,
+    pub title: String,
+    pub description: String,
+    pub counter_text: String,
+    pub state: QuestState,
+}
+
+pub fn status(s: QuestState) -> (&'static str, &'static str, &'static str) {
+    match s {
+        QuestState::Active => ("#uiQuestStatusActive", "GUI_QUEST_STATUS_ACTIVE", "ICON_QUEST_STATUS_ACTIVE"),
+        QuestState::Victory => ("#uiQuestStatusComplete", "GUI_QUEST_STATUS_COMPLETE", "ICON_QUEST_STATUS_COMPLETE"),
+        QuestState::Defeat => ("#uiQuestStatusFailed", "GUI_QUEST_STATUS_FAILED", "ICON_QUEST_STATUS_FAILED"),
+    }
+}
+
+/// The quests the log lists (0x60a5e0): launched, not hidden, the
+/// player's (no kingdom named, or the player's), active first, then in
+/// script order.
+pub fn rows(w: &World) -> Vec<QuestRow> {
+    let player = w.player.and_then(|k| w.kingdoms.list.get(k)).map(|k| k.name.to_ascii_lowercase());
+    let mut v: Vec<QuestRow> = w
+        .mission
+        .script
+        .quests
+        .iter()
+        .zip(&w.mission.quests)
+        .enumerate()
+        .filter(|(_, (q, r))| r.launched && !r.disabled && (q.data.kingdom.trim().is_empty() || player.as_deref() == Some(&q.data.kingdom.trim().to_ascii_lowercase())))
+        .map(|(i, (q, r))| QuestRow { index: i, main: q.data.main, title: q.data.title.clone(), description: q.data.description.clone(), counter_text: q.data.counter_text.clone(), state: r.state })
+        .collect();
+    v.sort_by_key(|r| (r.state != QuestState::Active, r.index));
+    v
+}
+
+pub struct QuestLog {
+    pub rows: Vec<QuestRow>,
+    /// The picked row (index into `rows`).
+    pub sel: Option<usize>,
+}
+
+impl QuestLog {
+    pub fn new(w: &World) -> QuestLog {
+        let rows = rows(w);
+        // The first main quest is picked when the window opens [I].
+        let sel = rows.iter().position(|r| r.main).or((!rows.is_empty()).then_some(0));
+        QuestLog { rows, sel }
+    }
+
+    fn list(&self, main: bool) -> Vec<usize> {
+        (0..self.rows.len()).filter(|&i| self.rows[i].main == main).collect()
+    }
+
+    pub fn fill(&self, win: &mut Window, gui: &Gui, vfs: &Vfs) {
+        for (list, main) in [("LIST_mainquest", true), ("LIST_quest", false)] {
+            let idx = self.list(main);
+            let items: Vec<ListItem> = idx
+                .iter()
+                .map(|&i| {
+                    let r = &self.rows[i];
+                    let (hint, color, icon) = status(r.state);
+                    ListItem {
+                        captions: Vec::new(),
+                        textures: Vec::new(),
+                        vars: vec![
+                            ("quest_name".into(), Value::Str(gui.loc.resolve(&r.title).to_owned())),
+                            ("quest_name_color".into(), Value::Str(color.into())),
+                            ("quest_status_icon".into(), Value::Str(icon.into())),
+                            ("panel_counter_visible".into(), Value::Bool(false)),
+                            ("hint".into(), Value::Str(hint.into())),
+                            ("tag".into(), Value::Str(r.index.to_string())),
+                        ],
+                    }
+                })
+                .collect();
+            let sel = self.sel.and_then(|s| idx.iter().position(|&i| i == s));
+            win.fill_list(gui, vfs, list, &items, sel, 0);
+        }
+        let r = self.sel.and_then(|s| self.rows.get(s));
+        let (name, st, color, text, counter) = match r {
+            Some(r) => {
+                let (s, c, _) = status(r.state);
+                (gui.loc.resolve(&r.title).to_owned(), gui.loc.resolve(s).to_owned(), c, gui.loc.resolve(&r.description).to_owned(), gui.loc.resolve(&r.counter_text).to_owned())
+            }
+            None => Default::default(),
+        };
+        win.set_var("quest_name", Value::Str(name));
+        win.set_var("quest_status_text", Value::Str(st));
+        if !color.is_empty() {
+            win.set_var("quest_status_color", Value::Str(color.into()));
+        }
+        win.set_var("quest_text", Value::Str(text));
+        // The counter's remaining value needs the quest's counter system
+        // (tags, days, raws), which the port does not run: only its text.
+        win.set_var("quest_counter_visible", Value::Bool(!counter.trim().is_empty()));
+        win.set_var("quest_counter_text", Value::Str(counter));
+        win.set_var("quest_counter_remain", Value::Str(String::new()));
+        for (n, on) in [("LIST_event_log_vis", false), ("BUT_event_log_vis", false), ("BUT_chat_log_vis", false), ("LIST_chat_log_vis", false)] {
+            win.set_var(n, Value::Bool(on));
+        }
+        if let Some(c) = win.root.find_mut("select_quest_description") {
+            c.props.set("word_wrap", Value::Bool(true));
+        }
+    }
+
+    /// A press on a row picks it. True when the window must be refilled.
+    pub fn input(&mut self, win: &Window, input: Input) -> bool {
+        let Input::Down { x, y, .. } = input else { return false };
+        for (list, main) in [("LIST_mainquest", true), ("LIST_quest", false)] {
+            if let Some(i) = win.list_item_at(list, x, y) {
+                if let Some(&r) = self.list(main).get(i) {
+                    self.sel = Some(r);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_quest_log_lists_the_launched_quests() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        for _ in 0..40 {
+            w.quant(crate::world::TICK_MS);
+        }
+        let q = QuestLog::new(&w);
+        assert!(!q.rows.is_empty(), "single_01 launches its quests at the start");
+        assert!(q.rows.iter().all(|r| w.mission.quests[r.index].launched));
+        let mut win = gui.window(&vfs, "QUEST_LOG").unwrap();
+        win.layout(1024, 768);
+        q.fill(&mut win, &gui, &vfs);
+        win.layout(1024, 768);
+        // Three rows show in each list (`i_size_rows` 3).
+        for (l, main) in [("LIST_mainquest", true), ("LIST_quest", false)] {
+            let shown = win.root.find(l).unwrap().children.iter().filter(|c| c.name.starts_with("item") && c.name != "item_selected").count();
+            assert_eq!(shown, q.rows.iter().filter(|r| r.main == main).count().min(3), "{l}");
+        }
+        assert!(!win.root.find("select_quest_name").unwrap().props.str("caption").is_empty());
+        assert_eq!(status(QuestState::Victory).2, "ICON_QUEST_STATUS_COMPLETE");
+    }
+}

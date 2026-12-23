@@ -1048,6 +1048,95 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   Pursue/Rotate like AttackEntity. BuffEntityTask: same scheme over fellows,
   path mode 2, state 0x4f8b40.
 
+##### Abilities in detail (port: `crates/m2/src/world/ability.rs`)
+
+- [O] **CastingTask is the tavern's party casting, not spell casting.**
+  Candidates (0x50f4b0, functor 0x50f9f0) exist only while the hero's party
+  id is −1: own-kingdom (code 3) buildings whose PartsBuilder (ext index
+  0x4f3ea0) has `has_casting` (+0x18) set. The sub-task is ProtectEntity in
+  the ring 0.9r..r, r = m2Radius_PresentPrize (0x4e3080 reads 0xac4d24); the
+  allure is the constant `m2HeroTargetManager_CastingTask_TotalAllure` (50);
+  MakeOffer needs a walk path (0x4f88b0); OnStart registers with the
+  PartsBuilder (0x4f6de0); notify 0x5a ends it. Hero spells run through
+  HealEntity, BuffEntity and AttackEntity with the UnitActions. Vtable
+  0x893aa4 read_bytes ev_500065ce204e72f5250f11d21643065263607bfe6008ab8efebe1d04138845d0 The port has no parties, so it never
+  evaluates (gap).
+- [O] **StationaryAttack** (vt 0x894b8c, ev_12484b3716ab54b15540f2ae8c48dcc8ba2a3f3fbd06c38e3148602e2510d779): gather 0x51f790 is the
+  sensor's enemy list (+0x6c..+0x70) through 0x51fd90 (alive by the Death
+  extender +0x18, the 0x415170 ext +0x19 flag or absent, not fogged); MakeOffer
+  0x51f280 always succeeds (no path); OnStart 0x51f760 hands the target to the
+  attacker in mode 0 (0x52bf90(target, 0), 0x52b9a0); Process 0x51f3f0 reads
+  the attacker state (+0x1c via 0x4f8b40): 1/2/3 failed, other nonzero
+  working, 0 done. The tower behaviour (vt 0x890da4) slot 15 = 0x5cf8a0
+  returns 0: no target manager, so the first candidate of the gather wins
+  (ev_daf8c635034192e126ff00fccc983252143a4187bf5b5831d17b856711dfad0a). `can_attack` (+0x90) is refreshed in notify 9 (0x4e7d80):
+  alive and not under construction (0x544290). Without a target the tower
+  starts Waiting(0.8 s).
+- [O] **AttackEntity gather** 0x50ceb0: the enemy list (+0x6c); the crazy
+  attack (`AttackEntityStaticParams` +4) takes the ally (+0x54) and fellow
+  (+0x9c) lists. Test 0x50d520: not the owner, alive, not inside, a building
+  must be attackable (0x413200 +0x75), the optional 0x70c000(0, cand), not
+  fogged (0x59bf20). Scored by the behaviour's target manager (hero TM, hero
+  monster TM), ranked, scores ≤ 0 skipped, the first MakeOffer with a path.
+- [O] **Sensor list order** (5.6): for each kingdom in kingdom order with the
+  visor's code, that kingdom's units in observer order, then buildings. The
+  fellow list is the own kingdom's units, the owner included.
+- [O] **CanUse** 0x4a2780 of a UnitAction on a target: cooldown (+0x2c), mana
+  (0x4a2190), minimum level (0x46ebc0 +0x2c ≤ level), summon cap (0x4a1cc0),
+  a `heal`-type action only on a hurt target (0x4a21f0), silence (0x66c0b0:
+  RPG +0x198 > 0 blocks mana actions), a range test for other teams
+  (0x4f7ea0: the mean of both rows' +0x50 `h2hDe` for melee), then 0x4a2670:
+  the class filter 0x4a2290 (`Target/Filter`) and the target-group tests
+  (0x4a62d0: `self` +0x35, `ally_unit` +0x36, `ally_building` +0x37,
+  `enemy_unit` +0x38, `enemy_building` +0x39). 0x70c000(mode, target): some
+  action of static alignment `mode` passes CanUse.
+- [O] **Alignment and type.** The parser 0x4a6590 reads `alignment` "harm" 0,
+  "help" 1, "buff" 2 (anything else 0) and `type` "attack" 1, "heal" 2, else
+  0. The shipped data spells the heal alignment "help" (priest_std_heal,
+  cleric_heal, …). The per-type hit test at UnitAction +0x1c + type·4
+  (installed by 0x4a2250): type 2 is 0x4a1c80, `dmg = −raw` (`fld [eax+0xbc];
+  fchs; fstp [eax+0xb8]`, read_bytes ev_4b0edc73c1c39b2db92cc5f4167b8181f091b660f01abae2ee861dc727f1af6c, inspect_native_instruction
+  ev_8a4516c6acd974142edbbee4a33a151cb97bb6201347ad51cf9d9cc20ff38eb1); types 0 and 1 (0x4a1ca0, 0x4a1c70) return 1 and keep the
+  ComputeHit damage. ApplyHit 0x4d2d80 adds the experience only when
+  |dmg| ≥ 1e-5.
+- [O] **HealEntity** (vt 0x89346c, ev_c4227d96b8b4f738d4ee808b50b92fa59266b16b2906c39d202151e3413adb0c): only owners of class
+  `healer` (tag 0xacb7a0); the fellow list through 0x50a150: health% ≤
+  m2HealEntity_PercentHealth (shipped 90), no Building extender (0x4131a0),
+  alive, not inside, not fogged, 0x70c000(1, cand). Allure
+  `(Dist + st(Danger)) + st(Heal)`, heal = 100 − hp% for the same kingdom; no
+  skip (0x40a770). MakeOffer: itself always, else an attack path mode 1
+  (0x4f8900). OnStart 0x509850: 0x52bf90(target, 1). Process 0x5091a0: done
+  without a target, on the stop flag (+0x184, notify 0x30), at full health or
+  dead; failed inside a building; attacker state 1 failed, 0 with nothing
+  pending done, 2 Pursue (0x4f77e0, the row's +0x54), 3 Rotate.
+- [O] **BuffEntity** (vt 0x8939ac, ev_ccac2ad93ddf352bc1e6a8806a172f1d125e66a80ef614357cd4b12f3fb3ecee): the fellow list through
+  0x50eaf0 (no Building extender, alive, not inside, 0x70c000(2, cand); no
+  fog or health test); allure `Dist − st(Danger)`; MakeOffer path mode 2
+  unless itself; OnStart 0x50e6e0: 0x52bf90(target, 2).
+- [O] **Theft** (vt 0x894cb4, ev_ee5a30372474740f05327898ad84416b2782cd361d36c3270a1d9a1d5c6fd845): only owners of class `rogue`
+  (0xacb768). Gather 0x520b90 walks ally, enemy, fellow, neutral through
+  0x521160 (ev_dacce4dac61de43367f88219080aa84a0b7a92e722c61f255da8321480456569): a living candidate must be a building (class
+  `building` with a Building extender) that is not a castle (0x5721c0) or a
+  guard tower (0x572280), of an enemy kingdom (code 1) and not fogged; a dead
+  candidate must be a unit whose Death state is 4 (0x552c20), not fogged.
+  Slot 16 is 0x6e49c0 (read_bytes ev_6a1bbc9999a7ab375dff074e9531a23cf09305588ef32366be692b4139043de9): scores ≤ 0 are skipped.
+  MakeOffer 0x520910: the target's position (a building's `door_p` bone), a
+  path (0x4f8890) within the rpg row's +0x4c, which is `Distance.h2hDa`
+  (0x451700 loads `Distance` at +0x4c and `Angle` at +0x38,
+  ev_16da5ab09be0abb858e166653c412eae97aea737180c7d8235be92624964f153). Process 0x5203a0: walk, rotate, steal, done. The steal
+  0x4d2fd0 takes the whole purse (a unit's two cash cards, or the building
+  cash machine's (+0x7c) cards 0 and 1, zeroed), gives it to the thief
+  (GiveMoney 0x718280), voices `theft` (0xad0a50) and plays the `theft` FX at
+  `head_fx_point`. The hero TM's theft relations are `unit ×7` (only
+  corpses), so next to a living enemy building AttackEntity (loot relation
+  `building ×2`) usually scores higher.
+- [I] Port choices: heal and buff casts are single-target (the AoE of
+  priest_hot_heal etc. is not spread); other help and buff actions only carry
+  their perks (no damage, no experience); summon actions are not cast; a unit
+  killed by no hero keeps its purse on the corpse for a rogue; corpse theft
+  uses "dead unit still in the world" for Death state 4; the enemy code of the
+  sensor lists follows the world's war table (scripts change it).
+
 #### 4.3.6 Guards, patrols, waypoints, zones, protection, repair, sleep
 
 - [O] GuardPoint (ctor 0x56e0f0): step 144, phase 0, zone 5, guard 10.

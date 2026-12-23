@@ -15,8 +15,8 @@
 //       kind "tower" (0x51f760), "heal" (0x509850), "buff" (0x50e6e0)
 //   {ev:"fellows", t, kind, owner, on, list:[{e,n,hp,max,dead}]}
 //       at the heal / buff OnStart: the owner's fellow list (+0x9c..+0xa0)
-//   {ev:"exec", t, owner, on, target, tn, st, mana_cost, cd, type, align,
-//    aoe, mana0, mana1, thp0, thp1}   UnitAction::Execute 0x4a3820
+//   {ev:"exec", t, owner, on, target, tn, st, mana_cost, cd, type, f24,
+//    align, aoe, mana0, mana1, thp0, thp1}  (run 7140 wrote +0x24 as type)   UnitAction::Execute 0x4a3820
 //   {ev:"steal", t, thief, thn, victim, vn, vdead, give:[amount..], ret}
 //       the steal 0x4d2fd0 with the GiveMoney 0x718280 amounts inside it
 //   {ev:"theft_offer", t, task, owner, on, target, tn, ret}   0x520910
@@ -104,7 +104,7 @@ Interceptor.attach(at(0x52bf90), {
 
 // UnitAction::Execute 0x4a3820(owner, target, ..): ecx = the action, its
 // static data at +0x28 (+8 mana cost, +0xc cooldown, +0x10 AoE radius,
-// +0x1c alignment, +0x24 type).
+// +0x1c alignment, +0x20 type: the hit test index of 0x4a2960).
 Interceptor.attach(at(0x4a3820), {
   onEnter(a) {
     this.r = null;
@@ -113,7 +113,7 @@ Interceptor.attach(at(0x4a3820), {
       const owner = a[0], target = a[1];
       this.owner = owner; this.target = target;
       this.r = { ev: 'exec', t: now(), owner: hex(owner), on: nameOf(owner), target: hex(target), tn: nameOf(target), st: hex(st),
-        mana_cost: u32(st, 8), cd: u32(st, 0xc), aoe: u32(st, 0x10), align: u32(st, 0x1c), type: u32(st, 0x24),
+        mana_cost: u32(st, 8), cd: u32(st, 0xc), aoe: u32(st, 0x10), align: u32(st, 0x1c), type: u32(st, 0x20), f24: u32(st, 0x24),
         mana0: mana(owner), thp0: target.isNull() ? null : hp(target) };
     } catch (e) { this.r = null; }
   },

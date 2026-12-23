@@ -193,7 +193,13 @@ impl World {
             CommodityKind::Building { entity, max_upgrade, .. } if entity.eq_ignore_ascii_case(&e.def.name) => *max_upgrade,
             _ => None,
         });
-        let max = (def.slots.len() as i64).min(if def.max_upgrade >= 0 { def.max_upgrade as i64 } else { i64::MAX }).min(shop_max.map_or(i64::MAX, |m| m - 1));
+        // The mission's `upgrades_limitations` (`max_up_level`, the level the
+        // building may reach) [I: read like the shop's max upgrade].
+        let mission_max = self.script.upgrade_limits.get(&e.def.name.to_ascii_lowercase()).copied();
+        let max = (def.slots.len() as i64)
+            .min(if def.max_upgrade >= 0 { def.max_upgrade as i64 } else { i64::MAX })
+            .min(shop_max.map_or(i64::MAX, |m| m - 1))
+            .min(mission_max.map_or(i64::MAX, |m| m - 1));
         let Some(slot) = def.slots.get(cur as usize).filter(|_| cur < max) else { return OfferState::HIDDEN };
         let cost: f32 = slot.cost.iter().filter(|(r, _)| r.eq_ignore_ascii_case("money")).map(|(_, v)| *v).sum();
         let pre = self.shops.all(CommodityType::Buildings).find_map(|(_, c)| match &c.kind {
