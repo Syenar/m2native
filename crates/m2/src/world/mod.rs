@@ -468,6 +468,9 @@ pub enum Event {
     Ask { unit: Id, event: &'static str },
     /// A multiplayer player left or dropped (`#uiMultDisconected`).
     PlayerLeft { slot: u8, kingdom: usize },
+    /// The script gave a kingdom gold (0x69b030 raises 0x6ad082; the event
+    /// log shows `#ui_Log_gold %d` for the player's, 0x5ccca0).
+    Gold { kingdom: usize, amount: f32 },
     /// LootPickup::Open (0x725f70) opened a chest: sound event 0xd
     /// (chest_opening) through 0x679e30.
     LootOpened(Id),

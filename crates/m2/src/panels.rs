@@ -23,6 +23,12 @@ use crate::world::{Event, Id, Kind, World};
 /// EventLogPanel settings (`/set/ui_event_log_panel.set`).
 pub const LOG_FADE_MS: i64 = 15_000;
 pub const LOG_MAX: usize = 5;
+/// `min_catle_money`, `treasure_day`, `attack_day` of the same file: a
+/// treasury at or under 400 gets a row at most every 5 days, the castle
+/// under attack once a day (0x5cc910).
+pub const LOG_MIN_CASTLE_MONEY: f32 = 400.0;
+pub const LOG_TREASURE_DAYS: i32 = 5;
+pub const LOG_ATTACK_DAYS: i32 = 1;
 /// EntityListPanel `update_time` (`/set/ui_entity_list_panel.set`).
 pub const HEROES_EVERY_MS: i64 = 1_000;
 
@@ -92,6 +98,10 @@ pub struct Panels {
     /// The hero list is slid in (but_entity_index_open toggles it).
     pub index_open: bool,
     pub log: Vec<LogEntry>,
+    /// The day of the last low-treasury row and of the last castle-attacked
+    /// row (EventLogPanel +0x4c / +0x54).
+    pub log_treasure_day: i32,
+    pub log_attack_day: i32,
     log_shown: Vec<(String, Option<String>)>,
     /// The entity card: whose, and its tab.
     pub card: Option<(Id, Tab)>,
@@ -214,6 +224,37 @@ impl Panels {
                     return;
                 }
                 entry(format!("research{name}"), block("#ui_Log_research", &entity_name(gui, name)), image_of(gui, &x.def.name), Some(*building), None)
+            }
+            // 0x5ccca0 on 0x6ad082: gold the script gave the player.
+            Event::Gold { kingdom, amount } => {
+                if !mine(Some(*kingdom)) {
+                    return;
+                }
+                entry(format!("gold{now}"), format!("{} {}", gui.loc.resolve("#ui_Log_gold"), *amount as i64), Some("ICON_COUNTER_GOLD".into()), None, None)
+            }
+            // 0x5ccca0 on 0x6ad00a: the player's castle hurt, at most once
+            // every `attack_day` days.
+            Event::Hit { target, .. } => {
+                let Some(x) = w.ents.get(target) else { return };
+                let day = w.days.day;
+                if !mine(x.kingdom) || !x.has_class("castle") || day < self.log_attack_day + LOG_ATTACK_DAYS {
+                    return;
+                }
+                self.log_attack_day = day;
+                entry("castle".into(), gui.loc.resolve("#ui_Log_castle").to_owned(), image_of(gui, &x.def.name), Some(*target), None)
+            }
+            // 0x5cc510 on a new day past `treasure_day` since the last: a
+            // treasury at or under `min_catle_money` gets the row. The game
+            // also attaches an advisor line (#MoreTaxes_Adviser_ask or
+            // #TreasuryEmplty_Adviser_ask drawn from xRnd::std); the port
+            // leaves it out so the world's draws stay untouched [I].
+            Event::NewDay(day) => {
+                if *day <= self.log_treasure_day + LOG_TREASURE_DAYS || w.treasury(w.player) > LOG_MIN_CASTLE_MONEY {
+                    return;
+                }
+                let Some(castle) = w.ents.values().find(|e| e.alive && mine(e.kingdom) && e.has_class("castle")) else { return };
+                self.log_treasure_day = *day;
+                entry("treasure".into(), gui.loc.resolve("#ui_Log_treasure").to_owned(), image_of(gui, &castle.def.name), Some(castle.id), None)
             }
             _ => return,
         };
@@ -676,6 +717,22 @@ mod tests {
         p.fill_log(&mut win, &gui, &vfs, w.now());
         let list = win.root.find("EVENT_LOG_LIST").unwrap();
         assert_eq!(list.children.iter().filter(|c| c.name.starts_with("item")).count(), 1);
+        // Script gold, the castle under attack (once a day) and a low
+        // treasury (at most every 5 days) get their rows (0x5ccca0, 0x5cc510).
+        let k0 = w.player.unwrap();
+        for key in ["#ui_Log_gold", "#ui_Log_castle", "#ui_Log_treasure"] {
+            assert!(gui.loc.get(key).is_some(), "{key}");
+        }
+        p.log_event(&gui, &w, &Event::Gold { kingdom: k0, amount: 250.0 });
+        assert!(p.log.last().unwrap().text.ends_with(" 250"), "{:?}", p.log.last());
+        let n = p.log.len();
+        p.log_event(&gui, &w, &Event::Hit { target: castle, attacker: castle });
+        p.log_event(&gui, &w, &Event::Hit { target: castle, attacker: castle });
+        assert_eq!(p.log.iter().filter(|e| e.key == "castle").count(), 1);
+        assert!(p.log.len() > n || p.log.len() == LOG_MAX);
+        let low = w.treasury(w.player) <= LOG_MIN_CASTLE_MONEY;
+        p.log_event(&gui, &w, &Event::NewDay(6));
+        assert_eq!(p.log.iter().any(|e| e.key == "treasure"), low);
         // A hero's backpack and actions pages have the shop's icons.
         let k = w.player.unwrap();
         let at = w.ents[&castle].pos;

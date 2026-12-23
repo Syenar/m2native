@@ -542,8 +542,9 @@ impl MissionWorld for Adapter<'_> {
             "change player gold" | "player.change_gold" | "add gold" => {
                 let gold = p.num("gold").or_else(|| p.num("value")).unwrap_or(0.0) as f32;
                 let k = p.str("kingdom").and_then(|k| self.kingdom(&k)).or(self.w.script_player());
-                if let Some(k) = k.and_then(|k| self.w.kingdoms.list.get_mut(k)) {
+                if let Some((ki, k)) = k.and_then(|ki| self.w.kingdoms.list.get_mut(ki).map(|k| (ki, k))) {
                     let _ = m2_game::economy::treasure::Keeper::add(k, m2_game::economy::treasure::Kind::Money, gold);
+                    self.w.events.push(super::Event::Gold { kingdom: ki, amount: gold });
                 }
             }
             "change fraction" => {
