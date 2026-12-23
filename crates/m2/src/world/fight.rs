@@ -136,17 +136,19 @@ pub enum Strike {
 }
 
 impl World {
-    /// The best usable harmful action against `target` (0x52bbc0 with the
+    /// The best usable action of `align` on `target` (0x52bbc0 with the
     /// CanUse subset of 0x4a2780 that the world models: cooldown, mana
-    /// (0x4a2190), minimum unit level, melee/ranged by reach).
-    fn choose_action(&self, id: Id, dist: f32, reach: (f32, f32)) -> Option<usize> {
+    /// (0x4a2190), minimum unit level, melee/ranged by reach; for help and
+    /// buff actions also the target groups, the class filter and a hurt
+    /// target for heals, `ability::can_use`).
+    fn choose_action(&self, id: Id, target: Id, dist: f32, reach: (f32, f32), align: Alignment) -> Option<usize> {
         let e = self.ents.get(&id)?;
         let rpg = e.fighter.rpg.as_ref()?;
         let now = self.now();
         let list = e.def.actions.iter().enumerate().filter_map(|(i, a)| {
-            let usable = a.alignment == Alignment::Harm
-                && a.hits_enemies()
-                && a.kind != "summon"
+            let fits = if align == Alignment::Harm { a.hits_enemies() && a.kind != "summon" } else { super::ability::can_use(self, id, i, target) };
+            let usable = a.alignment == align
+                && fits
                 && e.fighter.active.get(i).copied().unwrap_or(true)
                 && e.fighter.ready.get(i).is_none_or(|&t| now >= t)
                 && a.min_unit_level <= e.fighter.level.level
@@ -166,10 +168,29 @@ impl World {
         (r.h2h_da.max(1.0), if ranged { r.dst_da.max(r.h2h_da) } else { 0.0 })
     }
 
+    /// The Attacker's limits (0x52c170, docs/simulation.md 4.5): a ranged
+    /// action reaches `dstDe`, a melee one the mean of both `h2hDe`
+    /// (0x4f7ea0; the attacker's own against a building). Edge to edge.
+    pub fn max_reach(&self, id: Id, target: Id) -> (f32, f32) {
+        let de = |e: &super::Ent| e.def.rpg.as_ref().map(m2_game::combat::reach_of);
+        let Some(me) = self.ents.get(&id).and_then(de) else { return (2.0, 15.0) };
+        let melee = match self.ents.get(&target).filter(|t| t.kind != super::Kind::Building).and_then(de) {
+            Some(t) if target != id => (me.h2h_de + t.h2h_de) * 0.5,
+            _ => me.h2h_de,
+        };
+        (melee.max(self.reach(id).0), me.dst_de.max(self.reach(id).1))
+    }
+
     /// One step of attacking `target` from `dist` (edge to edge). Starts a
     /// swing when idle; applies its hit at the clip's `ATTACK` frame and
     /// frees the unit at the clip's end, so the cadence is the clip.
     pub fn strike(&mut self, id: Id, target: Id, dist: f32) -> Strike {
+        self.strike_as(id, target, dist, Alignment::Harm)
+    }
+
+    /// `strike` with the actions of `align` (the attacker's mode, 0x52bf90:
+    /// 0 harm, 1 help, 2 buff).
+    pub fn strike_as(&mut self, id: Id, target: Id, dist: f32, align: Alignment) -> Strike {
         let now = self.now();
         let Some(e) = self.ents.get(&id) else { return Strike::Idle };
         if let Some(sw) = e.fighter.swing.clone() {
@@ -187,8 +208,8 @@ impl World {
             }
             return Strike::Busy;
         }
-        let reach = self.reach(id);
-        let Some(i) = self.choose_action(id, dist, reach) else { return Strike::Idle };
+        let reach = self.max_reach(id, target);
+        let Some(i) = self.choose_action(id, target, dist, reach, align) else { return Strike::Idle };
         let e = &self.ents[&id];
         let a = &e.def.actions[i];
         let clips = e.def.anims.by_tag.get(&a.animation.to_ascii_lowercase()).or_else(|| e.def.anims.by_tag.get("attack"));
@@ -250,8 +271,22 @@ impl World {
         att_l.level = a.fighter.level.level;
         // Execute's divisor is ff * the weapon's timeDiff (1 without a weapon).
         let time_diff = m2_game::items::time_diff(&a.fighter.items, &self.defs.decour);
-        let h = compute_hit(&att_l, &tgt_l, act.channel, act.skill_mod, time_diff, duration, LEVEL_UP_SPEED);
-        self.add_experience(id, h.exp);
+        let mut h = compute_hit(&att_l, &tgt_l, act.channel, act.skill_mod, time_diff, duration, LEVEL_UP_SPEED);
+        match act.alignment {
+            Alignment::Harm => {}
+            // Hit test of type 2 (0x4a1c80): dmg = -raw, no defence [O].
+            Alignment::Heal if act.kind == "heal" => h.dmg = m2_sim::combat::compute_heal(&att_l, act.channel, act.skill_mod),
+            // [I] other help and buff actions only carry their effects.
+            _ => {
+                h.dmg = 0.0;
+                h.exp = 0.0;
+            }
+        }
+        if h.dmg.abs() >= 1e-5 {
+            // ApplyHit 0x4d2d80 adds the experience only for a hit that does
+            // something (|dmg| >= 1e-5).
+            self.add_experience(id, h.exp);
+        }
         let now = self.now();
         let killed = {
             let t = self.ents.get_mut(&target).unwrap();

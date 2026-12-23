@@ -26,7 +26,6 @@ use m2_game::targets::allure::{self as allure, HeroTargetManager, OrderKind, Ord
 use m2_game::targets::flags::{self as flags, FlagKind, OrderInfo};
 use m2_sim::num::st;
 
-use super::ai::{at_war, attackable, sight};
 use super::nav::dist;
 use super::{Id, World};
 
@@ -141,14 +140,7 @@ pub fn candidates(w: &World, hero: Id, kind: TaskKind) -> Vec<Id> {
         TaskKind::AttackQuest => order(FlagKind::Attack),
         TaskKind::ProtectQuest => order(FlagKind::Protect),
         TaskKind::ExploreQuest => w.flags.iter().filter(|f| f.kind == FlagKind::Explore && f.kingdom == k && !f.completed).map(|f| f.id).collect(),
-        TaskKind::AttackEntity => {
-            let r = sight(w, hero);
-            w.ents
-                .values()
-                .filter(|e| e.id != hero && attackable(e) && at_war(w, me.kingdom, e.kingdom) && dist(me.pos, e.pos) <= r)
-                .map(|e| e.id)
-                .collect()
-        }
+        TaskKind::AttackEntity => super::ability::attack_candidates(w, hero, false),
         _ => Vec::new(),
     }
 }
@@ -173,6 +165,9 @@ pub fn score(w: &World, hero: Id, kind: TaskKind, cand: Id) -> f32 {
 
 /// One task kind's Evaluate: the best offer (allure, target), if any.
 pub fn best_of(w: &World, hero: Id, kind: TaskKind) -> Option<(f32, Id)> {
+    if let Some(o) = super::ability::best_offer(w, hero, kind) {
+        return o;
+    }
     let mut c: Vec<(f32, Id)> = candidates(w, hero, kind).into_iter().map(|t| (score(w, hero, kind, t), t)).collect();
     allure::rank(&mut c);
     // vt[16] is true for all four kinds: scores <= 0 (and NaN) are skipped.

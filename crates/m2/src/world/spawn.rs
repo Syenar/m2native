@@ -191,6 +191,7 @@ impl SpawnWorld for SpawnAdapter<'_> {
             hire: Vec::new(),
             obstacles: Vec::new(),
             ruined: None,
+            tower: Default::default(),
         };
         self.w.ents.insert(id, e);
         self.w.raise_obstacles(id);

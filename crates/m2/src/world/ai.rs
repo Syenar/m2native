@@ -85,6 +85,12 @@ pub enum Body {
     Guard { walk: Option<WalkTask> },
     /// ExploreQuest (0x504520): pursue the flag, then complete it.
     Explore { walk: Option<WalkTask> },
+    /// HealEntity (0x5091a0, mode 1) or BuffEntity (0x50de60, mode 2): go
+    /// within the action's reach of the target, cast once, done.
+    Cast { target: Id, buff: bool, cast: bool, walk: Option<WalkTask>, repath: i64 },
+    /// Theft (0x5203a0): walk to the victim (a building's door) within
+    /// the melee distance, steal (0x4d2fd0), done.
+    Theft { victim: Id, walk: Option<WalkTask> },
 }
 
 /// A fight: the target and the chase.
@@ -247,8 +253,12 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
             if !(me.has_class("hero") || me.has_class("monster") || u.class == Some(m2_game::tasks::framework::BehaviourClass::HeroMonster)) {
                 return None;
             }
-            find_enemy(w, id, sight(w, id)).map(Some)
+            let crazy = matches!(params, TaskParams::Attack { a: true, .. });
+            super::ability::attack_target(w, id, crazy).map(Some)
         }
+        K::HealEntity => super::ability::heal_target(w, id).map(Some),
+        K::BuffEntity => super::ability::buff_target(w, id).map(Some),
+        K::Theft => super::ability::theft_target(w, id).map(Some),
         K::GoSafetyBuilding | K::GoSafetyBuildingFear => {
             // The fear task runs when a reflex put the unit into safety mode.
             let homeless = matches!(params, TaskParams::GoSafety { homeless: true, .. }) || kind == K::GoSafetyBuildingFear;
@@ -417,7 +427,7 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
             };
         }
         K::AttackEntity => {
-            let target = t.target.or_else(|| find_enemy(w, id, sight(w, id)));
+            let target = t.target.or_else(|| super::ability::attack_target(w, id, false));
             match target {
                 Some(target) => {
                     t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: false });
@@ -441,6 +451,18 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
                 Some(wk)
             });
             t.body = Body::Visit { purpose, walk, until: 0 };
+        }
+        K::HealEntity | K::BuffEntity => {
+            t.body = match t.target {
+                Some(target) => Body::Cast { target, buff: t.kind == K::BuffEntity, cast: false, walk: None, repath: 0 },
+                None => Body::Idle,
+            };
+        }
+        K::Theft => {
+            t.body = match t.target {
+                Some(victim) => Body::Theft { victim, walk: None },
+                None => Body::Idle,
+            };
         }
         K::RepairBuilding => {
             let at = t.target.and_then(|b| w.ents.get(&b)).map(|b| site_point(b, pos));
@@ -567,6 +589,105 @@ fn fight(w: &mut World, id: Id, f: &mut Fight) -> Status {
     }
 }
 
+/// HealEntity / BuffEntity Process (0x5091a0 / 0x50de60) with the
+/// attacker in mode 1 / 2: done when the target is gone, dead or (heal)
+/// at full health; failed when it is inside a building; pursue it into
+/// the reach of the actions, then one cast, done when the attacker is idle
+/// again. [I] failed when no action is usable before the cast (attacker
+/// state 1).
+fn cast(w: &mut World, id: Id, target: Id, buff: bool, c: &mut bool, walk: &mut Option<WalkTask>, repath: &mut i64) -> Status {
+    let now = w.now();
+    let swinging = w.ents.get(&id).is_some_and(|e| e.fighter.swing.is_some());
+    let stop = |w: &mut World, walk: &mut Option<WalkTask>| {
+        if let Some(mut wk) = walk.take() {
+            stop_walk(w, id, &mut wk);
+        }
+    };
+    let Some(t) = w.ents.get(&target).filter(|t| t.alive) else {
+        if swinging {
+            return Status::Working;
+        }
+        stop(w, walk);
+        return Status::Done;
+    };
+    if t.inside.is_some() {
+        stop(w, walk);
+        return Status::Failed;
+    }
+    if !buff && t.max_hp <= t.hp && !swinging {
+        stop(w, walk);
+        return Status::Done;
+    }
+    if *c && !swinging {
+        return Status::Done;
+    }
+    let tp = t.pos;
+    let t_radius = if target == id { 0.0 } else { t.unit.as_ref().map_or(0.5, |u| u.motion.radius) };
+    let me = &w.ents[&id];
+    let my_radius = if target == id { 0.0 } else { me.unit.as_ref().map_or(0.5, |u| u.motion.radius) };
+    let (melee, ranged) = w.reach(id);
+    let reach = melee.max(ranged);
+    let d = (dist(me.pos, tp) - t_radius - my_radius).max(0.0);
+    if !swinging && d > reach {
+        if walk.is_none() || now >= *repath {
+            stop(w, walk);
+            let mut wk = WalkTask::new(WalkParams { point: p2(tp), distance: (reach * 0.8 + t_radius + my_radius).max(0.5), stop_at_end: true });
+            with_mover(w, id, |mv, _| wk.on_start(mv));
+            *walk = Some(wk);
+            *repath = now + 700;
+        }
+        return Status::Working;
+    }
+    if walk.is_some() {
+        stop(w, walk);
+        if target != id {
+            let _ = with_mover(w, id, |mv, _| mv.rotate(p2(tp)));
+        }
+    }
+    let align = if buff { m2_game::combat::Alignment::Buff } else { m2_game::combat::Alignment::Heal };
+    match w.strike_as(id, target, d, align) {
+        super::fight::Strike::Busy => {
+            *c = true;
+            Status::Working
+        }
+        super::fight::Strike::Killed => Status::Done,
+        super::fight::Strike::Idle if *c => Status::Done,
+        super::fight::Strike::Idle => Status::Failed,
+    }
+}
+
+/// Theft Process (0x5203a0): a victim that is neither a living building
+/// nor a unit fails it; walk to it (MakeOffer 0x520910: the door of a
+/// building, within the rpg row's h2hDa), then steal and finish.
+fn theft(w: &mut World, id: Id, victim: Id, walk: &mut Option<WalkTask>) -> Status {
+    let ok = w.ents.get(&victim).is_some_and(|v| (v.alive && v.kind == Kind::Building) || v.is_unit());
+    let Some((at, reach)) = ok.then(|| super::ability::theft_point(w, id, victim)).flatten() else {
+        if let Some(mut wk) = walk.take() {
+            stop_walk(w, id, &mut wk);
+        }
+        return Status::Failed;
+    };
+    let here = w.ents.get(&id).map_or(at, |e| e.pos);
+    if dist(here, at) > reach.max(1.0) {
+        if walk.is_none() {
+            let mut wk = WalkTask::new(WalkParams { point: p2(at), distance: reach.max(1.0) * 0.9, stop_at_end: true });
+            with_mover(w, id, |mv, _| wk.on_start(mv));
+            *walk = Some(wk);
+        }
+        let s = with_mover(w, id, |mv, _| walk.as_mut().unwrap().process(mv)).unwrap_or(Status::Failed);
+        if s == Status::Failed {
+            *walk = None;
+            return Status::Failed;
+        }
+        if s == Status::Working {
+            return Status::Working;
+        }
+        *walk = None;
+    }
+    w.steal(id, victim);
+    Status::Done
+}
+
 /// Process: one step of the current task.
 fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
     if !t.started {
@@ -592,7 +713,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
         Body::RandomWalk(rw) => with_mover(w, id, |mv, _| rw.process(mv)).unwrap_or(Status::Failed),
         Body::Waiting(wt) => wt.process(now, Status::Working),
         Body::Hunting(h) => {
-            let enemy = find_enemy(w, id, sight(w, id));
+            let enemy = super::ability::attack_target(w, id, false);
             let period = w.task_set.hunting_update_time;
             let mut rng = w.task_rng;
             let r = h.update(period, now, &mut rng, |a| a == Attempt::AttackEntity && enemy.is_some());
@@ -600,7 +721,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
             roam(w, id, t, r, enemy, &mut h.sub)
         }
         Body::Search(s) => {
-            let enemy = find_enemy(w, id, sight(w, id));
+            let enemy = super::ability::attack_target(w, id, false);
             let period = w.task_set.search_adventure_update_time;
             let mut rng = w.task_rng;
             let r = s.update(period, now, &mut rng, |a| a == Attempt::AttackEntity && enemy.is_some());
@@ -707,6 +828,8 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
         Body::Guard { walk } => quest_guard(w, id, t, walk),
         Body::Explore { walk } => quest_explore(w, id, t, walk),
         Body::Attack => Status::Done,
+        Body::Cast { target, buff, cast: c, walk, repath } => cast(w, id, *target, *buff, c, walk, repath),
+        Body::Theft { victim, walk } => theft(w, id, *victim, walk),
         Body::Sleep { until } => {
             if now >= *until {
                 Status::Done
@@ -882,7 +1005,9 @@ impl UnitEnv<'_> {
             Body::Visit { walk: Some(wk), .. }
             | Body::Patrol { walk: Some(wk), .. }
             | Body::Guard { walk: Some(wk) }
-            | Body::Explore { walk: Some(wk) } => stop_walk(self.w, id, wk),
+            | Body::Explore { walk: Some(wk) }
+            | Body::Cast { walk: Some(wk), .. }
+            | Body::Theft { walk: Some(wk), .. } => stop_walk(self.w, id, wk),
             Body::Hunting(HuntingTask { sub: Some(m2_game::tasks::wander::RoamSub::Walk(wk)), .. })
             | Body::Search(SearchAdventureTask { sub: Some(m2_game::tasks::wander::RoamSub::Walk(wk)), .. }) => stop_walk(self.w, id, wk),
             _ => {}

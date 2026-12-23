@@ -116,6 +116,9 @@ pub struct ActionDef {
     pub min_unit_level: u32,
     /// Target group types (`enemy_unit`, `enemy_building`, `ally_unit`, `self`...).
     pub targets: Vec<String>,
+    /// `Target/Filter` class tags: when any is given the target needs one
+    /// of them (0x4a2290 over the def's class list).
+    pub filter: Vec<String>,
     pub effects: Vec<Effect>,
     /// The FSM tag the action plays (action_effects.xml `animation`).
     pub animation: String,
@@ -198,10 +201,17 @@ impl ActionsDb {
                     .flat_map(|t| t.children_named("Group"))
                     .flat_map(|g| g.values.iter().filter(|(k, _)| k == "type").filter_map(|(_, v)| v.as_str().map(str::to_owned)))
                     .collect();
+                let filter = a
+                    .child("Target")
+                    .into_iter()
+                    .flat_map(|t| t.children_named("Filter"))
+                    .flat_map(|g| g.values.iter().filter(|(k, _)| k == "type").filter_map(|(_, v)| v.as_str().map(str::to_owned)))
+                    .collect();
                 let def = ActionDef {
                     name: name.to_owned(),
+                    // 0x4a6590: "harm" 0, "help" 1, "buff" 2, anything else 0.
                     alignment: match tv_s(a, "alignment") {
-                        Some("heal") => Alignment::Heal,
+                        Some("help") => Alignment::Heal,
                         Some("buff") => Alignment::Buff,
                         _ => Alignment::Harm,
                     },
@@ -215,6 +225,7 @@ impl ActionsDb {
                     mana_cost: tv_f(a, "mana_cost").unwrap_or(0.0),
                     min_unit_level: tv_f(a, "minUnitLevel").unwrap_or(0.0) as u32,
                     targets,
+                    filter,
                     effects,
                     animation: anim.get(&name.to_ascii_lowercase()).cloned().unwrap_or_else(|| "attack".into()),
                 };
@@ -541,6 +552,22 @@ mod tests {
         let perks = PerkDb::load(&vfs).unwrap();
         assert!(perks.get("state_poison").is_some_and(|p| p.period == 1.0 && p.blocks[0] == PerkBlock::HealthChange(-3.0)));
         assert!(perks.perks.len() > 100, "{}", perks.perks.len());
+    }
+
+    /// `alignment` "help" is the heal alignment (0x4a6590); the help and
+    /// buff actions keep their target groups and filters.
+    #[test]
+    fn install_help_and_buff_actions() {
+        let Some(vfs) = crate::install::vfs() else { return };
+        let db = ActionsDb::load(&vfs).unwrap();
+        let mut help: Vec<_> = db.actions.values().filter(|a| a.alignment != Alignment::Harm).map(|a| (a.name.clone(), a.alignment, a.kind.clone(), a.targets.clone(), a.filter.clone())).collect();
+        help.sort_by(|a, b| a.0.cmp(&b.0));
+        assert!(help.len() > 40, "{}", help.len());
+        let p = db.get("priest_hot_heal").unwrap();
+        assert_eq!((p.alignment, p.kind.as_str()), (Alignment::Heal, "heal"));
+        assert_eq!(p.filter, ["hero", "citizen", "beast"]);
+        assert_eq!(db.get("cleric_wizdom_buff").unwrap().alignment, Alignment::Buff);
+        assert!(help.iter().any(|h| h.1 == Alignment::Heal));
     }
 
     #[test]

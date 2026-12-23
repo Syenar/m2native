@@ -70,6 +70,8 @@ pub struct DefData {
     pub purchaser: Option<Purchaser>,
     /// `HeroTargetManager` of the behaviour (allure class factors).
     pub target_manager: Option<m2_game::targets::allure::HeroTargetManager>,
+    /// `HeroMonsterTargetManager` of a monster behaviour (vt 0x88e448).
+    pub monster_tm: Option<m2_game::targets::allure::HeroMonsterTargetManager>,
     /// `EntityPrimeCost` (`{Cost ..}`, 0 without one).
     pub prime_cost: f32,
     /// `safety_emitter` extender.
@@ -261,6 +263,7 @@ impl Defs {
             purchaser: m2_game::targets::data::purchaser(&def),
             actions_on,
             target_manager: m2_game::targets::data::hero_target_manager(&def),
+            monster_tm: m2_game::targets::data::hero_monster_target_manager(&def),
             prime_cost: find_node(&def.nodes, "entityprimecost")
                 .map_or(0.0, |n| {
                     let mut p = m2_game::economy::rewards::EntityPrimeCost::default();

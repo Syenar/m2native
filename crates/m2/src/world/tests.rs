@@ -979,3 +979,123 @@ fn install_mana_potion() {
     assert!(want > 0.0);
     assert!(!w.drink_mana_potion(id), "only one potion");
 }
+
+/// Places `raw` for kingdom `k` near `p` and finishes its construction.
+fn built(w: &mut World, raw: &str, p: V2, k: usize) -> Id {
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    let _ = w.kingdoms.list[k].add(Treasure::Money, 20_000.0);
+    let at = free_spot(w, raw, p).expect("room");
+    w.command(&Command::Build { seller: castle, raw: raw.into(), x: at.x, y: at.y, fx: 1.0, fy: 0.0 });
+    let id = w.owned(k, raw).map(|e| e.id).max().expect("placed");
+    let e = w.ents.get_mut(&id).unwrap();
+    e.in_build = false;
+    e.hp = e.max_hp;
+    id
+}
+
+/// An enemy kingdom of `k` (one that has units).
+fn enemy_kingdom(w: &World, k: usize) -> usize {
+    w.ents.values().filter(|e| e.is_unit()).filter_map(|e| e.kingdom).find(|&o| ai::at_war(w, Some(k), Some(o))).expect("an enemy kingdom")
+}
+
+/// Guard towers (StationaryAttack): a finished tower shoots the first
+/// enemy of its sensor list within reach; the state saves and loads.
+#[test]
+fn install_guard_tower_fires() {
+    let Some(mut w) = single_01(4) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let foe = enemy_kingdom(&w, k);
+    quiet(&mut w);
+    let c = w.caster_point(k);
+    let tower = built(&mut w, "tower_guard", c, k);
+    assert!(w.ents[&tower].fighter.rpg.is_some(), "the tower has an RPG module");
+    let (_, ranged) = w.max_reach(tower, tower);
+    assert!(ranged > 5.0, "a tower shoots: {ranged}");
+    let tp = w.ents[&tower].pos;
+    let rat = w.spawn_unit_at("beast_rat", near_spot(&w, V2::new(tp.x + ranged * 0.5, tp.y), 3.0), Some(foe), None).expect("a rat");
+    w.ents.get_mut(&rat).unwrap().unit.as_mut().unwrap().disabled = true;
+    let hp0 = w.ents[&rat].hp;
+    let mut aimed = false;
+    for _ in 0..(20_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        aimed |= w.ents[&tower].tower.target == Some(rat);
+        if w.ents.get(&rat).is_none_or(|e| !e.alive || e.hp < hp0) {
+            break;
+        }
+    }
+    assert!(aimed, "the tower took the rat");
+    assert!(w.ents.get(&rat).is_none_or(|e| !e.alive || e.hp < hp0), "the tower hit nothing");
+    let saved = w.state().expect("save");
+    let b = World::restore(w.vfs.clone(), 0.0, &saved).expect("load");
+    assert_eq!(b.state_hash(), w.state_hash());
+    assert_eq!(b.ents[&tower].tower, w.ents[&tower].tower);
+}
+
+/// HealEntity: a priest (class `healer`) heals a hurt hero of its kingdom
+/// with a help action: health up, mana down.
+#[test]
+fn install_priest_heals_a_hurt_hero() {
+    let Some(mut w) = single_01(6) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    // Heroes without a home go to safety (0x4e6890): the guild is theirs.
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).expect("a guild");
+    let c = w.ents[&guild].pos;
+    let priest = w.spawn_unit_at("hero_priest", near_spot(&w, c, 12.0), Some(k), Some(guild)).expect("a priest");
+    let warrior = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 14.0), Some(k), Some(guild)).expect("a warrior");
+    assert!(w.ents[&priest].def.actions.iter().any(|a| a.alignment == m2_game::combat::Alignment::Heal));
+    let e = w.ents.get_mut(&warrior).unwrap();
+    e.hp = e.max_hp * 0.3;
+    e.unit.as_mut().unwrap().disabled = true;
+    let hp0 = w.ents[&warrior].hp;
+    assert_eq!(ability::heal_target(&w, priest), Some(warrior));
+    let mana0 = w.ents[&priest].fighter.mana;
+    let mut healed = false;
+    for _ in 0..(30_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        if w.ents[&warrior].hp > hp0 + 1.0 {
+            healed = true;
+            break;
+        }
+    }
+    assert!(healed, "no heal: {} of {}", w.ents[&warrior].hp, w.ents[&warrior].max_hp);
+    assert!(w.ents[&priest].fighter.mana < mana0, "the heal cost mana");
+}
+
+/// Theft: a rogue picks a corpse with gold (TheftTask allure, the
+/// `unit` theft relation x7), walks to it and takes the whole purse. Next
+/// to a living enemy building the same rogue attacks it instead (the
+/// AttackEntity allure is the higher one there).
+#[test]
+fn install_rogue_steals() {
+    let Some(mut w) = single_01(8) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let foe = enemy_kingdom(&w, k);
+    quiet(&mut w);
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).expect("a guild");
+    let c = w.ents[&guild].pos;
+    let rogue = w.spawn_unit_at("hero_rogue", near_spot(&w, c, 12.0), Some(k), Some(guild)).expect("a rogue");
+    let rp = w.ents[&rogue].pos;
+    let rat = w.spawn_unit_at("beast_rat", near_spot(&w, V2::new(rp.x + 6.0, rp.y), 3.0), Some(foe), None).expect("a rat");
+    w.ents.get_mut(&rat).unwrap().gold = 120.0;
+    w.kill(rat, None);
+    assert!(!w.ents[&rat].alive && w.ents[&rat].gold == 120.0);
+    assert_eq!(ability::theft_target(&w, rogue), Some(rat));
+    let g0 = w.ents[&rogue].gold;
+    let mut stole = false;
+    let mut asked = false;
+    for _ in 0..(20_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        asked |= w.events.iter().any(|e| *e == Event::Ask { unit: rogue, event: "theft" });
+        if w.ents.get(&rat).is_none_or(|e| e.gold == 0.0) {
+            stole = true;
+            break;
+        }
+    }
+    assert!(stole, "no theft");
+    assert_eq!(w.ents[&rogue].gold, g0 + 120.0);
+    assert!(asked, "the rogue voices the theft");
+}

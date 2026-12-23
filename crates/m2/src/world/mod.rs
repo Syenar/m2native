@@ -14,6 +14,7 @@
 //! `SpawnWorld`/`PlaceWorld` in [`spawn`], the behaviour `Env` (tasks,
 //! unit, party ports) in [`ai`].
 
+pub mod ability;
 pub mod build;
 pub mod ai;
 pub mod defs;
@@ -168,6 +169,8 @@ pub struct Ent {
     /// When a building was destroyed: its obstacles went at once, its ruin
     /// stays [`RUIN_MS`] (the SoftDeleter of 0x547eb0), then it is gone.
     pub ruined: Option<i64>,
+    /// A guard tower's StationaryAttack / Waiting state (`ability`).
+    pub tower: ability::Tower,
 }
 
 impl Ent {
@@ -428,6 +431,8 @@ pub struct World {
     pub inventions: BTreeMap<usize, BTreeSet<String>>,
     /// Global hero allure factors (`/set/ai_hero_allure_factors.set`).
     pub hero_factors: m2_game::targets::allure::HeroAllureFactors,
+    /// Global monster allure factors (`/set/ai_hero_monster_allure_factors.set`).
+    pub monster_factors: m2_game::targets::allure::HeroMonsterAllureFactors,
     /// Target scoring and flag settings (`m2gameconst.con`).
     pub target_set: m2_game::targets::consts::Settings,
     /// Diplomacy codes between kingdoms (0 neutral, 1 enemy, 2 ally, 3 the
@@ -654,6 +659,7 @@ impl World {
                 hire: Vec::new(),
             obstacles: Vec::new(),
             ruined: None,
+            tower: Default::default(),
             };
             if ent.is_unit() {
                 ent.unit = Some(Box::new(new_unit(&d, None)));
@@ -717,6 +723,7 @@ impl World {
         };
         let target_set = m2_game::targets::data::load_settings(&vfs).unwrap_or(m2_game::targets::consts::Settings::SHIPPED);
         let hero_factors = m2_game::targets::data::load_hero_factors(&vfs).unwrap_or_default();
+        let monster_factors = m2_game::targets::data::load_monster_factors(&vfs).unwrap_or_default();
         let globals = ProgramDb::load(&vfs).map_err(|e| anyhow::anyhow!("spawn programs: {e:?}"))?;
         let shops = Shops::load(&vfs).unwrap_or_default();
         let player = kingdoms.list.iter().position(|k| k.human);
@@ -760,6 +767,7 @@ impl World {
             flags: Vec::new(),
             inventions: BTreeMap::new(),
             hero_factors,
+            monster_factors,
             target_set,
             relation,
             safety,
@@ -877,6 +885,7 @@ impl World {
             hire: Vec::new(),
             obstacles: Vec::new(),
             ruined: None,
+            tower: Default::default(),
         };
         let mut e = e;
         roll_spawn_stats(&mut e, &mut self.rng);
@@ -985,6 +994,7 @@ impl World {
         self.combat_quant(now, delta);
         self.summons(now);
         self.units(now, delta);
+        self.towers();
         self.construction();
         self.reap(now);
         self.update_fog();
@@ -1257,7 +1267,14 @@ impl World {
         for f in &mut self.flags {
             f.heroes.retain(|&h| h != id);
         }
-        let loot = self.ents.get_mut(&id).map_or(0.0, |e| std::mem::take(&mut e.gold));
+        // [I] A unit killed by no hero keeps its purse on the corpse, where
+        // a rogue's Theft can take it (0x521160 takes dead units, 0x4d2fd0
+        // empties their cash cards).
+        let hero_kill = killer.and_then(|k| self.ents.get(&k)).is_some_and(|k| k.has_class("hero"));
+        let loot = match self.ents.get_mut(&id) {
+            Some(e) if hero_kill || building => std::mem::take(&mut e.gold),
+            _ => 0.0,
+        };
         if building {
             // Destroyed (BuildingDeath vt 0x8988d0, handler 0x547eb0): its
             // obstacle zones are switched off and taken out of the path
