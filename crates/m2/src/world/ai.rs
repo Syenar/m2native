@@ -33,13 +33,16 @@ use super::{Id, Kind, World};
 
 /// How far a unit sees enemies (no Sensor extender yet).
 pub const SIGHT: f32 = 18.0;
+
+/// The unit's sensor view radius (`m2sensor` ViewRadius), else [`SIGHT`].
+pub fn sight(w: &World, id: Id) -> f32 {
+    w.ents.get(&id).map(|e| e.def.view_radius).filter(|&r| r > 0.0).unwrap_or(SIGHT)
+}
 /// A peasant or taxer hides from enemies this close.
 pub const DANGER: f32 = 12.0;
 /// Peasants wander around a centre at most this far from home (their
 /// RandomWalk centre is their own position, which drifts without a bound).
 const HOME_LEASH: f32 = 35.0;
-/// Seconds between two hits of a fight.
-const HIT_PERIOD_MS: i64 = 1000;
 
 pub fn eid(id: Id) -> EntityId {
     EntityId(id as u16)
@@ -80,7 +83,6 @@ pub enum Body {
 pub struct Fight {
     pub target: Id,
     pub walk: Option<WalkTask>,
-    pub next_hit: i64,
     pub repath: i64,
     pub give_up: i64,
 }
@@ -169,12 +171,23 @@ pub fn at_war(w: &World, a: Option<usize>, b: Option<usize>) -> bool {
     }
 }
 
-/// The nearest living, visible enemy unit within `r`.
+/// Whether `e` passes the AttackEntity candidate test (0x50d520): alive
+/// (Death extender +0x18, 0x43b6e0), not inside a building (0x415590
+/// +0x21) and, for a building, attackable (Building extender +0x75,
+/// 0x413200). The fog test 0x59bf20 is not modelled.
+pub fn attackable(e: &super::Ent) -> bool {
+    e.alive && e.visible() && (e.is_unit() || e.def.is_building() && e.fighter.can_attack && e.fighter.rpg.is_some())
+}
+
+/// The nearest attackable enemy (unit or building) within `r`: the
+/// sensor's enemy list (EnemyVisor, relation 1, units and buildings) as
+/// AttackEntityTask gathers it (0x50ceb0). [I] nearest instead of the
+/// allure order.
 pub fn find_enemy(w: &World, id: Id, r: f32) -> Option<Id> {
     let me = w.ents.get(&id)?;
     let mut best: Option<(f32, Id)> = None;
     for e in w.ents.values() {
-        if e.id == id || !e.alive || !e.is_unit() || !e.visible() || !at_war(w, me.kingdom, e.kingdom) {
+        if e.id == id || !attackable(e) || !at_war(w, me.kingdom, e.kingdom) {
             continue;
         }
         let d = dist(me.pos, e.pos);
@@ -228,7 +241,7 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
             if !(me.has_class("hero") || me.has_class("monster") || u.class == Some(m2_game::tasks::framework::BehaviourClass::HeroMonster)) {
                 return None;
             }
-            find_enemy(w, id, SIGHT).map(Some)
+            find_enemy(w, id, sight(w, id)).map(Some)
         }
         K::GoSafetyBuilding | K::GoSafetyBuildingFear => {
             // The fear task runs when a reflex put the unit into safety mode.
@@ -327,10 +340,10 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
             t.body = Body::Sleep { until: now + (secs.max(1.0) * 1000.0) as i64 };
         }
         K::AttackEntity => {
-            let target = t.target.or_else(|| find_enemy(w, id, SIGHT));
+            let target = t.target.or_else(|| find_enemy(w, id, sight(w, id)));
             match target {
                 Some(target) => {
-                    t.fight = Some(Fight { target, walk: None, next_hit: now, repath: 0, give_up: now + 30_000 });
+                    t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000 });
                     t.body = Body::Attack;
                 }
                 None => t.body = Body::Idle,
@@ -427,31 +440,34 @@ fn settle(w: &mut World, id: Id, purpose: Purpose, b: Id) {
     }
 }
 
-/// One fight step: chase into reach, then hit.
+/// One fight step: chase into reach, then swing (World::strike).
 fn fight(w: &mut World, id: Id, f: &mut Fight) -> Status {
     let now = w.now();
     let Some(t) = w.ents.get(&f.target) else { return Status::Done };
-    if !t.alive || !t.visible() {
+    if !attackable(t) {
         return Status::Done;
     }
     let tp = t.pos;
-    let t_radius = t.def.radius.min(1.0);
+    let t_radius = if t.is_unit() { t.unit.as_ref().map_or(0.5, |u| u.motion.radius) } else { t.def.radius };
     let me = &w.ents[&id];
-    let reach = me.def.reach.max(1.2) + t_radius;
-    let d = dist(me.pos, tp);
-    let dmg = me.def.dps.max(1.0);
-    if d > SIGHT * 2.0 || now > f.give_up {
+    let my_radius = me.unit.as_ref().map_or(0.5, |u| u.motion.radius);
+    let swinging = me.fighter.swing.is_some();
+    let (melee, ranged) = w.reach(id);
+    let reach = melee.max(ranged);
+    // Edge to edge (0x4f7c60).
+    let d = (dist(me.pos, tp) - t_radius - my_radius).max(0.0);
+    if !swinging && (d > sight(w, id) * 2.0 || now > f.give_up) {
         if let Some(mut wk) = f.walk.take() {
             stop_walk(w, id, &mut wk);
         }
         return Status::Failed;
     }
-    if d > reach {
+    if !swinging && d > reach {
         if f.walk.is_none() || now >= f.repath {
             if let Some(mut wk) = f.walk.take() {
                 stop_walk(w, id, &mut wk);
             }
-            let mut wk = WalkTask::new(WalkParams { point: p2(tp), distance: reach * 0.8, stop_at_end: true });
+            let mut wk = WalkTask::new(WalkParams { point: p2(tp), distance: (reach * 0.8 + t_radius + my_radius).max(0.5), stop_at_end: true });
             with_mover(w, id, |mv, _| wk.on_start(mv));
             f.walk = Some(wk);
             f.repath = now + 700;
@@ -460,23 +476,17 @@ fn fight(w: &mut World, id: Id, f: &mut Fight) -> Status {
     }
     if let Some(mut wk) = f.walk.take() {
         stop_walk(w, id, &mut wk);
-        let h = with_mover(w, id, |mv, _| mv.rotate(p2(tp)));
-        let _ = h;
+        let _ = with_mover(w, id, |mv, _| mv.rotate(p2(tp)));
     }
-    if now >= f.next_hit {
-        f.next_hit = now + HIT_PERIOD_MS;
-        let killed = {
-            let t = w.ents.get_mut(&f.target).unwrap();
-            t.hp -= dmg;
-            t.hp <= 0.0
-        };
-        w.hits.push((f.target, id, dmg));
-        if killed {
-            w.kill(f.target, Some(id));
-            return Status::Done;
+    match w.strike(id, f.target, d) {
+        super::fight::Strike::Killed => Status::Done,
+        super::fight::Strike::Busy => {
+            f.give_up = f.give_up.max(now + 5000);
+            Status::Working
         }
+        // No usable action (cooling down or out of reach for all of them).
+        super::fight::Strike::Idle => Status::Working,
     }
-    Status::Working
 }
 
 /// Process: one step of the current task.
@@ -501,7 +511,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
         Body::RandomWalk(rw) => with_mover(w, id, |mv, _| rw.process(mv)).unwrap_or(Status::Failed),
         Body::Waiting(wt) => wt.process(now, Status::Working),
         Body::Hunting(h) => {
-            let enemy = find_enemy(w, id, SIGHT);
+            let enemy = find_enemy(w, id, sight(w, id));
             let period = w.task_set.hunting_update_time;
             let mut rng = w.task_rng;
             let r = h.update(period, now, &mut rng, |a| a == Attempt::AttackEntity && enemy.is_some());
@@ -509,7 +519,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
             roam(w, id, t, r, enemy, &mut h.sub)
         }
         Body::Search(s) => {
-            let enemy = find_enemy(w, id, SIGHT);
+            let enemy = find_enemy(w, id, sight(w, id));
             let period = w.task_set.search_adventure_update_time;
             let mut rng = w.task_rng;
             let r = s.update(period, now, &mut rng, |a| a == Attempt::AttackEntity && enemy.is_some());
@@ -569,6 +579,11 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 if *purpose == Purpose::Safety && find_enemy(w, id, DANGER * 1.5).is_some() {
                     *until = now + 2000;
                 }
+                // GoSafetyBuildingMovement::IsDone (0x514450): a hurt hero
+                // stays inside until healed.
+                if *purpose == Purpose::Safety && w.ents.get(&id).is_some_and(|e| e.hp < e.max_hp) {
+                    *until = (*until).max(now + 250);
+                }
                 Status::Working
             } else {
                 settle(w, id, *purpose, b);
@@ -605,7 +620,7 @@ fn roam(w: &mut World, id: Id, t: &mut Task, started: Option<Attempt>, enemy: Op
                 });
             }
             let now = w.now();
-            t.fight = Some(Fight { target, walk: None, next_hit: now, repath: 0, give_up: now + 30_000 });
+            t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000 });
             return Status::Working;
         }
     }
@@ -733,7 +748,7 @@ impl TaskPort for UnitEnv<'_> {
         if !list.contains(&TaskKind::AttackEntity) {
             return None;
         }
-        let e = find_enemy(self.w, self.id, SIGHT)?;
+        let e = find_enemy(self.w, self.id, sight(self.w, self.id))?;
         if let Some(u) = self.unit_mut() {
             u.chosen = Some(e);
         }

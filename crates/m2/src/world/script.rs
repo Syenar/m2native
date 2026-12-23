@@ -20,6 +20,58 @@ pub struct Script {
     pub next: usize,
     /// Game ms before which the next action waits.
     pub wait_until: i64,
+    /// Quests whose victory the world checks.
+    pub quests: Vec<Quest>,
+}
+
+/// An active quest with an `Annihilation` victory over a tag ("All
+/// tagged"): won when no living entity carries the tag. Its
+/// `victory_reaction` actions then run like trigger actions.
+#[derive(Debug, Clone)]
+pub struct Quest {
+    pub name: String,
+    pub tag: String,
+    pub reaction: Vec<Node>,
+    pub done: bool,
+}
+
+impl Quest {
+    /// The children of `helper/quests`.
+    pub fn parse(nodes: &[Node]) -> Vec<Quest> {
+        let mut out = Vec::new();
+        for q in nodes {
+            let active = q.child("state").and_then(|s| s.value(0)).and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("active"));
+            let at_start = q.child("launch_condition").is_some_and(|c| c.children().any(|x| x.name.eq_ignore_ascii_case("mission start")));
+            let Some(v) = q.child("victory_condition").and_then(|c| c.children().find(|x| x.name.eq_ignore_ascii_case("annihilation"))) else { continue };
+            let Some(tag) = prop(v, "Tag") else { continue };
+            if !(active && at_start) {
+                continue;
+            }
+            let reaction = q.child("victory_reaction").map(|r| r.children().cloned().collect()).unwrap_or_default();
+            out.push(Quest { name: q.name.clone(), tag: tag.to_owned(), reaction, done: false });
+        }
+        out
+    }
+}
+
+/// Check the quests' victories.
+pub fn quests(w: &mut World, now: i64) {
+    for i in 0..w.script.quests.len() {
+        if w.script.quests[i].done {
+            continue;
+        }
+        let tag = w.script.quests[i].tag.clone();
+        let tagged = w.ents.values().any(|e| e.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)));
+        let alive = w.ents.values().any(|e| e.alive && e.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)));
+        if tagged && !alive {
+            w.script.quests[i].done = true;
+            let reaction = w.script.quests[i].reaction.clone();
+            w.events.push(Event::QuestDone(w.script.quests[i].name.clone()));
+            for a in &reaction {
+                act(w, a, now);
+            }
+        }
+    }
 }
 
 fn prop<'a>(a: &'a Node, key: &str) -> Option<&'a str> {
@@ -46,7 +98,7 @@ impl Script {
                 }
             }
         }
-        Script { actions, next: 0, wait_until: 0 }
+        Script { actions, next: 0, wait_until: 0, quests: Vec::new() }
     }
 }
 

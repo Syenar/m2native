@@ -813,9 +813,11 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
 - **Getters** (RPG interface at `RPG+0x18`): `stat = cache + rnd + base`.
 - **Level multipliers:**
   ```
-  Lhp = hero ? (level+2) * 1.2 : 1          // m2ManaAndHealthGrowLevelFactor
-  Ld  = hero ? (level+5) * 0.07 : 1         // m2DPSGrowLevelFactor
+  Lhp = hero ? f32((level+2) * 1.2f) : 1    // m2ManaAndHealthGrowLevelFactor, f32 1.2 stored at 0xad0510
+  Ld  = hero ? f32((level+5) * 0.07f) : 1   // m2DPSGrowLevelFactor, f32 0.07 stored at 0xad0540
   ```
+  Both factors are f32 statics and the product is stored to an f32 local before use
+  (REA objdump listing of 0x66ca40 / 0x66cb40, evidence ev_ce719e94…).
 - **Formulas:**
   ```
   maxHealth = (base.maxHealth + base.sta + rnd.sta) * Lhp + (cache.maxHealth + cache.sta)     // 0x66ca40
@@ -832,11 +834,13 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
 
 - **`ComputeHit`** (0x4d2730). It returns untouched unless both entities have RPG and Level and `1e-6 < divisor` (NaN passes):
   ```
-  raw = f32(ff * dps(skill) * skill_mod / divisor)
-  dmg = f32((55/(def(skill) + 50) - 0.1) * raw)        // unclamped: m(0)=1, m(200)=0.12, negative above 500
-  exp = (A + 1) * m2LevelUpSpeed * max(1, 1 + 0.1*(tgt.level - att.level))
+  raw = f32(ff * f32(dps(skill)) * skill_mod / divisor)        // 0x4d2878..0x4d28a1: dps stored, ff in st(0)
+  dmg = f32((55/(def(skill) + 50f) - 0.1f) * raw)              // 50 and 0.1 are f32 consts 0x882b6c, 0x882d90
+  exp = f32(((A + 1) * m2LevelUpSpeed) * max(1, (tl - al) * 0.1f + 1))   // 0x4d28d9..0x4d2921
   ```
-- **The animation term A** (0x530c80 → 0x4c8250): the attacker's current WorkState clip `Duration(entry.speed)` = `(frames+1)/(fps*entry.speed)`. It is 0 for blend or plain animations and when there is no AnimationsFSM.
+  The results go to the out block: +0xb4 exp, +0xb8 dmg, +0xbc raw. The 0.1 is the f32
+  constant (0.100000001490116), not the double; using the double breaks the bit match.
+- **The animation term A** (0x530c80 → 0x4c8250 → animator vt+0x18 in scene.dll): the attacker's current WorkState clip `Duration(entry.speed)` = `frames / fps / entry.speed`, where `fps = f32(50 * binary speed)`, returned in st(0) with **no f32 rounding** of the quotient. Checked bit for bit on 956 recorded hits (rats: entry speed 1; ratmen: 1.2; heroes: 1.5). It is 0 for blend or plain animations and when there is no AnimationsFSM. Rust: `m2_sim::combat::clip_duration`.
 - **In `Execute`**, `divisor = ff * weapon.timeDiff` (timeDiff 1 if there is no weapon), so ff cancels. Every shipped weapon has `timeDiff = 1`, giving `raw = dps * skill_mod`.
 - **No randomness in hit resolution:** no miss, no crit, no variance. The only RNG in combat is the knockback force.
 - **`BuildHits`** (0x4a2960):
@@ -934,16 +938,73 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
 
 ### 4.8 Level [O]
 
-- `SetMaxLevel` (0x56a890) generates `P[i] = 2(i+4)² + 50` for i = 2..max (max < 101).
+- Level extender layout: +0x18 max level, +0x1c level, +0x24 experience, thresholds at +0x2c, +0x1c4 lock (set by knockback).
+- `SetMaxLevel` (0x56a890) generates `P[i] = 2(i+4)² + 50` for i = 2..max (max < 101); it returns early when locked or when max > 100.
+- **`AddExperience`** (0x56a460): nothing while locked or at the max level; else `exp = f32(exp + e)` and `CheckLevelUp`.
 - Leaving level L costs `P[L+1]` (elements start at +0x2c).
 - **`CheckLevelUp`** (0x56a160):
   - Loops while `exp >= P[level+1]`.
   - On reaching max: `exp = 0`.
-  - Otherwise subtracts the threshold.
-  - Notifies only once at the end (intermediate levels are silent).
-- `Health` handles notify 0x35 with `SetMax`, keeping the ratio.
+  - Otherwise subtracts the threshold (`exp = f32(exp - P)`).
+  - Notifies only once at the end (notify 0x35 and event 0x6ad125; intermediate levels are silent).
+- `Health` handles notify 7/0x35 (OnNotify 0x56d7a0) with `SetMax(maxHealth)` (0x56d5b0), keeping the ratio: `r = f32(cur/max)`, `cur = f32(r * newmax)`. Buildings skip it (the Building extender, index 0x4131a0, is present).
+- Level OnNotify 0x56af00: on 7/0x35 0x56a5b0 unlocks the def's per-level content; with the level-up flag it plays the FX (0x56ab20) and the trigger 0x680820.
+- There is no separate kill bonus: the only experience is the per-hit `exp` of ComputeHit, also for hits on buildings.
+- Health has no regeneration quant. HP comes back through perks (RPGModule quant 9 → perk quant 0x48ade0; e.g. `perk_regeneration` period 2, HealthChange 2), healing actions, and rest in buildings: CommodityRest (vt 0x885924, slot 4 = 0x442bd0) adds `f32((max / healingTime) * delta)` per quant while inside.
+- GoSafetyBuildingMovement (vt 0x894064): OnEnter 0x514340 waits `sleep_in_guild` (default 10 s, 0x41200000) for heroes; IsDone 0x514450 keeps a hero inside while `cur < max`.
 
-### 4.9 Open combat questions
+### 4.8a Attacking buildings [O]
+
+- AttackEntityTask's gather 0x50ceb0 builds `AttackEntityTestFunctor` (ctor 0x50d180; vtable 0x8938ec holds only the destructor 0x521080, REA objdump of .rdata, evidence ev_a4ead020…) and runs 0x50d520 over the Sensor's enemy list (+0x6c..+0x70; with is_crazy, allies +0x54 and fellows +0x9c). The sensor's EnemyVisor lists units **and buildings** of relation 1.
+- 0x50d520 keeps a candidate when it is not the owner, alive (0x43b6e0: Death extender index 0x43a5d0, +0x18), not inside a building (0x415590: +0x21 of the 0x415170 extender), and, if it has a Building extender (0x413200, index 0x4131a0), its `can_attack` byte +0x75 is set; is_crazy also needs 0x70c000; the fog test 0x59bf20 must say visible.
+- `can_attack` is set once the building's health percent is strictly above `m2Building_CanBeAttacked` (12 shipped) and never cleared (Building notify 9, 0x54b0f4).
+- Buildings have RPG rows (`<Buildings>` in rpg_params, e.g. guild_hunter maxHealth 450, no defence) and `{"Health" {value_new {rpg_building}}}`, so a hit on a building is the same ComputeHit/ApplyHit with defence 0 (recorded rat → castle and rat → peasant_house1 hits match bit for bit).
+- Destruction: health 0 → BuildingDeath (vt 0x8988d0) / 0x547eb0; the units inside come out. [U] the ruin model swap.
+
+### 4.9 Oracle verification
+
+`tools/oracle/record_combat.js` hooks ComputeHit 0x4d2730, ApplyHit 0x4d2d80,
+AddExperience 0x56a460, Health::SetMax 0x56d5b0 and Health::SetValue 0x56d260
+(with the random stat block of both sides, RPGModule index 0xa12ff0, interface
++0xec). `crates/m2-game/tests/oracle_combat.rs` (`M2_COMBAT_RECORDING`, files joined by
+`;`) replays them. On a run with heroes (warrior, marksman, mage, paladin, cleric,
+rogue), rats, greater rats, ratmen, skeletons, guards and buildings:
+
+- 956 hits: raw, damage and experience bit for bit (attacker and target levels and
+  random blocks from the recording, cache block zero).
+- 342 hits by guards and tower guards and 31 hits on heroes differ by the cache block
+  (guards' dps is base + 1, heroes' defence includes items); the cache is not recorded.
+- 1328 AddExperience calls (level, experience, level ups) and 80 SetMax calls bit for
+  bit; 23 of the SetMax arguments are the hero maxHealth formula at the new level.
+- 23020 Health::SetValue calls (clamp) bit for bit.
+
+### 4.10 Port in the playable game (`crates/m2/src/world/fight.rs`)
+
+- Each entity carries a `Fighter`: RPG blocks (`m2_game::combat::rpg_of`, random block
+  zero [I]), Level (def `Level` block), perks, per-action cooldowns, the swing in
+  progress, and `can_attack` for buildings.
+- A fight chooses the action like 0x52bbc0 (score 0x4a2670, strictly highest from -0.5)
+  among harm actions that target enemies, are off cooldown, within `minUnitLevel`, cost
+  no mana [I] and are in reach (h2hDa / dstDa edge to edge). The clip of the action's
+  FSM tag (`action_effects.xml` `animation`) times the hit at its first `ATTACK` frame
+  and frees the unit at its end, so the cadence is the clip [I: AI latency not added].
+- Ranged actions fly a missile at `missile_velocity` and apply the hit on landing.
+- ComputeHit/ApplyHit as above with `m2LevelUpSpeed` 6; level ups re-read the RPG blocks
+  and SetMax keeping the ratio (`Event::LevelUp`). AddPerk effects start perks;
+  periodic HealthChange blocks tick per period [I first tick one period in]; Skill and
+  Resistance blocks fill the cache.
+- Sensor radius is the def's `m2sensor` ViewRadius. Heroes in GoSafetyBuilding stay
+  inside until healed, healing at the shops' rest `Healing time` rate.
+- Annihilation quests ("All tagged", e.g. single_01 `destroy_roug_houses`) are won when
+  no living entity carries the tag; their victory reactions run (`Event::QuestDone`).
+
+### 4.11 Open combat questions
+
+- [I] Target choice in the port is the nearest attackable enemy, not the allure order.
+- [U] The random stat block draw at spawn; the cache block from items, castle upgrades
+  and guard bonuses.
+- [U] Mana use by actions (actions with a mana cost are not chosen in the port).
+- [U] The ruin model of destroyed map buildings (the static scene keeps drawing them).
 
 - [U] Relation codes 2 vs 3.
 - [U] The `speed` effect's second stat.

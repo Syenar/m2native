@@ -52,33 +52,48 @@ pub struct Rpg {
 }
 
 pub const MIN_DPS: f32 = 1.0; // m2MinDPS
+/// `m2ManaAndHealthGrowLevelFactor` (f32 1.2 at 0xad0510).
+pub const HEALTH_GROW: f32 = 1.2;
+/// `m2DPSGrowLevelFactor` (f32 0.07 at 0xad0540).
+pub const DPS_GROW: f32 = 0.07;
 
 impl Rpg {
     pub fn new(base: Stats, hero: bool, level: u32) -> Self {
         let z = Stats { stat: [0.0; 4], ..Stats::ZERO_ADD };
         Rpg { base, rnd: z, cache: z, hero, level }
     }
+    /// `(level + 2) * m2ManaAndHealthGrowLevelFactor` for heroes, stored to
+    /// f32 (0x66ca67..0x66ca7d; the factor is the f32 at 0xad0510).
     fn lhp(&self) -> f64 {
-        if self.hero { (self.level as f64 + 2.0) * 1.2 } else { 1.0 }
+        if self.hero { st((self.level as f64 + 2.0) * HEALTH_GROW as f64) as f64 } else { 1.0 }
     }
+    /// `(level + 5) * m2DPSGrowLevelFactor` for heroes, stored to f32
+    /// (0x66cbd0..0x66cbeb; the factor is the f32 at 0xad0540).
     fn ld(&self) -> f64 {
-        if self.hero { (self.level as f64 + 5.0) * 0.07 } else { 1.0 }
+        if self.hero { st((self.level as f64 + 5.0) * DPS_GROW as f64) as f64 } else { 1.0 }
     }
-    /// 0x66ca40
+    /// 0x66ca40: `((rnd.sta + base.sta) + base.maxHealth) * Lhp + cache`,
+    /// where the cache part is the two cache getters' sum (the first stored
+    /// to f32). The result stays in the register; callers store it.
     pub fn max_health(&self) -> f32 {
         let (b, r, c) = (&self.base, &self.rnd, &self.cache);
-        st((b.max_health as f64 + b.stat[3] as f64 + r.stat[3] as f64) * self.lhp() + (c.max_health as f64 + c.stat[3] as f64))
+        let cache = st(c.max_health as f64) as f64 + c.stat[3] as f64;
+        st(((r.stat[3] as f64 + b.stat[3] as f64) + b.max_health as f64) * self.lhp() + cache)
     }
-    /// 0x66cac0
+    /// 0x66cac0, the same shape over intellect and maxMana.
     pub fn max_mana(&self) -> f32 {
         let (b, r, c) = (&self.base, &self.rnd, &self.cache);
-        st((b.max_mana as f64 + b.stat[2] as f64 + r.stat[2] as f64) * self.lhp() + (c.max_mana as f64 + c.stat[2] as f64))
+        let cache = st(c.max_mana as f64) as f64 + c.stat[2] as f64;
+        st(((r.stat[2] as f64 + b.stat[2] as f64) + b.max_mana as f64) * self.lhp() + cache)
     }
-    /// 0x66cb40: the channel's stat is str/agi/int.
+    /// 0x66cb40: `((base.dps + st(base.stat + rnd.stat)) * Ld + cache.dps) +
+    /// st(cache.stat)`, stored to f32, at least `m2MinDPS` (NaN gives the
+    /// minimum). The channel's stat is str/agi/int.
     pub fn dps(&self, ch: Channel) -> f32 {
         let i = ch as usize;
         let (b, r, c) = (&self.base, &self.rnd, &self.cache);
-        let v = st((b.dps[i] as f64 + b.stat[i] as f64 + r.stat[i] as f64) * self.ld() + c.dps[i] as f64 + c.stat[i] as f64);
+        let s = st(b.stat[i] as f64 + r.stat[i] as f64) as f64;
+        let v = st(((b.dps[i] as f64 + s) * self.ld() + c.dps[i] as f64) + st(c.stat[i] as f64) as f64);
         if MIN_DPS > v || v.is_nan() { MIN_DPS } else { v }
     }
     /// Negative and NaN defence count as 0.
@@ -91,6 +106,9 @@ impl Rpg {
     }
 }
 
+/// The f32 constant 0.1 (0x882d90) ComputeHit uses.
+const TENTH: f64 = 0.1f32 as f64;
+
 /// `m2LevelUpSpeed`: 1.0 in code; the shipped m2gameconst.con sets 6.
 pub const LEVEL_UP_SPEED: f32 = 1.0;
 
@@ -101,17 +119,30 @@ pub struct Hit {
 }
 
 /// `ComputeHit` (0x4d2730). `anim_duration` is the attacker's current clip
-/// duration (0 without a work-state clip). In `Execute` the divisor is
+/// duration as `Duration(entry speed)` returns it in st(0) (0x4c8250 ->
+/// animator vt+0x18), not rounded ([`clip_duration`]); 0 without a
+/// work-state clip. In `Execute` the divisor is
 /// `ff * weapon.timeDiff`, so pass `weapon_time_diff` (1 for every shipped
 /// weapon).
-pub fn compute_hit(att: &Rpg, tgt: &Rpg, ch: Channel, skill_mod: f32, weapon_time_diff: f32, anim_duration: f32, level_up_speed: f32) -> Hit {
+pub fn compute_hit(att: &Rpg, tgt: &Rpg, ch: Channel, skill_mod: f32, weapon_time_diff: f32, anim_duration: f64, level_up_speed: f32) -> Hit {
     let ff = att.frequency_factor();
     let divisor = st(ff as f64 * weapon_time_diff as f64);
+    // 0x4d2878..0x4d28a1: dps is stored to f32, ff stays in the register.
     let raw = st(ff as f64 * att.dps(ch) as f64 * skill_mod as f64 / divisor as f64);
-    let dmg = st((55.0 / (tgt.defence(ch) as f64 + 50.0) - 0.1) * raw as f64);
-    let lvl = (1.0 + 0.1 * (tgt.level as f64 - att.level as f64)).max(1.0);
-    let exp = st((anim_duration as f64 + 1.0) * level_up_speed as f64 * lvl);
+    // 0x4d28a7..0x4d28c1: 50 and 0.1 are f32 constants (0x882b6c, 0x882d90).
+    let dmg = st((55.0 / (tgt.defence(ch) as f64 + 50.0) - TENTH) * raw as f64);
+    // 0x4d28d9..0x4d2921: max(1, (tl - al) * 0.1f + 1), then ((A + 1) * speed) * that.
+    let d = (tgt.level as i64 - att.level as i64) as f64 * TENTH + 1.0;
+    let lvl = if 1.0 < d { d } else { 1.0 };
+    let exp = st((anim_duration + 1.0) * level_up_speed as f64 * lvl);
     Hit { dmg, exp }
+}
+
+/// The clip duration ComputeHit reads: `frames / fps / entry_speed`, none
+/// of it rounded to f32 (only fps is an f32). Matched bit for bit against
+/// recorded experience for rats, ratmen and heroes (entry speeds 1 to 1.5).
+pub fn clip_duration(last_frame: u32, fps: f32, entry_speed: f32) -> f64 {
+    (last_frame as f64 + 1.0) / fps as f64 / entry_speed as f64
 }
 
 /// A heal ignores defence: `dmg = -raw`.
@@ -161,17 +192,71 @@ pub fn level_threshold(i: u32) -> f32 {
     (2 * (i + 4) * (i + 4) + 50) as f32
 }
 
-/// `CheckLevelUp` (0x56a160). Returns true when the level changed.
+/// `CheckLevelUp` (0x56a160) on bare values. Returns true when the level
+/// changed. See [`Level::add_experience`].
 pub fn check_level_up(level: &mut u32, exp: &mut f32, max_level: u32) -> bool {
-    let start = *level;
-    while *level < max_level && *exp >= level_threshold(*level + 1) {
-        *exp -= level_threshold(*level + 1);
-        *level += 1;
-        if *level == max_level {
-            *exp = 0.0;
+    let mut l = Level { level: *level, max: max_level, exp: *exp, locked: false };
+    let up = l.check_level_up();
+    *level = l.level;
+    *exp = l.exp;
+    up
+}
+
+/// The `Level` extender (vt 0x89b05c): +0x18 max level, +0x1c level, +0x24
+/// experience, +0x1c4 lock (set while knocked back).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Level {
+    pub level: u32,
+    pub max: u32,
+    pub exp: f32,
+    pub locked: bool,
+}
+
+impl Level {
+    /// From the def's `Level` block (`MaxLevel`, `CurrentLevel`,
+    /// `CurrentExperiens`); units without one have level 1 of 1.
+    pub fn new(level: u32, max: u32, exp: f32) -> Self {
+        Level { level, max, exp, locked: false }
+    }
+
+    /// `AddExperience` (0x56a460): nothing while locked or at the maximum;
+    /// else `exp = st(exp + e)` and [`Level::check_level_up`]. Returns the
+    /// new level when notify 0x35 (level up) was sent.
+    pub fn add_experience(&mut self, e: f32) -> Option<u32> {
+        if self.locked || self.level == self.max {
+            return None;
+        }
+        self.exp = st(self.exp as f64 + e as f64);
+        self.check_level_up().then_some(self.level)
+    }
+
+    /// `CheckLevelUp` (0x56a160): while the next threshold `P[level+1]` is
+    /// at most the experience, go up a level. Reaching the maximum zeroes
+    /// the experience; otherwise the threshold is subtracted (stored to
+    /// f32). Notify 0x35 and event 0x6ad125 are sent once, when the loop
+    /// stops after a level up; intermediate levels are silent.
+    pub fn check_level_up(&mut self) -> bool {
+        if self.locked {
+            return false;
+        }
+        let mut up = false;
+        loop {
+            let t = level_threshold(self.level + 1);
+            if !(t <= self.exp) {
+                return up;
+            }
+            self.level += 1;
+            up = true;
+            if self.level == self.max {
+                self.exp = 0.0;
+                return true;
+            }
+            self.exp = st(self.exp as f64 - t as f64);
+            if self.exp < level_threshold(self.level + 1) {
+                return true;
+            }
         }
     }
-    *level != start
 }
 
 /// Knockback force from the synced RNG: [300, 800).

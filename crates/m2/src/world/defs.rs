@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use m2_def::{EntityDef, RpgTable};
+use m2_game::combat::{actions_of, level_of, rpg_of, ActionDef, ActionsDb, AttackAnims, PerkDb};
+use m2_sim::combat::{Level, Rpg};
 use m2_game::behaviour::data::EntityBehaviour;
 use m2_game::economy::income::TreasuresGenerator;
 use m2_sdl::{Node, Value};
@@ -21,9 +23,18 @@ pub struct DefData {
     pub classes: Vec<String>,
     pub mover: Option<m2_def::FootMover>,
     pub max_health: f32,
-    pub dps: f32,
-    /// Attack reach in metres (melee or ranged).
-    pub reach: f32,
+    /// The `rpg_params.xml` row (None: no RPG module, e.g. most buildings).
+    pub rpg: Option<m2_def::RpgParams>,
+    /// Class `hero` (health and dps grow with the level).
+    pub hero: bool,
+    /// The def's `Level` block.
+    pub level: Level,
+    /// The `ActionManager` actions, resolved in unit_actions.xml.
+    pub actions: Vec<ActionDef>,
+    /// Attack clips by FSM tag (hit frame and duration).
+    pub anims: AttackAnims,
+    /// `m2sensor` view radius (metres).
+    pub view_radius: f32,
     pub behaviour: Option<EntityBehaviour>,
     /// `spawner_extender`: (`spawn_progs`, `global_spawn_progs`).
     pub spawner: Option<(String, String)>,
@@ -46,12 +57,21 @@ impl DefData {
     pub fn is_unit(&self) -> bool {
         self.mover.is_some()
     }
+    /// The unit's RPG blocks at `level`.
+    pub fn rpg_at(&self, level: u32) -> Option<Rpg> {
+        self.rpg.as_ref().map(|r| rpg_of(r, self.hero, level))
+    }
 }
 
 pub struct Defs {
     index: m2_render::scene::DefIndex,
     rpg: Option<RpgTable>,
     cache: HashMap<String, Option<Rc<DefData>>>,
+    pub actions: ActionsDb,
+    pub perks: Rc<PerkDb>,
+    /// `Healing time` of the shops' `rest` commodity (seconds to heal fully
+    /// inside a building; CommodityRest 0x442bd0).
+    pub rest_healing_time: f32,
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -95,7 +115,23 @@ fn zone_obstacles(doc: &m2_sdl::Document) -> Vec<Outline> {
 
 impl Defs {
     pub fn new(vfs: &Vfs) -> Defs {
-        Defs { index: m2_render::scene::DefIndex::new(vfs), rpg: RpgTable::load(vfs).ok(), cache: HashMap::new() }
+        let rest_healing_time = m2_game::economy::trading::Shops::load(vfs)
+            .ok()
+            .and_then(|s| {
+                s.shops.iter().flat_map(|sh| sh.list(m2_game::economy::trading::CommodityType::Rest)).find_map(|c| match c.kind {
+                    m2_game::economy::trading::CommodityKind::Rest { healing_time, .. } => healing_time,
+                    _ => None,
+                })
+            })
+            .unwrap_or(5.0);
+        Defs {
+            index: m2_render::scene::DefIndex::new(vfs),
+            rpg: RpgTable::load(vfs).ok(),
+            cache: HashMap::new(),
+            actions: ActionsDb::load(vfs).unwrap_or_default(),
+            perks: Rc::new(PerkDb::load(vfs).unwrap_or_default()),
+            rest_healing_time,
+        }
     }
 
     pub fn get(&mut self, vfs: &Vfs, name: &str) -> Option<Rc<DefData>> {
@@ -132,15 +168,24 @@ impl Defs {
             g.load(n);
             g
         });
-        let rpg = def.rpg.as_ref();
+        let hero = def.classes.iter().any(|c| c.eq_ignore_ascii_case("hero"));
+        let level = level_of(&def);
+        let actions: Vec<ActionDef> = actions_of(&def).iter().filter_map(|a| self.actions.get(a).cloned()).collect();
+        let anims = if actions.is_empty() { AttackAnims::default() } else { AttackAnims::load(vfs, &def) };
+        let view_radius = m2_game::targets::data::sensor(&def).map_or(0.0, |s| s.view_radius);
+        let max_health = def.rpg.as_ref().map_or(100.0, |r| rpg_of(r, hero, level.level).max_health()).max(1.0);
         Some(DefData {
             name: def.name.clone(),
             dir,
             classes: def.classes.clone(),
             mover: def.mover,
-            max_health: rpg.map_or(100.0, |r| max_health(r, def.classes.iter().any(|c| c.eq_ignore_ascii_case("hero")), 1)).max(1.0),
-            dps: rpg.map_or(5.0, |r| r.dps_hth.max(r.dps_range).max(r.dps_magic)),
-            reach: rpg.map_or(1.5, |r| r.distance.h2h_da.max(r.distance.dst_da)).clamp(1.0, 25.0),
+            max_health,
+            rpg: def.rpg.clone(),
+            hero,
+            level,
+            actions,
+            anims,
+            view_radius,
             behaviour: EntityBehaviour::from_def(&def),
             spawner,
             generator,
@@ -148,23 +193,5 @@ impl Defs {
             door,
             radius,
         })
-    }
-}
-
-/// Level factor of a hero's health (Majesty2.exe, a static initialiser
-/// stores 1.2 at 0xad0510).
-const HERO_HEALTH_FACTOR: f32 = 1.2;
-
-/// A unit's maximum health from its `rpg_params` row, as the unit class
-/// computes it (Majesty2.exe 0x66ca40, slot 4 of the RPG unit-class
-/// interface): stamina plus maxHealth, times (level + 2) * 1.2 for units of
-/// class `hero` (the tag at 0xacb734) and times 1 for everyone else. Perk,
-/// item and spell bonuses, added on top in the game, are not modelled.
-pub fn max_health(r: &m2_def::RpgParams, hero: bool, level: i64) -> f32 {
-    let base = r.stamina + r.max_health;
-    if hero {
-        base * (level as f32 + 2.0) * HERO_HEALTH_FACTOR
-    } else {
-        base
     }
 }

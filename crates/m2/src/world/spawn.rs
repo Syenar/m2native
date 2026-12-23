@@ -6,7 +6,7 @@ use m2_game::buildings::spawn::prereq::BuildingWorth;
 use m2_game::buildings::spawn::{BuildingSpawn, EntityId, KingdomId, PlaceWorld, ProbeId, SpawnAt, SpawnWorld, UnitSpawn};
 use m2_sim::loco::V2;
 
-use super::{nav, Event, Id, Kind, World};
+use super::{nav, Event, Fighter, Id, Kind, World};
 
 /// Kingdom index to the engine's id (0: none).
 pub fn kid(k: Option<usize>) -> KingdomId {
@@ -171,6 +171,7 @@ impl SpawnWorld for SpawnAdapter<'_> {
             alive: true,
             hp: d.max_health,
             max_hp: d.max_health,
+            fighter: Fighter::new(&d),
             gold: 0.0,
             tags: Vec::new(),
             level: 1,

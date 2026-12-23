@@ -16,6 +16,7 @@
 
 pub mod ai;
 pub mod defs;
+pub mod fight;
 pub mod nav;
 pub mod script;
 pub mod spawn;
@@ -47,6 +48,7 @@ use m2_sim::num::Lcg;
 use m2_vfs::Vfs;
 
 use defs::{DefData, Defs};
+pub use fight::Fighter;
 use nav::{Motion, Nav, Outline};
 
 pub type Id = u32;
@@ -102,6 +104,8 @@ pub struct Ent {
     pub alive: bool,
     pub hp: f32,
     pub max_hp: f32,
+    /// RPG blocks, level, perks and action cooldowns.
+    pub fighter: Fighter,
     /// Gold carried (units) or held in the building's account.
     pub gold: f32,
     pub tags: Vec<String>,
@@ -179,6 +183,10 @@ pub enum Event {
     Ambient(String),
     Spawned(Id),
     Died(Id),
+    /// A unit went up to this level.
+    LevelUp(Id, u32),
+    /// A quest's victory condition was met.
+    QuestDone(String),
     NewDay(i32),
     Message(String),
 }
@@ -225,6 +233,8 @@ pub struct World {
     /// Hits of this quant, delivered to the target's behaviour next quant:
     /// (target, attacker, damage).
     pub hits: Vec<(Id, Id, f32)>,
+    /// Missiles in flight.
+    pub missiles: Vec<fight::Missile>,
     pub script: script::Script,
     pub events: Vec<Event>,
     /// Quants run.
@@ -269,6 +279,7 @@ impl World {
         let mut zones = HashMap::new();
         let mut locals = ProgramDb::default();
         let mut script_nodes = Vec::new();
+        let mut quest_nodes: Vec<Node> = Vec::new();
         let mut days = DaysCounter::default();
         let mut diplomacy: Option<(Vec<String>, Vec<i64>)> = None;
         for doc in &docs {
@@ -344,6 +355,7 @@ impl World {
                         locals.programs.extend(n.children().map(m2_game::buildings::spawn::data::SpawnProgram::parse));
                     }
                     "helper/triggers" => script_nodes.extend(n.children().cloned()),
+                    "helper/quests" => quest_nodes.extend(n.children().cloned()),
                     _ => {}
                 }
             }
@@ -403,6 +415,7 @@ impl World {
                 alive: true,
                 hp: d.max_health,
                 max_hp: d.max_health,
+                fighter: Fighter::new(&d),
                 gold: 0.0,
                 tags: x0.tags.clone(),
                 level: 1,
@@ -451,7 +464,8 @@ impl World {
         let globals = ProgramDb::load(&vfs).map_err(|e| anyhow::anyhow!("spawn programs: {e:?}"))?;
         let shops = Shops::load(&vfs).unwrap_or_default();
         let player = kingdoms.list.iter().position(|k| k.human);
-        let script = script::Script::new(&script_nodes);
+        let mut script = script::Script::new(&script_nodes);
+        script.quests = script::Quest::parse(&quest_nodes);
         let mut w = World {
             vfs,
             dir,
@@ -480,6 +494,7 @@ impl World {
             task_set: m2_game::tasks::consts::Settings::shipped(),
             war,
             hits: Vec::new(),
+            missiles: Vec::new(),
             script,
             events: Vec::new(),
             quants: 0,
@@ -572,6 +587,7 @@ impl World {
             alive: true,
             hp: d.max_health,
             max_hp: d.max_health,
+            fighter: Fighter::new(&d),
             gold: 0.0,
             tags: Vec::new(),
             level: 1,
@@ -654,7 +670,9 @@ impl World {
             self.new_day(day);
         }
         script::run(self, now);
+        script::quests(self, now);
         self.spawners(delta);
+        self.combat_quant(now, delta);
         self.units(now, delta);
         self.reap(now);
     }
@@ -743,7 +761,7 @@ impl World {
             if let Some(b) = b.as_mut() {
                 // What the unit's sensor and the safety field would report.
                 let sense = self.sensor_due(id, now);
-                let enemy = if sense { ai::find_enemy(self, id, ai::SIGHT) } else { None };
+                let enemy = if sense { ai::find_enemy(self, id, ai::sight(self, id)) } else { None };
                 let danger = sense && ai::find_enemy(self, id, ai::DANGER).is_some();
                 let fights = matches!(
                     self.ents[&id].unit.as_ref().and_then(|u| u.class),
@@ -874,7 +892,15 @@ impl World {
             u.motion.cur = None;
             u.anim_ms = 0;
         }
+        let building = e.kind == Kind::Building;
         self.events.push(Event::Died(id));
+        if building {
+            // Destroyed (BuildingDeath vt 0x8988d0): the units inside come out.
+            let inside: Vec<Id> = self.ents.values().filter(|u| u.inside == Some(id)).map(|u| u.id).collect();
+            for u in inside {
+                ai::leave(self, u);
+            }
+        }
         if let Some(k) = killer.and_then(|k| self.ents.get_mut(&k)) {
             if k.has_class("hero") {
                 k.gold += loot;

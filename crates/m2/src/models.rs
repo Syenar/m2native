@@ -61,7 +61,7 @@ impl Models {
     pub fn build(&mut self, vfs: &Vfs, r: &mut Renderer, w: &World, d: &mut Dynamic) {
         for e in w.ents.values() {
             if !e.is_unit() {
-                if e.spawned {
+                if e.spawned && e.alive {
                     self.building(vfs, r, e, d);
                 }
                 continue;

@@ -61,6 +61,7 @@ other windows.
     | `record_buildings.js` | building health-percent hook 0x542f80 (piece direction and its draws) | `oracle_buildings` (`M2_BUILDINGS_RECORDING`) |
     | `record_finder.js` | building place finder requests, reshuffles, place tests, deliveries | `oracle_finder` (`M2_FINDER_RECORDING`) |
     | `record_economy.js` | Pay and building prices | `oracle_economy` (`M2_ECONOMY_RECORDING`) |
+    | `record_combat.js` | ComputeHit, ApplyHit, AddExperience, Health SetMax and SetValue | `oracle_combat` in m2-game (`M2_COMBAT_RECORDING`) |
 
     `M2_TARGETS_RECORDING` and `M2_BUILDINGS_RECORDING` take several files
     joined by `;`. The recordings are large and are not committed.
