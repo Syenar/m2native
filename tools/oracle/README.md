@@ -56,7 +56,7 @@ other windows.
     |---|---|---|
     | `record_behaviour.js` | behaviour first deadline, cadence, ask period, crazy and SOS draws, motive counts, safety timer | `oracle_behaviour` (`M2_BEHAVIOUR_RECORDING`) |
     | `record_tasks.js` | candidate sorts, evaluation walks, ChooseBest | `oracle_tasks` (`M2_TASKS_RECORDING`) |
-    | `record_targets.js` | target allure with the term inputs, manager factors, flag payouts, death takes and splits, GiveMoney | `oracle_targets` (`M2_TARGETS_RECORDING`) |
+    | `record_targets.js` | target allure with the term inputs (flag quests: prize, hero count, divisor, reward, statue), manager factors, Order AddHero/RemoveHero, flag payouts, death takes and splits, GiveMoney | `oracle_targets` (`M2_TARGETS_RECORDING`) |
     | `record_areas.js` | scene.dll per-area passage cost and the sum over met areas | `oracle_areas` (`M2_AREAS_RECORDING`) |
     | `record_buildings.js` | building health-percent hook 0x542f80 (piece direction and its draws) | `oracle_buildings` (`M2_BUILDINGS_RECORDING`) |
     | `record_finder.js` | building place finder requests, reshuffles, place tests, deliveries | `oracle_finder` (`M2_FINDER_RECORDING`) |
