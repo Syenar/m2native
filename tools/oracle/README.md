@@ -84,6 +84,7 @@ other windows.
     one loaded script (it came back as the hooked address itself), so the
     newer recorders match nested calls by the call in progress on the thread,
     not by return address.
+    | `record_quests.js` | quest launches and results with the game time, script orders (Waypoint, Protect, Attack); `CLOSE_BOXES` closes message boxes at once | compared by hand with `install_single_01_ogre_walks_its_waypoints` (docs/missions.md §8) |
     | `record_combat.js` | ComputeHit, ApplyHit, AddExperience, Health SetMax and SetValue | `oracle_combat` in m2-game (`M2_COMBAT_RECORDING`) |
 
     `M2_TARGETS_RECORDING` and `M2_BUILDINGS_RECORDING` take several files
