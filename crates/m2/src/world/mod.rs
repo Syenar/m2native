@@ -75,6 +75,10 @@ pub const LONG_DAY: f32 = 45.0;
 pub const TICK_MS: u32 = 50;
 /// Dead units are removed this long after dying.
 const CORPSE_MS: i64 = 8000;
+/// How long a destroyed building's ruin stays: BuildingDeath's destroyed
+/// handler 0x547eb0 hands it to the SoftDeleter (0x744ff0) with 6 s
+/// (0x40c00000).
+pub const RUIN_MS: i64 = 6000;
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -153,6 +157,11 @@ pub struct Ent {
     pub site: Option<f32>,
     /// Heroes ordered at this guild, front first (the seller's unit list).
     pub hire: Vec<m2_game::buildings::hire::production::TradeOrder>,
+    /// Its obstacles in the path network (buildings).
+    pub obstacles: Vec<u32>,
+    /// When a building was destroyed: its obstacles went at once, its ruin
+    /// stays [`RUIN_MS`] (the SoftDeleter of 0x547eb0), then it is gone.
+    pub ruined: Option<i64>,
 }
 
 impl Ent {
@@ -508,6 +517,7 @@ impl World {
         let linked: std::collections::HashSet<i64> = all.links.iter().map(|l| l.child).collect();
         let mut ents = BTreeMap::new();
         let mut outlines = Vec::new();
+        let mut owner_of: Vec<i64> = Vec::new();
         let mut max_id = 0i64;
         for e in &all.entities {
             max_id = max_id.max(e.id.unwrap_or(0));
@@ -525,6 +535,7 @@ impl World {
                     V2::new(p[0], p[1])
                 });
                 outlines.push(Outline { name: o.name.clone(), radius: o.radius, verts: verts.collect() });
+                owner_of.push(id);
             }
             let gameplay = d.is_building() && (d.spawner.is_some() || x0.nationality.is_some() || d.generator.is_some());
             if !(gameplay || d.is_unit() && d.behaviour.is_some()) {
@@ -569,6 +580,8 @@ impl World {
                 in_build: false,
                 site: None,
                 hire: Vec::new(),
+            obstacles: Vec::new(),
+            ruined: None,
             };
             if ent.is_unit() {
                 ent.unit = Some(Box::new(new_unit(&d, None)));
@@ -577,7 +590,15 @@ impl World {
         }
         let mut nav_rng = Lcg::new(seed ^ 0x5eed_0001);
         let t0 = std::time::Instant::now();
-        let nav = Nav::build(clip_world, clip_pather, &outlines, &mut nav_rng);
+        let (nav, idx) = Nav::build(clip_world, clip_pather, &outlines, &mut nav_rng);
+        for (owner, i) in owner_of.iter().zip(idx) {
+            if let (Some(e), Some(i)) = (ents.get_mut(&(*owner as Id)), i) {
+                let e: &mut Ent = e;
+                if e.kind == Kind::Building {
+                    e.obstacles.push(i);
+                }
+            }
+        }
         eprintln!(
             "world: {} entities ({} with gameplay), {} obstacles in the path network ({:.1} s)",
             all.entities.len(),
@@ -756,6 +777,8 @@ impl World {
             in_build: false,
             site: None,
             hire: Vec::new(),
+            obstacles: Vec::new(),
+            ruined: None,
         };
         self.ents.insert(id, e);
         self.events.push(Event::Spawned(id));
@@ -836,6 +859,10 @@ impl World {
         self.quants += 1;
         let now = self.now();
         let delta = self.clock.delta;
+        // Blocks queued by buildings raised or destroyed are rebuilt before
+        // this quant's path queries (the game does it at the next query,
+        // 0x100faa90, drawing from the synced randomizer).
+        self.nav.apply(&mut self.rng);
         if let Some(day) = self.days.quant(now, true, LONG_DAY) {
             self.new_day(day);
         }
@@ -1082,10 +1109,19 @@ impl World {
             u.anim_ms = 0;
         }
         let building = e.kind == Kind::Building;
+        if building {
+            e.ruined = Some(now);
+        }
+        let obs = std::mem::take(&mut e.obstacles);
         self.events.push(Event::Died(id));
         self.flag_target_died(id, killer);
         if building {
-            // Destroyed (BuildingDeath vt 0x8988d0): the units inside come out.
+            // Destroyed (BuildingDeath vt 0x8988d0, handler 0x547eb0): its
+            // obstacle zones are switched off and taken out of the path
+            // network at once (UpdatePnet -> RemoveObstacle); the ruin is
+            // deleted after RUIN_MS.
+            self.nav.remove(&obs);
+            // The units inside come out.
             let inside: Vec<Id> = self.ents.values().filter(|u| u.inside == Some(id)).map(|u| u.id).collect();
             for u in inside {
                 ai::leave(self, u);
@@ -1130,6 +1166,12 @@ impl World {
             h.u32(e.hp.to_bits());
             h.u32(e.gold.to_bits());
             h.u8(e.alive as u8);
+        }
+        if let Some(net) = &self.nav.net {
+            h.u32(net.obstacles.len() as u32);
+            h.u32(net.obstacle_free.len() as u32);
+            h.u32(net.nodes.len() as u32);
+            h.u32(net.pending.len() as u32);
         }
         h.finish()
     }

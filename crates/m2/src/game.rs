@@ -102,6 +102,8 @@ pub struct Game {
     /// Explored cells of the player's kingdom when the hidden draws were last
     /// worked out.
     fog_seen: Option<u32>,
+    /// Destroyed map buildings whose static draws are hidden.
+    ruins_hidden: usize,
     /// The campaign and level being played (names), None for a single mission.
     pub campaign: Option<(String, String)>,
     /// MENU_INGAME, SAVE_GAME or LOAD_GAME over the game; the world waits
@@ -193,6 +195,7 @@ impl Game {
             inputs: Vec::new(),
             fog_map,
             fog_seen: None,
+            ruins_hidden: 0,
             campaign: None,
             overlay: None,
             pointer: None,
@@ -265,9 +268,13 @@ impl Game {
         map.frame();
         r.set_fog(Some((map.texture(), map.uv_transform())));
         let seen = fog.map(player).map(|m| m.count());
-        if seen != self.fog_seen {
+        let gone = self.world.ents.values().filter(|e| e.ruined.is_some() && !e.spawned).count();
+        if seen != self.fog_seen || gone != self.ruins_hidden {
             self.fog_seen = seen;
-            r.set_hidden(&fog_hidden(&self.scene, |x, y| fog.fogged(player, x, y)));
+            self.ruins_hidden = gone;
+            let mut hidden = fog_hidden(&self.scene, |x, y| fog.fogged(player, x, y));
+            hide_ruins(&self.scene, &self.world, &mut hidden);
+            r.set_hidden(&hidden);
         }
     }
 
@@ -489,6 +496,19 @@ impl Game {
 
 /// Per static draw of `scene`, whether the fog hides it: the draws of each
 /// ordinary map entity whose position is `fogged`.
+/// Stop drawing the static model of a destroyed map building: its ruin is
+/// drawn with the units (`Models::build`) until it is deleted.
+pub fn hide_ruins(scene: &Scene, world: &crate::world::World, hidden: &mut [bool]) {
+    for (id, draws) in &scene.entity_draws {
+        let id = *id as crate::world::Id;
+        if world.ents.get(&id).is_some_and(|e| e.ruined.is_some() && !e.spawned) {
+            for h in &mut hidden[draws.clone()] {
+                *h = true;
+            }
+        }
+    }
+}
+
 pub fn fog_hidden(scene: &Scene, fogged: impl Fn(f32, f32) -> bool) -> Vec<bool> {
     let mut hidden = vec![false; scene.draws.len()];
     for e in &scene.fog_entities {

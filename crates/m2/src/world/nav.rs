@@ -26,6 +26,8 @@ pub const GRID: f32 = 10.0;
 pub const PROFILE_RADIUS: f32 = 0.8;
 /// Cost of an impassable obstacle for the profile (`-1` in pp_profiles, as stored).
 pub const BLOCKED: f32 = 100000.0;
+/// Per-slot costs of a building obstacle (one network, impassable).
+const COSTS: [f32; 8] = [BLOCKED, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 /// The tasks' cost limit (recorded `maxCost`, 100000): a search never
 /// crosses an obstacle.
 pub const MAX_COST: f32 = 100000.0;
@@ -36,6 +38,10 @@ pub struct Nav {
     /// Pather clipper: min x, min y, max x, max y.
     pub rect: [f32; 4],
     pub obstacles: usize,
+    /// The network changed since the map load (buildings raised or
+    /// destroyed): a save stores it whole, as it can no longer be rebuilt
+    /// from the map alone.
+    pub edited: bool,
 }
 
 /// An obstacle outline in world space, counter-clockwise.
@@ -66,6 +72,23 @@ impl Outline {
         Some(Shape::Polygon { radius: self.radius, verts })
     }
 
+    /// The shape with the vertices counter-clockwise.
+    fn ccw_shape(&self) -> Option<Shape> {
+        let mut o = Outline { name: String::new(), radius: self.radius, verts: self.verts.clone() };
+        if o.area2() < 0.0 {
+            o.verts.reverse();
+        }
+        o.shape()
+    }
+
+    /// The upgrade level a zone belongs to (`obstacle_l1_1` -> 1), if named.
+    pub fn level(&self) -> Option<i64> {
+        let n = self.name.to_ascii_lowercase();
+        let at = n.find("_l")?;
+        let digits: String = n[at + 2..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse().ok()
+    }
+
     /// Area sign (> 0 counter-clockwise).
     pub fn area2(&self) -> f32 {
         let n = self.verts.len();
@@ -78,8 +101,9 @@ impl Outline {
 }
 
 impl Nav {
-    /// Build over the world clipper `world` with these obstacles.
-    pub fn build(world: [f32; 4], pather: [f32; 4], outlines: &[Outline], rng: &mut Lcg) -> Nav {
+    /// Build over the world clipper `world` with these obstacles. Also
+    /// returns each outline's obstacle index (None when it gave none).
+    pub fn build(world: [f32; 4], pather: [f32; 4], outlines: &[Outline], rng: &mut Lcg) -> (Nav, Vec<Option<u32>>) {
         let nx = ((world[2] - world[0]) / GRID).ceil().max(1.0) as usize;
         let ny = ((world[3] - world[1]) / GRID).ceil().max(1.0) as usize;
         let mut net = Network {
@@ -97,29 +121,61 @@ impl Nav {
             obstacle_free: Vec::new(),
             node_free: Vec::new(),
             portal_free: Vec::new(),
+            pending: Vec::new(),
         };
-        let mut costs = [0.0f32; 8];
-        costs[0] = BLOCKED;
         let mut n = 0;
+        let mut idx = Vec::with_capacity(outlines.len());
         for o in outlines {
-            let mut o2 = Outline { name: String::new(), radius: o.radius, verts: o.verts.clone() };
-            if o2.area2() < 0.0 {
-                o2.verts.reverse();
-            }
-            if let Some(s) = o2.shape() {
-                if net.insert_shape(&s, &costs, false).is_some() {
-                    n += 1;
-                }
-            }
+            let i = o.ccw_shape().and_then(|s| net.insert_shape(&s, &COSTS, false)).map(|i| i as u32);
+            n += i.is_some() as usize;
+            idx.push(i);
         }
         net.build(rng);
-        Nav { net: Some(net), rect: pather, obstacles: n }
+        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false }, idx)
+    }
+
+    /// `xNetwork::InsertObstacle` (scene.dll 0x100fab60) for an entity
+    /// placed during play: each outline becomes an obstacle and its blocks
+    /// are queued for a rebuild at the next [`Nav::apply`]. Returns the
+    /// obstacle indices.
+    pub fn insert(&mut self, outlines: &[Outline]) -> Vec<u32> {
+        let Some(net) = &mut self.net else { return Vec::new() };
+        let mut out = Vec::new();
+        for o in outlines {
+            if let Some(i) = o.ccw_shape().and_then(|s| net.insert_obstacle(&s, &COSTS, false)) {
+                out.push(i as u32);
+                self.obstacles += 1;
+                self.edited = true;
+            }
+        }
+        out
+    }
+
+    /// `xNetwork::RemoveObstacle` (0x100f7f80 -> 0x100f7c80): the obstacles
+    /// stop blocking at once and their blocks are queued for a rebuild.
+    pub fn remove(&mut self, obstacles: &[u32]) {
+        let Some(net) = &mut self.net else { return };
+        for &i in obstacles {
+            if (i as usize) < net.obstacles.len() && !net.obstacles[i as usize].verts.is_empty() {
+                net.remove_obstacle(i as usize);
+                self.obstacles -= 1;
+                self.edited = true;
+            }
+        }
+    }
+
+    /// Rebuild the queued blocks (0x100faa90, which the game runs at the
+    /// start of the next path query) with the synced randomizer.
+    pub fn apply(&mut self, rng: &mut Lcg) {
+        if let Some(net) = &mut self.net {
+            net.apply_pending(rng);
+        }
     }
 
     /// No network (straight paths only).
     #[cfg(test)]
     pub fn none(pather: [f32; 4]) -> Nav {
-        Nav { net: None, rect: pather, obstacles: 0 }
+        Nav { net: None, rect: pather, obstacles: 0, edited: false }
     }
 
     /// Inside an obstacle (the obstacle the point's leaf belongs to).
@@ -324,7 +380,7 @@ mod tests {
     #[test]
     fn paths_go_around_an_obstacle() {
         let mut rng = Lcg::new(1);
-        let nav = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[square(50.0, 50.0, 10.0)], &mut rng);
+        let (nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[square(50.0, 50.0, 10.0)], &mut rng);
         assert_eq!(nav.obstacles, 1);
         assert!(nav.blocked(V2::new(50.0, 50.0)));
         assert!(!nav.blocked(V2::new(20.0, 20.0)));
@@ -333,6 +389,51 @@ mod tests {
         for w in &p {
             assert!(!nav.blocked(*w), "{w:?} inside");
         }
+    }
+
+    /// A wall across the map, from (cx, 0) to (cx, 100), with a gap at the top.
+    fn wall(cx: f32) -> Outline {
+        Outline { name: "obstacle_l0_1".into(), radius: 0.0, verts: vec![V2::new(cx - 2.0, -5.0), V2::new(cx + 2.0, -5.0), V2::new(cx + 2.0, 80.0), V2::new(cx - 2.0, 80.0)] }
+    }
+
+    fn length(p: &[V2]) -> f32 {
+        p.windows(2).map(|w| dist(w[0], w[1])).sum()
+    }
+
+    #[test]
+    fn raised_and_removed_obstacles_change_paths() {
+        let mut rng = Lcg::new(7);
+        let (mut nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[], &mut rng);
+        let (a, b) = (V2::new(30.0, 20.0), V2::new(70.0, 20.0));
+        let straight = length(&nav.path(a, b, PROFILE_RADIUS).unwrap());
+        assert!((straight - 40.0).abs() < 0.5, "{straight}");
+        let ids = nav.insert(&[wall(50.0)]);
+        assert_eq!(ids.len(), 1);
+        assert!(nav.edited);
+        // Blocking at once; the path network after the queued rebuild.
+        assert!(nav.blocked(V2::new(50.0, 20.0)));
+        assert_eq!(nav.net.as_ref().unwrap().pending.len(), 1);
+        nav.apply(&mut rng);
+        assert!(nav.net.as_ref().unwrap().pending.is_empty());
+        let around = nav.path(a, b, PROFILE_RADIUS).unwrap();
+        assert!(length(&around) > 100.0, "{around:?}");
+        for w in &around {
+            assert!(!nav.blocked(*w), "{w:?} inside");
+        }
+        nav.remove(&ids);
+        assert!(!nav.blocked(V2::new(50.0, 20.0)));
+        nav.apply(&mut rng);
+        let again = length(&nav.path(a, b, PROFILE_RADIUS).unwrap());
+        assert!((again - 40.0).abs() < 0.5, "{again}");
+        // The freed slot is reused by the next insert (last freed first).
+        assert_eq!(nav.insert(&[wall(60.0)]), ids);
+    }
+
+    #[test]
+    fn zone_levels() {
+        assert_eq!(wall(0.0).level(), Some(0));
+        assert_eq!(Outline { name: "obstacle_l12_3".into(), radius: 0.0, verts: vec![] }.level(), Some(12));
+        assert_eq!(Outline { name: "obstacle".into(), radius: 0.0, verts: vec![] }.level(), None);
     }
 
     #[test]

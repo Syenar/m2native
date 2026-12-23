@@ -327,6 +327,9 @@ pub struct Scene {
     /// follows the fog (ordinary entities, hidden while their spot is
     /// unexplored), each with its range of `draws`.
     pub fog_entities: Vec<FogEntity>,
+    /// Every placed map entity with an id and its range of `draws` (models
+    /// only), so the game can stop drawing one (a destroyed building).
+    pub entity_draws: Vec<(i64, std::ops::Range<usize>)>,
     texture_names: HashMap<String, Option<usize>>,
 }
 
@@ -405,6 +408,7 @@ impl Scene {
             fx: Vec::new(),
             fog: None,
             fog_entities: Vec::new(),
+            entity_draws: Vec::new(),
             texture_names: HashMap::new(),
         }
     }
@@ -862,6 +866,9 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
             s.castle = Some((Vec3::from(w.pos), door));
         }
         placed += add_model(vfs, &mut s, model, &w, extra, opts) as usize;
+        if let (Some(id), true) = (e.id, s.draws.len() > first_draw) {
+            s.entity_draws.push((id, first_draw..s.draws.len()));
+        }
         if follows_fog && s.draws.len() > first_draw {
             s.fog_entities.push(FogEntity { draws: first_draw..s.draws.len(), pos: [w.pos[0], w.pos[1]] });
         }

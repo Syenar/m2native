@@ -215,6 +215,11 @@ impl World {
         e.upgrade = Some(cur + 1);
         e.in_build = true;
         e.site = Some(e.hp / e.max_hp * 100.0);
+        // The next level's zones (the upgrade's model; [I] when the game
+        // swaps them).
+        if !e.def.obstacles.is_empty() {
+            self.raise_obstacles(b);
+        }
         true
     }
 
@@ -270,6 +275,42 @@ impl World {
                 self.spawn_unit_at(&o.name, at, k, Some(id));
             }
         }
+    }
+
+    /// A building's obstacle zones in world space for upgrade `level`:
+    /// unnamed zones and those of the highest `_lN` level not above it (a
+    /// map instance lists the other levels' zones in `areadisable`; [I] for
+    /// buildings raised in play).
+    pub fn building_outlines(&self, id: Id, level: i64) -> Vec<super::nav::Outline> {
+        let Some(e) = self.ents.get(&id) else { return Vec::new() };
+        let lv = e.def.obstacles.iter().filter_map(|o| o.level()).filter(|&l| l <= level).max();
+        let side = V2::new(-e.fwd.y, e.fwd.x);
+        e.def
+            .obstacles
+            .iter()
+            .filter(|o| o.level().is_none() || o.level() == lv)
+            .map(|o| super::nav::Outline {
+                name: o.name.clone(),
+                radius: o.radius,
+                verts: o.verts.iter().map(|v| V2::new(e.pos.x + v.x * e.fwd.x + v.y * side.x, e.pos.y + v.x * e.fwd.y + v.y * side.y)).collect(),
+            })
+            .collect()
+    }
+
+    /// Put a building placed during play into the path network
+    /// (`eZones::OnPnetInside` scene 0x10096db0 -> `xNetwork::InsertObstacle`
+    /// 0x100fab60), replacing the obstacles it had.
+    pub fn raise_obstacles(&mut self, id: Id) {
+        let Some(e) = self.ents.get_mut(&id) else { return };
+        if !e.alive || e.kind != Kind::Building {
+            return;
+        }
+        let old = std::mem::take(&mut e.obstacles);
+        let level = e.upgrade.unwrap_or(0);
+        self.nav.remove(&old);
+        let outlines = self.building_outlines(id, level);
+        let new = self.nav.insert(&outlines);
+        self.ents.get_mut(&id).unwrap().obstacles = new;
     }
 
     /// Buildings under construction reaching full health are complete.

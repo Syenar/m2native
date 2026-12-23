@@ -104,6 +104,7 @@ pub fn network(inp: &Value) -> (Network, Lcg) {
         obstacle_free: Vec::new(),
         node_free: Vec::new(),
         portal_free: Vec::new(),
+        pending: Vec::new(),
     };
     let rng = Lcg { state: u(&inp["rng"][0]), counter: u(&inp["rng"][1]) };
     (net, rng)

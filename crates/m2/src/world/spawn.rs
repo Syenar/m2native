@@ -189,8 +189,11 @@ impl SpawnWorld for SpawnAdapter<'_> {
             in_build: false,
             site: None,
             hire: Vec::new(),
+            obstacles: Vec::new(),
+            ruined: None,
         };
         self.w.ents.insert(id, e);
+        self.w.raise_obstacles(id);
         self.w.events.push(Event::Spawned(id));
         Some(id)
     }

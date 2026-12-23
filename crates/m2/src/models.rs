@@ -72,6 +72,11 @@ impl Models {
             if !e.is_unit() {
                 if e.spawned && e.alive {
                     self.building(vfs, r, e, d);
+                } else if e.ruined.is_some_and(|t| w.now() - t < crate::world::RUIN_MS) {
+                    // The ruin: at 0 % every breakable piece has broken
+                    // off (0x53fdb0); what stays stands until the
+                    // SoftDeleter takes the building away.
+                    self.site_at(vfs, r, &e.def.name, &e.def.dir, e.upgrade.unwrap_or(0) as i32, Some((100.0, 0.0, false)), e.pos, e.z, e.fwd, d);
                 }
                 continue;
             }
@@ -154,6 +159,11 @@ impl Models {
                 }
                 if !in_build {
                     pieces::complete(&mut parts, upgrade);
+                }
+                if pct < from {
+                    // Damage (0x5485c0): with no hit point the top breaks
+                    // first; at 0 % every breakable piece has gone.
+                    pieces::fall(&mut parts, upgrade, from, pct, [0.0, 0.0, 1000.0], &mut -1.0);
                 }
                 st.set_health(pct as f64);
                 st

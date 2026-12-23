@@ -694,10 +694,91 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
 
 ### 3.5 Dynamic updates [O]
 
-- Insert/remove obstacle and landscape change queue dirty rects per network.
-- `apply_pending` (0x100faa90) runs at the start of each network query and rebuilds affected blocks [U internals 0x100f9210/0x100fa1c0/0x100f6860].
+Labels in this section: **observed** = read in REA (live MCP call, its
+Evidence id given); **oracle-checked** = also replayed against a recording of
+the real game; **[unconfirmed]** = inferred, not seen.
+
+- **Entity zones become obstacles** through `eZones::OnPnetInside`
+  (scene 0x10096db0, observed: REA pseudocode ev_148ab6cc…): with the
+  zones' "in network" bit (`eZones+0xdf` bit 0) set, every zone with flag
+  0x40 and an enabled bit is cloned and inserted with
+  `xNetwork::InsertObstacle`; with the bit clear each zone's obstacle is
+  removed and its clone freed. The bit is set by `OnStationary` (scene
+  0x10096f90) for zones marked stationary (bit 0x10) and by `PnetInside`
+  (0x10096f50); `UpdatePnet` (0x100971b0) removes and re-inserts.
+  Buildings are stationary from placement [unconfirmed]; units insert their zones too
+  (below).
+- **`xNetwork::InsertObstacle`** (0x100fab60, observed: ev_89b629f8…) runs
+  the per-network insert 0x100f9fa0 (observed: ev_6857d6a4…) on every
+  network and, when it returns an index, queues that obstacle's block
+  rectangle `{x0, y0, x1, y1}` on the network's rebuild queue (`net+0xe4`,
+  16-byte entries). 0x100f9fa0 sets obstacle flag bit 1 ("unit") for a
+  unit's zone (owner `+0xb7` bit 0) after the shape insert 0x100f96f0.
+  Terrain regions (id -1, owned boxes) go straight to 0x100f96f0 from the
+  landscape change 0x100fa1c0 (observed: ev_200a49c8…) and are not queued
+  by the insert. **Oracle-checked.**
+- **`xNetwork::RemoveObstacle`** (0x100f7f80 → per network 0x100f7c80,
+  observed: ev_6b55065d…, ev_f1d346d9…): over the obstacle's block range,
+  rows outer, columns inner, erase the first occurrence of the index from
+  the block's obstacle list and, if the block's edge list is not empty,
+  remove (order kept) its edges owned by the obstacle; queue the block
+  rectangle; clear the vertices and owned shape, `flags &= 0xf0`, zero the
+  costs, the shape pointer and the block range (the box stays); push the
+  index on the obstacle free list (`net+0xb8`, reused last first).
+  **Oracle-checked.**
+- **Applying the queue** (0x100faa90, observed: ev_974a5b26…) at the start
+  of each network query: if the landscape queue (`net+0xf8`) is not empty,
+  0x100fa1c0 re-inserts the changed terrain regions first; then, with more
+  than one rectangle queued, 0x100f6860 (observed: ev_adcc92a9…) drops each
+  rectangle that another live one contains (`a.x0 <= b.x0`,
+  `a.y0 <= b.y0`, `b.x1 <= a.x1`, `b.y1 <= a.y1`; of two equal ones the
+  later goes), keeping the order of the rest; each remaining rectangle is
+  rebuilt in order (0x100f9210, `Network::rebuild`); the queue is cleared.
+  **Oracle-checked.**
+- **OBB inflation** (0x100f7170, eObb2 branch, observed: REA assembly
+  ev_b942ebe9…): the extents grow by R; the four corner products are
+  stored to f32 but the first corner is summed from the unrounded x87
+  registers. **Oracle-checked** (the first units' OBB zones match to the
+  bit only this way).
+- **Implemented** in `m2-sim::pnet`: `Network::insert_obstacle` (insert and
+  queue), `remove_obstacle`, `merge_pending`, `apply_pending`, OBB shapes;
+  `pending` is part of the network and of the save.
+  `tests/oracle_netedit.rs` (`M2_NETEDIT_RECORDING`, recorder
+  `tools/oracle/record_netedit.js`) replays a 6.6-minute single_01 run with
+  the Kingdom Bot, 12 + 12 rats, 8 ratmen and 6 warriors on all 7
+  networks: 1,442 inserts (verts, box, block range, flags, index and free
+  list each compared), 992 removals (record, free list, block obstacle and
+  edge lists after each; the queue after 539 of them), 68 queue applies,
+  37 terrain changes and 176 block rebuilds with the whole network compared
+  after each, all bit for bit.
+- [unconfirmed] The block range of a **unit's** polygon zone comes from the
+  `eBoundingTemplate<ePolygon2>`'s cached box, not the polygon's own: 14
+  unit inserts had a range other than the polygon box gives, so the replay
+  takes it from the record. Building zones all match.
+- **Unit obstacles in the real game** (oracle-checked): units insert their
+  zones as obstacles (unit bit set) and remove them again; in the run above
+  322 unit polygons and 42 unit OBBs were inserted. In a rebuild such an
+  obstacle does not clip other segments (0x100f8bc0 skips unit obstacles)
+  and a node it blocks gets `bit30` instead of being dropped (0x100f5820,
+  observed: ev_da2e6a79…). The rebuilds that include them match. What
+  makes a unit's zones stationary (the `eZones::Stationary(bool)` setter
+  0x100526f0 is referenced only from the export table, REA xrefs
+  ev_0b93694f…; `PnetInside(bool)` 0x10096f50 from scene code and its
+  export, ev_57824a6e…) is not found: **[unconfirmed]**, and the port does
+  not insert unit obstacles (gap).
 - **`PnetDisableObstacle`** (0x10096e60) has four preconditions. 0x100f5c90 **sets** the disabled flag (it does not toggle). It recomputes factors (over non-disabled obstacles) and portal costs of nodes whose center lies inside, but not `bit30` and not the BSP.
 - A mover's own obstacle is disabled during its own search (0x10100080).
+- **The port** (`crates/m2/src/world`): a building raises its outline zones
+  (unnamed ones and the highest `_lN` at or below its level) as obstacles
+  when it is spawned (bought, placed by script) and swaps them on upgrade;
+  map buildings get the indices the map load gave them. A destroyed
+  building's obstacles are removed at once (exe 0x547eb0, observed:
+  ev_4c600b6e…, calls `eZones::UpdateAreas` and `UpdatePnet` with the zones
+  disabled). The queue is applied with the world RNG at the start of the
+  next quant, not at the next query: **[unconfirmed]** timing, the same
+  order for every peer, so lockstep holds. Zones are placed with the
+  building's facing as `pos + x*fwd + y*side` [unconfirmed]. The edited
+  network is saved whole (`STATE_VERSION` 3).
 
 ### 3.6 Queries [O]
 
@@ -782,6 +863,18 @@ probes on the live game). So in the shipped game the walker parts of
 `PassageCost` are not reached in normal play, and m2-sim's cost code
 (which treats the walker as an input) is not checked against them. [O]
 
+A second, longer run (oracle-checked, `record_netedit.js` probes, 6.6
+minutes on single_01 with the Kingdom Bot, 12 + 12 rats and 8 ratmen
+crowding the 6 warriors and the castle gate) confirms it: 0 of 1,746
+per-area costs had a walker entity and the four walker paths were never
+called. The only `eHandle(eEntity*)` constructions (scene 0x100f3a60, 399
+calls) came from inside the per-network obstacle insert 0x100f9fa0 (return
+scene+0xfa10d), where it reads the unit flag. Majesty2.exe imports only the
+`eHandle(eProfile const*)` constructor (REA search_strings ev_dd769b7c…).
+So units do not avoid each other through the walker area cost: a standing
+unit is an obstacle in the path network (3.5), and moving units steer
+around each other locally (2.7).
+
 ### 3.7 Open pathfinding questions
 
 - Resolved: border portals, the cell-segment helpers, clipping in 0x100f40a0 and leaf id order (section 3.4).
@@ -791,7 +884,7 @@ probes on the live game). So in the shipped game the walker parts of
 - [U] The swept-shape geometry.
 - [U] Who answers notify 0x2b.
 - [U] The source of the world clip rect.
-- [U] Uses of `bit30`.
+- Uses of `bit30`: set on nodes blocked only by unit obstacles (3.5).
 
 ---
 
@@ -973,7 +1066,7 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
 - 0x50d520 keeps a candidate when it is not the owner, alive (0x43b6e0: Death extender index 0x43a5d0, +0x18), not inside a building (0x415590: +0x21 of the 0x415170 extender), and, if it has a Building extender (0x413200, index 0x4131a0), its `can_attack` byte +0x75 is set; is_crazy also needs 0x70c000; the fog test 0x59bf20 must say visible.
 - `can_attack` is set once the building's health percent is strictly above `m2Building_CanBeAttacked` (12 shipped) and never cleared (Building notify 9, 0x54b0f4).
 - Buildings have RPG rows (`<Buildings>` in rpg_params, e.g. guild_hunter maxHealth 450, no defence) and `{"Health" {value_new {rpg_building}}}`, so a hit on a building is the same ComputeHit/ApplyHit with defence 0 (recorded rat → castle and rat → peasant_house1 hits match bit for bit).
-- Destruction: health 0 → BuildingDeath (vt 0x8988d0) / 0x547eb0; the units inside come out. [U] the ruin model swap.
+- Destruction: health 0 → BuildingDeath (vt 0x8988d0) / 0x547eb0; the units inside come out. Observed (REA ev_4c600b6e…): zones with flag 0x40 are disabled and `eZones::UpdateAreas`/`UpdatePnet` run, so the building stops blocking at once (port: `World::kill`); fire FX 0x547320(100, 0); a structure with no `+0xa4` is deleted now, otherwise `SoftDeleter` (0x745080 → 0x744ff0, ev_6dee04e4…) deletes it after 6.0 s, its soft link `+0xe8` likewise. The ruin seen in those 6 s: the port draws the building's pieces fallen and fading (`models.rs`, `pieces::fall` at 100 % damage) and hides the static draw [unconfirmed: which model the game shows].
 
 ### 4.9 Oracle verification
 
@@ -1018,7 +1111,7 @@ rogue), rats, greater rats, ratmen, skeletons, guards and buildings:
 - [U] The random stat block draw at spawn; the cache block from items, castle upgrades
   and guard bonuses.
 - [U] Mana use by actions (actions with a mana cost are not chosen in the port).
-- [U] The ruin model of destroyed map buildings (the static scene keeps drawing them).
+- [unconfirmed] The ruin's look for its 6 s (section 4.8a); the port shows the fallen pieces.
 
 - [U] Relation codes 2 vs 3.
 - [U] The `speed` effect's second stat.

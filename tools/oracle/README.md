@@ -66,11 +66,14 @@ other windows.
     | `record_flags.js` | protect bounty day ticks (share, split, prize left), explore bounty completion | `oracle_flags` (`M2_FLAGS_RECORDING`) |
     | `record_repair.js` | health adds (peasant repair, damage), magic construction regrowth, fire thresholds, upgrade start | `oracle_repair` (`M2_REPAIR_RECORDING`) |
     | `record_hire.js` | seller order payment, trade progress, hero hire completion, spawn placement and push-out | `oracle_hire` (`M2_HIRE_RECORDING`) |
+    | `record_netedit.js` | path network edits: obstacle inserts and removals, the rebuild queue and its applies, block rebuilds, terrain changes, disables; every 5 s, walker probes (eHandle(entity) by caller, PassageCost with a walker, the walker IsPassable/Try paths) | `oracle_netedit` in m2-sim (`M2_NETEDIT_RECORDING`, `;`) |
 
     `record_areas.js` has a walker mode: create the empty file
     `<tmp>/m2oracle-<pid>-areas-walker` before loading it and it keeps only
     the area sums made for a walker (eHandle with an entity). In a running
-    mission none were seen (see docs/simulation.md).
+    mission none were seen (see docs/simulation.md). `record_netedit.js`
+    counts the same walker calls in its probes. Its file is large (whole
+    networks for the first 400 rebuilds; about 1 GB for 6 minutes).
 
     Frida's `this.returnAddress` is wrong for an entry hooked by more than
     one loaded script (it came back as the hooked address itself), so the
