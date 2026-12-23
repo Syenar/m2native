@@ -1,0 +1,12 @@
+[package]
+name = "m2-origsave"
+description = "Read the save games of the original Majesty 2 (the m2s cipher, the SDL layers, the explored fog maps)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+aes.workspace = true
+md-5.workspace = true
+m2-sdl.workspace = true

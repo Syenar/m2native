@@ -4,7 +4,7 @@ members = ["crates/m2-vfs", "crates/m2-sdl", "crates/m2-mesh", "crates/m2-anim",
     "crates/m2-txml", "crates/m2-def", "crates/m2-sim", "crates/m2-game", "crates/m2tool", "crates/m2view",
     "crates/m2-net", "crates/m2-launch",
     "crates/m2-render", "crates/m2-fx",
-    "crates/m2-audio", "crates/m2-video", "crates/m2-ui", "crates/m2"]
+    "crates/m2-audio", "crates/m2-video", "crates/m2-ui", "crates/m2-origsave", "crates/m2"]
 
 [workspace.package]
 version = "0.1.0"
@@ -39,6 +39,7 @@ m2-fx = { path = "crates/m2-fx" }
 m2-audio = { path = "crates/m2-audio" }
 m2-video = { path = "crates/m2-video" }
 m2-ui = { path = "crates/m2-ui" }
+m2-origsave = { path = "crates/m2-origsave" }
 
 [profile.release]
 debug = 1

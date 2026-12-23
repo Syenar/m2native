@@ -1299,6 +1299,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "m2-origsave"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "anyhow",
+ "m2-sdl",
+ "md-5",
+]
+
+[[package]]
 name = "m2-render"
 version = "0.1.0"
 dependencies = [
