@@ -36,7 +36,7 @@ use super::defs::{DefData, Defs};
 use super::{fight, fog, Ent, Id, World};
 
 /// Version of the state layout; a save of another version is refused.
-pub const STATE_VERSION: u32 = 5;
+pub const STATE_VERSION: u32 = 6;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -91,6 +91,7 @@ struct StateOut<'a> {
     /// (None: as the map load builds it).
     nav: Option<&'a m2_sim::pnet::Network>,
     safety: &'a Option<m2_game::targets::safety::SafetyField<usize>>,
+    magic: &'a super::magic::MagicState,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +121,7 @@ struct StateIn {
     inventions: BTreeMap<usize, std::collections::BTreeSet<String>>,
     nav: Option<m2_sim::pnet::Network>,
     safety: Option<m2_game::targets::safety::SafetyField<usize>>,
+    magic: super::magic::MagicState,
 }
 
 /// The map folder and seed a state was saved with, without loading it.
@@ -166,6 +168,7 @@ impl World {
             inventions: &self.inventions,
             nav: if self.nav.edited { self.nav.net.as_ref() } else { None },
             safety: &self.safety,
+            magic: &self.magic,
         };
         postcard::to_allocvec(&out).map_err(|e| anyhow!("save state: {e}"))
     }
@@ -220,6 +223,7 @@ impl World {
             self.nav.edited = true;
         }
         self.safety = s.safety;
+        self.magic = s.magic;
         self.events.clear();
         Ok(())
     }

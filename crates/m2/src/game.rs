@@ -372,22 +372,31 @@ impl Game {
                 self.hud.placing = None;
             }
             HudAction::Command(c) => self.command(c.clone()),
+            HudAction::BeginSpell(name) => {
+                // Instant spells go at once (no target point).
+                let instant = self.world.spells.get(name).is_some_and(|s| s.instant);
+                if let (true, Some(k)) = (instant, self.world.player) {
+                    self.hud.spell_mode = None;
+                    self.command(Command::Cast { kingdom: k as u8, spell: name.clone(), x: 0.0, y: 0.0, target: None });
+                }
+            }
             _ => {}
         }
     }
 
     /// The cursor moved over the world.
     pub fn hover(&mut self, x: f32, y: f32, w: u32, h: u32) {
-        self.pointer = if self.hud.placing.is_some() || self.hud.flag_mode.is_some() { self.ground_at(x, y, w, h) } else { None };
+        self.pointer = if self.hud.placing.is_some() || self.hud.flag_mode.is_some() || self.hud.spell_mode.is_some() { self.ground_at(x, y, w, h) } else { None };
     }
 
     /// Right click in the world: drop the building or flag being placed.
     pub fn cancel(&mut self) -> bool {
-        let busy = self.hud.placing.is_some() || self.hud.flag_mode.is_some();
+        let busy = self.hud.placing.is_some() || self.hud.flag_mode.is_some() || self.hud.spell_mode.is_some();
         if self.hud.placing.is_some() {
             self.hud.end_placing(&self.world);
         }
         self.hud.flag_mode = None;
+        self.hud.spell_mode = None;
         busy
     }
 
@@ -402,6 +411,17 @@ impl Game {
             let f = self.facing(p);
             self.command(Command::Build { seller, raw, x: p.x, y: p.y, fx: f.x, fy: f.y });
             self.hud.end_placing(&self.world);
+            return;
+        }
+        if let Some(spell) = self.hud.spell_mode.take() {
+            let Some(p) = self.ground_at(x, y, w, h) else { return };
+            let old = self.sel;
+            self.click(x, y, w, h);
+            let target = self.sel.filter(|s| self.world.ents.contains_key(s));
+            self.sel = old;
+            if let Some(k) = self.world.player {
+                self.command(Command::Cast { kingdom: k as u8, spell, x: p.x, y: p.y, target });
+            }
             return;
         }
         if let Some(kind) = self.hud.flag_mode.take() {
@@ -467,6 +487,8 @@ impl Game {
 
     /// The HUD over the frame.
     pub fn hud_list(&mut self, gui: &mut Gui) -> m2_ui::DrawList {
+        let vfs = self.vfs.clone();
+        self.hud.fill_magic(gui, &vfs, &self.world);
         let t = self.cam.cam.target;
         let (w, h) = (self.hud.size().0 as u32, self.hud.size().1 as u32);
         let ring = self.footprint(w, h);

@@ -2,7 +2,8 @@
 //! treasury, the day, the selection panel, the advisor's messages, and
 //! the action panel: the game's dynamic button groups
 //! (`interface/dynamic/menu/*.xml`, see `m2_ui::dynamic`) for the
-//! selected building or flag, and the flag buttons.
+//! selected building or flag, the flag buttons and the magic panel
+//! (`LIST_magic`: the kingdom's spells, `BeginSpellCastAction`).
 
 use anyhow::Result;
 use m2_game::targets::flags::FlagKind;
@@ -36,6 +37,12 @@ pub struct Hud {
     pub placing: Option<(Id, String)>,
     /// A flag button was pressed: the next world click places it.
     pub flag_mode: Option<FlagKind>,
+    /// The spells shown in `LIST_magic`, in row order.
+    pub spells: Vec<String>,
+    /// What the magic panel was last filled with (spells, costs, ready).
+    magic_shown: Vec<(String, i64, bool)>,
+    /// A spell was picked: the next world click casts it.
+    pub spell_mode: Option<String>,
 }
 
 /// What a click on the HUD asks for.
@@ -57,8 +64,10 @@ pub enum HudAction {
     CancelBuild,
     /// CreateFlagAction: place a flag of this kind with the next click.
     CreateFlag(FlagKind),
-    /// A world command (upgrade, hire, flag reward, delete flag).
+    /// A world command (upgrade, hire, flag reward, delete flag, research).
     Command(Command),
+    /// BeginSpellCastAction: a spell of the magic panel was picked.
+    BeginSpell(String),
     None,
 }
 
@@ -103,7 +112,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, size: (w, h), message: None, minimap: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None })
+        Ok(Hud { win, size: (w, h), message: None, minimap: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -285,6 +294,7 @@ impl Hud {
             Some("RecruitHeroAction") => HudAction::Command(Command::Hire { guild: owner, raw: c.userdata.clone() }),
             Some("IncreaseFlagRewardAction") => HudAction::Command(Command::RaiseFlag { flag: owner, by: c.userdata.trim().parse().unwrap_or(0.0) }),
             Some("DeleteFlagAction") => HudAction::Command(Command::DeleteFlag { flag: owner }),
+            Some("InventAction") => HudAction::Command(Command::Invent { building: owner, invention: c.userdata.trim().to_owned() }),
             _ => HudAction::None,
         };
         if let Some(t) = &c.transition {
@@ -293,6 +303,39 @@ impl Hud {
             }
         }
         act
+    }
+
+    /// Fill `LIST_magic` with the player's spells: the icon (`BUT_<icon>`
+    /// [I]), the price at the castle and greyed while cooling down. Only
+    /// refilled when something shown changed.
+    pub fn fill_magic(&mut self, gui: &Gui, vfs: &Vfs, w: &World) {
+        let Some(k) = w.player else { return };
+        let now = w.now() as f64 / 1000.0;
+        let at = w.caster_point(k);
+        let shown: Vec<(String, i64, bool)> = w
+            .spell_list(k)
+            .iter()
+            .map(|s| (s.name.clone(), w.spell_price(k, s, at) as i64, w.cooldowns(k).is_none_or(|c| c.ready(s, now))))
+            .collect();
+        if shown == self.magic_shown {
+            return;
+        }
+        let items: Vec<m2_ui::ListItem> = shown
+            .iter()
+            .map(|(n, cost, _)| {
+                let icon = w.spells.get(n).map_or(n.as_str(), |s| if s.icon.is_empty() { n.as_str() } else { s.icon.as_str() });
+                m2_ui::ListItem { captions: vec![("spell_cost".into(), format!("{cost}"))], textures: vec![("spell_icon".into(), format!("BUT_{icon}"))] }
+            })
+            .collect();
+        self.win.fill_list(gui, vfs, "LIST_magic", &items, None, 0);
+        if let Some(l) = self.win.root.find_mut("LIST_magic") {
+            for (c, (_, _, ready)) in l.children.iter_mut().filter(|c| c.name.starts_with("item")).zip(&shown) {
+                c.props.set("active", Value::Bool(*ready));
+            }
+        }
+        self.spells = shown.iter().map(|s| s.0.clone()).collect();
+        self.magic_shown = shown;
+        self.win.layout(self.size.0, self.size.1);
     }
 
     /// Placing ended (built, or cancelled with the right button): back to
@@ -356,7 +399,13 @@ impl Hud {
             return (a.handle(input), true);
         }
         let over = self.win.hit(x, y).is_some_and(|p| !p.is_empty());
-        let ev = self.win.handle(input);
+        let mut ev = self.win.handle(input);
+        // LIST_magic rows: a press is MT_ITEM_SELECTED, BeginSpellCastAction.
+        if let Input::Down { x, y, .. } = input {
+            if let Some(i) = self.win.list_item_at("LIST_magic", x, y) {
+                ev.push(UiEvent::Message { action: Some("BeginSpellCastAction".into()), message: "MT_MOUSELCLICK".into(), component: format!("LIST_magic#{i}") });
+            }
+        }
         (ev, over)
     }
 
@@ -384,6 +433,18 @@ impl Hud {
             "OpenIngameMenuAction" => HudAction::Menu,
             "AftermathWindowDoneLevel" => HudAction::Proceed,
             "AftermathWindowReplyLevel" => HudAction::Replay,
+            "BeginSpellCastAction" => {
+                let i: Option<usize> = component.strip_prefix("LIST_magic#").and_then(|n| n.parse().ok());
+                match i.and_then(|i| self.spells.get(i)).cloned() {
+                    Some(s) => {
+                        self.placing = None;
+                        self.flag_mode = None;
+                        self.spell_mode = Some(s.clone());
+                        HudAction::BeginSpell(s)
+                    }
+                    None => HudAction::None,
+                }
+            }
             "AdvisorPanelClick" => {
                 self.message = None;
                 HudAction::None
@@ -422,6 +483,7 @@ pub fn control_state(w: &World, owner: Id, c: &ControlDef) -> OfferState {
         Some("CheckBuildAvailableAction") => w.build_offer(owner, &c.userdata),
         Some("CheckBuildUpgradebleAction") => w.upgrade_offer(owner),
         Some("CheckRecruitAction") => w.hire_offer(owner, &c.userdata),
+        Some("CheckInventionAction") => w.invent_offer(owner, c.userdata.trim()),
         Some("CheckMoneyAction") => {
             let need: f32 = c.userdata.trim().parse().unwrap_or(0.0);
             OfferState { offer: if w.treasury(w.player) >= need { Offer::Active } else { Offer::Inactive }, cost: None }

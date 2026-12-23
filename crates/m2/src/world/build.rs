@@ -101,7 +101,8 @@ impl World {
     /// The prerequisite chain of 0x4ce5c0 the world can answer. A
     /// `buildings` entry `name_N` needs a finished `name` at level N (level
     /// 1 is the building as bought) [I: the helper is called through a
-    /// vtable, 0x43f030]; inventions are looked up in [`World::invented`].
+    /// vtable, 0x43f030]; inventions are looked up in [`World::invented`]
+    /// (research, `world::magic`, fills it).
     pub fn prerequisites_met(&self, k: usize, p: &Prerequisites) -> bool {
         if p.gold.is_some_and(|g| self.treasury(Some(k)) < g) {
             return false;
@@ -116,7 +117,7 @@ impl World {
         p.buildings.iter().all(built) && p.inventions.iter().all(|i| self.invented(k, i))
     }
 
-    fn seller_commodity(&self, seller: Id, t: CommodityType, f: impl Fn(&Commodity) -> bool) -> Option<&Commodity> {
+    pub(crate) fn seller_commodity(&self, seller: Id, t: CommodityType, f: impl Fn(&Commodity) -> bool) -> Option<&Commodity> {
         let s = self.ents.get(&seller)?;
         self.shops.by_entity(&s.def.name)?.list(t).iter().find(|c| f(c))
     }

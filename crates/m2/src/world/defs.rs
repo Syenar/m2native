@@ -34,6 +34,9 @@ pub struct DefData {
     /// The `ActionManager` actions, resolved in unit_actions.xml, then the
     /// actions an upgrade level adds (`add_action`, ActionManager 0x70d110).
     pub actions: Vec<ActionDef>,
+    /// The def has a `Mana` extender (Game::Mana vt 0x89af5c): actions
+    /// with a mana cost need one (0x4a2190).
+    pub mana: bool,
     /// Per action: in the ActionManager from the start (the upgrade-only
     /// ones are off until their level is built).
     pub actions_on: Vec<bool>,
@@ -237,6 +240,7 @@ impl Defs {
             hero,
             level,
             actions,
+            mana: def.component("Mana").is_some(),
             anims,
             view_radius,
             behaviour: EntityBehaviour::from_def(&def),

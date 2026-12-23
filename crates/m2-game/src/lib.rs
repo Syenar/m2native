@@ -13,6 +13,7 @@
 //! * [`tasks`]: the AI task system (selection, lifecycle, the tasks).
 //! * [`targets`]: target allure, bounty flags, purchases, sensors and the
 //!   safety field.
+//! * [`magic`]: kingdom spells (data, price, cooldowns, damage).
 //! * [`economy`]: treasuries, cash cards and machines, taxes, income,
 //!   rewards, shops and prices.
 
@@ -23,6 +24,7 @@ pub mod combat;
 pub mod consts;
 pub mod defs;
 pub mod economy;
+pub mod magic;
 pub mod install;
 pub mod items;
 pub mod mission;

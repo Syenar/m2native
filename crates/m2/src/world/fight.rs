@@ -54,6 +54,13 @@ pub struct Fighter {
     /// the health percent is above m2Building_CanBeAttacked and never
     /// cleared (notify 9, 0x54b0f4).
     pub can_attack: bool,
+    /// Game::Mana (vt 0x89af5c): the def has one, its value and maximum
+    /// (the RPG module's max mana, 0x66cac0).
+    pub has_mana: bool,
+    pub mana: f32,
+    pub max_mana: f32,
+    /// A mana cost was spent: the mana event (0x6ad121) is due.
+    pub mana_dropped: bool,
     /// The M2Inventory items, in the order they were added.
     pub items: Vec<Item>,
     /// The items' EffectorParams summed (the item part of the RPG cache).
@@ -68,6 +75,7 @@ impl Fighter {
         if let Some(r) = rpg.as_mut() {
             r.cache = d.item_cache;
         }
+        let max_mana = if d.mana { rpg.as_ref().map_or(0.0, |r| r.max_mana()) } else { 0.0 };
         Fighter {
             rpg,
             level: d.level,
@@ -76,6 +84,11 @@ impl Fighter {
             swing: None,
             swings: 0,
             can_attack: false,
+            // [U] a new unit starts with full mana.
+            has_mana: d.mana,
+            mana: max_mana,
+            max_mana,
+            mana_dropped: false,
             items: d.items.clone(),
             item_cache: d.item_cache,
             active: d.actions_on.clone(),
@@ -100,6 +113,12 @@ impl Fighter {
     }
 }
 
+/// 0x4a2190: an action with a mana cost needs a Mana extender holding at
+/// least the cost [O].
+pub fn mana_ok(f: &Fighter, cost: f32) -> bool {
+    cost <= 1e-6 || (f.has_mana && cost <= f.mana)
+}
+
 /// RPG blocks of something without an RPG module (buildings): no defence.
 fn no_rpg() -> Rpg {
     Rpg::new(Stats { movement: 1.0, frequency_factor: 1.0, ..Stats::ZERO_ADD }, false, 1)
@@ -118,8 +137,8 @@ pub enum Strike {
 
 impl World {
     /// The best usable harmful action against `target` (0x52bbc0 with the
-    /// CanUse subset of 0x4a2780 that the world models: cooldown, minimum
-    /// unit level, no mana cost, melee/ranged by reach).
+    /// CanUse subset of 0x4a2780 that the world models: cooldown, mana
+    /// (0x4a2190), minimum unit level, melee/ranged by reach).
     fn choose_action(&self, id: Id, dist: f32, reach: (f32, f32)) -> Option<usize> {
         let e = self.ents.get(&id)?;
         let rpg = e.fighter.rpg.as_ref()?;
@@ -131,7 +150,7 @@ impl World {
                 && e.fighter.active.get(i).copied().unwrap_or(true)
                 && e.fighter.ready.get(i).is_none_or(|&t| now >= t)
                 && a.min_unit_level <= e.fighter.level.level
-                && a.mana_cost <= 1e-6
+                && mana_ok(&e.fighter, a.mana_cost)
                 && dist <= if a.ranged { reach.1 } else { reach.0 };
             usable.then(|| (i, score(a, rpg)))
         });
@@ -182,7 +201,14 @@ impl World {
             _ => (0.5, 1.0),
         };
         let cd = (a.cool_down as f64 * 1000.0) as i64;
+        let cost = a.mana_cost;
         let f = &mut self.ents.get_mut(&id).unwrap().fighter;
+        // Execute 0x4a3820: a mana cost above 1e-6 is spent (0x4a4640 with
+        // -cost) when the unit has a Mana extender, then the cooldown.
+        if cost > 1e-6 && f.has_mana {
+            f.mana = (f.mana - cost).clamp(0.0, f.max_mana);
+            f.mana_dropped = true;
+        }
         f.ready[i] = now + cd;
         f.swings = f.swings.wrapping_add(1);
         f.swing = Some(Swing { action: i, target, hit_at: now + (hit * 1000.0) as i64, end_at: now + (dur * 1000.0).max(100.0) as i64, duration: dur, hit_done: false });
@@ -271,6 +297,14 @@ impl World {
             hp.set_max(r.max_health());
             e.hp = hp.value;
             e.max_hp = hp.max;
+            // Mana notify 0x35/7 (0x569630): the new maximum, the value
+            // keeping its ratio.
+            if e.fighter.has_mana {
+                let m = r.max_mana();
+                let ratio = if e.fighter.max_mana > 0.0 { m2_sim::num::st(e.fighter.mana as f64 / e.fighter.max_mana as f64) } else { 1.0 };
+                e.fighter.max_mana = m;
+                e.fighter.mana = m2_sim::num::st(ratio as f64 * m as f64);
+            }
         }
         self.events.push(Event::LevelUp(id, lvl));
     }
@@ -296,7 +330,10 @@ impl World {
         for id in ids {
             let e = self.ents.get_mut(&id).unwrap();
             if !e.fighter.perks.list.is_empty() {
-                let (hp, _mana) = e.fighter.perks.quant(&db, now);
+                let (hp, mana) = e.fighter.perks.quant(&db, now);
+                if mana != 0.0 && e.fighter.has_mana {
+                    e.fighter.mana = m2_sim::num::st(e.fighter.mana as f64 + mana as f64).clamp(0.0, e.fighter.max_mana);
+                }
                 e.fighter.refresh_cache(&db);
                 if hp != 0.0 {
                     let mut h = Health { value: e.hp, min: 0.0, max: e.max_hp, locked: false };
@@ -306,6 +343,12 @@ impl World {
                         dead.push(id);
                     }
                 }
+            }
+            // Mana regeneration (0x569630 notify 9): `delta` seconds of
+            // mana a quant while below the maximum ([U] the flag at
+            // the_exref+0x504 that gates it is taken as on).
+            if e.fighter.has_mana && e.fighter.mana < e.fighter.max_mana {
+                e.fighter.mana = m2_sim::num::st(e.fighter.mana as f64 + delta as f64).min(e.fighter.max_mana);
             }
             // Resting inside a building: CommodityRest (0x442bd0).
             if e.inside.is_some() && e.hp < e.max_hp {

@@ -770,7 +770,7 @@ impl App {
                             g.sel = c;
                             g.focus(c);
                         }
-                        HudAction::Build { .. } | HudAction::CancelBuild | HudAction::CreateFlag(_) | HudAction::Command(_) => g.hud_action(&a),
+                        HudAction::Build { .. } | HudAction::CancelBuild | HudAction::CreateFlag(_) | HudAction::Command(_) | HudAction::BeginSpell(_) => g.hud_action(&a),
                         HudAction::Menu | HudAction::Proceed | HudAction::Replay | HudAction::None => {}
                     }
                 }

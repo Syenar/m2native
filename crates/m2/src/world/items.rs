@@ -22,8 +22,8 @@ impl World {
         self.inventions.get(&k).is_some_and(|s| s.iter().any(|i| i.eq_ignore_ascii_case(name)))
     }
 
-    /// Mark `name` researched for kingdom `k` (the hook research calls).
-    #[allow(dead_code)]
+    /// Mark `name` researched for kingdom `k` (finished research,
+    /// `world::magic`, calls it).
     pub fn invent(&mut self, k: usize, name: &str) {
         self.inventions.entry(k).or_default().insert(name.to_ascii_lowercase());
     }
@@ -180,8 +180,7 @@ impl World {
 
     /// Drink the first HealthPotion (0x6506e0): it leaves the inventory and
     /// health becomes `((cur / max) * 100 + effect) * max * 0.01` (clamped
-    /// by Health::SetValue). The world tracks no mana, so mana potions are
-    /// never drunk.
+    /// by Health::SetValue).
     pub fn drink_health_potion(&mut self, id: Id) -> bool {
         let Some(e) = self.ents.get_mut(&id) else { return false };
         let Some(i) = e.fighter.items.iter().position(|i| matches!(i, Item::Bottle { kind: BottleKind::HealthPotion, .. })) else { return false };
@@ -190,6 +189,22 @@ impl World {
         let mut h = Health { value: e.hp, min: 0.0, max: e.max_hp, locked: false };
         h.set_value(v, false);
         e.hp = h.value;
+        self.items_changed(id);
+        true
+    }
+
+    /// Drink the first ManaPotion: it leaves the inventory and mana becomes
+    /// `((cur / max) * 100 + effect) * max * 0.01`, clamped to the bounds
+    /// ([I] the HealthPotion rule 0x6506e0 applied to the Mana extender;
+    /// the ManaPotion use was not traced).
+    pub fn drink_mana_potion(&mut self, id: Id) -> bool {
+        let Some(e) = self.ents.get_mut(&id) else { return false };
+        if !e.fighter.has_mana || e.fighter.max_mana <= 0.0 {
+            return false;
+        }
+        let Some(i) = e.fighter.items.iter().position(|i| matches!(i, Item::Bottle { kind: BottleKind::ManaPotion, .. })) else { return false };
+        let Item::Bottle { effect, .. } = e.fighter.items.remove(i) else { return false };
+        e.fighter.mana = potion_health(e.fighter.mana, e.fighter.max_mana, effect).clamp(0.0, e.fighter.max_mana);
         self.items_changed(id);
         true
     }

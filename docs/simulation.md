@@ -1093,8 +1093,8 @@ rogue), rats, greater rats, ratmen, skeletons, guards and buildings:
   zero [I]), Level (def `Level` block), perks, per-action cooldowns, the swing in
   progress, and `can_attack` for buildings.
 - A fight chooses the action like 0x52bbc0 (score 0x4a2670, strictly highest from -0.5)
-  among harm actions that target enemies, are off cooldown, within `minUnitLevel`, cost
-  no mana [I] and are in reach (h2hDa / dstDa edge to edge). The clip of the action's
+  among harm actions that target enemies, are off cooldown, within `minUnitLevel`, whose
+  mana cost the unit's Mana holds (0x4a2190, gameplay.md §6.19) and are in reach (h2hDa / dstDa edge to edge). The clip of the action's
   FSM tag (`action_effects.xml` `animation`) times the hit at its first `ATTACK` frame
   and frees the unit at its end, so the cadence is the clip [I: AI latency not added].
 - Ranged actions fly a missile at `missile_velocity` and apply the hit on landing.

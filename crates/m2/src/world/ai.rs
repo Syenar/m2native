@@ -971,7 +971,7 @@ impl UnitPort for UnitEnv<'_> {
         self.ent().map_or((0.0, 1.0), |e| (e.hp, e.max_hp))
     }
     fn mana(&self) -> (f32, f32) {
-        (0.0, 0.0)
+        self.ent().filter(|e| e.fighter.has_mana).map_or((0.0, 0.0), |e| (e.fighter.mana, e.fighter.max_mana))
     }
     fn has_health_potion(&self) -> bool {
         self.w.has_health_potion(self.id)
@@ -980,7 +980,11 @@ impl UnitPort for UnitEnv<'_> {
         false
     }
     fn drink_potion(&mut self, health: bool) -> bool {
-        health && self.w.drink_health_potion(self.id)
+        if health {
+            self.w.drink_health_potion(self.id)
+        } else {
+            self.w.drink_mana_potion(self.id)
+        }
     }
     fn ask(&mut self, _ask: Ask) {}
     fn home(&self) -> Option<EntityId> {

@@ -144,10 +144,12 @@ table, hits, missiles, the mission run (trigger and quest states, running
 threads with their frames, `Counter-days` counters, `ended`, `reported`),
 the outcome, the quants, the fog explored maps, the bounty flags, and on
 each building its construction or upgrade state (`in_build`, `site`) and
-its hire queue (orders with their progress). What the install gives
+its hire queue (orders with their progress), the magic state (research
+queues with their progress, spell cooldowns,
+summons and when they go) and every unit's mana. What the install gives
 (defs, globals, terrain, navigation, zones, shops, the mission script) is
 loaded again from the map folder; defs are found by name. A load checks the
-version (now 3), the folder and the seed. A `Counter days` term's start
+version (now 6), the folder and the seed. A `Counter days` term's start
 day is kept by the term's number in the script (`Term::uid`, given in parse
 order), so copies of an action list (an `If` body run again each pass of a
 loop, a nested `If`, a trigger fired again) and a script parsed again for a
