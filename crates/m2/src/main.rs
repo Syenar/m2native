@@ -29,6 +29,7 @@ mod audio;
 mod autoplay;
 mod bars;
 mod bpanels;
+mod chat;
 mod loadscr;
 mod cinema;
 mod dialogs;
@@ -106,6 +107,9 @@ struct Opts {
     flag: Option<String>,
     /// Shots: show this control group for the selection.
     open: Option<String>,
+    /// Shots: chat lines (`name:text`, `;`-separated) in the chat panel,
+    /// `+` first to show the history with the edit box.
+    chat: Option<String>,
     /// Shots: be placing this building, the cursor at the screen's centre.
     place: Option<String>,
     /// Shots: every health bar (the `all` mode).
@@ -171,6 +175,7 @@ fn parse() -> Result<Opts> {
         build: None,
         flag: None,
         open: None,
+        chat: None,
         place: None,
         bars: false,
         card: false,
@@ -202,6 +207,7 @@ fn parse() -> Result<Opts> {
             "--build" => o.build = Some(args.next().context("--build RAW")?),
             "--flag" => o.flag = Some(args.next().context("--flag KIND")?),
             "--open" => o.open = Some(args.next().context("--open GROUP")?),
+            "--chat" => o.chat = Some(args.next().context("--chat LINES")?),
             "--close-boxes" => o.close_boxes = true,
             "--place" => o.place = Some(args.next().context("--place RAW")?),
             "--bars" => o.bars = true,
@@ -699,6 +705,16 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             }
             d.refresh(&mut gui, &vfs);
             game.overlay = Some(d);
+        }
+        if let Some(c) = &o.chat {
+            let (open, lines) = c.strip_prefix('+').map_or((false, c.as_str()), |l| (true, l));
+            for l in lines.split(';').filter(|l| !l.is_empty()) {
+                let (n, t) = l.split_once(':').unwrap_or(("", l));
+                game.hud.chat.add(n, t);
+            }
+            if open {
+                game.hud.chat.toggle();
+            }
         }
         game.hud.update(&game.world, game.sel);
         if let Some(g) = &o.open {
@@ -1884,6 +1900,35 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::Enter) => Some("\r".to_owned()),
                     _ => event.text.as_ref().map(|t| t.to_string()),
                 };
+                // The loading screen over the loaded game: Enter or Space
+                // starts it.
+                if let (Some((l, _)), Screen::Game(..)) = (&self.load_scr, &self.screen) {
+                    if l.ready && matches!(event.logical_key, Key::Named(NamedKey::Enter | NamedKey::Space)) {
+                        self.load_scr = None;
+                        self.frame_at = std::time::Instant::now();
+                    }
+                    return;
+                }
+                // The multiplayer chat: Escape closes its edit box, typed
+                // text goes there while it is open, Enter opens it (0x61f760)
+                // [I: the key].
+                if let Screen::Game(g, _) = &mut self.screen {
+                    if g.mp.is_some() && g.overlay.is_none() {
+                        if g.hud.chat.mode == 2 && matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+                            g.hud.chat.close();
+                            return;
+                        }
+                        if let Some(t) = &typed {
+                            if g.hud.chat.key(t) {
+                                return;
+                            }
+                        }
+                        if matches!(event.logical_key, Key::Named(NamedKey::Enter)) && !g.boxes.open() && !g.cinema.locked() {
+                            g.hud.chat.toggle();
+                            return;
+                        }
+                    }
+                }
                 if let Some(t) = typed {
                     match &mut self.screen {
                         Screen::Game(g, _) if g.overlay.as_ref().is_some_and(|d| d.kind == Kind::Save) => {

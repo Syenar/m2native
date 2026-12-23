@@ -191,12 +191,25 @@ impl Game {
     /// state out of step (`#uiOutOfSync`, 0x726c70), the game ending.
     pub fn mp_notes(&mut self, gui: &Gui) {
         let Some(net) = &mut self.mp else { return };
+        // Lines typed in the chat panel (IngameChat_SendMessage →
+        // Game::Multiplayer::ChatMessage).
+        for t in std::mem::take(&mut self.hud.chat.outbox) {
+            net.say(&t, false);
+        }
         let notes = std::mem::take(&mut net.notes);
         let now = self.world.now();
         for n in notes {
             let text = match n {
-                crate::mpnet::Note::Chat { name, text } => format!("{name}: {text}"),
-                crate::mpnet::Note::Left(name) => format!("{name} {}", gui.loc.resolve("#uiMultDisconected")),
+                // 0x5c1550: chat lines and players leaving go to the chat
+                // panel.
+                crate::mpnet::Note::Chat { name, text } => {
+                    self.hud.chat.add(&name, &text);
+                    continue;
+                }
+                crate::mpnet::Note::Left(name) => {
+                    self.hud.chat.left(&name, gui.loc.resolve("#uiMultDisconected"));
+                    continue;
+                }
                 crate::mpnet::Note::Desync { tick, slots } => {
                     eprintln!("multiplayer: state out of step at tick {tick} (slots {slots:?})");
                     if std::mem::replace(&mut self.mp_desync_shown, true) {
@@ -344,6 +357,7 @@ impl Game {
     /// One rendered frame of `ms` real milliseconds: one world quant (the
     /// game's QuantControl clamps the frame), the camera and the effects.
     pub fn frame(&mut self, ms: u32) {
+        self.hud.chat.tick(ms as f32 / 1000.0);
         if let Some(net) = &mut self.mp {
             // The lockstep game: commands go to the session, the world runs
             // the ticks every player sealed; no pause, speed or modal
