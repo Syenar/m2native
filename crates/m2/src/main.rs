@@ -1660,10 +1660,15 @@ impl App {
             if let Launch::Multiplayer { .. } = launch {
                 self.mp_net = m.take_net();
             }
+            let mp = matches!(launch, Launch::Multiplayer { .. });
             self.screen = match self.load_game(&launch) {
                 Some(s) => {
                     if let Some((l, _)) = &mut self.load_scr {
-                        l.loaded();
+                        if mp {
+                            l.waiting(&self.gui);
+                        } else {
+                            l.loaded();
+                        }
                     }
                     s
                 }
@@ -1684,9 +1689,15 @@ impl App {
                 self.menu_act(act);
             }
         }
-        // A multiplayer game: what the network said.
+        // A multiplayer game: what the network said; the loading screen
+        // goes once every machine has loaded and the session runs.
         if let Screen::Game(g, _) = &mut self.screen {
             g.mp_notes(&self.gui);
+            let running = g.mp.as_ref().is_some_and(|n| n.session.as_ref().is_none_or(|s| s.state() != &m2_net::lockstep::State::Lobby));
+            if running && self.load_scr.as_ref().is_some_and(|l| !l.0.ready) {
+                self.load_scr = None;
+                self.frame_at = std::time::Instant::now();
+            }
         }
         let now = std::time::Instant::now();
         let ms = now.duration_since(self.frame_at).as_millis().min(1000) as u32;
