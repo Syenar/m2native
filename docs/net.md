@@ -272,7 +272,7 @@ the aftermath has no Replay (0x62e980). Leaving goes back to the room.
 
 **Saves.** The original has no multiplayer save (0x61eb70 disables both
 buttons) and neither has `m2`'s menu; the world state does carry the MP
-state (STATE_VERSION 10), and a saved MP world loaded again runs on with the
+state (STATE_VERSION 11), and a saved MP world loaded again runs on with the
 same hashes (tests).
 
 **Headless players.** `m2 --headless --mp host|join [--map mp_02]

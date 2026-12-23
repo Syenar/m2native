@@ -1194,8 +1194,14 @@ impl World {
                         let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe: !danger };
                         if mods.as_ref().is_some_and(|mm| mm.on_safety_event(&q, gate(b, &cx))) {
                             b.enter_safety(&mut cx);
-                        } else if let (true, false, Some(e)) = (fights, busy, enemy) {
-                            // Notify 0x4a from the sensor: an enemy came into sight.
+                        } else if let (true, false, Some(e), false) = (fights, busy, enemy, b.current_strategy == m2_game::behaviour::ids::Strategy::Golem) {
+                            // An enemy in sight starts a fight [I]. In the game
+                            // notify 0x4a has one sender, Death's hit handler
+                            // 0x43a420 (it tells an OrderFlag's protectors),
+                            // not the sensor [O]; so a unit on an order (golem)
+                            // fights only through its task (zone checks, hit
+                            // reactions): single_01's ogre walks past the
+                            // player's mill (record_ogre.js) [R].
                             b.on_react(Some(ai::eid(e)), &mut cx);
                         }
                     }
