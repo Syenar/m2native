@@ -68,6 +68,27 @@ pub struct Template {
     pub tracked: std::collections::BTreeSet<Id>,
     /// Script threads of the state layer and where they stood.
     pub threads: Vec<SavedThread>,
+    /// What the world made of each tracked entity: the writer leaves a
+    /// field the template does not have alone while it holds this value
+    /// (the game leaves out what the prototype gives).
+    pub at_load: std::collections::BTreeMap<Id, AtLoad>,
+}
+
+/// An entity's state as loaded from the template.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AtLoad {
+    pub items: Vec<m2_game::items::Item>,
+    pub alive: bool,
+    pub max_hp: f32,
+    pub hp: f32,
+    pub level: u32,
+    pub exp: f32,
+}
+
+impl Template {
+    pub fn snapshot(w: &World) -> std::collections::BTreeMap<Id, AtLoad> {
+        w.ents.values().map(|e| (e.id, AtLoad { items: e.fighter.items.clone(), alive: e.alive, max_hp: e.max_hp, hp: e.hp, level: e.fighter.level.level, exp: e.fighter.level.exp })).collect()
+    }
 }
 
 /// One `{thread ...}` of `trigger.script_threads` read back.
@@ -262,7 +283,7 @@ impl World {
         let stats = read_stats(&w, save);
         tracked.retain(|id| w.ents.contains_key(id));
         w.update_fog();
-        let template = Template { info: save.info.clone(), texts: save.texts.clone(), tracked, threads };
+        let template = Template { info: save.info.clone(), texts: save.texts.clone(), tracked, threads, at_load: Template::snapshot(&w) };
         Ok(Loaded { world: w, notes, camera, yaw, stats, template })
     }
 }

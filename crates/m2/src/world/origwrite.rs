@@ -70,6 +70,7 @@ pub fn template_of_map(w: &World) -> anyhow::Result<Template> {
         texts: [map, mission, Vec::new()],
         tracked: fresh.ents.keys().copied().collect(),
         threads: Vec::new(),
+        at_load: Template::snapshot(&fresh),
     })
 }
 
@@ -213,7 +214,7 @@ impl World {
             }
         }
         // Removed in play: tracked, and gone or dead; then what hangs under them.
-        let gone = |id: &Id| self.ents.get(id).map_or(true, |e| !e.alive && e.kind == Kind::Unit);
+        let gone = |id: &Id| tpl.at_load.get(id).map_or(true, |b| b.alive) && self.ents.get(id).map_or(true, |e| !e.alive && e.kind == Kind::Unit);
         let mut removed: BTreeSet<Id> = tpl.tracked.iter().copied().filter(|id| ents.contains_key(id) && gone(id)).collect();
         loop {
             let more: Vec<Id> = links.iter().filter(|(c, p, _)| removed.contains(p) && !removed.contains(c)).map(|l| l.0).collect();
@@ -262,21 +263,60 @@ impl World {
             }
             match ents.get(&e.id) {
                 Some(s) => {
-                    if e.kind == Kind::Unit {
-                        set_child(&mut ed, s, "position", format!("{{position {} {}}}", fmt_f(e.pos.x as f64), fmt_f(e.pos.y as f64)), "");
+                    let base = tpl.at_load.get(&e.id);
+                    // Dying in the template (a body the game still shows):
+                    // as it was.
+                    if base.is_some_and(|b| !b.alive) {
+                        continue;
                     }
-                    set_child(&mut ed, s, "health", health_text(e.max_hp, e.hp), "");
+                    if e.kind == Kind::Unit {
+                        if let Some(p) = s.child("position") {
+                            ed.replace(p, format!("{{position {} {}}}", fmt_f(e.pos.x as f64), fmt_f(e.pos.y as f64)));
+                        }
+                    }
+                    let same = |f: fn(&super::origsave::AtLoad) -> f32, v: f32| base.is_some_and(|b| f(b) == v);
+                    let max = (!same(|b| b.max_hp, e.max_hp)).then(|| format!("{{max {}}}", fmt_f(e.max_hp as f64)));
+                    let cur = (e.hp < e.max_hp).then(|| format!("{{current {}}}", fmt_f(e.hp.max(0.0) as f64)));
+                    match s.child("health").and_then(|h| h.child("value_new")) {
+                        Some(v) => {
+                            if let Some(m) = v.child("max") {
+                                ed.replace(m, format!("{{max {}}}", fmt_f(e.max_hp as f64)));
+                            } else if let Some(m) = max {
+                                ed.append_child(v, format!("\t{m}\r\n\t\t"));
+                            }
+                            match (v.child("current"), cur) {
+                                (Some(c), Some(t)) => ed.replace(c, t),
+                                (Some(c), None) => ed.remove(c, src),
+                                (None, Some(t)) => ed.append_child(v, format!("\t{t}\r\n\t\t")),
+                                (None, None) => {}
+                            }
+                        }
+                        None if max.is_some() || cur.is_some() => ed.append_child(s, format!("\t{}\r\n", health_text(e.max_hp, e.hp))),
+                        None => {}
+                    }
                     if e.is_unit() {
+                        let lv = &e.fighter.level;
+                        let lvl = (!base.is_some_and(|b| b.level == lv.level)).then(|| format!("{{currentlevel {}}}", lv.level));
+                        let exp = (!same(|b| b.exp, lv.exp)).then(|| format!("{{currentexperience {}}}", fmt_f(lv.exp as f64)));
                         match s.child("level") {
                             Some(l) => {
-                                set_child(&mut ed, l, "currentlevel", format!("{{currentlevel {}}}", e.fighter.level.level), "\t");
-                                set_child(&mut ed, l, "currentexperience", format!("{{currentexperience {}}}", fmt_f(e.fighter.level.exp as f64)), "\t");
+                                for (k, v, t) in [("currentlevel", lvl, format!("{{currentlevel {}}}", lv.level)), ("currentexperience", exp, format!("{{currentexperience {}}}", fmt_f(lv.exp as f64)))] {
+                                    match l.child(k) {
+                                        Some(c) => ed.replace(c, t),
+                                        None => {
+                                            if let Some(v) = v {
+                                                ed.append_child(l, format!("\t{v}\r\n\t"));
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            None => ed.append_child(s, format!("\t{}\r\n", level_text(e))),
+                            None if lvl.is_some() || exp.is_some() => ed.append_child(s, format!("\t{}\r\n", level_text(e))),
+                            None => {}
                         }
                     }
                     if let Some(x) = exts.get(&e.id) {
-                        self.patch_extenders(&mut ed, src, x, e);
+                        self.patch_extenders(&mut ed, src, x, e, base);
                     }
                 }
                 None => {
@@ -361,7 +401,7 @@ impl World {
         (ed.apply(src), removed)
     }
 
-    fn patch_extenders(&self, ed: &mut Edits, src: &[u8], x: &Span, e: &super::Ent) {
+    fn patch_extenders(&self, ed: &mut Edits, src: &[u8], x: &Span, e: &super::Ent, base: Option<&super::origsave::AtLoad>) {
         if let Some(u) = x.child("unit") {
             if let Some(t) = u.path(&["personalcashcard", "treasurekeeper"]) {
                 if let Some(txt) = money_text(src, t, e.gold) {
@@ -374,7 +414,7 @@ impl World {
                 }
             }
         }
-        if e.kind == Kind::Unit && !e.fighter.items.is_empty() {
+        if e.kind == Kind::Unit && !e.fighter.items.is_empty() && !base.is_some_and(|b| b.items == e.fighter.items) {
             match x.child("m2inventory").and_then(|i| i.child("allitems")) {
                 Some(all) => ed.replace(all, allitems_text(e.id, &e.fighter.items)),
                 None => ed.append_child(x, format!("\t{{\"m2inventory\"\r\n\t\t{}\r\n\t}}\r\n", allitems_text(e.id, &e.fighter.items))),
@@ -507,7 +547,7 @@ impl World {
         for (owner, pc, waiting, _) in self.mission.thread_positions() {
             match tpl.threads.iter().find(|t| t.owner == owner && Some(t.index) == pc) {
                 Some(t) => {
-                    th += "\r\n\t\t";
+                    th += if th.is_empty() { " " } else { "\r\n\t\t" };
                     th += &String::from_utf8_lossy(&t.text);
                 }
                 None => lost.push(format!("{owner}@{pc:?}{}", if waiting { " (box)" } else { "" })),
