@@ -262,6 +262,11 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
     let k = me.kingdom.and_then(|k| w.kingdoms.list.get(k));
     match kind {
         K::RandomWalk | K::Waiting | K::Hunting | K::SearchAdventure | K::Sleep | K::Patrol => Some(None),
+        // GoHomeTask (ctor 0x510dd0, only in the hero and hero-monster golem
+        // groups 0x4e6da0 / 0x4e5200: an order): walk to the home and stay
+        // (GoHomeMovement 0x883ab4 + UseBuilding) [O]; the port's stay ends
+        // like a safety stay [I].
+        K::GoHome => me.home.filter(|h| w.ents.get(h).is_some_and(|b| b.alive && b.door.is_some())).map(Some),
         K::AttackEntity => {
             if let TaskParams::ReactAttack { target, .. } = params {
                 let t = uid(*target);
@@ -468,7 +473,7 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
                 None => t.body = Body::Idle,
             }
         }
-        K::GoSafetyBuilding | K::GoSafetyBuildingFear | K::Purchase | K::UndergoTreatment | K::CollectDuty | K::PayDuty => {
+        K::GoSafetyBuilding | K::GoSafetyBuildingFear | K::Purchase | K::UndergoTreatment | K::CollectDuty | K::PayDuty | K::GoHome => {
             let purpose = match t.kind {
                 K::Purchase => Purpose::Purchase,
                 K::UndergoTreatment => Purpose::Treatment,
@@ -849,7 +854,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 }
             } else if now < *until {
                 // Hiding lasts while the danger does.
-                if *purpose == Purpose::Safety && find_enemy(w, id, DANGER * 1.5).is_some() {
+                if *purpose == Purpose::Safety && !w.is_safe(id) {
                     *until = now + 2000;
                 }
                 // GoSafetyBuildingMovement::IsDone (0x514450): a hurt hero
@@ -1269,7 +1274,7 @@ impl UnitPort for UnitEnv<'_> {
         false
     }
     fn is_safe(&self) -> bool {
-        find_enemy(self.w, self.id, DANGER).is_none()
+        self.w.is_safe(self.id)
     }
     fn send_mode(&mut self, _tag: ModeTag) {}
     fn notify_owner(&mut self, id: u32) {

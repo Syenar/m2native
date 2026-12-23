@@ -91,8 +91,15 @@ the player's living heroes by RawId, rows `TMP_LIST_INDEX` with
 `img_state_homeless` without a home), tag = entity id [R]. Left click
 selects and centres (0x5d09a0), right click opens the card (0x5dd930) [R].
 `but_entity_index_open` slides the list away; the port hides
-`PANEL_entity_index` instead [I]. Parties (`party_LIST`, `BUTTON_party`)
-are not done.
+`PANEL_entity_index` instead [I]. `BUTTON_allheroes` /
+`BUTTON_party` (EntityListPanel_ShowAllHero / _ShowParty, 0x5d1340 /
+0x5d1370) set the mode 0/1 and 0x5d0f80 shows only that list [O]. Mode 1
+(0x5d0640) fills `party_LIST` with a `TMP_PARTY_INDEX` row per party of the
+player's kingdom, tag `"<party id> name{}"`, its `party_member_<n>` panels
+filled like hero rows and the unused ones hidden (0x46dc80) [O]. Not done:
+the slide animation (`speed_up`/`speed_down`), clicks on a party member
+(EntityListPanel_EntityItemSelect on `party_member_<n>`), the
+`BUTTON_inhouse` / `BUTTON_local_goods` filters (hidden in the skin).
 
 ## Event log (EventLogPanel)
 
@@ -108,9 +115,18 @@ hero joined `#ui_Log_herojoin`, research `#ui_Log_research`, quests
 `ICON_QUEST_STATUS_*`, building lost `#TempleDestroyed_Adviser_text1` /
 `#GuildDestroyed_…` / `#BuildingDestroyed_…`. A click selects and centres
 the entity (EventFocusEntity 0x5cfc40) or moves the camera to the spot.
-Not done: gold income (`#ui_Log_gold`), castle attacked, low treasury
-(`min_catle_money`, `treasure_day`, `attack_day`), lords. The port fades by
-game time [I].
+Extra rows (0x5ccca0 on its events, 0x5cc510; settings read by 0x5cc910
+from the same file: `min_catle_money` 400, `treasure_day` 5, `attack_day`
+1) [O, strings ev_3b923c6b65098495e1742d2ea9029f47ed5142bbb03b1e4739d4a44816e874b7]:
+gold the script gives the player (0x69b030 raises 0x6ad082) `#ui_Log_gold
+%d`; the player's castle hurt (0x6ad00a) `#ui_Log_castle`, at most once
+every `attack_day` days; on a new day past `treasure_day` days since the
+last such row, a treasury at or under `min_catle_money` gives
+`#ui_Log_treasure` (the game adds an advisor line #MoreTaxes_Adviser_ask /
+#TreasuryEmplty_Adviser_ask drawn from xRnd::std; the port leaves it out
+so the world's draws stay untouched [I]). Not done: lords
+(`#ui_Log_lord<block>%s</block>`), `#ui_Log_buildingjoin`. The port fades
+by game time [I].
 
 ## Entity card (EntityCardPanel)
 
@@ -127,8 +143,8 @@ pages' `card_*_visible`. The stats page fills `rpg_ttx_LIST`
 zero, then `IMG_TTX_speed`), `rpg_defence_LIST`, `owngold_LIST`
 (`ICON_COUNTER_GOLD`); a value off its base is green or red. Visitors and
 tenants list the units inside / living there. Not done: backpack, actions,
-merchandise, perks, tax collector page, lord/leader marks; personal hero
-names (the card shows the class name).
+merchandise, perks, lord/leader marks; personal hero names (the card
+shows the class name).
 
 Pages added this round (`panels.rs`) [O, exe-decomp 0x5da300]: the stat
 tags are the game's (`name{#Strength_name}about{#Strength_desc}`, Agility,
@@ -141,8 +157,11 @@ any) `IMG_PERK_<name>` with `perk{<name>}`; `merchandise_LIST` the goods
 of the building's shop (potions, weapons, armour, elixirs, artefacts,
 enchants; `name{..} about{..}`, the price), and `BUT_merchandise` only
 shows for a shop. The icons are matched by name to the skin's `IMG_SELL_*`
-textures [I]. Not done: the tax collector's `taxgold_LIST`, lord/leader
-marks.
+textures [I]. `owngold_LIST` and `taxgold_LIST` (0x5da300) both get an
+`ICON_COUNTER_GOLD` row when the unit has a purse: PersonalMoney (purse
++0x40) and TaxMoney (+0x3c) [O, ev_4d35ba66f6b766d6d057f07bf4fa47d530f353e7ee600daaece2d0c1c9c2c3c4];
+the port keeps one purse, so a `taxer`'s gold shows as its tax and its own
+money as 0 [I]. Not done: lord/leader marks.
 
 The castle's `LIST_sitizens` (TMP_LIST_ICON40, filled by 0x5d6520 from the
 def's `.citizen_options`: icon, `name{..}` localised, the count of the
@@ -219,9 +238,25 @@ ev_f7e5d354d7856b31d670fe55ebb7d423017f6061af9e1b9b20437ebdbece7cc1),
 tinted with the nation colour (0x465ea0, default 0xff00ffff), hidden while
 fogged. The camera's ground footprint (screen corners (-1, 1), (1, 1),
 (1, -1), (-1, -1) picked by 0x434de0) is a 0x2affff00 quad with four edge
-lines (0x766840; edge colour not traced, 0x80ffff00 [I]). Not done:
-signals and pings (MinimapCircleSignal 0x4d9040), zone signs (0x5e17b0,
-grey 0xff808080), unit dot colours (the real heroes' dots were orange [R]).
+lines (0x766840; edge colour not traced, 0x80ffff00 [I]).
+
+Colours: 0x465ea0 → 0x465de0 look up the entity's nation in a colorizer
+that 0x5e2b60 fills from each kingdom's +0xf4 colour [O]; so the dots are
+the kingdom colours, and the real frame's red rats and lair are the
+monsters' 0xffff635e next to the player's blue 0xff6cabff [R]. Zone signs
+(0x5e17b0 from 0x5e1db0): a zone whose name has `@` (0x43cf50; the
+missions' `N@tradepost` / `N@temple` building sites) gets a grey
+0xff808080 `SIGN_MINIMAP_HERO` at its centre, 12 x 12 [O]; the port hides
+it under fog, as the real frame shows none in the black [R]. Pings
+(MinimapCircleSignal, ctor 0x4d9040): on 0x6ad00a (an entity's health went
+down, raised by 0x47ed40) for an entity of the player's (0x5e2430), one per
+entity at a time (0x4d9820), a red disc at its minimap spot: radius +2 a
+step up to 50 (0x882b6c stored to 0xac0750 by the initialiser at 0x85f3b5,
+ev_ae659f18c258a03599fbe8545d4f39bf3fdc967e468fb79010bcd9b7c550b4b8,
+ev_4f4c477bd1cdaa53a26e77b45afdc98515c2b5fc2e9bd9262693b86f11255cb8), then
+-2 a step to 0 (0x4d90b0); alpha `round((1 - r/50)·160 + 32)` (0x4d9110),
+colour alpha<<24 | 0xff0000, a 12-sector fan (0x4d9230) [O]. The port
+steps it once a frame [I] and draws a 24-gon.
 
 ## Tool tips and the hint panel
 
@@ -237,10 +272,14 @@ for an auto-masked button the texture is the icon. HintPanel (ctor
 0x5c4260, ShowInterfaceHint 0x5c5010, fields 0x5c4ad0) [R]: over an action
 button the port shows `PANEL_hint` with `hint_header_name`
 (`#<userdata>_name`), the hint's `about` (or the whole text), `hotkey`,
-`extra`, and the price in green or red (0x5c1c80). Not done: the panel's
-pre/hold times and slide (`/set/ui_hint_panel.set`), the panel's
-background in the shots, entity hints
-(0x5c4dd0), perk and zone hints; the tool tip's width is the layout's.
+`extra`, and the price in green or red (0x5c1c80). Times from
+`/set/ui_hint_panel.set` [O]: a control's hint shows at once and stays 0.1 s
+after the cursor leaves (`pretime_interface 0`, `holdtime_interface 0.1`);
+over a world entity the panel shows its name and `#<RawId>_desc` after
+0.1 s and holds 0.2 s (`pretime_entity`, `holdtime_entity`; the text is the
+port's reading of 0x5c4dd0 [I]). Not done: the slide (`speed_up` 400,
+`speed_down` 200), `holdtime_message`, the panel's background in the
+shots, perk and zone hints; the tool tip's width is the layout's.
 
 ## Quest log (QuestlogWindow, `questlog.rs`)
 
@@ -260,9 +299,67 @@ ev_f65f90676893baa0cf01c52a273b6277d7144445dd0809eb7e9bd1d7cd185976),
 0x8be868 slot 0x1c = 0x706270, `count - current` within `[0, count]`, the
 current (0x705e00) the entities with the tag, units only while alive
 [O, ev_adf650cdce745d74ac9c9d1e85cc6c83a10033837099ec1fa7287e221300626d].
-Not done: days and raw counters, the focus button.
+Other counters [O]: DaysScriptCounter (ctor 0x707570, vtables 0x8be9e4 /
+0x8be9f4 / 0x8bea00, slot 0x18 = 0x707730, slot 0x1c = 0x706270,
+ev_f78f36e36705fbf60a952ef141644bb857396a711448c1de4c6def5e23eae46c) adds
+one on each new day (0x707460 on 0x6ad085); the port counts the days since
+the quest launched. A `raw` counter counts the kingdom's living entities of
+the raws (`{raw tradepost}{kingdom player_kingdom}{count 3}` in
+12_tradepost) plus hire orders queued at its buildings [I for the orders].
+Values are clamped to `[0, count]`. `quest_counter_icon` and
+`quest_counter_hint` are set to the empty static (DAT_00a1274c) [O]. The
+focus button `but_quest_focus` names QuestLogWindow_OnQuestFocusButtonClick,
+a string the exe does not have
+(ev_981ee63c941dd54473b27abc67b2aeb1a066b0f8e66fb1aef085c6f1de548fd3), so
+the button does nothing in the game either [O].
+
+## Loading screen (LoadingScreenWindow, `loadscr.rs`)
+
+`LOADING_SCR` (0x4079f0, "LOADING_SCR" 0x407bd0) [O]. The picture and tips
+come from a playlist in `interface/screen_list/` (format in
+`playlist_readme.txt`): `@include`, `@slideshow S`, `@tipshow S`,
+`@shuffle`, `@background`, `@showlogo`, `@showtips`, `@showlegal`, `@!x`
+to clear, `@target W H`, then pictures from `textures/`. The port picks
+`single_mission.pls` for a single mission, `campaign_01.pls` for a campaign
+level, `multiplayer_mission.pls`, `loading_game.pls` for a save [I: which
+list each launch uses]. Tips: `#Tip<N>`, N random below the highest tip
+(0x473220, the LCG `x*0x7ff8a3ed+0x2aa01d31`); pictures change every
+`@slideshow` s and tips every `@tipshow` s (0x473380), a shuffled list
+picking another picture (0x4730f0) [O]. For a `.mi` (0x4083e0) the window
+shows the mission's title and description (single: the mission entry;
+campaign: `#<level>_name` / `#<level>_desc`) and the logo [O]. When loaded
+(0x4081a0) the progress bar hides and `but_start` shows; StartGameProcess
+(0x407ae0) or Enter starts the game [O]. The port draws the picture over
+the screen keeping the 1280 x 720 aspect, draws the screen once before the
+blocking load, then over the loaded (paused) game until Start. Shot:
+`--menu LOADING_SCR --map single_01`. Compared with the real frames
+`m2oracle-17112-s2` / `m2oracle-53728-b0`: the same picture set, the
+description box top right, the logo, a tip and Start at the bottom [R].
+Not done: the caching progress (`#uiLoadCaching`, 0x407e20), the
+multiplayer `#uiWaiting` state, the legal text panel.
+
+## Menus
+
+The in-game menu opens with its first button (`wants_focus`, in tree order)
+focused and drawn highlighted (the real menu shows `Return` lit) [R]. The
+main menu's `but_credits` opens `CREDITS` (0x62abe0) and its Close
+(CreditsWindow_Cancel) goes back; a ScrollText's text is clipped to its
+rectangle [I]. Not done: credits scrolling by themselves. The profiles
+window (0x60be70..0x60c970: `profiles.list` with up to four `{profile n
+"name"}` and `{active n}`, Create with #uiProfileExist / #uiProfileCap,
+Delete with the #uiProfDelHeader confirmation) is not wired: the main
+menu's `but_profiles` is hidden in the skin and no code shows it [O], so
+the window only appears in the game's first-run flow.
+
+`<green>`/`<red>` in captions: the game's text engine (0x7da1a0) knows
+only `font` and `block`, so these tags are dropped there as in the port
+[O, by reading; not checked against a frame].
 
 ## Options (`options.rs`, `optionswin.rs`)
+
+`ToggleVsinc_CHECKBOX` is active only in full screen (fill 0x60e550 and
+apply 0x60f3c0 set its active state from `screen/full_screen`) [O]; the
+real game, windowed, showed it grey [R].
 
 The game keeps M2Options in `Documents\majesty2\profiles\<n>\m2_options.set`;
 the port writes the same SDL blocks (`video`, `audio`, `game_specific`)

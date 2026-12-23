@@ -126,6 +126,10 @@ impl Dialog {
     pub fn open(gui: &Gui, vfs: &Vfs, name: &str, kind: Kind, size: (i32, i32)) -> anyhow::Result<Dialog> {
         let mut win = gui.window(vfs, name)?;
         win.layout(size.0, size.1);
+        // The in-game menu opens with its first button focused [R].
+        if kind == Kind::InGame {
+            win.focus_first();
+        }
         Ok(Dialog {
             win,
             kind,

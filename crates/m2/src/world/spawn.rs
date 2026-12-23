@@ -48,14 +48,19 @@ impl PlaceWorld for SpawnAdapter<'_> {
     fn probe_fits(&mut self, probe: ProbeId, pos: [f32; 3], _kingdom: KingdomId) -> bool {
         let r = probe as f32 / 100.0;
         let p = V2::new(pos[0], pos[1]);
+        // Land under a map object that permits a building body
+        // (place_tradepost: `body {permit body}`) takes the building [I]:
+        // the tradepost stands on its marker - TradepostsObserver (0x670430)
+        // spawns a place_tradepost at a dead tradepost's position [O].
+        let permitted = |q: V2| self.w.permits.iter().any(|(c, pr)| nav::dist(*c, q) <= *pr + 0.5);
         for k in 0..8 {
             let a = k as f32 * std::f32::consts::FRAC_PI_4;
             let q = V2::new(p.x + a.cos() * r, p.y + a.sin() * r);
-            if !self.w.walkable(q) {
+            if !self.w.walkable(q) && !permitted(q) {
                 return false;
             }
         }
-        if !self.w.walkable(p) {
+        if !self.w.walkable(p) && !permitted(p) {
             return false;
         }
         self.w.ents.values().filter(|e| e.kind == Kind::Building && e.alive).all(|e| nav::dist(e.pos, p) > r + e.def.radius.max(2.0) + 2.0)

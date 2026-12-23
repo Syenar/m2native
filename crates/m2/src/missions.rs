@@ -59,7 +59,7 @@ fn info_texts(vfs: &Vfs, dir: &str, name: &str) -> (Option<String>, Option<Strin
     (get("name"), get("description"))
 }
 
-fn entry(vfs: &Vfs, loc: &m2_ui::Localization, mi: &str, shop: bool) -> Option<MissionEntry> {
+pub fn entry(vfs: &Vfs, loc: &m2_ui::Localization, mi: &str, shop: bool) -> Option<MissionEntry> {
     let (dir, file) = mi.rsplit_once('/')?;
     let name = file.strip_suffix(".mi")?.to_owned();
     let (iname, idesc) = info_texts(vfs, dir, &name);

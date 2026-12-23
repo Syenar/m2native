@@ -79,8 +79,10 @@ were; 12 differences remain (below).
 * Minimap (round 2, real grab `m2oracle-53728-b11`, port `--map single_01
   --ticks 200`): now matched in kind: black unexplored, explored land
   yellow with the terrain grain and a soft edge, building signs, the
-  camera trapezoid [R]. Still different: the real unit dots are orange,
-  the port's in the nation colour; the camera edges' colour is a guess.
+  camera trapezoid [R]. The dots are the kingdom colours in both (the
+  "orange" real dots are the monster kingdom's 0xffff635e rats; round 3,
+  hud.md "Minimap") [O][R]. Still different: the camera edges' colour is
+  a guess.
 * Castle panel residents and income (round 2): the port lists the castle's
   citizens with counts and `+50` after the treasury [O] (hud.md "Entity
   card"); the `+50` is not green yet and the counts were not grabbed at the
@@ -91,18 +93,28 @@ were; 12 differences remain (below).
 * The mage guild of single_01 belongs to a kingdom whose colour is
   0xffdd9bff in the map; the real roof looks player blue [R] (kingdom or
   ownership not traced).
-* Options: real game greys the V-sync box and draws a dark track behind the
-  sliders; while the options state is up the real game shows a grey
-  backdrop instead of the scene [R].
-* In-game menu: the real game highlights the first button (keyboard focus)
-  [R].
+* Options: the V-sync box is now grey while windowed, as in the real game
+  (round 3) [O][R]. Still different: the real dark track behind the
+  sliders, and the real grey backdrop instead of the scene (the port dims
+  the scene to half through the root's TRANS50DARK) [R].
+* In-game menu: the first button is now focused and lit, as in the real
+  game (round 3) [R].
 * Fires: the real castle at 20-30 % burns with more and larger flames and
   thicker smoke than the port at 40 % [R]; not compared at equal health.
 * Unit cards and arrows in flight: selecting a hero through the selection
   control from Frida faulted, so no hero card and no missile frames were
   grabbed.
-* The real scene is dimmed under the quest log and the menus; the port's is
-  not [R].
+* The real scene is dimmed under the quest log and the menus. The port
+  dims it too (the in-game menu to about 40 %, the options to 50 %,
+  measured in the round-3 shots); the real levels were not measured.
+* Loading screen (round 3): port `--menu LOADING_SCR --map single_01` next
+  to the real `m2oracle-17112-s2` / `m2oracle-53728-b0`: same picture set,
+  description top right with title and mission name, logo top right, tip
+  and Start at the bottom [R]. Still different (4K crops): the real box
+  ends just under the text while the port's runs to the bottom, the real
+  box starts about 90 px lower, the real text is spaced wider and wraps
+  earlier; the real frame has a status line top left (the "No Internet
+  connection" notice).
 
 ## Tools
 
