@@ -115,7 +115,7 @@ an empty defeat condition was not found **[U]**.
 | `Randomization`, `Autolaunch` | true | [I] |
 
 Operations in the data: `==` (365), `<<=` (48), `>=` (43), `<<` (3), `!=`
-(1); `<<` is "less than" [I].
+(1); `<<` is "less than" [O]: the comparer 0x6ebb60 knows `==`, `!=`, `>`, `<<`, `>=`, `<<=` and returns `value < count` for `<<` (`>` is a single character; `>=` is false on NaN). Its only caller is 0x6eba30, which passes the measured value first (MCP procedure_callers ev_3f09fcbab6c3e660f57011fd9b1de98f653e078bf1333ec23ec66379fb8da6e7; bodies in exe-decomp 0x6ebb60.c, 0x6eba30.c). `Building exist` (0x6eea00) tests the same six strings, but its decompile loses the count compare [U].
 
 ## 5. Commands
 

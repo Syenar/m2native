@@ -260,7 +260,7 @@ if pending_deletes { PurgeDeletes() }
 - **Game-time subscribers:**
   - `AI::Vision::Sensor` every 0.5 s (0x52a9b0).
   - `KeepPopulation` every 1.5 s (0x53e780/0x53e700).
-  - [I] `Game::Upgrades` every 0.5 s (0x53bcf0/0x53be00).
+  - [O] `Game::Upgrades` every 0.5 s (0x53bcf0/0x53be00 call `Subscribe(this+0x18, [0x880130] = 0.5, rt 0)` 0x48f450 on the manager from 0x48ee60; MCP procedure_assembly ev_04e463a37425bf231af4a4da0dbb6f3625b075da7554f95d8c78f8b58726b47d).
 - **Real-time subscribers:** UI only.
 
 **AI Behaviour cadence** (0x4b68a0, from `Behaviour::OnNotify` 0x4b6980 on NC 9, only when the owner is valid and `scene+0x504` GameMode is set):
@@ -417,7 +417,7 @@ if pending_deletes { PurgeDeletes() }
 - **Sources:**
   - Effect `speed` (0x48a100) also scales an unidentified second stat [U].
   - Effect `roots` (0x48a170) uses factor 0.001.
-  - Party members: a SpeedFactor of 1.5 is applied when the 2-D distance to the party anchor is >= 15 and removed when it is <= 10, checked by the periodic timer `m2Party_UpdatePeriod` = 0.8 s (0x4c00e0). [I] The anchor is the leader.
+  - Party members: a SpeedFactor of 1.5 is applied when the 2-D distance to the party anchor is >= 15 and removed when it is <= 10, checked by the periodic timer `m2Party_UpdatePeriod` = 0.8 s (0x4c00e0). [O] The anchor is the leader: 0x4c00e0 takes it from 0x423a10 and warns "Party leader not found" when there is none (MCP procedure_pseudo_code ev_c0fbae6d52cd079cb0d7db5781d3b91096925e4bf1adc327ff1c88355655988c).
 
 ### 2.3 Per-quant order: `FootMover` NC_Quant → `Tick` 0x4ebb90 [O]
 
@@ -669,7 +669,7 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
 - Profile assignment needs `hasNetwork`. At a count of 8 the warning `Too many profiles` fires and the loop stops; a 9th or later profile keeps slot -1, which means the grid fallback.
 - Blocks are `g_pnetGridSize` = 10 m.
 - **`Build`** (0x100faee0), per block:
-  1. **Segments:** a copy of the block's edges of **all** obstacles. Geometry obstacles (`!unit && min cost >= INF`) only **clip** the others (0x100f40a0; [I] removes the part inside).
+  1. **Segments:** a copy of the block's edges of **all** obstacles. Geometry obstacles (`!unit && min cost >= INF`) only **clip** the others (0x100f40a0; [R] removes the part inside: REA CLI procedure-references on scene.dll ev_203f594aff53939f13cb9632cb0dc82791379b462d31710decb340464accb363 gives the body 0x100f40a0..0x100f47ad and the one caller 0x100f8bc0, and `m2_sim::pnet` `clip_outside` keeps the outside pieces and rebuilds the recorded networks exactly (`oracle_pnet`)).
   2. **BSP** (0x100ffb10):
      - With more than 7 segments, try 4 random candidates from the **global** LCG; otherwise try all.
      - Score = `|neg - pos| + 2*splits`, strict <. `pick` starts at absolute index 0.
@@ -690,7 +690,7 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
   - Leaves get node ids in tree-node order, the negative child before the positive one.
   - Internal portals (0x100f8780) run from the last tree node to the first. Each splitting line is extended 1.5 blocks either side of the block centre (0x100f48e0), clipped to the block square (0x100f3ff0) and to the node's own region by walking up its parents (0x100f47c0), split down both subtrees into leaf intervals (0x100ff6c0), sorted by start with MSVC `std::sort`, and swept.
   - Border portals (0x100f8510) use the right and top block edges against the neighbour's tree.
-- [I] 0x3305 is sent inside `InsideQuantPush(true)`, so the BSP consumes the **synced** RNG. The node layout therefore depends on the RNG state at load, and later random sequences depend on map geometry.
+- [R] 0x3305 is sent inside `InsideQuantPush(true)`, so the BSP consumes the **synced** RNG: 0x100ffb10 reads the import slot 0x10119534 at 0x100ffb64 (REA CLI procedure-references ev_564694c356117091fdd67d0a201477030d6883b0ed76f3cf380a1417b326888b), which scene-decomp names `randomizer_exref` (gembase `xRnd::randomizer`), and steps its LCG `s*0x7ff8a3ed+0x2aa01d31`; `oracle_pnet`, seeded from the recorded randomizer state, rebuilds the recorded networks exactly. The node layout therefore depends on the RNG state at load, and later random sequences depend on map geometry.
 
 ### 3.5 Dynamic updates [O]
 
@@ -999,7 +999,7 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
   4. `Health.Add(-dmg)`; event 0x6ad00a.
   5. `pct = hasMax ? dmg/max*100 : dmg`.
   6. Send notify 0x47 `{attacker, pct}` if `hp > 0`, otherwise notify 0x50 `{attacker, pct}` and event 0x6ad00b.
-  7. Call 0x679830(target, 8, attacker) ([I] trigger/GUI).
+  7. Call 0x679830(target, 8, attacker): [O, corrected] a sound cue only. It calls 0x4e21f0, which for event 8 builds a `Game::Sound::SoundDesc` (0x67a260) and plays it at the target position (0x67a800); no game state changes (MCP procedure_callees ev_dd95c5bfdb49900110e7e88f0816b472057a7312f5a9b43c0e9900e4f7d72c74).
 - **`Health.SetValue(v, force)`** (0x56d260):
   - Locks (+0x2d/+0x2e) block it unless `force`.
   - No change if `v == value`.
@@ -1097,7 +1097,7 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
 ### 4.8a Attacking buildings [O]
 
 - AttackEntityTask's gather 0x50ceb0 builds `AttackEntityTestFunctor` (ctor 0x50d180; vtable 0x8938ec holds only the destructor 0x521080, REA objdump of .rdata, evidence ev_a4ead020…) and runs 0x50d520 over the Sensor's enemy list (+0x6c..+0x70; with is_crazy, allies +0x54 and fellows +0x9c). The sensor's EnemyVisor lists units **and buildings** of relation 1.
-- 0x50d520 keeps a candidate when it is not the owner, alive (0x43b6e0: Death extender index 0x43a5d0, +0x18), not inside a building (0x415590: +0x21 of the 0x415170 extender), and, if it has a Building extender (0x413200, index 0x4131a0), its `can_attack` byte +0x75 is set; is_crazy also needs 0x70c000; the fog test 0x59bf20 must say visible.
+- 0x50d520 keeps a candidate when it is not the owner, alive (0x43b6e0: Death extender index 0x43a5d0, +0x18), Unit +0x21 `can_interact` set when it has a Unit (0x415590; this is not `in_building`, which is +0x20, gameplay.md 7.3.2 [O, exe-decomp 0x50d520.c]), and, if it has a Building extender (0x413200, index 0x4131a0), its `can_attack` byte +0x75 is set; is_crazy also needs 0x70c000; the fog test 0x59bf20 must say visible.
 - `can_attack` is set once the building's health percent is strictly above `m2Building_CanBeAttacked` (12 shipped) and never cleared (Building notify 9, 0x54b0f4).
 - Buildings have RPG rows (`<Buildings>` in rpg_params, e.g. guild_hunter maxHealth 450, no defence) and `{"Health" {value_new {rpg_building}}}`, so a hit on a building is the same ComputeHit/ApplyHit with defence 0 (recorded rat → castle and rat → peasant_house1 hits match bit for bit).
 - Destruction: health 0 → BuildingDeath (vt 0x8988d0) / 0x547eb0; the units inside come out. Observed (REA ev_4c600b6e…): zones with flag 0x40 are disabled and `eZones::UpdateAreas`/`UpdatePnet` run, so the building stops blocking at once (port: `World::kill`); fire FX 0x547320(100, 0); a structure with no `+0xa4` is deleted now, otherwise `SoftDeleter` (0x745080 → 0x744ff0, ev_6dee04e4…) deletes it after 6.0 s, its soft link `+0xe8` likewise. The ruin seen in those 6 s: the port draws the building's pieces fallen and fading (`models.rs`, `pieces::fall` at 100 % damage) and hides the static draw [unconfirmed: which model the game shows].
@@ -1150,7 +1150,7 @@ rogue), rats, greater rats, ratmen, skeletons, guards and buildings:
 - [U] Mana use by actions (actions with a mana cost are not chosen in the port).
 - [unconfirmed] The ruin's look for its 6 s (section 4.8a); the port shows the fallen pieces.
 
-- [U] Relation codes 2 vs 3.
+- [O] Relation codes 2 vs 3: the relation enum is read by 0x556760: `neutral` 0, `enemy` 1, `ally` 2, `same` 3 (MCP procedure_pseudo_code ev_710548070539691e5dffeeb6fdb627193ee9984f87dc906f0bbc8690a5c38200). 2 is an allied kingdom, 3 the same kingdom.
 - [U] The `speed` effect's second stat.
 - [U] The spell damage path (outside UnitAction).
 - [U] Mana regeneration.
@@ -1256,7 +1256,7 @@ Order inside one `NextQuant`. [O] except where marked [I].
 1. `SpeedUpdate`; `time += trunc(delta*1000)`; `current = time`.
 2. Event 0x3308, global router:
    1. MP `UpdateInQuant` (user actions for this turn).
-   2. InfrequentQuantManager game sections (Vision 0.5 s, KeepPopulation 1.5 s, Upgrades 0.5 s [I]).
+   2. InfrequentQuantManager game sections (Vision 0.5 s, KeepPopulation 1.5 s, Upgrades 0.5 s [O, 1.12]).
    3. Other global handlers [I order].
 3. Event 0x3308, scene router → `eScene`:
    1. UID requant.
