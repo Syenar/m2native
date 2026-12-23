@@ -403,6 +403,19 @@ pub fn start_ask(kind: TaskKind) -> Option<&'static str> {
 }
 
 /// OnStart.
+/// A task read from an original save (`behaviour {current_task}`,
+/// Behaviour::Load 0x4b4550): started afresh toward the saved target.
+pub(super) fn resume_task(w: &mut World, id: Id, kind: TaskKind, target: Option<Id>) {
+    let mut t = Task::new(kind, if target.is_some() { TaskParams::Chosen } else { TaskParams::None }, target);
+    if let Some(u) = w.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
+        u.chosen = target.or(u.chosen);
+    }
+    start(w, id, &mut t);
+    if let Some(u) = w.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
+        u.task = Some(t);
+    }
+}
+
 fn start(w: &mut World, id: Id, t: &mut Task) {
     use TaskKind as K;
     t.started = true;

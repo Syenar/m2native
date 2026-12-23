@@ -72,12 +72,16 @@ pub struct Template {
     /// field the template does not have alone while it holds this value
     /// (the game leaves out what the prototype gives).
     pub at_load: std::collections::BTreeMap<Id, AtLoad>,
+    /// Autofog zones not opened when loaded.
+    pub autofog: Vec<String>,
 }
 
 /// An entity's state as loaded from the template.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AtLoad {
     pub items: Vec<m2_game::items::Item>,
+    /// The unit's task kind and target.
+    pub task: Option<(m2_game::behaviour::ids::TaskKind, Option<Id>)>,
     pub alive: bool,
     pub max_hp: f32,
     pub hp: f32,
@@ -85,9 +89,13 @@ pub struct AtLoad {
     pub exp: f32,
 }
 
+pub(super) fn task_of(e: &super::Ent) -> Option<(m2_game::behaviour::ids::TaskKind, Option<Id>)> {
+    e.unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| (t.kind, t.target))
+}
+
 impl Template {
     pub fn snapshot(w: &World) -> std::collections::BTreeMap<Id, AtLoad> {
-        w.ents.values().map(|e| (e.id, AtLoad { items: e.fighter.items.clone(), alive: e.alive, max_hp: e.max_hp, hp: e.hp, level: e.fighter.level.level, exp: e.fighter.level.exp })).collect()
+        w.ents.values().map(|e| (e.id, AtLoad { task: task_of(e), items: e.fighter.items.clone(), alive: e.alive, max_hp: e.max_hp, hp: e.hp, level: e.fighter.level.level, exp: e.fighter.level.exp })).collect()
     }
 }
 
@@ -144,8 +152,11 @@ impl World {
         if let Some(q) = save.quant() {
             w.clock.time_ms = q.max(0) as u32;
         }
-        if let Some(n) = OrigSave::block(&save.map, "quant_control").and_then(|n| n.child("speed")) {
-            notes.push(format!("game speed {:?} not restored", n.value(0)));
+        // `{speed S}` (eQuantControl::Store 0x100c9ce0 writes the top of the
+        // speed stack; Load 0x100ca1a0 BeginSpeed(S, 20)): the game speed as
+        // the speed command sets it.
+        if let Some(v) = OrigSave::block(&save.map, "quant_control").and_then(|n| n.child("speed")).and_then(|n| n.value(0)).and_then(Value::as_f64) {
+            w.command(&super::Command::Speed(v as f32));
         }
         if let Some(d) = OrigSave::block(&save.mission, "days_counter") {
             w.days.load(d, w.now());
@@ -263,13 +274,6 @@ impl World {
                 }
             }
         }
-        for (block, what) in [("production_manager", "production orders (hires, inventions)")] {
-            if OrigSave::block(&save.state, block).is_some_and(|n| n.children().next().is_some()) {
-                notes.push(format!("{what} are not restored ({block})"));
-            }
-        }
-        notes.push("unit tasks and behaviour state start as at a mission start".into());
-
         let camera = OrigSave::block(&save.state, "camera_serializer").and_then(|c| c.child("camera")).and_then(|c| {
             let p: Vec<f32> = c.child("pos")?.values().filter_map(Value::as_f64).map(|v| v as f32).collect();
             let d = f(c, "distance")? as f32;
@@ -279,6 +283,11 @@ impl World {
         let mut tracked: std::collections::BTreeSet<Id> = w.ents.keys().copied().collect();
         read_items(&mut w, save, &mut notes);
         read_research(&mut w, save);
+        read_spawners(&mut w, save);
+        read_behaviour(&mut w, save, &mut notes);
+        read_production(&mut w, save, &mut notes);
+        read_autofog(&mut w, save);
+        read_music(&mut w, save);
         let threads = read_threads(&mut w, save, &mut notes);
         let stats = read_stats(&w, save);
         // The end screen's statistics carry on from the save's records.
@@ -290,7 +299,7 @@ impl World {
         }
         tracked.retain(|id| w.ents.contains_key(id));
         w.update_fog();
-        let template = Template { info: save.info.clone(), texts: save.texts.clone(), tracked, threads, at_load: Template::snapshot(&w) };
+        let template = Template { info: save.info.clone(), texts: save.texts.clone(), tracked, threads, at_load: Template::snapshot(&w), autofog: w.script.autofog_closed.clone() };
         Ok(Loaded { world: w, notes, camera, yaw, stats, template })
     }
 }
@@ -447,6 +456,204 @@ fn read_items(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) {
 
 /// Research done: each building's `laboratory {inventedinvention N}` counts
 /// for its kingdom.
+/// `spawner_extender {spawn_progs} {global_spawn_progs} {sp_executor NAME
+/// CLASS ...} {sp_global_executor NAME CLASS ...}` (Store 0x688d40): per
+/// executor `spawned_entities {smart_cont {entity_id X}...}` and, for
+/// LairSpawnProgramExecutor, `first_execute` (0x68b7a0; City 0x68fac0 has
+/// the list only). The timers are not saved: they restart at 0, as in the
+/// game. Without this, every home spawns its residents again.
+fn read_spawners(w: &mut World, save: &OrigSave) -> usize {
+    use m2_game::buildings::spawn::exec::{Executor, SpawnerExtender};
+    let mut filled = 0;
+    for x in save.mission.nodes().filter(|n| n.name == "extenders") {
+        let (Some(id), Some(sx)) = (x.value(0).and_then(Value::as_i64), quoted(x, "spawner_extender")) else { continue };
+        let id = id as Id;
+        if !w.ents.get(&id).is_some_and(|e| e.spawner.is_some()) {
+            continue;
+        }
+        let names = |k: &str| sx.child(k).and_then(|c| c.value(0)).and_then(Value::as_str).map(str::to_owned);
+        let (local, global) = {
+            let sp = w.ents[&id].spawner.as_ref().unwrap();
+            (names("spawn_progs").unwrap_or_else(|| sp.local_names.clone()), names("global_spawn_progs").unwrap_or_else(|| sp.global_names.clone()))
+        };
+        let mut sp = SpawnerExtender::new(&local, &global);
+        sp.locals = SpawnerExtender::build(&local, &w.locals);
+        sp.globals = SpawnerExtender::build(&global, &w.globals);
+        for c in sx.children() {
+            let list = match c.name.as_str() {
+                "sp_executor" => &mut sp.locals,
+                "sp_global_executor" => &mut sp.globals,
+                _ => continue,
+            };
+            let Some(name) = c.value(0).and_then(Value::as_str) else { continue };
+            let Some(ex) = list.iter_mut().flatten().find(|e| e.program() == name) else { continue };
+            let ids: Vec<Id> = c
+                .child("spawned_entities")
+                .and_then(|s| s.child("smart_cont"))
+                .map(|sc| sc.children().filter(|e| e.name == "entity_id").filter_map(|e| e.value(0).and_then(Value::as_i64)).map(|v| v as Id).collect())
+                .unwrap_or_default();
+            match ex {
+                Executor::Lair(l) => {
+                    l.spawned = ids;
+                    l.first_execute = f(c, "first_execute").is_some_and(|v| v != 0.0);
+                }
+                Executor::City(cx) => cx.spawned = ids,
+            }
+            filled += 1;
+        }
+        w.ents.get_mut(&id).unwrap().spawner = Some(sp);
+    }
+    filled
+}
+
+/// `behaviour` (Behaviour::Store 0x4b5c20 / Load 0x4b4550): the flags
+/// (+0x30 is_start, +0x31 is_force, +0x33 is_attack_mode, +0x34
+/// is_safety_mode, +0x35 is_lock_safety_mode), the timers as seconds from
+/// now (+0x40 safety_timer, +0x44 updatetimer; 0 = none), the strategies
+/// (+0x60, +0x64), `fighter` (+0x68) and `attack_target` (+0x38) by id, and
+/// `current_task {"Name" ...}` (+0x1c, the task's vt+0x14 name). The task
+/// is started again toward its saved target (`target`, else
+/// `buildingid`); its inner state (walk path, phase) restarts [U].
+fn read_behaviour(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> usize {
+    use m2_game::behaviour::ids::{Strategy, TaskKind};
+    fn find_id(n: &Node, keys: &[&str]) -> Option<i64> {
+        for k in keys {
+            if let Some(v) = n.child(k).and_then(|c| c.value(0)).and_then(Value::as_i64).filter(|v| *v != 0) {
+                return Some(v);
+            }
+        }
+        n.children().find_map(|c| find_id(c, keys))
+    }
+    let now = w.now();
+    let mut tasks = 0;
+    let mut unknown = std::collections::BTreeSet::new();
+    let inline: Vec<(Id, &Node)> = save.mission.nodes().filter(|n| n.name == "entity").filter_map(|n| Some((n.value(1)?.as_i64()? as Id, n))).collect();
+    for (id, en) in inline {
+        let Some(b) = quoted(en, "behaviour") else { continue };
+        if !w.ents.get(&id).is_some_and(|e| e.alive && e.unit.is_some()) {
+            continue;
+        }
+        let present = |v: Option<i64>| v.map(|v| v as Id).filter(|v| w.ents.contains_key(v));
+        let fighter = present(f(b, "fighter").map(|v| v as i64));
+        let attack = present(f(b, "attack_target").map(|v| v as i64));
+        let deadline = |k: &str| f(b, k).filter(|v| *v != 0.0).map(|v| now + (v * 1000.0).round() as i64).unwrap_or(0);
+        let task = b.child("current_task").and_then(|t| t.children().next()).map(|t| (t.name.clone(), present(find_id(t, &["target", "buildingid", "entityid"]))));
+        if let Some(bh) = w.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).and_then(|u| u.behaviour.as_mut()) {
+            let flag = |k: &str| f(b, k).map(|v| v != 0.0);
+            bh.is_start = flag("is_start").unwrap_or(bh.is_start);
+            bh.is_force = flag("is_force").unwrap_or(false);
+            bh.is_attack_mode = flag("is_attack_mode").unwrap_or(false);
+            bh.is_safety_mode = flag("is_safety_mode").unwrap_or(false);
+            bh.disabled = flag("is_lock_safety_mode").unwrap_or(false);
+            bh.use_speed_elixir = b.child("use_speed_elixir").is_some();
+            bh.safety_timer = deadline("safety_timer");
+            bh.update_timer = deadline("updatetimer");
+            if let Some(s) = b.child("current_strategy").and_then(|c| c.value(0)).and_then(Value::as_str) {
+                bh.current_strategy = Strategy::from_name(s);
+            }
+            if let Some(s) = b.child("new_strategy").and_then(|c| c.value(0)).and_then(Value::as_str) {
+                bh.new_strategy = Strategy::from_name(s);
+            }
+            bh.fighter = fighter.map(|v| m2_game::behaviour::ids::EntityId(v as u16));
+            bh.attack_target = attack.map(|v| m2_game::behaviour::ids::EntityId(v as u16));
+        }
+        if let Some((name, target)) = task {
+            match TaskKind::from_name(&name) {
+                Some(k) => {
+                    super::ai::resume_task(w, id, k, target);
+                    tasks += 1;
+                }
+                None => {
+                    unknown.insert(name);
+                }
+            }
+        }
+    }
+    if !unknown.is_empty() {
+        notes.push(format!("unit tasks the port does not have, started afresh: {unknown:?}"));
+    }
+    tasks
+}
+
+/// `entity_seller {orderindex N} {tradeorder NAME TYPE 1 {"callback dda
+/// serializing" ...} {Progress P} {"Payer ID" K} {"Order id" ID}
+/// {"Commodity type" TYPE}}` (seller store 0x589600, load 0x589bc0,
+/// TradeOrder store 0x44b110): hero orders become the guild's hire queue,
+/// inventions the laboratory's research queue, front first.
+/// `production_manager` (state layer, registered 0x8692f0) lists the same
+/// orders by `trade_order` id; the seller lists are what m2 keeps.
+fn read_production(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> usize {
+    use m2_game::buildings::hire::production::{TradeOrder, CTYPE_UNIT};
+    use m2_game::economy::trading::{CommodityKind, CommodityType};
+    let mut n = 0;
+    let mut other = std::collections::BTreeSet::new();
+    for x in save.mission.nodes().filter(|n| n.name == "extenders") {
+        let (Some(id), Some(sel)) = (x.value(0).and_then(Value::as_i64), quoted(x, "entity_seller")) else { continue };
+        let id = id as Id;
+        if !w.ents.get(&id).is_some_and(|e| e.alive) {
+            continue;
+        }
+        for o in sel.children().filter(|c| c.name == "tradeorder") {
+            let (Some(name), Some(ty)) = (o.value(0).and_then(Value::as_str), o.value(1).and_then(Value::as_str)) else { continue };
+            let progress = o.child("Progress").and_then(|c| c.value(0)).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            match ty {
+                "units" => {
+                    let time = w
+                        .seller_commodity(id, CommodityType::Units, |c| matches!(&c.kind, CommodityKind::Unit { entity, .. } if entity.eq_ignore_ascii_case(name)))
+                        .and_then(|c| c.production_time)
+                        .unwrap_or(0.0);
+                    w.ents.get_mut(&id).unwrap().hire.push(TradeOrder { name: name.to_owned(), ctype: CTYPE_UNIT, progress, time });
+                    n += 1;
+                }
+                "inventions" => {
+                    w.magic.labs.entry(id).or_default().push(super::magic::Research { invention: name.to_owned(), progress });
+                    n += 1;
+                }
+                _ => {
+                    other.insert(ty.to_owned());
+                }
+            }
+        }
+    }
+    if !other.is_empty() {
+        notes.push(format!("production orders of these kinds are not restored: {other:?}"));
+    }
+    n
+}
+
+/// `autofog_zones {not_opened ...}` (AutofogZones store 0x5331e0, layer 4:
+/// the service list +0x34 of the zones not opened yet): the names, in the
+/// list's order [U: no save seen with a zone left; the maps saved had none].
+fn read_autofog(w: &mut World, save: &OrigSave) {
+    let Some(no) = OrigSave::block(&save.state, "autofog_zones").and_then(|a| a.child("not_opened")) else { return };
+    let names: Vec<String> = no.values().filter_map(Value::as_str).map(str::to_owned).chain(no.children().map(|c| c.name.clone())).collect();
+    let known: Vec<String> = w.script.data.autofog.iter().map(|(id, _)| id.clone()).collect();
+    w.script.autofog_closed = known.into_iter().filter(|k| names.iter().any(|n| n.eq_ignore_ascii_case(k))).collect();
+    w.script.autofog_cursor = 0;
+}
+
+/// `musicstorer {playlist NAME {pausemin} {pausemax} {playposi} {songs ...}}`:
+/// the mission music playlist (`main_music`) and the ambience are asked for
+/// again, as the scripts asked for them; the position in the playlist is
+/// not kept by m2's music player [U].
+fn read_music(w: &mut World, save: &OrigSave) {
+    let Some(m) = OrigSave::block(&save.state, "musicstorer") else { return };
+    for p in m.children().filter(|c| c.name == "playlist") {
+        let songs: Vec<String> = p.child("songs").map(|s| s.values().filter_map(Value::as_str).filter(|s| !s.is_empty()).map(|s| if s.contains('.') { s.to_owned() } else { format!("{s}.mp3") }).collect()).unwrap_or_default();
+        if songs.is_empty() {
+            continue;
+        }
+        match p.value(0).and_then(Value::as_str) {
+            Some("main_music") => {
+                let (a, b) = (f(p, "pausemin").unwrap_or(0.0) as f32, f(p, "pausemax").unwrap_or(0.0) as f32);
+                w.events.push(super::Event::Music { tracks: songs, pause_min: a, pause_max: b });
+            }
+            Some("ambience") => w.events.push(super::Event::Ambient(songs[0].clone())),
+            _ => {}
+        }
+    }
+}
+
 fn read_research(w: &mut World, save: &OrigSave) {
     for x in save.mission.nodes().filter(|n| n.name == "extenders") {
         let (Some(id), Some(lab)) = (x.value(0).and_then(Value::as_i64), quoted(x, "laboratory")) else { continue };

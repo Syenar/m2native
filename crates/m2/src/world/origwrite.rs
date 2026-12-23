@@ -43,6 +43,23 @@ pub struct Extra<'a> {
     pub sshot: Vec<u8>,
 }
 
+/// Trade orders the mission layer wrote, for the state layer's
+/// `production_manager`.
+#[derive(Default)]
+struct Orders {
+    sellers: BTreeSet<Id>,
+    list: Vec<SellerOrder>,
+}
+
+struct SellerOrder {
+    seller: Id,
+    ty: &'static str,
+    name: String,
+    id: String,
+    started: bool,
+    payer: String,
+}
+
 /// The files and what could not be written.
 pub struct Written {
     pub files: OrigFiles,
@@ -71,6 +88,7 @@ pub fn template_of_map(w: &World) -> anyhow::Result<Template> {
         tracked: fresh.ents.keys().copied().collect(),
         threads: Vec::new(),
         at_load: Template::snapshot(&fresh),
+        autofog: fresh.script.autofog_closed.clone(),
     })
 }
 
@@ -158,8 +176,9 @@ impl World {
     pub fn to_original(&self, tpl: &Template, x: &Extra) -> Written {
         let mut notes = Vec::new();
         let map = self.write_map_layer(&tpl.texts[0]);
-        let (mission, removed) = self.write_mission_layer(tpl, &mut notes);
-        let state = self.write_state_layer(tpl, x, &mut notes);
+        let orders = std::cell::RefCell::new(Orders::default());
+        let (mission, removed) = self.write_mission_layer(tpl, &mut notes, &orders);
+        let state = self.write_state_layer(tpl, x, &mut notes, &orders.into_inner());
         let _ = removed;
         let fog = (0..self.kingdoms.list.len())
             .map(|k| {
@@ -182,7 +201,8 @@ impl World {
     fn write_map_layer(&self, src: &[u8]) -> Vec<u8> {
         let tree = Tree::parse(src);
         let mut ed = Edits::default();
-        let quant = format!("{{\"quant_control\"\r\n\t{{quant {}}}\r\n}}", self.clock.time_ms);
+        let speed = if (self.clock.speed - 1.0).abs() > 1e-6 { format!("\r\n\t{{speed {}}}", fmt_f(self.clock.speed as f64)) } else { String::new() };
+        let quant = format!("{{\"quant_control\"\r\n\t{{quant {}}}{speed}\r\n}}", self.clock.time_ms);
         match tree.nodes.iter().find(|n| n.head.eq_ignore_ascii_case("quant_control")) {
             Some(n) => ed.replace(n, quant),
             None => {
@@ -194,7 +214,7 @@ impl World {
         ed.apply(src)
     }
 
-    fn write_mission_layer(&self, tpl: &Template, notes: &mut Vec<String>) -> (Vec<u8>, BTreeSet<Id>) {
+    fn write_mission_layer(&self, tpl: &Template, notes: &mut Vec<String>, orders: &std::cell::RefCell<Orders>) -> (Vec<u8>, BTreeSet<Id>) {
         let src = &tpl.texts[1];
         let tree = Tree::parse(src);
         let mut ents: BTreeMap<Id, &Span> = BTreeMap::new();
@@ -301,6 +321,15 @@ impl World {
                         None if max.is_some() || cur.is_some() => ed.append_child(s, format!("\t{}\r\n", health_text(e.max_hp, e.hp))),
                         None => {}
                     }
+                    // A task the unit changed in play: left out, so the
+                    // game's behaviour picks one on its next update
+                    // (Store 0x4b5c20 writes `current_task` only when there
+                    // is one).
+                    if let Some(ct) = s.child("behaviour").and_then(|b| b.child("current_task")) {
+                        if base.is_some_and(|b| b.task != super::origsave::task_of(e)) {
+                            ed.remove(ct, src);
+                        }
+                    }
                     if e.is_unit() {
                         let lv = &e.fighter.level;
                         let lvl = (!base.is_some_and(|b| b.level == lv.level)).then(|| format!("{{currentlevel {}}}", lv.level));
@@ -324,6 +353,7 @@ impl World {
                     }
                     if let Some(x) = exts.get(&e.id) {
                         self.patch_extenders(&mut ed, src, x, e, base);
+                        self.patch_seller(&mut ed, src, x, e, &mut orders.borrow_mut());
                     }
                 }
                 None => {
@@ -485,7 +515,91 @@ impl World {
         s
     }
 
-    fn write_state_layer(&self, tpl: &Template, x: &Extra, notes: &mut Vec<String>) -> Vec<u8> {
+    /// The seller's trade orders as the world holds them: hero orders
+    /// (`hire`) and research (`magic.labs`), front first. A template order
+    /// the world still holds at the same place keeps its text with the new
+    /// `Progress`; others are dropped; new ones are written like the game's
+    /// (TradeOrder store 0x44b110, seller store 0x589600).
+    fn patch_seller(&self, ed: &mut Edits, src: &[u8], x: &Span, e: &super::Ent, out: &mut Orders) {
+        let Some(sel) = x.child("entity_seller") else { return };
+        out.sellers.insert(e.id);
+        let text = |s: &Span| String::from_utf8_lossy(&src[s.start..=s.end]).into_owned();
+        let tmpl: Vec<(&Span, String, String, Option<String>)> = sel
+            .children
+            .iter()
+            .filter(|c| c.head == "tradeorder")
+            .map(|c| {
+                let v = |i: usize| c.values.get(i).map(|v| v.trim_matches('"').to_owned()).unwrap_or_default();
+                let id = c.child("Order id").and_then(|o| o.values.first()).map(|v| v.trim_matches('"').to_owned());
+                (c, v(0), v(1), id)
+            })
+            .collect();
+        let payer = tmpl.iter().find_map(|t| t.0.child("Payer ID").and_then(|p| p.values.first()).cloned()).unwrap_or_else(|| "1".into());
+        let mut index = sel.child("orderindex").and_then(|o| o.values.first()).and_then(|v| parse_int(v)).unwrap_or(0);
+        let prefix = tmpl
+            .iter()
+            .find_map(|t| t.3.as_ref().and_then(|id| id.rsplit_once('_').map(|p| p.0.to_owned())))
+            .unwrap_or_else(|| format!("{}_{}", e.def.name, e.def.name));
+        let want: Vec<(&str, &str, f32)> = e
+            .hire
+            .iter()
+            .map(|o| (o.name.as_str(), "units", o.progress))
+            .chain(self.magic.labs.get(&e.id).into_iter().flatten().map(|r| (r.invention.as_str(), "inventions", r.progress)))
+            .collect();
+        let mut used = vec![false; tmpl.len()];
+        let mut texts = Vec::new();
+        for (ty, _) in [("units", 0), ("inventions", 1)] {
+            let mut j = 0;
+            let of_ty: Vec<usize> = (0..tmpl.len()).filter(|&i| tmpl[i].2 == ty).collect();
+            for (k, (name, _, progress)) in want.iter().filter(|w| w.1 == ty).enumerate() {
+                let started = k == 0;
+                let (t, id) = match of_ty.get(j).filter(|&&i| tmpl[i].1.eq_ignore_ascii_case(name)) {
+                    Some(&i) => {
+                        j += 1;
+                        used[i] = true;
+                        let span = tmpl[i].0;
+                        let mut t = text(span);
+                        if let Some(p) = span.child("Progress") {
+                            let (a, b) = (p.start - span.start, p.end - span.start);
+                            t.replace_range(a..=b, &format!("{{Progress {}}}", fmt_f(*progress as f64)));
+                        }
+                        (t, tmpl[i].3.clone().unwrap_or_default())
+                    }
+                    None => {
+                        let id = format!("{prefix}_{index}");
+                        index += 1;
+                        let (cb, key) = if ty == "units" { ("RecruitHeroOrderCallback", "guild") } else { ("InventionOrderCallback", "owner") };
+                        let t = format!(
+                            "{{tradeorder {} {} 1\r\n\t\t\t{{\"callback dda serializing\"\r\n\t\t\t\t{{\"Callback name\" {cb} {}\r\n\t\t\t\t\t{{{{{key} {}}}\r\n\t\t\t\t\t}}\r\n\t\t\t\t}}\r\n\t\t\t}}\r\n\t\t\t{{Progress {}}}\r\n\t\t\t{{\"Payer ID\" {payer}}}\r\n\t\t\t{{\"Order id\" {id}}}\r\n\t\t\t{{\"Commodity type\" {ty}}}\r\n\t\t}}",
+                            q(name),
+                            q(ty),
+                            q(cb),
+                            hex(e.id),
+                            fmt_f(*progress as f64)
+                        );
+                        (t, id)
+                    }
+                };
+                texts.push(t);
+                out.list.push(SellerOrder { seller: e.id, ty, name: name.to_string(), id, started, payer: payer.clone() });
+            }
+        }
+        let changed = used.iter().any(|u| !u) || texts.len() != tmpl.len() || tmpl.iter().zip(&texts).any(|(t, n)| &text(t.0) != n);
+        if !changed {
+            return;
+        }
+        for t in &tmpl {
+            ed.remove(t.0, src);
+        }
+        if let Some(oi) = sel.child("orderindex") {
+            ed.replace(oi, format!("{{orderindex {index}}}"));
+            if !texts.is_empty() {
+                ed.insert(oi.end + 1, texts.iter().map(|t| format!("\r\n\t\t{t}")).collect::<String>());
+            }
+        }
+    }
+
+    fn write_state_layer(&self, tpl: &Template, x: &Extra, notes: &mut Vec<String>, orders: &Orders) -> Vec<u8> {
         let src = &tpl.texts[2];
         let tree = Tree::parse(src);
         let block = |h: &str| tree.nodes.iter().find(|n| n.head.eq_ignore_ascii_case(h));
@@ -528,6 +642,10 @@ impl World {
             };
             put(&mut ed, "camera_serializer", text);
         }
+        if self.script.autofog_closed != tpl.autofog || block("autofog_zones").is_none() {
+            let names: String = self.script.autofog_closed.iter().map(|n| format!(" {}", q(n))).collect();
+            put(&mut ed, "autofog_zones", format!("{{\"autofog_zones\"\r\n\t{{not_opened{names}}}\r\n}}"));
+        }
         if block("fog").is_none() {
             put(&mut ed, "fog", "{\"fog\"\r\n\t1\r\n}".into());
         }
@@ -561,6 +679,56 @@ impl World {
         }
         tr += "\r\n}";
         put(&mut ed, "helper/triggers", tr);
+        // ProductionManager: an order per trade order, the seller lists'
+        // order; the template's text is kept where its `trade_order` id
+        // still stands.
+        if let Some(pm) = block("production_manager") {
+            let old: Vec<&Span> = pm.children.iter().filter(|c| c.head == "order").collect();
+            let id_of = |c: &Span| c.child("trade_order").and_then(|t| t.values.first()).map(|v| v.trim_matches('"').to_owned());
+            let mut body = String::new();
+            for c in &old {
+                let seller = c.int(0).map(|v| v as Id);
+                if !seller.is_some_and(|s| orders.sellers.contains(&s)) {
+                    body += "\r\n\t";
+                    body += &String::from_utf8_lossy(&src[c.start..=c.end]);
+                }
+            }
+            let mut uid = 0u32;
+            for o in &orders.list {
+                body += "\r\n\t";
+                match old.iter().find(|c| id_of(c).as_deref() == Some(o.id.as_str())) {
+                    Some(c) => {
+                        let mut t = String::from_utf8_lossy(&src[c.start..=c.end]).into_owned();
+                        if let Some(st) = c.child("started") {
+                            t.replace_range(st.start - c.start..=st.end - c.start, &format!("{{started {}}}", o.started as u8));
+                        }
+                        body += &t;
+                    }
+                    None => {
+                        uid += 1;
+                        let kind = if o.ty == "units" { "recruit" } else { "invent" };
+                        body += &format!(
+                            "{{order {s} {{type {}}}\r\n\t\t{{started {}}}\r\n\t\t{{seller {s}}}\r\n\t\t{{commodity_type {}}}\r\n\t\t{{commodity_id {}}}\r\n\t\t{{purse {}}}\r\n\t\t{{trade_order {}}}\r\n\t\t{{uid \"{:08x}-6d32-6e61-7469-{:012x}\"}}\r\n\t}}",
+                            q(kind),
+                            o.started as u8,
+                            q(o.ty),
+                            q(&o.name),
+                            o.payer,
+                            q(&o.id),
+                            self.clock.time_ms as u32,
+                            (o.seller as u64) << 16 | uid as u64,
+                            s = hex(o.seller)
+                        );
+                    }
+                }
+            }
+            let new = format!("{{\"production_manager\"{body}\r\n}}");
+            if new.as_bytes() != &src[pm.start..=pm.end] {
+                ed.replace(pm, new);
+            }
+        } else if !orders.list.is_empty() {
+            notes.push("the template has no production_manager: the orders are in the seller lists only".into());
+        }
         // Threads: those that stand where a template thread stood.
         let mut th = String::new();
         let mut lost = Vec::new();
