@@ -160,12 +160,20 @@ impl Adapter<'_> {
     }
 
     /// The cut-scene mode for `secs` (StartCSS 0x5516f0; one at a time).
-    fn cinematic(&mut self, name: &str, secs: f32) {
+    /// StartCSS (0x5516f0; nothing while one plays, state 1 or 2):
+    /// `{m2SetGameSpeed 1}{m2ClipCam 0}{m2GlobalHealthLock 1}{m2FadeOut
+    /// <m2CSSFadeTime>}` and the GUI hidden, shuttered and locked (0x551630).
+    /// Returns false when a cinematic is already on.
+    fn cinematic(&mut self, name: &str, secs: f32) -> bool {
         if self.w.script.cinematic.is_some() {
-            return;
+            return false;
         }
-        let until = self.w.now() + (secs.max(0.0) as f64 * 1000.0) as i64;
-        self.w.script.cinematic = Some(super::mstate::Cinematic { name: name.to_owned(), until });
+        let start = self.w.now();
+        let until = start + (secs.max(0.0) as f64 * 1000.0) as i64;
+        self.w.script.cinematic = Some(super::mstate::Cinematic { name: name.to_owned(), until, start, skipping: false });
+        self.w.clock.stack.clear();
+        self.w.clock.speed = 1.0;
+        true
     }
 
     /// Entities with `tag_key`'s tag, filtered by `raw_key`'s defs when given.
@@ -469,7 +477,23 @@ impl MissionWorld for Adapter<'_> {
                 let pause_max = p.num("pause_max").unwrap_or(40.0) as f32;
                 self.w.events.push(Event::Music { tracks, pause_min, pause_max });
             }
-            "message box" | "show advisor" => {
+            // SC_MessageBox (0x6ea810): GAME_MSG (M2MessageBox, queued by
+            // 0x5de410) for the local player's kingdom with the title, the
+            // text and the picture; closing it runs CloseM2MsgBox [O].
+            "message box" => {
+                let k = p.str("kingdom").and_then(|k| self.kingdom(&k));
+                if k.is_some() && k == self.w.player {
+                    let message = p.str("message").unwrap_or_default();
+                    let title = p.str("title").unwrap_or_default();
+                    let picture = p.str("picture").unwrap_or_default();
+                    let waits = !self.w.script.multiplayer;
+                    if waits {
+                        self.w.script.boxes.push((title.clone(), message.clone(), picture.clone()));
+                    }
+                    self.w.events.push(Event::MessageBox { title, message, picture, waits });
+                }
+            }
+            "show advisor" => {
                 // Messages for another kingdom are not the local player's.
                 let k = p.str("kingdom").and_then(|k| self.kingdom(&k));
                 if k.is_none() || k == self.w.player {
@@ -755,9 +779,11 @@ impl MissionWorld for Adapter<'_> {
                 } else {
                     self.targets(p, subject).into_iter().next()
                 };
-                let len = self.w.script.trajectories.get(&trajectory.to_ascii_lowercase()).copied().unwrap_or(0.0);
-                self.cinematic(&format!("camera {trajectory}"), len);
-                self.w.events.push(Event::Script(ScriptFx::Camera { trajectory, entity }));
+                let keys = self.w.script.trajectories.get(&trajectory.to_ascii_lowercase()).cloned().unwrap_or_default();
+                // LinkedCameraPlayer::Start (0x5506f0) restarts the camera
+                // and calls StartCSS, which does nothing while one plays.
+                self.cinematic(&format!("camera {trajectory}"), super::mstate::keys_len(&keys));
+                self.w.events.push(Event::Script(ScriptFx::Camera { trajectory, entity, keys }));
             }
             // A cut-scene's camera keys (played by `css.play`).
             "css.play" | "camera.trajectory" | "branch" => {}
@@ -807,7 +833,7 @@ impl MissionWorld for Adapter<'_> {
             .filter(|c| c.name.eq_ignore_ascii_case("camera.trajectory"))
             .flat_map(super::mstate::camera_keys)
             .collect();
-        let len = keys.iter().map(|k| k.0).fold(0.0f32, f32::max);
+        let len = super::mstate::keys_len(&keys);
         self.cinematic(&format!("css {name}"), len);
         self.w.events.push(Event::Script(ScriptFx::CutScene { name: name.to_owned(), keys }));
         m2_game::mission::parse_commands(Some(css)).ok()
@@ -816,7 +842,8 @@ impl MissionWorld for Adapter<'_> {
     /// SC_MessageBox atom 0x6ea810: while a cut-scene plays the box waits
     /// (suspended, not shown) [O].
     fn holds(&mut self, a: &Action) -> bool {
-        a.name == "message box" && self.w.script.cinematic.is_some() && !self.w.script.multiplayer
+        let fading = self.w.now() < self.w.script.fade_until;
+        a.name == "message box" && (self.w.script.cinematic.is_some() || fading) && !self.w.script.multiplayer
     }
 
     /// 0x6ea810: a box for the local player suspends the script until the

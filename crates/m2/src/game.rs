@@ -126,6 +126,10 @@ pub struct Game {
     marker: crate::selection::Marker,
     /// The entity under the cursor.
     pub hovered: Option<Id>,
+    /// Cut-scenes and linked camera trajectories on screen.
+    pub cinema: crate::cinema::Cinema,
+    /// Script message boxes (GAME_MSG), oldest first.
+    pub boxes: crate::msgbox::MsgBoxes,
 }
 
 /// The `.sav` key seed of the install's Majesty2.exe, found once.
@@ -221,6 +225,11 @@ impl Game {
         let opts = m2_render::LoadOptions { fog_dynamic: true, grass: settings.grass(), real_reflection: settings.real_reflection(), ..Default::default() };
         let scene = m2_render::load(&vfs, &dir, None, &opts).with_context(|| format!("loading {dir}"))?;
         let world = world(vfs.clone(), scene.water_altitude)?;
+        // Boxes a saved script still waits on are shown again.
+        let mut boxes = crate::msgbox::MsgBoxes::default();
+        for (title, text, picture) in &world.script.boxes {
+            boxes.push(crate::msgbox::Message { title: title.clone(), text: text.clone(), picture: picture.clone(), waits: true });
+        }
         let cam = Cam::new(&scene, CameraConfig::load(&vfs));
         // Always there: the game starts effects of its own as it runs.
         let fx = Some(Effects::new(&vfs, &scene.fx));
@@ -263,6 +272,8 @@ impl Game {
             bars_alt: false,
             marker: Default::default(),
             hovered: None,
+            cinema: Default::default(),
+            boxes,
         })
     }
 
@@ -275,27 +286,48 @@ impl Game {
                     self.world.command(&c);
                 }
             }
-            let new_message = self.world.events.iter().any(|e| matches!(e, Event::Message(_)));
             self.world.quant(ms);
-            let new_message = new_message || self.world.events.iter().any(|e| matches!(e, Event::Message(_)));
             let from = self.events.len();
             self.after_quant();
             if let Some(fx) = &mut self.fx {
                 self.visuals.update(&self.world, &self.events[from..], &mut self.models, fx, &self.vfs);
             }
-            // A script waits on a message box (0x6ea810): it is closed when
-            // the advisor panel showing it goes away (timed out, or clicked:
-            // AdvisorPanelClick) [I: the port shows the box as the advisor
-            // panel, not as a modal dialog].
-            if self.world.mission.messages_open() > 0 && !self.hud.showing_message() && !new_message {
-                self.command(Command::CloseMessage);
+            let now = self.world.now();
+            for e in &self.events[from..] {
+                match e {
+                    Event::Script(fx) => self.cinema.event(fx, now, &self.cam.cam),
+                    Event::MessageBox { title, message, picture, waits } => {
+                        self.boxes.push(crate::msgbox::Message { title: title.clone(), text: message.clone(), picture: picture.clone(), waits: *waits });
+                    }
+                    _ => {}
+                }
             }
+        }
+        // The cinematic camera replaces the player's while it runs.
+        self.cinema.frame(&self.world, &mut self.cam.cam);
+        if self.cinema.locked() {
+            self.time += ms as f32 / 1000.0;
+            if let Some(fx) = &mut self.fx {
+                let world = SceneWorld { heightmap: self.scene.heightmap.as_ref(), water: self.scene.water_altitude, wind: self.scene.env.wind.speed };
+                fx.advance(ms, 50, &world);
+            }
+            return;
         }
         self.cam.update(&self.scene, (ms as f32 * 0.1).min(50.0));
         self.time += ms as f32 / 1000.0;
         if let Some(fx) = &mut self.fx {
             let world = SceneWorld { heightmap: self.scene.heightmap.as_ref(), water: self.scene.water_altitude, wind: self.scene.env.wind.speed };
             fx.advance(ms, 50, &world);
+        }
+    }
+
+    /// The player closed the front message box (OK, Enter, Escape): the
+    /// script waiting on it goes on (CloseM2MsgBox → Command::CloseMessage).
+    pub fn close_box(&mut self) {
+        if let Some(m) = self.boxes.close() {
+            if m.waits {
+                self.command(Command::CloseMessage);
+            }
         }
     }
 
@@ -575,6 +607,11 @@ impl Game {
     /// The HUD over the frame.
     pub fn hud_list(&mut self, gui: &mut Gui) -> m2_ui::DrawList {
         let vfs = self.vfs.clone();
+        let size = self.hud.size();
+        if self.cinema.locked() {
+            // m2GUIVisible 0, the shutter, the fader.
+            return self.cinema.draw(size.0, size.1);
+        }
         self.hud.fill_magic(gui, &vfs, &self.world);
         self.hud.fill_panels(gui, &vfs, &self.world);
         let t = self.cam.cam.target;
@@ -611,9 +648,13 @@ impl Game {
             // Under the interface.
             list.cmds.splice(0..0, dots);
         }
+        if self.boxes.open() {
+            list.cmds.extend(self.boxes.draw(gui, &vfs, size).cmds);
+        }
         if let Some(o) = &self.overlay {
             list.cmds.extend(o.draw(gui, &self.vfs).cmds);
         }
+        list.cmds.extend(self.cinema.draw(size.0, size.1).cmds);
         list
     }
 

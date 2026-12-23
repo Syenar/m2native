@@ -24,12 +24,14 @@
 
 mod audio;
 mod bars;
+mod cinema;
 mod dialogs;
 mod game;
 mod hud;
 mod menu;
 mod missions;
 mod models;
+mod msgbox;
 mod options;
 mod optionswin;
 mod selection;
@@ -98,6 +100,8 @@ struct Opts {
     card: bool,
     /// Shots: the cursor here (tool tips, hint panel).
     cursor: Option<(i32, i32)>,
+    /// Shots: the player closes every script message box at once.
+    close_boxes: bool,
 }
 
 fn parse() -> Result<Opts> {
@@ -123,6 +127,7 @@ fn parse() -> Result<Opts> {
         bars: false,
         card: false,
         cursor: None,
+        close_boxes: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -138,6 +143,7 @@ fn parse() -> Result<Opts> {
             "--build" => o.build = Some(args.next().context("--build RAW")?),
             "--flag" => o.flag = Some(args.next().context("--flag KIND")?),
             "--open" => o.open = Some(args.next().context("--open GROUP")?),
+            "--close-boxes" => o.close_boxes = true,
             "--place" => o.place = Some(args.next().context("--place RAW")?),
             "--bars" => o.bars = true,
             "--card" => o.card = true,
@@ -417,6 +423,18 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                         game.hud.advise(&gui, &m, now);
                         println!("advisor: {}", gui.loc.resolve(&m));
                     }
+                    Event::MessageBox { title, message, .. } => {
+                        println!("message box at {:.1} s: {} / {}", game.world.now() as f32 / 1000.0, gui.loc.resolve(&title), gui.loc.resolve(&message));
+                        if o.close_boxes {
+                            game.close_box();
+                        }
+                    }
+                    Event::Script(fx) => match &fx {
+                        world::mstate::ScriptFx::Camera { trajectory, keys, .. } => println!("camera {trajectory} ({} keys) at {:.1} s", keys.len(), game.world.now() as f32 / 1000.0),
+                        world::mstate::ScriptFx::CutScene { name, keys } => println!("cut-scene {name} ({} keys) at {:.1} s", keys.len(), game.world.now() as f32 / 1000.0),
+                        world::mstate::ScriptFx::CinematicEnd => println!("cinematic end at {:.1} s", game.world.now() as f32 / 1000.0),
+                        _ => {}
+                    },
                     Event::Quest { name, state, .. } => println!("quest {name}: {}", match state {
                         None => "launched",
                         Some(true) => "won",
@@ -477,7 +495,9 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             c.cfg.distance_min = c.cfg.distance_min.min(d);
             c.distance = d;
         }
-        game.cam.update(&game.scene, 50.0);
+        if !game.cinema.locked() {
+            game.cam.update(&game.scene, 50.0);
+        }
         // `--menu` over a mission: one of the in-game windows.
         if !o.menu.eq_ignore_ascii_case("MENU_MAIN") {
             let mut d = Dialog::open(&gui, &vfs, &o.menu, Dialog::kind_of(&o.menu), (w as i32, h as i32))?;
@@ -1046,6 +1066,14 @@ impl App {
                 self.sounds(&evs);
                 self.overlay_act(act);
             }
+            // A cinematic locks the player's input (m2LockGuiInput 1).
+            Screen::Game(g, _) if g.cinema.locked() => {}
+            // A message box takes every mouse event.
+            Screen::Game(g, _) if g.boxes.open() => {
+                if g.boxes.input(&self.gui, &self.vfs, input).is_some_and(|m| m.waits) {
+                    g.command(Command::CloseMessage);
+                }
+            }
             Screen::Game(g, _) => {
                 let (evs, over) = g.hud.input(input);
                 let acts: Vec<HudAction> = evs.iter().map(|e| g.hud.action(e)).collect();
@@ -1313,6 +1341,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if let (Some(MouseButton::Middle | MouseButton::Right), Some((lx, ly)), Screen::Game(g, _)) = (self.drag, self.last, &mut self.screen) {
+                    if g.cinema.locked() {
+                        return;
+                    }
                     g.cam.cam.rotate_pixels((position.x - lx) as f32, (position.y - ly) as f32);
                 }
                 self.last = Some((position.x, position.y));
@@ -1338,6 +1369,7 @@ impl ApplicationHandler for App {
                 match &mut self.screen {
                     Screen::Game(g, _) => match &mut g.overlay {
                         Some(d) => d.wheel(&mut self.gui, &self.vfs, notches),
+                        None if g.cinema.locked() => {}
                         None => g.cam.cam.zoom_wheel(notches, self.modifiers.control_key(), self.modifiers.shift_key()),
                     },
                     Screen::Menu(m) => m.wheel(&mut self.gui, &self.vfs, notches),
@@ -1411,6 +1443,21 @@ impl ApplicationHandler for App {
                     return;
                 }
                 let in_overlay = matches!(&self.screen, Screen::Game(g, _) if g.overlay.is_some());
+                if let (Screen::Game(g, _), false) = (&mut self.screen, in_overlay) {
+                    let skip_key = matches!(event.logical_key, Key::Named(NamedKey::Escape | NamedKey::Enter | NamedKey::Space));
+                    // CSSManager 0x551950: Escape (1), Enter (0x1c) or Space
+                    // (0x39) skips the cinematic; other keys do nothing.
+                    if g.cinema.locked() {
+                        if skip_key && !event.repeat {
+                            g.command(Command::SkipCinematic);
+                        }
+                        return;
+                    }
+                    if g.boxes.open() && matches!(event.logical_key, Key::Named(NamedKey::Escape | NamedKey::Enter)) {
+                        g.close_box();
+                        return;
+                    }
+                }
                 match (&mut self.screen, &event.logical_key) {
                     // Escape closes the window over the game, else opens MENU_INGAME.
                     (Screen::Game(..), Key::Named(NamedKey::Escape)) if in_overlay => self.overlay_act(Act::Close),
