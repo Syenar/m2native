@@ -133,8 +133,9 @@ impl Default for CameraConfig {
 impl CameraConfig {
     /// The values the variables are registered with, before camera.con runs
     /// (app.dll 0x1001882f-0x10018a8f, Majesty2.exe 0x85e844-0x85ed04). The
-    /// pitch bands are in degrees here, which the M2 reset expects. The
-    /// `cam_type` and `cam_invertMouseWheel` defaults were not traced.
+    /// pitch bands are in degrees here, which the M2 reset expects. `cam_type`
+    /// is registered as "m2" (Majesty2.exe 0x85ed30); `cam_invertMouseWheel`
+    /// copies app.dll's flag at startup, whose initial value was not traced.
     pub fn engine_defaults() -> Self {
         CameraConfig {
             kind: "m2".into(),
@@ -379,7 +380,9 @@ struct Built {
     right: Vec3,
 }
 
-/// The M2 rule's memory (Majesty2.exe controller +0x5c, set to -1, -1, true, 0).
+/// The M2 rule's memory (Majesty2.exe controller +0x5c; the constructor
+/// 0x4cc790 sets -1, -1, true, 0, the reset handler 0x4cc180 sets the init
+/// flag to `cam_clip`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Rule {
     angle: f32,
@@ -394,7 +397,7 @@ impl GameCamera {
     pub fn new(cfg: CameraConfig) -> Self {
         let zero = Built { target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, distance: 0.0, eye: Vec3::ZERO, right: Vec3::X };
         let mut cam = GameCamera {
-            rule: Rule { angle: -1.0, dist: -1.0, init: cfg.clip, alpha: 0.0 },
+            rule: Rule { angle: -1.0, dist: -1.0, init: true, alpha: 0.0 },
             cfg,
             target: Vec3::ZERO,
             yaw: 0.0,
@@ -1036,6 +1039,18 @@ mod tests {
         let mut again = cam.clone();
         again.update(1.0, &flat, None);
         assert_eq!((again.pitch, again.distance, again.target), (cam.pitch, cam.distance, cam.target));
+    }
+
+    #[test]
+    fn rule_init_flag_starts_set() {
+        // The M2 constructor (Majesty2.exe 0x4cc790) stores 1, not cam_clip.
+        let cfg = CameraConfig { clip: false, ..CameraConfig::default() };
+        let mut cam = GameCamera::new(cfg);
+        assert!(cam.rule.init);
+        // Without cam_clip the first rule call clears it and keeps the pitch.
+        let pitch = cam.pitch;
+        assert_eq!(cam.pitch_rule(), pitch);
+        assert!(!cam.rule.init);
     }
 
     #[test]

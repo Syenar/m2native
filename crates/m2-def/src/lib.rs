@@ -8,8 +8,8 @@
 //! `.def`), which holds the combat stats the `.def` leaves as placeholders.
 //!
 //! Field names follow what the game reads: the `.def` names come from each
-//! extender's loader (`docs/components.md`, recovered by
-//! `tools/dda_schema.py`); the table names come from `rpg_params.xml`.
+//! extender's loader (`docs/components.md`, checked with REA against each
+//! class's `DDA_Handle`); the table names come from `rpg_params.xml`.
 
 use std::collections::HashMap;
 

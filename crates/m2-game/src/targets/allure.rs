@@ -120,7 +120,7 @@ pub const NO_MANAGER_ALLURE: f32 = 100.0;
 /// `std::sort` (0x427a70) with "greater allure first". With 32 or fewer
 /// candidates this is a stable insertion sort, so equal scores keep the
 /// gather order; larger sets go through introsort and ties are not stable.
-/// The engine then walks this order: a candidate with allure <= 0 is skipped
+/// The engine then walks this order: a candidate with allure <= 0 (or NaN) is skipped
 /// when the task's vt[16] says so (only the 0x6e49c0 prototypes), otherwise
 /// vt[21] tries to create the task and the first success wins.
 pub fn rank<T: Clone>(cands: &mut [(f32, T)]) {

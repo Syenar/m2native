@@ -137,7 +137,7 @@ impl Motivator {
         }
     }
 
-    /// 0x4f1320 (called through 0x4f1470): a task of the current motive
+    /// 0x4f1320 (reached by the tail jump at 0x4f14a9 in 0x4f1470): a task of the current motive
     /// finished. Nothing happens when `max_tasks <= 0`.
     pub fn task_done(&mut self) {
         let i = self.current.index();

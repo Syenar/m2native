@@ -162,13 +162,14 @@ pub const TASKS: &[TaskInfo] = &[
     ti(K::Pursue, "PursueTask", 0x8932a4, 0x507d80, false, true, PassOn),
     ti(K::RandomWalk, "RandomWalkTask", 0x89318c, 0x506f80, false, true, PassOn),
     ti(K::RepairBuilding, "RepairBuildingTask", 0x8946cc, 0x51ae30, true, true, Rule(0x51b270)),
-    ti(K::Rotate, "RotateTask", 0x894854, 0x51c8f0, false, true, PassOn),
+    // ctor 0x51c590 (REA: 0x51c8f0 lies inside the dtor 0x51c870).
+    ti(K::Rotate, "RotateTask", 0x894854, 0x51c590, false, true, PassOn),
     ti(K::SearchAdventure, "SearchAdventureTask", 0x894914, 0x51d8f0, false, true, Rule(0x51d570)),
     ti(K::Sleep, "SleepTask", 0x894a5c, 0x51e750, false, true, Rule(0x51e630)),
     ti(K::StationaryAttack, "StationaryAttackTask", 0x894b8c, 0x51f130, true, true, PassOn),
     ti(K::Theft, "TheftTask", 0x894cb4, 0x520020, true, true, PassOn),
     ti(K::UndergoTreatment, "UndergoTreatmentTask", 0x894dd4, 0x521400, true, false, Rule(0x521cf0)),
-    ti(K::UseBuilding, "UseBuildingTask", 0x894f3c, 0, false, true, PassOn),
+    ti(K::UseBuilding, "UseBuildingTask", 0x894f3c, 0x5227d0, false, true, PassOn),
     ti(K::Waiting, "WaitingTask", 0x8950ac, 0x5237d0, false, true, PassOn),
     ti(K::Walk, "WalkTask", 0x89516c, 0x523d10, false, true, PassOn),
     ti(K::WaypointBold, "WaypointBoldTask", 0x895224, 0x525780, false, true, Rule(0x524db0)),
@@ -454,6 +455,15 @@ mod tests {
         assert_eq!(TaskKind::AttackEntity.loc_key(), "#ai_AttackEntityTask");
         // every selectable task has candidates
         assert!(TASKS.iter().filter(|t| t.selectable).count() == 18);
+    }
+
+    /// Ctors checked with REA decompile-all: each calls the base ctor
+    /// 0x426850 and stores the class vtable.
+    #[test]
+    fn catalogue_ctors_rea() {
+        assert_eq!(TaskKind::Rotate.info().ctor, 0x51c590);
+        assert_eq!(TaskKind::UseBuilding.info().ctor, 0x5227d0);
+        assert!(TASKS.iter().all(|t| t.ctor != 0));
     }
 
     #[test]

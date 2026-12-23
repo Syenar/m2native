@@ -40,9 +40,10 @@ impl Default for SafetyFieldDef {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SafetyField<K> {
     pub def: SafetyFieldDef,
-    /// +0x2c map width (clip x1 - x0), set at init.
+    /// +0x2c map width (clip x1 - x0), set at init; the ctor 0x500c40
+    /// stores 1.0.
     pub w: f32,
-    /// +0x30 map height (clip y1 - y0).
+    /// +0x30 map height (clip y1 - y0); ctor 1.0.
     pub h: f32,
     /// +0x34
     pub initialized: bool,
@@ -53,7 +54,7 @@ pub struct SafetyField<K> {
 
 impl<K: Copy + PartialEq> SafetyField<K> {
     pub fn new(def: SafetyFieldDef) -> Self {
-        SafetyField { def, w: 0.0, h: 0.0, initialized: false, timer: Periodic::default(), grids: Vec::new() }
+        SafetyField { def, w: 1.0, h: 1.0, initialized: false, timer: Periodic::default(), grids: Vec::new() }
     }
 
     fn cols(&self) -> usize {
@@ -241,6 +242,18 @@ mod tests {
         // 256 x 256 map centred on 0: cells of 8.
         f.init([-128.0, -128.0, 128.0, 128.0], &[0, 1]);
         f
+    }
+
+    #[test]
+    fn ctor_defaults_before_init() {
+        // Ctor 0x500c40: nx = ny = 32, cw = ch = W = H = 1.0, not initialised.
+        let mut f = SafetyField::<u8>::new(SafetyFieldDef::default());
+        assert_eq!((f.w, f.h, f.def.cw, f.def.ch), (1.0, 1.0, 1.0, 1.0));
+        assert!(!f.initialized);
+        // A grid added before init (event 0x6ad079): cell = trunc((W/2 + p)/cw).
+        f.add_kingdom(0);
+        assert_eq!(f.cell_of([1.6, 0.6]), (2, 1));
+        assert_eq!(f.cell_of([40.0, 31.4]), (31, 31));
     }
 
     #[test]
