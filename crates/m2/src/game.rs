@@ -126,8 +126,6 @@ pub struct Game {
     marker: crate::selection::Marker,
     /// The entity under the cursor.
     pub hovered: Option<Id>,
-    /// The end screen's statistics.
-    pub stats: crate::stats::Stats,
     /// Cut-scenes and linked camera trajectories on screen.
     pub cinema: crate::cinema::Cinema,
     /// Script message boxes (GAME_MSG), oldest first.
@@ -196,7 +194,7 @@ impl Game {
         let w = &self.world;
         let col = |k: usize, name: String| {
             let c = w.kingdoms.list.get(k).map_or(0xffff_ffff, |k| k.color | 0xff00_0000);
-            (name, c, self.stats.kingdoms.get(k).cloned().unwrap_or(crate::stats::KingdomStats { days: 1, ..Default::default() }))
+            (name, c, self.world.stats.kingdoms.get(k).cloned().unwrap_or(crate::stats::KingdomStats { days: 1, ..Default::default() }))
         };
         match (&w.mp, &self.mp) {
             (Some(st), Some(net)) => st
@@ -368,7 +366,6 @@ impl Game {
             bars_alt: false,
             marker: Default::default(),
             hovered: None,
-            stats: Default::default(),
             cinema: Default::default(),
             boxes,
             lords: None,
@@ -493,7 +490,9 @@ impl Game {
                 self.hud.ping(&self.world, *target);
             }
         }
-        self.stats.observe(&self.world, &self.world.events);
+        let mut stats = std::mem::take(&mut self.world.stats);
+        stats.observe(&self.world, &self.world.events);
+        self.world.stats = stats;
         self.events.append(&mut self.world.events);
         if self.sel.is_some_and(|s| !self.world.ents.contains_key(&s) && !self.world.flags.iter().any(|f| f.id == s)) {
             self.sel = None;

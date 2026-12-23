@@ -437,7 +437,9 @@ name), `player_color` the kingdom colour, `statistic_caption_pos1..7` the
 numbers; the rest are hidden. The port counts from `Event::Killed`,
 `Event::NewDay` and each entity's gold gained per quant [I: the original
 counts every gold change], names the single player from `m2native.ini` /
-the system user [I: no profiles], and does not save the counts [I].
+the system user [I: no profiles], and keeps the counts in the world so its saves carry them, as the original
+saves them in the `game_statistic` section (0x86e340, string 0x8b13a0,
+`ev_75533c17…`) [O].
 
 **Races and teams**: SelectRaceHuman/Monster exist only with the Monster
 Kingdom edition (0x5eb290 tests FUN_00729b00() > 2 and hands the race

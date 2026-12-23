@@ -545,6 +545,9 @@ pub struct World {
     pub mission: m2_game::mission::run::Mission,
     /// A multiplayer game's places and players (None: single play).
     pub mp: Option<mp::MpState>,
+    /// The end screen's statistics (saved like the original's
+    /// `game_statistic` section; filled by the game after each quant).
+    pub stats: crate::stats::Stats,
     /// The mission's result for the local player (true: victory).
     pub outcome: Option<bool>,
     /// Missiles in flight.
@@ -925,6 +928,7 @@ impl World {
             mission: m2_game::mission::run::Mission::new(script),
             outcome: None,
             mp: None,
+            stats: Default::default(),
             missiles: Vec::new(),
             events: Vec::new(),
             quants: 0,
