@@ -636,21 +636,29 @@ impl MissionWorld for Adapter<'_> {
                     }
                 }
             }
-            // SC_UnitArtefact (0x6ac4e0 / 0x6ab920) and SC_UnitElixir
-            // (0x6a9f80): items put in the inventory [O]. The port's item
-            // model has no artefacts or elixirs: they are kept aside.
+            // SC_UnitArtefact (0x6ac4e0 / 0x6ab920): add = 0x47c530 (make
+            // the artefact by name 0x47c3a0, AddItem 0x6483c0, Activate
+            // vt+0x28 puts its perk on), remove = 0x47c5a0 (0x648930 by
+            // name). SC_UnitElixir (0x6a9f80): mode 0 makes the elixir by
+            // name (0x6a7950) and AddItem, mode 1 removes it by name
+            // (0x6a7800). Only units with an M2Inventory take them [O].
             "unit artefact" | "unit elixir" => {
                 let key = if a.name == "unit artefact" { "artefact" } else { "elixir" };
                 let items = p.list(key);
                 let add = !p.str("mode").is_some_and(|m| m.eq_ignore_ascii_case("remove"));
+                let db = self.w.defs.perk_items.clone();
                 for id in self.targets(p, subject) {
-                    let given = self.w.script.given.entry(id).or_default();
+                    if self.w.ents.get(&id).is_none_or(|e| e.unit.is_none()) {
+                        continue;
+                    }
                     for it in &items {
-                        let s = format!("{key} {it}");
                         if add {
-                            given.push(s);
-                        } else if let Some(i) = given.iter().position(|g| *g == s) {
-                            given.remove(i);
+                            match db.item(it) {
+                                Some(item) => self.w.give_item(id, item),
+                                None => self.w.script.given.entry(id).or_default().push(format!("{key} {it}")),
+                            }
+                        } else {
+                            self.w.remove_item_named(id, it);
                         }
                     }
                 }

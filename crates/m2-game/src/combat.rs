@@ -122,6 +122,10 @@ pub struct ActionDef {
     pub effects: Vec<Effect>,
     /// The FSM tag the action plays (action_effects.xml `animation`).
     pub animation: String,
+    /// `Units/name`: the unit defs whose ActionManager may take the action
+    /// (0x70c7b0 looks the owner's name up in the action's list before a
+    /// hero buys it).
+    pub units: Vec<String>,
 }
 
 impl ActionDef {
@@ -207,7 +211,12 @@ impl ActionsDb {
                     .flat_map(|t| t.children_named("Filter"))
                     .flat_map(|g| g.values.iter().filter(|(k, _)| k == "type").filter_map(|(_, v)| v.as_str().map(str::to_owned)))
                     .collect();
+                let units = a
+                    .children_named("Units")
+                    .flat_map(|g| g.values.iter().filter(|(k, _)| k == "name").filter_map(|(_, v)| v.as_str().map(str::to_owned)))
+                    .collect();
                 let def = ActionDef {
+                    units,
                     name: name.to_owned(),
                     // 0x4a6590: "harm" 0, "help" 1, "buff" 2, anything else 0.
                     alignment: match tv_s(a, "alignment") {

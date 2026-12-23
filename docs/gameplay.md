@@ -3539,7 +3539,14 @@ store (`st()`); float to int truncates (`fistp` with chop, `_ftol2`).
   0x718280 to the caravan (only a tax card, base 100 from unit data → all
   of it), then message 17 to the caravan via 0x679e30 [U].
 - Spawn cadence (tradepost .inc, keep_population): `count 1 1`,
-  `secCrowdPeriod 135 135`, `crowdMembership "caravan"`: one caravan / 135 s.
+  `secCrowdPeriod 135 135`, `crowdMembership "mks_caravan"`: one caravan / 135 s,
+  at the door (EntitySpawner 0x68ca70: door point 0x5441b0, the post's nationality).
+- Port (`world::caravan`): the post's crowd timer starts at completion [I]; the
+  income goes to the new caravan's gold; CaravanBehaviour PayDuty {is_die, market |
+  castle} starts at once (the tax card's SatietyBarrier is 0, 0x516620), walks to the
+  nearest such building [I: 0x516f00 order], pays (castle and tower into the treasury,
+  a market into its tax account) and the caravan is removed. Checked by
+  `install_caravan_pays_its_distance_money` (no recording of caravans yet).
 - [O] TradepostsObserver (vt 0x8b07a4; handler 0x670430 is slot 0 of its second vtable 0x8b0798): on 0x32e7 (entity deleted)
   for a "tradepost" building spawns "place_tradepost" there with SmartSpawn
   timing 0x567080: +0x18 SpawnTime, +0x1c SpawnDelay, +0x28 = `now -
@@ -3705,7 +3712,16 @@ call on Majesty2.exe (sha256 76655838…).
     [O ev_f95be987c9a8303379a722f0ac5e248ec8e2b9460c02b6243c3ec97702093fbe], `pick_upgrade`);
   - potion_mana (9) / potion_health (10): the first affordable bottle offer whose prototype
     casts to ManaPotion / HealthPotion;
-  - action, artefact, enchants, elixirs: not modelled in the port [U in the world].
+  - action (3, category 0xb): the first affordable offer that 0x70c7b0 accepts (the
+    action is not in the hero's ActionManager yet, 0x70c0c0 == -1, and the action's
+    `Units` list names the hero, 0x70f500); the port lists every such action on the def
+    switched off and BuyActionOrderCallback (0x585ac0 → ActionManager::Add 0x70d110)
+    switches it on [O; R: 94 recorded action choices all have such an offer];
+  - artefact (4, 0xd): the first affordable one the hero does not carry yet (Artefact
+    +0x114 against the offer's name); enchants (5..8, all 0xe, no 0x431990 gate): the
+    first affordable one not carried; elixirs (11..19, 0xc): the first affordable one whose
+    type (0x64d930) is `need − 11` [O; R: 37 artefact and 15 enchant choices resolve to
+    port items at the recorded shop].
   The gate 0x431990 on the hero's cash card (resource lists intersect) is taken as true for
   money [I]. The purchase task targets the nearest own shop where the choice finds
   something [I: the shop walk order].
@@ -3790,16 +3806,65 @@ call. Not checked: which weapon / armour / offer the hero picks (0x4fad90 and th
 cases; the recorder logs the choice but the test does not re-run it) and the delivery
 callbacks; they remain [O] only.
 
-#### 7.5.7 Open questions
-- [U] Elixirs, artefacts and enchants in the world (perks from items; spells/research work).
-  What the game buys for them [O ev_b5873e90961d3e1389720479268512501ac48e52205e5535e9ae434e7867cafd,
-  the 0x4fbf00 cases]: action (category 0xb) = the first affordable offer that 0x70c7b0 accepts
-  for the hero's ActionManager; artefact (0xd) = the first affordable one the hero does not
-  already carry (Artefact +0x114 against the offer +0x18c); enchants (all four types share
-  category 0xe) = the first affordable one not already carried; elixirs (0xc) = the first
-  affordable offer whose perk resolves to the needed elixir type. Recorded [R]: heroes bought
-  94 actions, 37 artefacts and 15 enchants (prices and payment checked); the port's
-  `purchase_offer` still skips these four needs.
+#### 7.5.7 Perk items: artefacts, elixirs, enchants
+
+Items whose only effect is a perk (perks.xml, §6). `gamedata/units/unit_artefacts.xml`,
+`unit_elixirs.xml` and `unit_enchants.xml` map each item name to its perk (and elixir /
+enchant type); `m2_game::items::PerkItems` loads them.
+
+- **Artefact** (Game::Artefact vt 0x8ad5b4, ctor 0x64c9d0 [O asm
+  ev_f2c104f7b9f373a897073268964bfa95cbee8e728daf39eb6e3c66e43b1be9ab, vtable
+  ev_c53d806b2fa35d053e09b7382ca3b6aa40aad575001c0a841247b7c7fdda085a]): +0x114 name, +0x118
+  perk. Activate vt[10] 0x64d380: PerkExt::Add 0x66dfc0 (permanent perk on the owner);
+  Deactivate vt[11] 0x64d400: PerkExt::Remove 0x66d9f0. The commodity tag is `sell_`
+  [+ `mks_`] + name (0x64d280). Shipped: regeneration (+2 health every 2 s), protection
+  (+3 resistances), imp protection (+10), teleportation (perk health_p250).
+- **Elixir** (vt 0x8ad88c, ctor 0x64d960, base Bottle 0x652530 [O asm
+  ev_35714b80bedf32eccea731c44e8ace8ae4c62f5f0791788f8a8dc0110ed72017]): +0x114 perk, +0x118
+  type (table 0x8ad800, §3.7). Usable 0x64dcc0 = its perk is not active (0x66c6e0); Use
+  vt[10] 0x64e0e0 [O read_bytes ev_ca8817de695b5fb1295fef88558017bf83a846058f2d615014856d8ddc8b5356]:
+  PerkExt::Add, `use_elexir` at `head_fx_point`, leaves the inventory (0x648640). When:
+  §3.7 (periodic 3/4/5/7, on hit 0/1/2, magic threat 5) and speed (6) at task starts —
+  ExploreQuest OnStart 0x504ab0 after a draw `u <= 0.75`, AttackQuest 0x5066d0 always,
+  SearchAdventure 0x51dbd0 after `u <= 0.5`. The port drinks the first usable elixir of a
+  wanted type in inventory order (`World::use_elixir`) [O; the fx is not played: I].
+- **Enchant** (vt 0x89204c, ctor 0x4f8e50 [O asm
+  ev_121d42221242011341c2478f6fa047032c609fd29097df421cc4623a1e9b81c9, vtable
+  ev_3644a1e254a25cbad40a0bee2ba1bd4fb2e00616efa876e9e42e5d3340550a13]): +0x114 name, +0x118
+  perk, +0x11c type 5 help / 6 buff / 7 attack / 8 static. Activate 0x4f95d0: 5 and 6
+  nothing; 7 attaches the perk to the worn Weapon (StackArray<5> at +0x184, 0x4f9c90); 8
+  PerkExt::Add on the owner. Deactivate 0x4f9720 mirrors it. A hit (0x4a3820 → 0x4a2010
+  [O callers ev_799fe5453f8878226b47b42d65a125e762971306a5bbba9a26c62d372ee254c6]) of a
+  harm action (static +0x1c == 0) appends each weapon perk the action does not already add
+  as an addPerk effect while it has fewer than 8. A new weapon removes every non-static
+  enchant (0x580e30, chests 0x414330). Shipped: poison (attack, -1 health a second for
+  20 s) and weapon attack (static, +5 skills).
+- **Delivery**: enchant 0x583250 (new Enchant, AddItem, Activate), elixir 0x583ad0 (new
+  Elixir, AddItem only), action 0x585ac0. Script: `Unit artefact` 0x47c530 / 0x47c5a0,
+  `Unit elixir` 0x6a9f80 (§ missions).
+- **Chests** (0x414dc0 shares, §7.4): elixir 0x414050 — needs 11..19 except 18 whose
+  Purchaser level is below 3 are the candidates (none: nothing, no draw), one draw picks the
+  need; when the Purchaser wants more of it (0x4fb180) a second draw picks one of the
+  elixirs of that type (unit_elixirs order), added unused. Artefact 0x414880 — every shop's
+  artefact offers of version 0 (0x4159e0, at most 64), one draw picks one, nothing if
+  already carried, else added and activated (0x47c530), free. Weapon 0x414330 — grade
+  draw by m2RandomChestWeapon1/2Possibility (50 / 30) gives g + 1; the worn weapon whose
+  name's last character reads below it is replaced by the same name ending in g + 1 when
+  the decour has it [O exe-decomp 0x414050.c, 0x414880.c, 0x414330.c, 0x4159e0.c; live
+  callees 0x414050 ev_98d4246c3b03e98c82aa36e4a3a5fae354039727d1785227991604163182e80f,
+  0x414880 ev_3af88bb2944aca5c856efc51af02b40f5024d091fe1edacce286a1b8ebf21ea5, 0x414330
+  ev_84e495db6a1b43a44fc7c0ef249dba2ca1f1addd4b006526cf6599dd4990126e].
+
+Port: `Item::{Artefact, Elixir, Enchant}` (save STATE_VERSION 14); carried perks are added
+by `World::give_item` and removed with the item; `fight::apply_hit` adds weapon perks.
+Not modelled: Speed perk blocks on movement [U], the use fx, `help`/`buff` enchants (no
+shipped one).
+
+#### 7.5.8 Open questions
+- [R] The purchase choices of the shop recording all resolve (oracle_perk_items: 94
+  action, 37 artefact, 15 enchant choices; 40 artefacts, 15 enchants, 13 elixirs added to
+  inventories). Which offer a hero picks among several and the drink order were not
+  recorded [U].
 - [U] HeroBehaviour's buy cadence and which shop it walks to first (the port takes the nearest
   own shop with an offer).
 - [I] Weapons merged by name across decour copies (no conflicting weapon in the install).
