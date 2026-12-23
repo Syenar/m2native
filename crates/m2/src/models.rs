@@ -36,6 +36,8 @@ const CLIPS: [(Anim, &[&str]); 5] = [
 pub struct Model {
     scene: Scene,
     clips: HashMap<Anim, SkinClip>,
+    /// The clip name behind each of `clips` (frame notifies are keyed by it).
+    clip_names: HashMap<Anim, String>,
     /// Renderer texture index of each scene texture.
     tex: Vec<usize>,
     pub height: f32,
@@ -366,6 +368,23 @@ impl Models {
         Some(Site { has_static: bdef.has_static, upgrades: bdef.upgrades, health: bdef.health, pieces })
     }
 
+    /// The clip a drawn unit shows and the frame it is at, as [`Models::build`]
+    /// poses it; None until its model is loaded. World sound fires the
+    /// clip's frame notifies from it.
+    pub fn unit_clip(&self, e: &Ent) -> Option<(&str, f32)> {
+        let m = self.cache.get(&e.def.name)?.as_ref()?;
+        if e.unit.is_none() {
+            return None;
+        }
+        let (anim, ms) = anim_of(e);
+        let shown = if m.clips.contains_key(&anim) { anim } else { Anim::Idle };
+        let c = m.clips.get(&shown)?;
+        let n = c.frame_count().max(2) - 1;
+        let f = ms as f32 / 1000.0 * c.fps;
+        let frame = if anim == Anim::Death { f.min(n as f32) } else { f % n as f32 };
+        Some((m.clip_names.get(&shown)?.as_str(), frame))
+    }
+
     pub fn height(&self, def: &str) -> f32 {
         self.cache.get(def).and_then(Option::as_ref).map_or(2.0, |m| m.height)
     }
@@ -395,9 +414,11 @@ fn load(vfs: &Vfs, r: &mut Renderer, dir: &str, def: &str) -> Option<Model> {
     let scene = m2_render::load(vfs, dir, Some("idle"), &opts).or_else(|_| m2_render::load(vfs, dir, None, &opts)).ok()?;
     let skin = scene.skin.as_ref()?;
     let mut clips = HashMap::new();
+    let mut clip_names = HashMap::new();
     for (a, names) in CLIPS {
-        if let Some(c) = names.iter().find_map(|n| skin.load_clip(vfs, dir, n).ok()) {
+        if let Some((n, c)) = names.iter().find_map(|n| skin.load_clip(vfs, dir, n).ok().map(|c| (n, c))) {
             clips.insert(a, c);
+            clip_names.insert(a, (*n).to_owned());
         }
     }
     let tex = scene.textures.iter().enumerate().map(|(i, t)| if i == 0 { 0 } else { r.add_texture(t) }).collect();
@@ -412,7 +433,7 @@ fn load(vfs: &Vfs, r: &mut Renderer, dir: &str, def: &str) -> Option<Model> {
             name.contains('#').then(|| (i, name.to_owned()))
         })
         .collect();
-    Some(Model { scene, clips, tex, height, variants })
+    Some(Model { scene, clips, clip_names, tex, height, variants })
 }
 
 fn load_static(vfs: &Vfs, r: &mut Renderer, dir: &str) -> Option<Model> {
@@ -423,7 +444,7 @@ fn load_static(vfs: &Vfs, r: &mut Renderer, dir: &str) -> Option<Model> {
     }
     let tex = scene.textures.iter().enumerate().map(|(i, t)| if i == 0 { 0 } else { r.add_texture(t) }).collect();
     let height = (scene.max.z - scene.min.z).clamp(0.5, 40.0);
-    Some(Model { scene, clips: HashMap::new(), tex, height, variants: Vec::new() })
+    Some(Model { scene, clips: HashMap::new(), clip_names: HashMap::new(), tex, height, variants: Vec::new() })
 }
 
 /// A unit's rotation and spot: the model's x axis points along its facing.

@@ -32,6 +32,11 @@ impl Audio {
         }
     }
 
+    /// Run `f` on the engine (world sound drives it directly).
+    pub fn engine(&self, f: impl FnOnce(&mut Engine)) {
+        self.with(f)
+    }
+
     fn with(&self, f: impl FnOnce(&mut Engine)) {
         if let Ok(mut e) = self.engine.lock() {
             f(&mut e);

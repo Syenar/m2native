@@ -96,6 +96,8 @@ pub struct Game {
     pub time: f32,
     /// World events for the presentation (sounds, music, messages).
     pub events: Vec<Event>,
+    /// World sound (presentation only; the world never sees it).
+    pub sound: crate::sound::WorldSound,
     /// Player commands for the next quant, encoded as lockstep inputs: the
     /// world changes only through these and the clock.
     inputs: Vec<Vec<u8>>,
@@ -221,6 +223,8 @@ impl Game {
             // Visors are filtered by the world's diplomacy, so this one is empty.
             FogOfWar::new(f.rect, m2_render::fog::Diplomacy { kingdoms: Vec::new(), relations: Vec::new() }, 0)
         });
+        let mut sound = crate::sound::WorldSound::new(vfs.clone());
+        sound.load_map(&dir);
         Ok(Game {
             vfs,
             scene,
@@ -233,6 +237,7 @@ impl Game {
             sel: None,
             time: 0.0,
             events: Vec::new(),
+            sound,
             inputs: Vec::new(),
             fog_map,
             fog_seen: None,
