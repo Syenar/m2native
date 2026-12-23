@@ -190,8 +190,8 @@ Script command use counts are over all `.mi` scripts. The handled set is in
 |---|---|---|---|
 | Terrain, water, sky, grass, decals, shadows, bloom, camera, map fx | done-unverified | rendering.md; no frame capture of the original yet | – |
 | Skinned unit models with clips | done-unverified | play.md | – |
-| **Dynamic in-game effects**: missiles in flight, hit sparks, spell visuals, level-up, building fire and smoke, construction dust, `player_spell_gfx` | missing | game.rs:208 builds Effects only from the map's placed fx; gameplay.md §6.19 "not drawn yet" | L |
-| **Hero equipment on the model** (ItemsAttachment, 150 defs) and level and upgrade looks (VisualPatchesManager, M2TexModManager on 118 defs, Randomizer painters) | missing | exe@0x719c00, @0x722280, @0x4af940, @0x41ab00; no references in crates | L |
+| Dynamic in-game effects: missiles in flight, hit splash, action effects, `player_spell_gfx`/`target_gfx`, level-up, building fire and smoke | done-unverified | render/game-fx.md; crates/m2/src/visuals.rs; exe@0x547100, @0x56ab20, @0x566530, @0x4a6020, @0x44f3b0; no frame comparison with the original; debris (`building_broken_parts`) and construction effects not played | M (verify) |
+| Hero equipment on the model (ItemsAttachment: weapon on `p_weapon`, `Upgrades` by level, armour and weapon glows) and texture modifiers (M2TexModManager tracery, armour grade textures) | done-unverified | render/game-fx.md; exe@0x719c00, @0x711f20, @0x64b130, @0x7258e0; VisualPatchesManager (exe@0x722280) mesh swaps and Randomizer painters still missing | M |
 | Unit shadows | missing | play.md | S |
 | Death: corpses, fades, BuildingDeath debris and ruins | partial | exe@0x552a70, @0x554e50; ruins merged (2fd9452); rendering.md "broken pieces falling" | M |
 | Transient building looks: piece fade-in, scaffold fade-out | partial | rendering.md "Not done yet" | S |

@@ -1206,6 +1206,7 @@ dependencies = [
  "m2-sdl",
  "m2-sim",
  "m2-terrain",
+ "m2-txml",
  "m2-ui",
  "m2-vfs",
  "m2-video",

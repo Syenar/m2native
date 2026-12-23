@@ -1,0 +1,171 @@
+# Game effects and hero looks
+
+The effects the game starts while it runs, and how a hero's look follows its
+level and items. Ported in `crates/m2/src/visuals.rs` (what to show and when)
+and `crates/m2/src/models.rs` (meshes on bones, texture variants), on top of
+the fx runtime of [effects.md](effects.md) (`m2_render::effects::Effects::spawn`).
+The visuals only read the world after a quant: nothing here writes world
+state, so the lockstep simulation and its hash are unchanged. The one world
+edit is a presentation event, `Event::SpellFx`, pushed next to `SpellCast`.
+
+Labels: [O] read in the binary or the shipped data, [I] inferred, [?] open.
+Addresses are Majesty2.exe virtual addresses.
+
+REA evidence:
+
+| short name | what | evidence id |
+|---|---|---|
+| exe-decomp | REA decompile-all of Majesty2.exe (manifest) | ev_9aafb6b411f7bd09c1e4f4b31e51c855a5c83c6e4214b91b5f92cf9f66ac2f97 |
+| asm-547100 | procedure_assembly 0x547100 (fire fx per bone) | ev_30716dae94545d285df4d98e5709ac8571c2085990ea50c47cd386ddb8754174 |
+| bytes-8978a4 | read_bytes 0x8978a4: `damage_heavy`, `damage_medium`, `damage_light`, `damage_smoke` | ev_11643fafed3481cb4068dccc632d6f05e2e65f4e45160e70677af861df542025 |
+| bytes-8bfb74 | read_bytes 0x8bfb74: `k`, then `velocity` (Missile keys) | ev_57f6653135910eddd3208179106f84942b40f8c69672a5d8ac04097e3b1fb859 |
+| str-weapon | search_strings `p_weapon` (0x881e40, 0x881e4c) | ev_b6b5d5c67880068001a9e96d74d7701b5855dee3aa5aa6596c86bdffefa30600 |
+| str-fx | search_strings of `hero_levelup`, `blood_splash`, `tracery_`, `nrandomizetracery`, `human_arrow`, `onSpawnMissile`, `chest_fx_point` (7 of 7 found) | ev_879beba5dd12db835526df15a005277991b0ad32fea3e16dbe8b9c266694f492 |
+
+## Action effects
+
+`gamedata/units/action_effects.xml` (every mounted copy; 184 actions once
+merged) gives each action an `animation`, a `missile` model and four blocks
+`Self`, `Weapon`, `Target`, `Arrow`, each with `event`, `effect` and `bone`
+[O exe-decomp 0x4a6020: keys `animation`, `missile` with default
+`human_arrow`, `Weapon`, `Target`, `Arrow`]. The event is `onStart` (1),
+`onApply` (2), `onSpawnMissile` (3) or `none` (0) [O exe-decomp 0x4a5db0].
+
+The port plays them as follows [I: the consumer of the blocks was not
+traced]: `onStart` effects when a unit starts a swing (its `swings` counter
+moves), `Self` and `Weapon` on the attacker's bone, `Target` on the target's;
+`onApply` effects when the hit lands (the quant's `World::hits`); the
+`Arrow` effect rides on the missile from when it leaves.
+
+## Missiles
+
+A shooter (`MissileWeapon::DistanceHit`, 0x44f3b0) finds the `p_missile`
+bone of its model, spawns the missile model there and warns when the model
+has no `Missile` extender [O exe-decomp 0x44f3b0, strings `p_missile`,
+`MissileWeapon: passed arrow model ... has no "Missile" extender!`]. The
+models are `entity/items/missile/<name>` (72 files: `human_arrow`,
+`elven_arrow`, `tower_arrow`, `firestorm`, `phoenix`, `empty`...); some
+carry `FXAttachment {defaults bone fx}` (a fire trail on `firestorm`,
+`phoenix`, `darkpriest_trail_fx`) [O data]. The Missile extender reads
+`startpt`, `targetpt`, `velocity` (default 10, +0x1740) and a ballistic `k`
+(default 0, +0x30) [O exe-decomp 0x723de0, 0x723fd0; bytes-8bfb74].
+
+The port draws each `World::missiles` entry as its action's model, moving in
+a straight line from the shooter's `p_missile` to the target's
+`chest_fx_point`, timed to arrive when the world lands the hit [I: straight
+because `k` is 0; the end point]. The model's x axis points along the flight
+(the arrow mesh lies along +z of a bone whose orientation maps it to model
++x [O human_arrow.mdl]). Its `FXAttachment` fx and the action's `Arrow` fx
+follow the missile (at the model origin, not on their bones [I]) and stop
+when it lands.
+
+## Hit splash
+
+`SplashHitProperty` (registered as the entity property `splash_hit`,
+0x865590 → factory 0x566ae0) holds an fx `name` and a bone `place`, by
+default `blood_splash` on `chest_fx_point` [O exe-decomp 0x566530, 0x566770].
+No shipped def sets the property [O data grep], so every unit uses the
+defaults. The port plays it on the target's `chest_fx_point` for each hit
+with damage above 0 on a unit [I: when the game plays it was not traced].
+
+## Level up
+
+The Level extender, on notify 0x35 with its flag set (0x56af00), calls
+0x56ab20, which spawns the entity tagged `hero_levelup`
+(`entity/fx/common/hero_levelup.def`) on its owner (0x744b80), then raises
+the `level_up` tag on the owner [O exe-decomp 0x56af00, 0x56ab20, 0x8656d0,
+0x86f130]. The port plays `hero_levelup` at the unit on `Event::LevelUp` and
+keeps it on the unit while it runs [I: the follow].
+
+## Burning buildings
+
+On a health change (old percent `a`, new `b`, exe 0x547320) the building
+walks its model's bone tree (0x547100) and, for each bone whose name starts
+with `fire_25_`, `fire_50_` or `fire_75_`, links one fx to the bone picked by
+the character after that prefix: `h` → `damage_heavy`, `m` → `damage_medium`,
+`l` → `damage_light`, `s` → `damage_smoke` [O asm-547100: the `find(prefix)
+== 0` test, `operator[](8)`, the jump table on `c − 'h'`; bytes-8978a4]. Fires
+of threshold t start when health falls from above t to below it and are
+removed when it rises above t again; at 0.001 % or below (destroyed), and
+while the building is being built or upgraded, the path at 0x5476fb runs
+instead [O exe-decomp 0x547320; I: that path removes them all]. Shipped
+models carry such bones, e.g. guild_warrior: `fire_25_light_01`,
+`fire_25_smoke_01`, `fire_50_heavy_01`, `fire_50_medium_01/02`,
+`fire_50_smoke_01`, `fire_75_heavy_02`, `fire_75_light_01`,
+`fire_75_medium_01` [O data].
+
+The port keeps the set of burning fires equal to the bones whose threshold is
+above the current health (same result as the crossing rule when the health
+starts at 100 %). The fx matrix is the bone's world matrix (as map models are
+drawn, bone world then entity matrix) with row 1 negated, which is how
+eLinker::UpdatePosition places a linked entity (scene.dll 0x1008b9f0, see
+`scene.rs`).
+
+A breaking building piece spawns `building_broken_parts` at its position
+(0x540f60) [O exe-decomp]; not played yet.
+
+## Hero equipment (ItemsAttachment)
+
+`gamedata/units/unit_decour.xml` `Units/Unit` gives a class its
+`Upgrades/Item` list (`level`, `name`, `attachpoint`; loader 0x711f20) and
+its `Armour/Set` grades (`texture`, `fx`, `fx_bone`, `soundtype`, ...; loader
+0x64b130) [O exe-decomp]. Weapons (`Weapons/WeaponGroup/Weapon`) may carry a
+glow `fx1` (e.g. `weapon_glow_dagger_dk`) [O data]. Weapon models hang on
+`p_weapon`; the knife-like level 1 upgrades use `p_weapon_ext` [O str-weapon,
+exe-decomp 0x647c70, data].
+
+The port draws, on each hero, the model of every `Upgrades` item its level
+has reached on its `attachpoint` (a later item on the same point replaces an
+earlier one [I]) and its weapon model on `p_weapon`; the armour grade's `fx`
+on its `fx_bone` and the weapon's `fx1` (on `p_weapon` [I]) run while the
+hero has them. An attached model's matrix is the bone's world matrix with row
+1 negated (the linker rule above), which cancels the y mirror at the root of
+the item's own model.
+
+## Texture modifiers (M2TexModManager)
+
+Unit materials name textures with a modifier suffix: `hero_X_diffuse#armour0`
+… `#armour3`, `hero_X_tracery_#0` … `#3` [O data]. M2TexModManager
+(ctor 0x7257e0) goes over its eTexModder's slots and, for each slot whose
+name contains `tracery_`, picks one of the slot's values with `rand() % n`,
+unless the def says `nrandomizetracery` [O exe-decomp 0x7258e0, 0x725bd0].
+The armour `texture` value (`armour0`..`armour3`) is the value for the armour
+slot [I from the data: the Set's `texture` matches the `#armourN` names].
+
+The port, per modded draw: a `tracery_` slot shows variant `hash(id) % n` of
+the shipped `prefix#N` files (the game's `rand()` is not the synced
+generator, so any stable pick is as good [I]); an `#armour` slot shows the
+hero's armour grade `texture`.
+
+## Spells
+
+`gamedata/magic/spells.xml` spells carry `player_spell_gfx` and `target_gfx`
+[O data]. The port plays `player_spell_gfx` on the ground where the spell is
+cast and `target_gfx` on each entity it touches (`Event::SpellFx`) [I: where
+the game plays them was not traced].
+
+## Checking
+
+`m2 --map single_01 --fxdemo --ticks N --shot out.png [--select DEF
+--distance M]` sets up a level 15 death knight with the best armour and
+`hero_death_knight_sword05`, a warrior, a hunter and a mage at their best
+armour, five rats of an enemy kingdom, and the castle at 40 % health, then
+draws the frame off-screen. Checked by eye in port frames: weapons in hand
+(sword with its glow, bow, staff), the knight's level 15 straps and mask,
+armour glows, arrows in flight with trails, the level-up sparks, smoke and
+flames on the castle. Not compared with frames of the original yet: the
+oracle tools have no frame grab (D3D9 back-buffer read-back) [?].
+
+## Not done yet
+
+* Frame comparison with the original game.
+* The exact consumers of the action effect blocks, the splash and the spell
+  gfx (when and on which bone the game starts them).
+* Effects on the bones named in `FXAttachment` of missiles (played at the
+  missile origin).
+* `building_broken_parts` debris, construction and upgrade effects beyond the
+  piece build-up ([buildings.md](buildings.md)), `RandomizerLootPickUpStrategy`
+  painters, VisualPatchesManager mesh swaps (`visual_patches.xml`: the
+  alternative castle and the evil and graft packs, shop items).
+* Per-bone mirrors of spawned buildings: their pieces use a conjugated bone
+  (`Models::site_at`) while fires use the map-model rule.

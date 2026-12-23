@@ -28,6 +28,7 @@ m2-video.workspace = true
 m2-audio = { workspace = true, features = ["output"] }
 m2-sim.workspace = true
 m2-game.workspace = true
+m2-txml.workspace = true
 m2-net.workspace = true
 m2-launch.workspace = true
 wgpu = "31"
