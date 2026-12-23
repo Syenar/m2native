@@ -309,6 +309,29 @@ impl Mission {
         }
     }
 
+    /// Put back a thread that was running when a save of the original game
+    /// was made: the action list `cmds` goes on at its command `pc`, after
+    /// `wait_until`, or once the player closes a message box (`waiting`).
+    pub fn resume(&mut self, cmds: Arc<Vec<Cmd>>, owner: String, pc: usize, wait_until: i64, waiting: bool) {
+        self.threads.push(Thread { frames: vec![Frame::Block { cmds, pc }], wait_until, last: None, subject: None, owner, waiting });
+    }
+
+    /// The running threads as (owner, top-level command index of the last
+    /// command run, waiting on a box, wait end), for writing a save the
+    /// original game reads. `None` for a thread inside a nested block.
+    pub fn thread_positions(&self) -> Vec<(String, Option<usize>, bool, i64)> {
+        self.threads
+            .iter()
+            .map(|t| {
+                let pc = match t.frames.as_slice() {
+                    [Frame::Block { pc, .. }] => Some(pc.saturating_sub(1)),
+                    _ => None,
+                };
+                (t.owner.clone(), pc, t.waiting, t.wait_until)
+            })
+            .collect()
+    }
+
     fn run_threads(&mut self, w: &mut dyn MissionWorld, now: i64) {
         let mut threads = std::mem::take(&mut self.threads);
         for t in &mut threads {

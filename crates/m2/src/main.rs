@@ -56,6 +56,8 @@ mod saves;
 mod visuals;
 mod sound;
 mod stats;
+mod syncdlg;
+mod launcher;
 mod waiting;
 mod world;
 
@@ -85,12 +87,15 @@ const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--wind
                      m2 --map NAME --ticks N --headless\n       \
                      m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F] [--stall-minutes N] [--no-desync] [--no-save-check]\n       \
                      m2 --playthrough [--jobs N] [--minutes N] [--assist] [--out DIR] [--only S] [--wall S]\n       \
-                     m2 --headless --mp host|join [--map MP] [--players N] [--seconds S] [--leave-at T | --crash-at T] [--save-at T]\n       \
+                     m2 --headless --mp host|join [--map MP] [--players N] [--seconds S] [--leave-at T | --crash-at T] [--save-at T] [--sync-restore yes|no]\n       \
                         [--room CODE] [--name N] [--brokers A,B] [--stun A,B] [--relay H:P] [--net-fast] [--tick-ms MS] [--stall-secs S]";
 
 struct Opts {
     game: Option<PathBuf>,
     edition: Edition,
+    /// `--expansion` was given (else the launcher asks when an expansion
+    /// is installed).
+    edition_set: bool,
     map: Option<String>,
     shot: Option<String>,
     ticks: u32,
@@ -146,6 +151,7 @@ struct Opts {
     mp_save_at: Option<u32>,
     mp_bot_every: u32,
     mp_desync_at: Option<u32>,
+    mp_sync_restore: Option<bool>,
     /// The network: `--room`, `--name`, `--brokers A,B`, `--stun A,B`,
     /// `--relay H:P`, `--bind`, `--net-fast`, `--tick-ms`, `--stall-secs`
     /// (else m2native.ini).
@@ -176,6 +182,7 @@ fn parse() -> Result<Opts> {
     let mut o = Opts {
         game: None,
         edition: Edition::Base,
+        edition_set: false,
         map: None,
         shot: None,
         ticks: 0,
@@ -210,6 +217,7 @@ fn parse() -> Result<Opts> {
         mp_save_at: None,
         mp_bot_every: 20,
         mp_desync_at: None,
+        mp_sync_restore: None,
         net: mpnet::NetOpts::from_config(),
         ap: AutoArgs::default(),
     };
@@ -217,7 +225,10 @@ fn parse() -> Result<Opts> {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--game" => o.game = Some(args.next().context("--game DIR")?.into()),
-            "--expansion" => o.edition = Edition::Expansion(args.next().context("--expansion N")?.parse()?),
+            "--expansion" => {
+                o.edition = Edition::Expansion(args.next().context("--expansion N")?.parse()?);
+                o.edition_set = true;
+            }
             "--map" => o.map = Some(args.next().context("--map NAME")?),
             "--shot" => o.shot = Some(args.next().context("--shot OUT.png")?),
             "--ticks" => o.ticks = args.next().context("--ticks N")?.parse()?,
@@ -254,6 +265,10 @@ fn parse() -> Result<Opts> {
             "--windowed" => o.fullscreen = Some(false),
             "--mute" => o.mute = true,
             "--headless" => o.headless = true,
+            // Read in main (docs/saves.md §7.8).
+            "--orig-save" | "--orig-load" => {
+                args.next().context("--orig-save DIR / --orig-load DIR")?;
+            }
             "--autoplay" => o.ap.autoplay = Some(args.next().context("--autoplay MISSION")?),
             "--siege" => o.ap.siege = Some(args.next().context("--siege MISSION")?),
             "--compare" => o.ap.compare = Some(args.next().context("--compare RECORDING")?),
@@ -281,6 +296,7 @@ fn parse() -> Result<Opts> {
             }
             "--save-at" => o.mp_save_at = Some(args.next().context("--save-at TICK")?.parse()?),
             "--desync-at" => o.mp_desync_at = Some(args.next().context("--desync-at TICK")?.parse()?),
+            "--sync-restore" => o.mp_sync_restore = Some(args.next().context("--sync-restore yes|no")? == "yes"),
             "--bot-every" => o.mp_bot_every = args.next().context("--bot-every TICKS")?.parse()?,
             "--room" => o.net.room = args.next().context("--room CODE")?,
             "--name" => o.net.name = args.next().context("--name NAME")?,
@@ -324,6 +340,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let vfs = Arc::new(Vfs::mount_install(&game, o.edition)?);
+    // `--orig-save OUT` (headless): write the world as an original save
+    // (docs/saves.md §7.8), from `--map` or `--orig-load DIR`.
+    let argv: Vec<String> = std::env::args().collect();
+    let after = |k: &str| argv.iter().position(|a| a == k).and_then(|i| argv.get(i + 1)).cloned();
+    if let (true, Some(out)) = (o.headless, after("--orig-save")) {
+        let load = after("--orig-load").map(PathBuf::from);
+        return world::origwrite::headless(vfs, o.map.as_deref(), load.as_deref(), o.ticks, o.seed, std::path::Path::new(&out));
+    }
     if let (true, Some(m)) = (o.headless, &o.ap.siege) {
         let dir = game::map_dir(&vfs, m)?;
         let lines = siege::play(vfs, &dir, o.seed, o.ap.minutes.unwrap_or(15) as i64 * 60_000)?;
@@ -374,6 +398,7 @@ fn main() -> Result<()> {
             bot_every: o.mp_bot_every,
             seed: o.seed as u64,
             desync_at: o.mp_desync_at,
+            sync_restore: o.mp_sync_restore,
         };
         return mprun::headless(vfs, net, &h);
     }
@@ -397,8 +422,13 @@ fn main() -> Result<()> {
             o.size = r;
         }
     }
+    // The original's launcher (0x40e4f0) asks for the edition when an
+    // expansion is installed; `--expansion` or `--map` skip it.
+    let launcher = (!o.edition_set && o.map.is_none()).then(|| launcher::Launcher::new(&game)).flatten();
     let el = EventLoop::new()?;
     let mut app = App {
+        game: game.clone(),
+        launcher: launcher.map(Box::new),
         instance: Some(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())),
         gfx: None,
         screen: Screen::Start,
@@ -860,6 +890,21 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             game.world.treasury(game.world.player),
             game.world.hash()
         );
+    } else if o.menu.eq_ignore_ascii_case("LAUNCHER") {
+        // `--menu LAUNCHER [--cursor X,Y]`: the edition chooser.
+        let game = o.game.clone().or_else(default_install).context("install")?;
+        let mut l = launcher::Launcher::new(&game).context("no expansion installed: no launcher")?;
+        for (k, img) in l.images() {
+            gui.store.images.insert(k.clone(), img.clone());
+        }
+        if let Some((x, y)) = o.cursor {
+            l.input((w as i32, h as i32), Input::Move { x, y });
+        }
+        let list = l.draw((w as i32, h as i32));
+        painter.paint(&list, &gui.store);
+        let mut enc = device.create_command_encoder(&Default::default());
+        painter.render(&mut enc, &view, fmt, Some(wgpu::Color::BLACK));
+        queue.submit([enc.finish()]);
     } else if o.menu.eq_ignore_ascii_case("LOADING_SCR") {
         // `--menu LOADING_SCR [--map M]`: the loading screen of a mission,
         // loaded (Start shown) after `--ticks` frames of 40 ms.
@@ -995,9 +1040,15 @@ enum Screen {
     /// Load this on the next frame (the menu stays on screen meanwhile).
     Loading(Menu, Launch),
     Game(Box<Game>, Box<Renderer>),
+    /// The edition chooser before the main menu (launcher.rs).
+    Launcher(Box<launcher::Launcher>),
 }
 
 struct App {
+    /// The install, for mounting the edition the launcher picks.
+    game: PathBuf,
+    /// The launcher until the window opens.
+    launcher: Option<Box<launcher::Launcher>>,
     instance: Option<wgpu::Instance>,
     gfx: Option<Gfx>,
     screen: Screen,
@@ -1518,6 +1569,14 @@ impl App {
                 return;
             }
         }
+        if let Screen::Launcher(l) = &mut self.screen {
+            match l.input((w as i32, h as i32), input) {
+                Some(launcher::Pick::Edition(e)) => self.start_edition(e),
+                Some(launcher::Pick::Quit) => self.screen = Screen::Start,
+                None => {}
+            }
+            return;
+        }
         match &mut self.screen {
             Screen::Menu(m) => {
                 let (evs, act) = m.input(&mut self.gui, &self.vfs, input);
@@ -1553,6 +1612,11 @@ impl App {
                         self.proceed();
                     }
                 }
+            }
+            // The sync-restore question takes every mouse event.
+            Screen::Game(g, _) if g.sync.is_some() => {
+                let act = g.sync.as_mut().map_or(syncdlg::SyncAct::None, |d| d.input(input));
+                g.sync_answer(act);
             }
             // A message box takes every mouse event.
             Screen::Game(g, _) if g.boxes.open() => {
@@ -1657,7 +1721,7 @@ impl App {
                     n.close();
                 }
             }
-            Screen::Start => {}
+            Screen::Start | Screen::Launcher(_) => {}
         }
         self.screen = Screen::Start;
     }
@@ -1700,6 +1764,40 @@ impl App {
         };
     }
 
+    /// The launcher's pick: mount that edition, load its interface and
+    /// options, and open the main menu.
+    fn start_edition(&mut self, e: Edition) {
+        let vfs = match Vfs::mount_install(&self.game, e) {
+            Ok(v) => Arc::new(v),
+            Err(err) => {
+                eprintln!("mounting {e:?}: {err:#}");
+                self.screen = Screen::Start;
+                return;
+            }
+        };
+        let gui = match Gui::load(&vfs) {
+            Ok(g) => g,
+            Err(err) => {
+                eprintln!("loading the interface: {err:#}");
+                self.screen = Screen::Start;
+                return;
+            }
+        };
+        self.opts.edition = e;
+        self.vfs = vfs;
+        self.gui = gui;
+        self.settings = options::Settings::load(&self.vfs, &self.store.profile);
+        if self.audio.is_some() {
+            self.audio = audio::Audio::new(self.vfs.clone());
+            if let Some(a) = &self.audio {
+                a.apply_options(&self.settings.audio());
+            }
+        }
+        let name = self.opts.menu.clone();
+        self.screen = self.open_menu(&name).map(Screen::Menu).unwrap_or(Screen::Start);
+        self.frame_at = std::time::Instant::now();
+    }
+
     fn redraw(&mut self) {
         // The loading screen is drawn once before the load blocks.
         let wait = matches!(self.screen, Screen::Loading(..)) && self.load_scr.as_ref().is_some_and(|l| !l.1);
@@ -1711,10 +1809,15 @@ impl App {
             if let Launch::Multiplayer { .. } = launch {
                 self.mp_net = m.take_net();
             }
+            let mp = matches!(launch, Launch::Multiplayer { .. });
             self.screen = match self.load_game(&launch) {
                 Some(s) => {
                     if let Some((l, _)) = &mut self.load_scr {
-                        l.loaded();
+                        if mp {
+                            l.waiting(&self.gui);
+                        } else {
+                            l.loaded();
+                        }
                     }
                     s
                 }
@@ -1735,9 +1838,15 @@ impl App {
                 self.menu_act(act);
             }
         }
-        // A multiplayer game: what the network said.
+        // A multiplayer game: what the network said; the loading screen
+        // goes once every machine has loaded and the session runs.
         if let Screen::Game(g, _) = &mut self.screen {
             g.mp_notes(&self.gui);
+            let running = g.mp.as_ref().is_some_and(|n| n.session.as_ref().is_none_or(|s| s.state() != &m2_net::lockstep::State::Lobby));
+            if running && self.load_scr.as_ref().is_some_and(|l| !l.0.ready) {
+                self.load_scr = None;
+                self.frame_at = std::time::Instant::now();
+            }
         }
         let now = std::time::Instant::now();
         let ms = now.duration_since(self.frame_at).as_millis().min(1000) as u32;
@@ -1789,6 +1898,11 @@ impl App {
             }
             Screen::Game(gm, r) => {
                 gm.frame(ms.max(1));
+                if let Some(room) = gm.mp_exit.take() {
+                    // The multiplayer game is over for us (sync restore
+                    // refused or given up, the host gone).
+                    return self.leave_mp(room);
+                }
                 let events = std::mem::take(&mut gm.events);
                 let started = std::mem::take(&mut gm.visuals.started);
                 if let Some(a) = &self.audio {
@@ -1870,6 +1984,13 @@ impl App {
                 g.painter.render(&mut enc, &view, g.config.format, None);
                 g.queue.submit([enc.finish()]);
             }
+            Screen::Launcher(l) => {
+                let list = l.draw((w as i32, h as i32));
+                g.painter.paint(&list, &self.gui.store);
+                let mut enc = g.device.create_command_encoder(&Default::default());
+                g.painter.render(&mut enc, &view, g.config.format, Some(wgpu::Color::BLACK));
+                g.queue.submit([enc.finish()]);
+            }
             Screen::Start => {}
         }
         if let Some(a) = &self.audio {
@@ -1920,6 +2041,14 @@ impl ApplicationHandler for App {
         surface.configure(&g.device, &config);
         let painter = UiPainter::new(g.device.clone(), g.queue.clone());
         self.gfx = Some(Gfx { window, surface, config, device: g.device, queue: g.queue, painter, gamma, caps });
+        if let Some(l) = self.launcher.take() {
+            for (k, img) in l.images() {
+                self.gui.store.images.insert(k.clone(), img.clone());
+            }
+            self.screen = Screen::Launcher(l);
+            self.frame_at = std::time::Instant::now();
+            return;
+        }
         let next = match self.opts.map.clone() {
             // `--map` goes straight into the mission.
             Some(map) => self.load_game(&Launch::Map { map, campaign: None }),
@@ -1962,7 +2091,7 @@ impl ApplicationHandler for App {
                             d.resize(w, h);
                         }
                     }
-                    Screen::Start => {}
+                    Screen::Start | Screen::Launcher(_) => {}
                 }
                 g.window.request_redraw();
             }

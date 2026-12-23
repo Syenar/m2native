@@ -83,6 +83,18 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        // `orig-cat SAVEDIR map|mission|state`: a layer of an original save
+        // as text (docs/saves.md §5).
+        "orig-cat" => {
+            let dir = std::path::PathBuf::from(args.get(1).context("orig-cat SAVEDIR LAYER")?);
+            let layer = format!("{}.sav", args.get(2).context("orig-cat SAVEDIR LAYER")?);
+            let seed = m2_origsave::cipher::KeySeed::from_exe(&std::fs::read(vfs.install().join("Majesty2.exe"))?).context("no save key in Majesty2.exe")?;
+            let text = m2_origsave::cipher::read_layer(&seed, &layer, &std::fs::read(dir.join(&layer))?)?;
+            match std::io::stdout().write_all(&text) {
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+                r => Ok(r?),
+            }
+        }
         "cat" => {
             let name = args.get(1).context("cat needs a resource name")?;
             match std::io::stdout().write_all(&vfs.read(name)?) {

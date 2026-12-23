@@ -326,6 +326,14 @@ impl World {
                 }
             }
         }
+        // A hit building runs its health check with the hit direction
+        // (0x548fc0): no piece draws unless the attacker stands on it.
+        if let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) {
+            if t.kind == super::Kind::Building && !killed {
+                let hit = [t.pos.x - a.pos.x, t.pos.y - a.pos.y, 0.0];
+                self.building_hp_update(target, hit);
+            }
+        }
         self.hits.push((target, id, h.dmg));
         // 0x4d2d80 raises the hit sound (0x679830, event 8) once |dmg| >= 1e-5.
         if h.dmg.abs() >= 1e-5 {

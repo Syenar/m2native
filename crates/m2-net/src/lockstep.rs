@@ -28,7 +28,18 @@
 //! DESYNC  0x09 h->* tick:u32 n:u8 slot*
 //! LEAVE   0x0a *    reason:str8
 //! CUSTOM  0x0b *    from:u8 data:bytes32      (lobby chat, settings; relayed by the host)
+//! SYNCWAIT 0x0c h->* tick:u32                  (the host holds the game for a restore)
+//! RESTORE 0x0d h->* tick:u32 total:u32 offset:u32 data:bytes32 (the host's state, in parts)
+//! RESTORED 0x0e c->h tick:u32                  (the state is loaded)
 //! ```
+//!
+//! **Sync restore** (after the original's GameStateConfirmSyncRestore): on a
+//! desync the host may hold the game ([`Session::hold_for_restore`]): it seals no
+//! more ticks and tells everyone (SYNCWAIT). Once it has run every sealed tick it
+//! sends its state ([`Session::send_restore`]); every player loads it, says so
+//! ([`Session::restored`]), and when all have, the host goes on sealing from the
+//! next tick. Inputs given for the `input_delay` ticks after the restore that did
+//! not reach the host count as empty.
 //!
 //! [`Session`] is sans-IO like the endpoint: feed it link events and messages
 //! ([`Session::pump`] does that for an [`Endpoint`]) and it sends through a [`Link`].
@@ -55,6 +66,11 @@ const HASH: u8 = 0x08;
 const DESYNC: u8 = 0x09;
 const LEAVE: u8 = 0x0a;
 const CUSTOM: u8 = 0x0b;
+const SYNCWAIT: u8 = 0x0c;
+const RESTORE: u8 = 0x0d;
+const RESTORED: u8 = 0x0e;
+/// A restored state travels in parts of this size.
+const RESTORE_PART: usize = 256 * 1024;
 
 /// Largest single command.
 pub const MAX_COMMAND: usize = u16::MAX as usize;
@@ -139,6 +155,12 @@ pub enum SessionEvent {
     Desync { tick: u32, slots: Vec<Slot> },
     Custom { from: Slot, data: Vec<u8> },
     Ended(String),
+    /// The host holds the game to restore its state after `tick`.
+    SyncWait { tick: u32 },
+    /// The host's state after `tick`: load it, then call [`Session::restored`].
+    Restore { tick: u32, state: Vec<u8> },
+    /// Host: every player has loaded the restored state; the game goes on.
+    Resumed { tick: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,6 +188,15 @@ struct HostState {
     leaving: Vec<(Slot, String)>,
     client_hashes: BTreeMap<u32, BTreeMap<Slot, u64>>,
     desynced: BTreeSet<u32>,
+    /// A restore in progress: its tick, whether the state went out, and who
+    /// has loaded it.
+    restore: Option<HostRestore>,
+}
+
+struct HostRestore {
+    tick: u32,
+    sent: bool,
+    loaded: BTreeSet<Slot>,
 }
 
 struct ClientState {
@@ -174,6 +205,8 @@ struct ClientState {
     next_expected: u32,
     host_hashes: BTreeMap<u32, u64>,
     desynced: BTreeSet<u32>,
+    /// A restored state arriving: (tick, total, bytes so far).
+    restore: Option<(u32, usize, Vec<u8>)>,
 }
 
 pub struct Session {
@@ -301,7 +334,7 @@ impl Session {
     /// Join the game hosted by `host`. `cfg.build` and `cfg.password` are sent to the
     /// host; tick and delay come from the host.
     pub fn join(local: PeerId, name: &str, host: PeerId, cfg: SessionConfig) -> Session {
-        let c = ClientState { host, hello_sent: false, next_expected: 0, host_hashes: BTreeMap::new(), desynced: BTreeSet::new() };
+        let c = ClientState { host, hello_sent: false, next_expected: 0, host_hashes: BTreeMap::new(), desynced: BTreeSet::new(), restore: None };
         Session::new(Role::Client(Box::new(c)), local, name, cfg, State::Joining)
     }
 
@@ -470,6 +503,16 @@ impl Session {
                 let why = r.str8().unwrap_or_default();
                 self.remove_peer(from, if why.is_empty() { "left" } else { &why });
             }
+            RESTORED => {
+                let Some(tick) = r.u32() else { return };
+                let Role::Host(h) = &mut self.role else { return };
+                let Some(&slot) = h.by_peer.get(&from) else { return };
+                if let Some(rs) = &mut h.restore {
+                    if rs.tick == tick && rs.sent {
+                        rs.loaded.insert(slot);
+                    }
+                }
+            }
             CUSTOM => {
                 let (Some(_), Some(data)) = (r.u8(), r.bytes32(1 << 20)) else { return };
                 let Role::Host(h) = &self.role else { return };
@@ -592,6 +635,9 @@ impl Session {
         let tick = self.cfg.tick;
         let delay = self.cfg.input_delay;
         let stall = self.cfg.stall_timeout;
+        if !self.resume_after_restore(now) {
+            return;
+        }
         loop {
             let Role::Host(h) = &mut self.role else { return };
             let t = h.next_seal;
@@ -654,6 +700,94 @@ impl Session {
             self.broadcast(&msg);
             self.frames.push_back(frame);
         }
+    }
+
+    /// Host: hold the game for a sync restore. No more ticks are sealed; the
+    /// players are told (SYNCWAIT). Returns the last sealed tick, the one to
+    /// run to before [`Session::send_restore`] (None: nothing sealed yet, or
+    /// not a running host).
+    pub fn hold_for_restore(&mut self) -> Option<u32> {
+        if self.state != State::Running {
+            return None;
+        }
+        let Role::Host(h) = &mut self.role else { return None };
+        let tick = h.next_seal.checked_sub(1)?;
+        if h.restore.is_none() {
+            h.restore = Some(HostRestore { tick, sent: false, loaded: BTreeSet::new() });
+            let mut v = vec![SYNCWAIT];
+            v.extend_from_slice(&tick.to_be_bytes());
+            self.broadcast(&v);
+        }
+        Some(tick)
+    }
+
+    /// Host: the tick a held game waits at, if one is held.
+    pub fn restore_tick(&self) -> Option<u32> {
+        match &self.role {
+            Role::Host(h) => h.restore.as_ref().map(|r| r.tick),
+            Role::Client(c) => c.restore.as_ref().map(|r| r.0),
+        }
+    }
+
+    /// Host: send the state after the held tick to every player. The host's own
+    /// copy counts as loaded.
+    pub fn send_restore(&mut self, state: &[u8]) {
+        let Role::Host(h) = &mut self.role else { return };
+        let Some(rs) = &mut h.restore else { return };
+        if rs.sent {
+            return;
+        }
+        rs.sent = true;
+        rs.loaded.insert(0);
+        let tick = rs.tick;
+        h.client_hashes.clear();
+        h.desynced.clear();
+        self.own_hashes.clear();
+        let total = state.len() as u32;
+        let mut off = 0usize;
+        loop {
+            let end = (off + RESTORE_PART).min(state.len());
+            let mut v = vec![RESTORE];
+            v.extend_from_slice(&tick.to_be_bytes());
+            v.extend_from_slice(&total.to_be_bytes());
+            v.extend_from_slice(&(off as u32).to_be_bytes());
+            v.extend_from_slice(&((end - off) as u32).to_be_bytes());
+            v.extend_from_slice(&state[off..end]);
+            self.broadcast(&v);
+            off = end;
+            if off >= state.len() {
+                break;
+            }
+        }
+    }
+
+    /// Host: whether ticks may be sealed (no restore held, or every player has
+    /// loaded the restored state, in which case sealing starts again from the
+    /// tick after it, at normal pace).
+    fn resume_after_restore(&mut self, now: Instant) -> bool {
+        let delay = self.cfg.input_delay;
+        let period = self.cfg.tick;
+        let Role::Host(h) = &mut self.role else { return true };
+        let Some(rs) = &h.restore else { return true };
+        let leaving: BTreeSet<Slot> = h.leaving.iter().map(|(s, _)| *s).collect();
+        if !rs.sent || h.active.iter().any(|s| !leaving.contains(s) && !rs.loaded.contains(s)) {
+            return false;
+        }
+        let tick = rs.tick;
+        h.restore = None;
+        h.next_seal = tick + 1;
+        h.inputs.retain(|(t, _), _| *t > tick);
+        // Inputs for the ticks right after the restore that never came (the
+        // frames that would have sent them were dropped) are empty.
+        for t in tick + 1..=tick + delay {
+            for &s in &h.active {
+                h.inputs.entry((t, s)).or_default();
+            }
+        }
+        h.waiting_since = None;
+        h.t0 = now.checked_sub(period * (tick + 1));
+        self.events.push(SessionEvent::Resumed { tick });
+        true
     }
 
     fn check_hashes(&mut self, tick: u32) {
@@ -778,7 +912,53 @@ impl Session {
                 let (Some(from), Some(data)) = (r.u8(), r.bytes32(1 << 20)) else { return };
                 self.events.push(SessionEvent::Custom { from, data: data.to_vec() });
             }
+            SYNCWAIT => {
+                let Some(tick) = r.u32() else { return };
+                if self.state == State::Running {
+                    self.events.push(SessionEvent::SyncWait { tick });
+                }
+            }
+            RESTORE => {
+                let (Some(tick), Some(total), Some(off)) = (r.u32(), r.u32(), r.u32()) else { return };
+                let Some(part) = r.bytes32(crate::reliable::MAX_MESSAGE) else { return };
+                let (total, off) = (total as usize, off as usize);
+                if self.state != State::Running || total > 1 << 30 {
+                    return;
+                }
+                let Role::Client(c) = &mut self.role else { return };
+                if off == 0 {
+                    c.restore = Some((tick, total, Vec::with_capacity(total)));
+                }
+                let Some((t, n, buf)) = &mut c.restore else { return };
+                if *t != tick || buf.len() != off || off + part.len() > *n {
+                    c.restore = None;
+                    return;
+                }
+                buf.extend_from_slice(part);
+                if buf.len() < *n {
+                    return;
+                }
+                let Some((tick, _, state)) = c.restore.take() else { return };
+                // The state replaces every tick up to `tick`: frames not yet run
+                // are dropped, and the next frame is the one after it.
+                self.frames.retain(|f| f.tick > tick);
+                c.next_expected = c.next_expected.max(tick + 1);
+                c.host_hashes.clear();
+                c.desynced.clear();
+                self.own_hashes.clear();
+                self.events.push(SessionEvent::Restore { tick, state });
+            }
             _ => {}
+        }
+    }
+
+    /// Client: the restored state after `tick` is loaded.
+    pub fn restored(&mut self, tick: u32) {
+        if let Role::Client(c) = &self.role {
+            let host = c.host;
+            let mut v = vec![RESTORED];
+            v.extend_from_slice(&tick.to_be_bytes());
+            self.send(host, v);
         }
     }
 

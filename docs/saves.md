@@ -247,7 +247,9 @@ statistics are not done.
 ## 7. The original game's saves
 
 m2 lists the shipped game's own saves in LOAD_GAME beside its own and loads
-them. They are only read: m2 never writes or deletes in the game's profile.
+them, and can write a save the original game loads (§7.8). m2 never writes
+or deletes in the game's profile: `Game::save_orig` and `m2 --headless
+--orig-save OUT` write into a new folder the caller names.
 Code: `crates/m2-origsave` (folder, cipher, fog map), `crates/m2/src/world/
 origsave.rs` (`World::from_original`), `Game::load_orig`,
 `SaveStore::list_all`.
@@ -332,15 +334,86 @@ reads them as bits only.
 | `state.sav camera_serializer {camera {pos x y z} {distance}}` | camera target and distance | [S]; yaw, fov not set |
 | fog map | `WorldFog::set_cells` | [S] |
 
+### 7.4b Read since the save writer work (REA Majesty2.exe session, script.dll decompile-all `ev_6942eb81…3b31`)
+
+| Save | m2 | Label |
+| --- | --- | --- |
+| `trigger.script_threads {inherited {thread …}}` (script.dll scene writer 0x100d6700, loader 0x100d64e0, eInstance::Load 0x10017a50, eStack load 0x100166a0): a thread's eval frames name the suspending command it waits on — every `delay`, `delay_days` and message box splits its list, a thread at the i-th of S such commands has S−i five-valued frames; the data stack holds a box's title, text, picture, kingdom, a delay's argument, `delay_days`' days counted | `Mission::resume` at that command: a message box is shown again and waited on, `delay_days` keeps its deadline, `delay` restarts | [R decompile; S: 6 of 6 threads of the three saves, 4 of 5 in later game saves] |
+| one thread inside nested `if`/loop frames (`[0, 2, 93, 91, …]`) | not restored, noted | [U] |
+| items: `m2inventory {allitems}` — Weapon 0x58d380 (`w_base`, `weapon_name`), Armour 0x64ac40 (`type class grade`), HealthPotion 0x650400 / ManaPotion 0x64f620 (`bottle_base {cost}`, `effect`), Elixir 0x64dfb0 (`perk`, `type`), Enchant 0x4f8ff0 (`base_inventory`, `name`, `perk`, `type`), Artefact 0x64ce10 (`name`, `perk`) | `fighter.items` | [R instructions `ev_27b57fd2…eae7`, `ev_1b12ce88…ab6c`, bytes `ev_6cf44bc9…50e`, `ev_5251c314…082d`, `ev_d1515df6…bbe5`; S: item count per unit] |
+| `actionmanager {actions {action {name}}}` | `fighter.active` | [S] |
+| `motivator {current_motive} {source_motives}` | unit motive values | [S] |
+| laboratory `{inventedinvention}`, kingdom `spellbook` | `World.inventions` | [S] |
+| `upgrades {currentupgrade}` | building upgrade | [S] |
+| `state.sav game_statistic {stat_record …}` (record writer 0x675690: money +0x14, player_heroes +0x18, enemy_heroes +0x1c, monsters +0x20, player_buildings +0x24, enemy_buildings +0x28, loseFlag +0x2c; section registered at 0x86e340, name 0x8b13a0) | `World.stats` (end screen) | [R exe decompile; S] |
+| `camera_serializer {camera {yaw}}` | camera yaw | [S] |
+
 ### 7.5 Not read (rebuilt as at a mission start, and printed on load)
 
-`trigger.script_threads` (running script threads), `production_manager`
-orders, unit tasks and behaviour/motivator state, items and spells in
-hand, `musicstorer`, `game_statistic`, `autofog_zones`, `skeleton_base`,
-game speed, camera yaw. The day timer's half-day phase and AI tasks restart
-from the read state. The world gets the port's own random seed.
+`production_manager` orders, unit tasks and behaviour state (`behaviour
+{current_task}`), `musicstorer`, `autofog_zones`, `skeleton_base`, game
+speed. The day timer's half-day phase and AI tasks restart from the read
+state. The world gets the port's own random seed.
 
-### 7.6 Tests
+### 7.7 Thumbnail
+
+`sshot.dds`: 256 × 256 DXT1, one level, 32896 bytes, header flags 0x1007,
+pixel format FOURCC `DXT1`, caps 0x1000 [S]; the game grabs the screen
+(Majesty2.exe 0x613740 `tmp_sshot.dds`, 0x6150d0 `/sshot.dds`, 0x66fc00
+`sshot.dds`) [R decompile]. m2 writes the map's `mission_image.dds`
+scaled to 256 × 256 (`m2_origsave::sshot`), not a rendered frame [U: the
+game shows it only in its load list].
+
+### 7.8 Writing
+
+`World::to_original(template, extra)` (`crates/m2/src/world/origwrite.rs`)
+and `m2_origsave::write_save` (refuses a folder that is not empty). The
+layers start from a template — the original save the world was loaded from,
+or the map's `map` and `.mi` for a port game — and only what the world holds
+differently is edited (`m2_origsave::edit`, a span editor that keeps the
+rest byte for byte; floats like the game's `%g`):
+
+* `map.sav`: `quant_control {quant}`.
+* `mission.sav`: units removed in play, with the entities linked under them,
+  their extenders, links and `{unit id}` / `{guildentity id}` lines;
+  position, health (`max` only when not what the load gave, `current` only
+  below `max`, as the game's writer), level, experience, purse, home,
+  building gold (the tax account takes the difference), items when changed;
+  new units as an entity (nationality, level, health) plus extenders (home,
+  purse, items), listed in their home and guild; treasuries, `days_counter`,
+  quests `launched`/`state`. Bodies the template shows dying stay as they
+  were.
+* `state.sav`: camera, `game_statistic`, `helper/triggers`, and the script
+  threads standing where a thread of the template stood (their text is
+  copied: the game's compiled node numbers are known only from such a
+  thread); others are dropped with a note.
+* `info.sav`, `kingdoms.fogmap.tga`, `sshot.dds`.
+
+Live check [S, hidden oracle copies, `tools/oracle/sandbox.js` +
+`quickload.js`]: `sandbox.js` points io.dll's cached Documents path
+(`xIo::MyDocumentsPath` 0x1000a260, buffer io.dll+0x2a128, pointer
++0x2a118) at a copy of the profiles, so the game never touched the
+player's folder (sha256 of all its files equal before and after).
+`quickload.js` calls the F9 path 0x4abfb0 (→ 0x4abde0 → 0x4e0db0), lets the
+game play ~1500 frames and quick saves (0x4ac480).
+
+| Save loaded by the game | Loaded | Played | Its own quick save afterwards |
+| --- | --- | --- | --- |
+| the game's own day-7 save (control) | yes | day 7 → 9 | written, read by m2 |
+| m2's write of it, 0 ticks (mission layer byte-identical to the template) | yes | day 7 → 9 | written (2927 entities), read by m2 |
+| m2's write after 600 ticks (30 units added by m2, positions, health, purses changed) | yes | day 8 → 10 | written; the 30 m2 units are in it; read by m2 |
+
+A first writer that added `health`/`level` blocks the game had left out
+(prototype defaults) loaded but made the game's next save throw
+`xScene::eManager operation was not completed (scene_manager.cpp, 88)`; the
+writer now leaves out what the load gave.
+
+Not written [U]: unit tasks and behaviour, production orders, threads the
+template has no copy of, buildings put up in play beyond their root entity,
+the game's own spawner objects. Buildings and units the port added get ids
+from the port's counter (0xf8xx in the test); the game kept them.
+
+### 7.9 Tests
 
 * `crates/m2-origsave` unit tests: layer hashes, `'X'` for a 0 key byte,
   cipher round trip, fog bits round trip.
@@ -350,5 +423,11 @@ from the read state. The world gets the port's own random seed.
   `m2` `world::origsave::tests::original_saves_load_and_play` (clock, day,
   timer, treasuries, entity health/max/experience, homes, purses, fog,
   triggers, 400 ticks); `saves::tests::install_original_save_loads_as_game`.
+* `m2` `world::origwrite::tests::original_save_written_reads_back`
+  (`M2_ORIG_SAVE`): load, 100 ticks, write, read back: entities, health,
+  experience, purses, homes, item counts, treasuries, day, clock, triggers
+  and the player's statistics equal. Run on the three saves and on the
+  game's quick saves of m2-written saves (reverse round trip).
+* `m2tool orig-cat SAVEDIR map|mission|state` prints a layer.
 * `saves::tests::original_saves_listed_read_only`: listing, no delete, not
   a quick-save slot.

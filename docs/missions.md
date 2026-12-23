@@ -434,24 +434,95 @@ port's castle no longer falls within 15 minutes in either mission.
 
 Left [I]:
 * The synced RNG cannot follow the game's (single_03 at ~95 s: game counter
-  111327, port 13182): house places (the place finder reshuffles with it)
-  and target draws differ, so runs diverge after the first fights.
-* single_02's skeletons hunt houses and peasants in the port; in the game
-  they hit the castle 753 times in 840 s (port 0): HeroMonsterTargetManager
-  allure of a castle against a house is not matched yet.
-* Fewer wolves die in the port (10 against 22 by 840 s), so the lairs (max
-  count) spawn 21 wolves against 46.
-* Peasants spawn and die about twice as often (single_03 50 against 22
-  females): their own death clip (`death01`) is not found, so their corpse
-  time falls back to 4.5 s (game 7.5 s female, 4.5 s male).
+  111327, port 13182); 8.2 lists what draws where. House places (the place
+  finder reshuffles with it) and target draws differ, so runs diverge after
+  the first fights.
+* Monster targets on attack-zone orders (single_02 wolves, skeletons): the
+  zone's Evaluate scores every enemy within the zone with the
+  HeroMonsterTargetManager allure (`ability::zone_target`, used by the
+  order since this work) [R targets-single_02-25544: 316 zone batches; the
+  best-scored candidate is later hit by that monster in 220]. Buildings
+  score below units (example batch: guard 2.20, peasant 0.39, castle -1.20,
+  houses -1.90 to -4.65), so the game's wolves and skeletons turn to the
+  houses and the castle only when a zone batch holds no unit [R: every
+  batch the castle or a house won in 25544 had only buildings as
+  candidates]. That happens in the game from minute 6-7 (town units alive:
+  11 at 5 min, 7 at 8 min, 0 at 14 min; wolf hits on houses 221 in minute
+  7, then castle 542 in minute 9); in the port the town keeps 10-11 units
+  through 14 minutes, so the castle is hardly hit (15 min: skeleton 9,
+  archer 49 hits; game 753 skeleton, 1301 wolf by 840 s). Why the port's
+  town units survive is open (deaths by 10 min are close: game guards
+  10, males 17, females 19; port 11, 9, 17).
+* A zone attack drops its target when it leaves the external radius of
+  the zone (0x50aa30 -> 0x50a900) and otherwise pursues it without the
+  sight leash of the roaming fights. Port wolves on single_02 by 15 min:
+  31 spawned, 20 dead (before: 21 and 10; game by 840 s 46 and 22).
+* Death timings now match (dead to gone, medians, single_02): skeleton game
+  30.5 s / port 30.57, guard 4.27 / 4.37, wolf 4.27 / 4.37, peasant_female
+  7.44 / 7.37, peasant_male 4.46 / 4.37 (the peasants' `death_anim` tag
+  names `death01`, 170 frames at speed 0.6; the 4.5 s fallback noted
+  earlier no longer applies). The port's quant is 50 ms, the hidden game's
+  about 120 ms, so a game quant is the resolution.
 * The game's castle falls in minutes 11-13 to heavier damage (single_03
   1310 in minute 11, repairs 199); the port's repairs keep pace.
 
 Not verified: the polling order, the per-quant loop limit and the `Random`
 range.
-* In live play single_01 cannot reach its victory yet: units never attack
-  buildings in the port, so the rogue houses stand. The world test removes
-  them directly.
+* Units attack buildings in live play: heroes and monsters pick targets in
+  allure order (`ability::attack_target`, and `ability::zone_target` on
+  zone orders), where buildings score below units (§8.1), so single_01's
+  rogue houses can fall. `install_single_01_destroying_the_houses_wins`
+  still removes them directly; headless, the assist run wins single_01 and
+  the fair bot loses it at 19 game minutes (docs/playthrough.md). No win
+  in the port is recorded against the game.
 * single_01's ogre walks its waypoints and `ogre_near_castle` fires
   (`install_single_01_ogre_walks_its_waypoints`), about 1 s later than in
   the game (`install_single_01_ogre_replay`, above).
+
+### 8.2 Synced draws: game against port
+
+`tools/oracle/record_rng.js` probes every reader of the synced generator
+and charges each step of its counter to the site that made it, per quant
+(`<tmp>/m2oracle-<pid>-rng.jsonl`). `M2_RNG_LOG=1 m2 --headless --siege
+DIR` prints the port's draws by source line (`m2_sim::num::draw_sites`).
+Recording `rng-single_03-54328-rng.jsonl` (not committed).
+
+The generator [O]: the variable at gembase 0x1001d6c4 (the exe reads it
+through IAT 0x87d0d0; REA xrefs list 124 reader sites,
+ev_e65a5f72935bbe72d14690a9834d2fd113fade648b650de549dbd69d9d795869)
+points at the synced object gembase 0x1001dc14 (variable + 0x550; +0 state,
++4 counter; LCG `s * 0x7ff8a3ed + 0x2aa01d31`). While rendering, and inside
+the Periodic 0x48f190 with its +4 flag set, it is swapped to `xRnd::std`
+(variable + 0x548, IAT 0x87d07c) and back
+(ev_96d90ff10191a8c3168f03870974e1d7743190e729a3975ada26f17e7c303d8c), so
+the recorder reads the synced object's counter, not the variable's. In
+the decompile-all output scene.dll has 34 functions and render.dll 11 that
+step it through their own import; pf, ui, audio, io, base and video none.
+The seed is time-based (single player) and the counter is 0 at level
+start.
+
+single_03, game draws by site [R rng-single_03-54328]:
+
+| Phase | Site | Game | Port |
+|---|---|---|---|
+| level load (one quant) | scene 0x100ffb10 (pnet BSP rebuild) | 64,768 | 0 (the port builds its nav once from a separate generator) |
+| | render 0x100134f0 / 0x10014db0 | 16,871 / 205 | 0 (render side) |
+| | 0x545980 grass margin (0x545cbc) | 14,066 | 0 |
+| | scene 0x10013300 | 636 | 0 |
+| | 0x71c086 effect variants, 0x65d98a | 94, 67 | 0 |
+| play, per 221 s | 0x4b63fe + 0x4b68c5 (behaviour, 2 per unit per quant) | 31,992 | 48,910 per 240 s (draw24; scales with the quant count: port 50 ms, game about 120 ms) |
+| | scene 0x100ef890 xPather::PassageCost | 5,122 | 0 (`m2_sim::cost::passage` exists, the path search does not call it) |
+| | 0x542f80 building piece direction (3 each) | 2,078 triples | 2,313 per 240 s (since this work) |
+| | 0x685750 place finder | 1,932 | 1,932 |
+| | 0x4c87b0 random animation pick (StartAnim 0x4c8930) | 298 | 0 |
+| | 0x545cbc grass margin | 225 | 0 |
+| | 0x48f6da Periodic random start | 86 | 126 per 240 s |
+| | 0x4bae00 (from 0x4bb910), 0x52de70 / 0x52dfb0 / 0x52e010 | 61+61, 43+41+33 | not identified in the port |
+| | 0x411dd3 / 0x411e03 disc point | 27 + 27 | 107 + 107 per 240 s |
+| | 0x56e2a4 / 0x527dfc guard patrol | 6 + 6 | 8 + 8 |
+| | 0x49e3db building turn | 1 | 1 |
+
+Counter 143,125 at 221 s in the game. Left [I]: exact stepping against a
+single-player recording is not possible (time seed, frame-driven quants);
+the load draws (pnet, grass, render), PassageCost, the animation pick and
+the effect variants are not made by the port.

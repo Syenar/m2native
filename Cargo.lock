@@ -1413,6 +1413,7 @@ dependencies = [
  "m2-fx",
  "m2-launch",
  "m2-mesh",
+ "m2-origsave",
  "m2-render",
  "m2-sdl",
  "m2-terrain",

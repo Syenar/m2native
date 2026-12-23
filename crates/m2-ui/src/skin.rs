@@ -156,20 +156,28 @@ pub struct SetDef {
 impl SetDef {
     /// Split `total` pixels over the tracks: fixed tracks take their size,
     /// auto tracks share the rest by coefficient.
+    /// Track sizes for a total (TexturesSet resize 0x797d70) [O]: every
+    /// track starts at its own size (`i_height`/`i_width`); the total is at
+    /// least their sum (the loader 0x79a470 keeps that sum as the minimum);
+    /// then the autosize tracks in order take `round(min(coef, left) *
+    /// free)` of what is over, `left` starting at 1.0 and dropping by each
+    /// coefficient. Coefficients are not normalised, so an autosize track
+    /// with coefficient 0 keeps its size (the sliders' `m2_scroll_hs_bar`,
+    /// one 20 px row: the dark track behind every OptionsSlider).
     pub fn split(tracks: &[Track], total: f32) -> Vec<f32> {
-        let fixed: f32 = tracks.iter().filter(|t| !t.autosize).map(|t| t.size as f32).sum();
-        let coefs: f32 = tracks.iter().filter(|t| t.autosize).map(|t| t.coef.max(0.0)).sum();
-        let free = (total - fixed).max(0.0);
+        let sizes: i32 = tracks.iter().map(|t| t.size).sum();
+        let free = (total as i32).max(sizes) - sizes;
+        let mut left = 1.0f32;
         tracks
             .iter()
             .map(|t| {
-                if !t.autosize {
-                    t.size as f32
-                } else if coefs > 0.0 {
-                    free * t.coef.max(0.0) / coefs
-                } else {
-                    0.0
+                let mut v = t.size;
+                if t.autosize && free != 0 {
+                    let share = if t.coef <= left { t.coef } else { left };
+                    v += (share * free as f32).round_ties_even() as i32;
+                    left -= t.coef;
                 }
+                v as f32
             })
             .collect()
     }
@@ -431,6 +439,20 @@ impl Skin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_tracks_resize_like_0x797d70() {
+        let t = |autosize, coef, size| Track { autosize, coef, size };
+        // The slider bar: one autosize row, coefficient 0, 20 px.
+        assert_eq!(SetDef::split(&[t(true, 0.0, 20)], 20.0), vec![20.0]);
+        assert_eq!(SetDef::split(&[t(true, 0.0, 20)], 8.0), vec![20.0]);
+        // Fixed edges and a filling middle.
+        assert_eq!(SetDef::split(&[t(false, 0.0, 10), t(true, 1.0, 0), t(false, 0.0, 10)], 100.0), vec![10.0, 80.0, 10.0]);
+        // Coefficients are shares of what is over, not normalised.
+        assert_eq!(SetDef::split(&[t(true, 0.3, 10), t(true, 0.3, 10)], 120.0), vec![40.0, 40.0]);
+        // The running share is capped at what is left.
+        assert_eq!(SetDef::split(&[t(true, 0.8, 0), t(true, 0.8, 0)], 100.0), vec![80.0, 20.0]);
+    }
 
     #[test]
     fn tuv_parses() {

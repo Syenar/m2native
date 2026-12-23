@@ -220,6 +220,13 @@ pub enum Note {
     /// (`#uiOutOfSync`).
     Desync { tick: u32, slots: Vec<Slot> },
     Ended(String),
+    /// The host holds the game to restore its state (`#uiSyncWaitingMessage`).
+    SyncWait { tick: u32 },
+    /// The host's state after `tick` (a world save): load it, then call
+    /// [`MpNet::restored`].
+    Restore { tick: u32, state: Vec<u8> },
+    /// Host: everyone has the restored state; the game goes on.
+    Resumed { tick: u32 },
 }
 
 pub struct MpNet {
@@ -540,6 +547,12 @@ impl MpNet {
                         self.apply(from, m);
                     }
                 }
+                SessionEvent::SyncWait { tick } => self.notes.push(Note::SyncWait { tick }),
+                SessionEvent::Restore { tick, state } => match inflate(&state) {
+                    Some(state) => self.notes.push(Note::Restore { tick, state }),
+                    None => self.notes.push(Note::Ended("the host's state could not be read".into())),
+                },
+                SessionEvent::Resumed { tick } => self.notes.push(Note::Resumed { tick }),
                 SessionEvent::Ended(why) => {
                     self.notes.push(Note::Ended(why.clone()));
                     self.session = None;
@@ -562,6 +575,27 @@ impl MpNet {
         self.session.as_mut()?.next_frame()
     }
 
+    /// Host: hold the game for a sync restore; the tick to run to before
+    /// [`MpNet::send_restore`].
+    pub fn hold_for_restore(&mut self) -> Option<u32> {
+        self.session.as_mut()?.hold_for_restore()
+    }
+
+    /// Host: send the world's state after the held tick to everyone.
+    pub fn send_restore(&mut self, state: &[u8]) {
+        let packed = deflate(state);
+        if let Some(s) = &mut self.session {
+            s.send_restore(&packed);
+        }
+    }
+
+    /// Client: the restored state after `tick` is loaded.
+    pub fn restored(&mut self, tick: u32) {
+        if let Some(s) = &mut self.session {
+            s.restored(tick);
+        }
+    }
+
     pub fn report_hash(&mut self, tick: u32, hash: u64) {
         if let Some(s) = &mut self.session {
             s.report_hash(tick, hash);
@@ -573,6 +607,20 @@ impl MpNet {
         let Some(s) = &self.session else { return Vec::new() };
         s.waiting_for().iter().filter_map(|w| self.setup.seat(*w).map(|s| s.name.clone())).collect()
     }
+}
+
+fn deflate(b: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    let _ = e.write_all(b);
+    e.finish().unwrap_or_default()
+}
+
+fn inflate(b: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    flate2::read::ZlibDecoder::new(b).take(1 << 30).read_to_end(&mut out).ok()?;
+    Some(out)
 }
 
 /// Only players of the same build and data play together: the program's

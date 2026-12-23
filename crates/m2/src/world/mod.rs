@@ -30,6 +30,7 @@ pub mod mstate;
 pub mod nav;
 pub mod orders;
 pub mod origsave;
+pub mod origwrite;
 pub mod quest;
 pub mod save;
 pub mod script;
@@ -181,6 +182,9 @@ pub struct Ent {
     pub ruined: Option<i64>,
     /// A guard tower's StationaryAttack / Waiting state (`ability`).
     pub tower: ability::Tower,
+    /// Building +0xc0, the health percent the last health update stored
+    /// (`building::HpTracker`); NaN until the first building quant.
+    pub hp_last: f32,
 }
 
 impl Ent {
@@ -483,6 +487,11 @@ pub enum Event {
     /// 0x6ad00c for a building: data killer, victim), for the statistics
     /// (KingdomStatistic 0x676090).
     Killed { victim: Id, killer: Option<Id> },
+    /// The script's "change fraction" moved an entity to `kingdom`
+    /// (0x6988b0 raises 0x6ad0c3 per entity).
+    KingdomChanged { id: Id, kingdom: usize },
+    /// A lord came out of the Hall of Lords (0x61a3f0 raises 0x6ad13f).
+    LordCame(Id),
     /// LootPickup::Open (0x725f70) opened a chest: sound event 0xd
     /// (chest_opening) through 0x679e30.
     LootOpened(Id),
@@ -540,6 +549,9 @@ pub struct World {
     pub mission: m2_game::mission::run::Mission,
     /// A multiplayer game's places and players (None: single play).
     pub mp: Option<mp::MpState>,
+    /// The end screen's statistics (saved like the original's
+    /// `game_statistic` section; filled by the game after each quant).
+    pub stats: crate::stats::Stats,
     /// The mission's result for the local player (true: victory).
     pub outcome: Option<bool>,
     /// Missiles in flight.
@@ -819,6 +831,7 @@ impl World {
             obstacles: Vec::new(),
             ruined: None,
             tower: Default::default(),
+            hp_last: f32::NAN,
             };
             if ent.is_unit() {
                 ent.unit = Some(Box::new(new_unit(&d, None)));
@@ -920,6 +933,7 @@ impl World {
             mission: m2_game::mission::run::Mission::new(script),
             outcome: None,
             mp: None,
+            stats: Default::default(),
             missiles: Vec::new(),
             events: Vec::new(),
             quants: 0,
@@ -1059,6 +1073,7 @@ impl World {
             obstacles: Vec::new(),
             ruined: None,
             tower: Default::default(),
+            hp_last: f32::NAN,
         };
         let mut e = e;
         roll_spawn_stats(&mut e, &mut self.rng);
@@ -1185,6 +1200,7 @@ impl World {
         self.heroes_quant(now);
         self.units(now, delta);
         self.towers();
+        self.building_pieces();
         self.construction();
         self.reap(now);
         self.update_fog();

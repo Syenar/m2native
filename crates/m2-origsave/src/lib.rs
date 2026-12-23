@@ -13,7 +13,9 @@
 //! read from the player's own `Majesty2.exe` ([`cipher::KeySeed::from_exe`]).
 
 pub mod cipher;
+pub mod edit;
 pub mod fogmap;
+pub mod sshot;
 
 use std::path::{Path, PathBuf};
 
@@ -65,6 +67,17 @@ impl OrigInfo {
         (!dir.is_empty()).then(|| format!("map/{}", dir.to_ascii_lowercase()))
     }
 
+    /// The file as the writer 0x48e0e0 lays it out: one node per line,
+    /// CR LF.
+    pub fn to_text(&self) -> Vec<u8> {
+        let t = self.systime;
+        format!(
+            "{{name \"{}\"}}\r\n{{campaing_id \"{}\"}}\r\n{{origin \"{}\"}}\r\n{{savemethod {}}}\r\n{{systime {} {} {} {} {} {}}}\r\n{{day {}}}\r\n",
+            self.name, self.campaign_id, self.origin, self.savemethod, t[0], t[1], t[2], t[3], t[4], t[5], self.day
+        )
+        .into_bytes()
+    }
+
     /// Whether the save belongs to a campaign (`campaing_id` not all zero).
     pub fn is_campaign(&self) -> bool {
         self.campaign_id.chars().any(|c| c.is_ascii_hexdigit() && c != '0')
@@ -92,6 +105,9 @@ pub struct OrigSave {
     pub state: Document,
     /// The kingdoms' explored maps, if the file is there.
     pub fog: Option<fogmap::FogMaps>,
+    /// The deciphered text of the layers: map, mission, state (a save
+    /// the port writes starts from them, [`edit`]).
+    pub texts: [Vec<u8>; 3],
 }
 
 impl OrigSave {
@@ -103,12 +119,12 @@ impl OrigSave {
     /// Read and decrypt a save folder with the key seed of the player's exe.
     pub fn open(dir: &Path, seed: &cipher::KeySeed) -> Result<OrigSave> {
         let info = OrigSave::info(dir)?;
-        let layer = |name: &str| -> Result<Document> {
+        let layer = |name: &str| -> Result<(Document, Vec<u8>)> {
             let raw = std::fs::read(dir.join(name)).with_context(|| format!("{}/{name}", dir.display()))?;
             let text = cipher::read_layer(seed, name, &raw).with_context(|| format!("{}/{name}", dir.display()))?;
-            m2_sdl::parse(&text).map_err(|e| anyhow!("{}/{name}: {e:?}", dir.display()))
+            Ok((m2_sdl::parse(&text).map_err(|e| anyhow!("{}/{name}: {e:?}", dir.display()))?, text))
         };
-        let (map, mission, state) = (layer("map.sav")?, layer("mission.sav")?, layer("state.sav")?);
+        let ((map, t0), (mission, t1), (state, t2)) = (layer("map.sav")?, layer("mission.sav")?, layer("state.sav")?);
         let fog = match std::fs::read(dir.join("kingdoms.fogmap.tga")) {
             Ok(b) => Some(fogmap::FogMaps::parse(&b)?),
             Err(_) => None,
@@ -116,7 +132,7 @@ impl OrigSave {
         if info.systime[1] == 0 {
             bail!("{}: bad game save time", dir.display());
         }
-        Ok(OrigSave { dir: dir.to_path_buf(), info, map, mission, state, fog })
+        Ok(OrigSave { dir: dir.to_path_buf(), info, map, mission, state, fog, texts: [t0, t1, t2] })
     }
 
     /// `{"quant_control" {quant N}}` of the map layer: the scene clock in
@@ -174,4 +190,34 @@ pub fn list(root: &Path) -> Vec<(PathBuf, OrigInfo)> {
         }
     }
     out
+}
+
+/// What [`write_save`] puts in a save folder.
+pub struct OrigFiles {
+    pub info: OrigInfo,
+    /// The plain SDL text of the three scene layers.
+    pub map: Vec<u8>,
+    pub mission: Vec<u8>,
+    pub state: Vec<u8>,
+    /// Explored cells per kingdom (512 x 512, `ix * 512 + iy`).
+    pub fog: Vec<Vec<u8>>,
+    /// `sshot.dds` (see [`sshot::write`]).
+    pub sshot: Vec<u8>,
+}
+
+/// Write a save folder the game reads: `info.sav` plain, the layers
+/// enciphered as 0x72f3e0 writes them, the fog map and the thumbnail.
+/// Refuses to write into an existing folder that is not empty.
+pub fn write_save(dir: &Path, seed: &cipher::KeySeed, f: &OrigFiles) -> Result<()> {
+    if dir.exists() && std::fs::read_dir(dir)?.next().is_some() {
+        bail!("{} is not empty", dir.display());
+    }
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join("info.sav"), f.info.to_text())?;
+    for (name, text) in [("map.sav", &f.map), ("mission.sav", &f.mission), ("state.sav", &f.state)] {
+        std::fs::write(dir.join(name), cipher::write_layer(seed, name, text))?;
+    }
+    std::fs::write(dir.join("kingdoms.fogmap.tga"), fogmap::FogMaps::write(&f.fog))?;
+    std::fs::write(dir.join("sshot.dds"), &f.sshot)?;
+    Ok(())
 }

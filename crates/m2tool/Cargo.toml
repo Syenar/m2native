@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+m2-origsave = { path = "../m2-origsave" }
 anyhow.workspace = true
 m2-vfs.workspace = true
 m2-sdl.workspace = true

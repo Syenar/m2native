@@ -71,77 +71,87 @@ the mission ended before the check ran.
 
 | mission | ed. | fair: result, game min | fair: quests launched/won/lost | fair: stalls (s+len) | assist: result, game min | assist: quests | panics | script errors | unsupported | desync fair/assist | save/load fair/assist |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| campaign_01/11_tutorial | base | win 8 | 7/6/0 of 11 | - | win 10 | 7/6/0 of 11 | - | 0 | - | ok / ok | - / - |
-| campaign_01/12_trade_posts | base | timeout 90 | 4/2/0 of 4 | 675+2804 3909+1491 | win 6 | 4/3/0 of 4 | - | 0 | - | ok / ok | ok / - |
-| campaign_01/13_giant_ogre | base | loss 49 | 4/0/0 of 4 | 1681+1011 | win 0 | 2/1/0 of 4 | - | 0 | - | ok / ok | ok / - |
-| campaign_01/14_ratking | base | loss 50 | 2/0/0 of 3 | 710+2309 | win 1 | 3/2/0 of 3 | - | 0 | - | ok / ok | ok / - |
-| campaign_01/21_gasterbaters | base | win 47 | 3/3/0 of 3 | 216+2356 | win 0 | 2/2/0 of 3 | - | 0 | - | ok / ok | ok / - |
-| campaign_01/22_attack | base | timeout 90 | 4/1/0 of 4 | 158+4196 4354+1046 | win 0 | 3/2/0 of 4 | - | 0 | - | ok / ok | ok / - |
-| campaign_01/23_nervous_dragon | base | timeout 90 | 2/0/0 of 5 | 900+4500 | win 0 | 1/1/0 of 5 | - | 0 | - | ok / ok | ok / - |
-| campaign_01/24_dark_mage | base | loss 70 | 3/0/0 of 4 | 1575+2641 | win 1 | 3/2/0 of 4 | - | 0 | - | ok / ok | ok / - |
-| campaign_01/31_rival_gods | base | timeout 90 | 2/0/0 of 4 | 900+1180 2080+3098 | win 22 | 3/3/0 of 4 | - | 0 | - | ok / ok | ok / - |
+| campaign_01/11_tutorial | base | win 10 | 7/6/0 of 11 | - | win 11 | 7/6/0 of 11 | - | 0 | - | ok / ok | - / - |
+| campaign_01/12_trade_posts | base | timeout 90 | 2/0/0 of 4 | 675+4725 | win 3 | 3/3/0 of 4 | - | 0 | - | ok / ok | ok / - |
+| campaign_01/13_giant_ogre | base | loss 14 | 4/0/0 of 4 | - | win 0 | 2/1/0 of 4 | - | 0 | - | ok / ok | - / - |
+| campaign_01/14_ratking | base | loss 8 | 2/0/0 of 3 | - | win 1 | 3/2/0 of 3 | - | 0 | - | ok / ok | - / - |
+| campaign_01/21_gasterbaters | base | win 54 | 3/2/0 of 3 | 781+2454 | win 0 | 2/2/0 of 3 | - | 0 | - | ok / ok | ok / - |
+| campaign_01/22_attack | base | timeout 90 | 4/1/0 of 4 | 127+5273 | win 0 | 3/2/0 of 4 | - | 0 | - | ok / ok | ok / - |
+| campaign_01/23_nervous_dragon | base | loss 29 | 3/1/0 of 5 | - | win 0 | 1/1/0 of 5 | - | 0 | - | ok / ok | - / - |
+| campaign_01/24_dark_mage | base | timeout 90 | 3/0/0 of 4 | 515+1060 1575+3825 | win 1 | 3/2/0 of 4 | - | 0 | - | ok / ok | ok / - |
+| campaign_01/31_rival_gods | base | loss 53 | 2/0/0 of 4 | 900+2278 | win 8 | 3/3/0 of 4 | - | 0 | - | ok / ok | ok / - |
 | campaign_01/32_robin_must_die | base | loss 17 | 2/0/0 of 3 | - | win 0 | 2/1/0 of 3 | - | 0 | - | ok / ok | - / - |
-| campaign_01/33_lich | base | loss 19 | 2/0/0 of 2 | - | win 0 | 1/1/0 of 2 | - | 0 | - | ok / ok | - / - |
-| campaign_01/34_skeleton_king | base | timeout 90 | 2/0/0 of 2 | 124+2047 2170+1430 3888+1512 | win 1 | 1/1/0 of 2 | - | 0 | - | ok / ok | ok / - |
-| campaign_01/41_vampire_persuit | base | loss 81 | 2/0/1 of 3 | 840+4031 | win 1 | 2/2/0 of 3 | - | 0 | - | ok / ok | ok / - |
-| campaign_01/42_cross_fire | base | timeout 90 | 1/0/0 of 1 | 450+2164 2614+1083 | win 0 | 1/1/0 of 1 | - | 0 | - | ok / ok | ok / - |
-| campaign_01/43_imp | base | loss 64 | 3/2/0 of 4 | 1261+2340 | win 0 | 1/1/0 of 4 | - | 0 | - | ok / ok | ok / - |
-| campaign_01/44_demon_king | base | loss 66 | 3/0/0 of 3 | 569+3417 | win 4 | 3/1/0 of 3 | - | 0 | - | ok / ok | ok / - |
-| pp01 | base | win 56 | 1/1/0 of 1 | 450+990 1440+1935 | win 56 | 1/1/0 of 1 | - | 0 | - | ok / ok | ok / ok |
-| pp03 | base | loss 16 | 3/0/1 of 6 | - | win 1 | 1/1/0 of 6 | - | 0 | - | ok / ok | - / - |
-| pp05 | base | timeout 90 | 5/3/0 of 8 | 419+971 1706+1211 4345+1055 | win 42 | 8/8/0 of 8 | - | 0 | - | ok / ok | ok / - |
-| pp06 | base | timeout 90 | 4/0/0 of 4 | 675+4725 | win 0 | 1/1/0 of 4 | - | 0 | - | ok / ok | ok / - |
-| pp11 | base | loss 24 | 5/2/1 of 7 | - | win 12 | 7/7/0 of 7 | - | 0 | - | ok / ok | - / - |
-| pp12 | base | loss 37 | 4/2/0 of 4 | 556+1661 | win 0 | 3/3/0 of 4 | - | 0 | - | ok / ok | - / - |
-| pp13 | base | timeout 90 | 5/3/0 of 7 | 627+1128 1755+3645 | win 14 | 7/7/0 of 7 | - | 0 | - | ok / ok | ok / - |
-| pp14 | base | loss 34 | 4/1/0 of 5 | - | win 0 | 1/1/0 of 5 | - | 0 | - | ok / ok | - / - |
-| single_missions/pp02 | base | loss 43 | 1/0/0 of 1 | 855+1672 | win 74 | 1/1/0 of 1 | - | 0 | - | ok / ok | - / ok |
-| single_missions/pp04 | base | loss 36 | 2/0/1 of 2 | 900+1226 | win 0 | 2/2/0 of 2 | - | 0 | - | ok / ok | - / - |
-| single_missions/single_01 | base | loss 56 | 3/0/0 of 3 | 522+1700 2222+1121 | win 0 | 1/1/0 of 3 | - | 0 | - | ok / ok | ok / - |
-| single_missions/single_02 | base | loss 42 | 4/0/0 of 4 | 476+2034 | win 14 | 4/1/0 of 4 | - | 0 | - | ok / ok | - / - |
-| single_missions/single_03 | base | loss 35 | 1/0/1 of 1 | 0+2119 | win 56 | 1/1/0 of 1 | - | 0 | - | ok / ok | - / ok |
-| single_missions/single_04 | base | win 56 | 1/1/0 of 1 | 0+3330 | win 56 | 1/1/0 of 1 | - | 0 | - | ok / ok | ok / ok |
-| single_missions/single_05 | base | loss 30 | 1/0/1 of 1 | 108+1673 | win 56 | 1/1/0 of 1 | - | 0 | - | ok / ok | - / ok |
-| single_missions/single_06 | base | timeout 90 | 4/1/0 of 4 | 900+4500 | win 0 | 2/2/0 of 4 | - | 0 | - | ok / ok | ok / - |
-| campaign_exp_01/01_exp01 | exp1 | loss 22 | 2/0/1 of 3 | 90+1210 | win 0 | 1/1/0 of 3 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_01/02_exp01 | exp1 | loss 21 | 2/0/1 of 4 | 45+1194 | win 6 | 4/4/0 of 4 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_01/03_exp01 | exp1 | loss 21 | 6/4/0 of 6 | 323+949 | win 3 | 6/4/0 of 6 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_01/04_exp01 | exp1 | timeout 90 | 4/0/1 of 4 | - | win 0 | 2/2/0 of 4 | - | 0 | - | ok / ok | ok / - |
-| campaign_exp_01/05_exp01 | exp1 | loss 22 | 3/0/0 of 4 | - | win 1 | 1/1/0 of 4 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_01/06_exp01 | exp1 | timeout 90 | 3/1/0 of 5 | 79+5321 | win 0 | 3/2/0 of 5 | - | 0 | - | ok / ok | ok / - |
-| campaign_exp_01/07_exp01 | exp1 | loss 26 | 1/0/0 of 3 | 0+1305 | win 1 | 3/3/0 of 3 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_01/08_exp01 | exp1 | loss 14 | 6/1/0 of 8 | - | win 0 | 2/2/0 of 8 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_02/01_exp02 | exp2 | loss 52 | 3/1/1 of 3 | 180+2936 | win 3 | 3/3/0 of 3 | - | 0 | - | ok / ok | ok / - |
-| campaign_exp_02/02_exp02 | exp2 | loss 28 | 4/1/1 of 6 | - | win 0 | 2/1/0 of 6 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_02/03_exp02 | exp2 | loss 23 | 4/1/0 of 5 | - | win 10 | 4/4/0 of 5 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_02/04_exp02 | exp2 | loss 38 | 4/2/0 of 4 | 132+2160 | win 0 | 2/1/0 of 4 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_02/05_exp02 | exp2 | loss 11 | 2/1/0 of 4 | - | win 1 | 2/2/0 of 4 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_02/06_exp02 | exp2 | loss 13 | 4/0/0 of 6 | - | win 0 | 1/1/0 of 6 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_02/07_exp02 | exp2 | loss 33 | 2/0/0 of 3 | 855+1125 | win 0 | 1/1/0 of 3 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_02/08_exp02 | exp2 | loss 32 | 2/1/0 of 8 | 136+1786 | win 4 | 6/5/0 of 8 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_03/01_exp_03 | exp3 | timeout 90 | 5/0/0 of 5 | 683+966 1648+3752 | win 6 | 4/4/0 of 5 | - | 0 | - | ok / ok | ok / - |
-| campaign_exp_03/02_exp_03 | exp3 | win 41 | 2/1/0 of 2 | 1305+1035 | win 41 | 2/2/0 of 2 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_03/03_exp_03 | exp3 | loss 23 | 2/0/0 of 5 | - | win 0 | 3/2/1 of 5 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_03/04_exp_03 | exp3 | loss 36 | 4/0/1 of 4 | - | win 0 | 3/3/0 of 4 | - | 0 | - | ok / ok | - / - |
-| campaign_exp_03/05_exp_03 | exp3 | loss 66 | 5/2/2 of 5 | 1530+1174 2938+1009 | win 0 | 5/4/0 of 5 | - | 0 | - | ok / ok | ok / - |
-| campaign_exp_03/06_exp_03 | exp3 | loss 82 | 1/0/0 of 4 | - | win 1 | 3/2/0 of 4 | - | 0 | - | ok / ok | ok / - |
-| campaign_exp_03/07_exp_03 | exp3 | timeout 90 | 1/0/0 of 2 | 360+945 1305+4095 | win 0 | 1/1/0 of 2 | - | 0 | - | ok / ok | ok / - |
-| campaign_exp_03/08_exp_03 | exp3 | win 52 | 4/4/0 of 4 | - | win 39 | 4/4/0 of 4 | - | 0 | - | ok / ok | ok / - |
-| campaign_exp_03/09_exp_03 | exp3 | loss 65 | 4/1/0 of 9 | 1589+1273 2898+1011 | win 0 | 4/4/0 of 9 | - | 0 | - | ok / ok | ok / - |
-| campaign_exp_03/10_exp_03 | exp3 | loss 55 | 6/2/0 of 6 | - | win 21 | 5/5/0 of 6 | - | 0 | - | ok / ok | ok / - |
+| campaign_01/33_lich | base | loss 28 | 2/0/0 of 2 | 498+1176 | win 0 | 1/1/0 of 2 | - | 0 | - | ok / ok | - / - |
+| campaign_01/34_skeleton_king | base | loss 35 | 2/0/0 of 2 | 291+1777 | win 1 | 1/1/0 of 2 | - | 0 | - | ok / ok | - / - |
+| campaign_01/41_vampire_persuit | base | loss 46 | 2/0/1 of 3 | 309+2462 | win 1 | 2/2/0 of 3 | - | 0 | - | ok / ok | ok / - |
+| campaign_01/42_cross_fire | base | loss 23 | 1/0/0 of 1 | 450+924 | win 0 | 1/1/0 of 1 | - | 0 | - | ok / ok | - / - |
+| campaign_01/43_imp | base | loss 15 | 3/0/0 of 4 | - | win 0 | 1/1/0 of 4 | - | 0 | - | ok / ok | - / - |
+| campaign_01/44_demon_king | base | loss 35 | 3/0/0 of 3 | 668+1411 | win 4 | 3/1/0 of 3 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_01/01_exp01 | exp1 | loss 15 | 3/0/1 of 3 | - | win 0 | 1/1/0 of 3 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_01/02_exp01 | exp1 | loss 20 | 2/0/1 of 4 | 45+1182 | win 8 | 4/4/0 of 4 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_01/03_exp01 | exp1 | loss 23 | 6/5/0 of 6 | - | win 6 | 6/6/0 of 6 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_01/04_exp01 | exp1 | loss 18 | 4/0/1 of 4 | - | win 0 | 2/2/0 of 4 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_01/05_exp01 | exp1 | loss 15 | 3/0/0 of 4 | - | win 1 | 1/1/0 of 4 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_01/06_exp01 | exp1 | timeout 90 | 3/1/0 of 5 | 67+5333 | win 0 | 3/2/0 of 5 | - | 0 | - | ok / ok | ok / - |
+| campaign_exp_01/07_exp01 | exp1 | loss 48 | 3/1/0 of 3 | 0+1305 1305+1036 | win 1 | 3/3/0 of 3 | - | 0 | - | ok / ok | ok / - |
+| campaign_exp_01/08_exp01 | exp1 | loss 15 | 6/1/0 of 8 | - | win 0 | 2/2/0 of 8 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_02/01_exp02 | exp2 | loss 25 | 3/1/1 of 3 | 180+1302 | win 3 | 3/3/0 of 3 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_02/02_exp02 | exp2 | loss 46 | 4/1/1 of 6 | 990+1744 | win 0 | 2/1/0 of 6 | - | 0 | - | ok / ok | ok / - |
+| campaign_exp_02/03_exp02 | exp2 | loss 28 | 5/1/0 of 5 | 180+1442 | win 15 | 4/4/0 of 5 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_02/04_exp02 | exp2 | loss 14 | 4/2/0 of 4 | - | win 0 | 2/1/0 of 4 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_02/05_exp02 | exp2 | loss 8 | 4/1/0 of 4 | - | win 1 | 2/2/0 of 4 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_02/06_exp02 | exp2 | loss 15 | 4/0/0 of 6 | - | win 0 | 1/1/0 of 6 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_02/07_exp02 | exp2 | loss 24 | 3/0/0 of 3 | - | win 0 | 1/1/0 of 3 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_02/08_exp02 | exp2 | loss 24 | 3/1/0 of 8 | 136+1324 | win 4 | 6/5/0 of 8 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_03/01_exp_03 | exp3 | loss 47 | 4/0/0 of 5 | 90+1818 | win 3 | 4/4/0 of 5 | - | 0 | - | ok / ok | ok / - |
+| campaign_exp_03/02_exp_03 | exp3 | loss 41 | 2/1/0 of 2 | 1305+1035 | win 41 | 2/2/0 of 2 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_03/03_exp_03 | exp3 | loss 18 | 2/0/0 of 5 | - | win 0 | 3/2/1 of 5 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_03/04_exp_03 | exp3 | loss 37 | 4/0/2 of 4 | - | win 0 | 3/3/0 of 4 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_03/05_exp_03 | exp3 | loss 34 | 5/2/2 of 5 | 0+1305 | win 0 | 5/4/0 of 5 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_03/06_exp_03 | exp3 | timeout 90 | 1/0/0 of 4 | - | win 1 | 3/2/0 of 4 | - | 0 | - | ok / ok | ok / - |
+| campaign_exp_03/07_exp_03 | exp3 | loss 18 | 1/0/0 of 2 | - | win 0 | 1/1/0 of 2 | - | 0 | - | ok / ok | - / - |
+| campaign_exp_03/08_exp_03 | exp3 | loss 32 | 4/2/0 of 4 | - | win 46 | 4/4/0 of 4 | - | 0 | - | ok / ok | - / ok |
+| campaign_exp_03/09_exp_03 | exp3 | timeout 90 | 4/1/0 of 9 | 1777+3623 | win 0 | 4/4/0 of 9 | - | 0 | - | ok / ok | ok / - |
+| campaign_exp_03/10_exp_03 | exp3 | timeout 90 | 4/1/0 of 6 | - | win 16 | 5/5/0 of 6 | - | 0 | - | ok / ok | ok / - |
+| pp01 | base | loss 18 | 1/0/1 of 1 | - | win 56 | 1/1/0 of 1 | - | 0 | - | ok / ok | - / ok |
+| pp03 | base | loss 21 | 3/0/1 of 6 | 96+1140 | win 1 | 1/1/0 of 6 | - | 0 | - | ok / ok | - / - |
+| pp05 | base | timeout 90 | 2/0/0 of 8 | 419+4981 | win 42 | 8/8/0 of 8 | - | 0 | - | ok / ok | ok / - |
+| pp06 | base | loss 22 | 4/0/1 of 4 | - | win 0 | 1/1/0 of 4 | - | 0 | - | ok / ok | - / - |
+| pp11 | base | timeout 90 | 5/2/1 of 7 | 1+2600 2940+2460 | win 9 | 7/7/0 of 7 | - | 0 | - | ok / ok | ok / - |
+| pp12 | base | loss 45 | 4/3/1 of 4 | 618+2082 | win 0 | 3/3/0 of 4 | - | 0 | - | ok / ok | ok / - |
+| pp13 | base | timeout 90 | 5/2/0 of 7 | 231+1524 1755+2840 | win 14 | 7/7/0 of 7 | - | 0 | - | ok / ok | ok / - |
+| pp14 | base | win 1 | 1/1/0 of 5 | - | win 1 | 1/1/0 of 5 | - | 0 | - | ok / ok | - / - |
+| single_missions/pp02 | base | loss 19 | 1/0/0 of 1 | - | win 74 | 1/1/0 of 1 | - | 0 | - | ok / ok | - / ok |
+| single_missions/pp04 | base | loss 29 | 2/0/1 of 2 | - | win 0 | 2/2/0 of 2 | - | 0 | - | ok / ok | - / - |
+| single_missions/single_01 | base | loss 19 | 3/0/0 of 3 | 165+998 | win 0 | 1/1/0 of 3 | - | 0 | - | ok / ok | - / - |
+| single_missions/single_02 | base | loss 40 | 4/0/0 of 4 | 860+1559 | win 26 | 4/2/0 of 4 | - | 0 | - | ok / ok | - / - |
+| single_missions/single_03 | base | loss 18 | 1/0/1 of 1 | 0+1101 | win 56 | 1/1/0 of 1 | - | 0 | - | ok / ok | - / ok |
+| single_missions/single_04 | base | loss 25 | 1/0/0 of 1 | 0+1471 | win 56 | 1/1/0 of 1 | - | 0 | - | ok / ok | - / ok |
+| single_missions/single_05 | base | loss 21 | 1/0/1 of 1 | 182+1083 | win 56 | 1/1/0 of 1 | - | 0 | - | ok / ok | - / ok |
+| single_missions/single_06 | base | timeout 90 | 3/1/0 of 4 | 900+4500 | win 0 | 2/2/0 of 4 | - | 0 | - | ok / ok | ok / - |
 
-fair wins 6/58, assist wins 58/58
+fair wins 3/58, assist wins 58/58 (rerun after the siege fixes and this work; seed 1)
 
 Over both runs (116 mission runs): 0 panics, 0 hangs, 0 load errors, 0
-desyncs, 0 save/load mismatches (35 runs reached the save check), 0 script
+desyncs, 0 save/load mismatches (24 runs reached the save check), 0 script
 errors, no `Event::Unsupported`.
 
 **Every mission can be won with assist** (58/58): no script is
-uncompletable in the port. The fair bot wins 6 (11_tutorial, 21_gasterbaters,
-pp01, single_04, exp3 02 and 08; an earlier 60-minute run won 7:
-11_tutorial, 14_ratking, 21_gasterbaters, pp01, single_03, single_04 and
-single_06); it mostly loses its castle between 11 and 80 minutes or times
-out with the quest open. These numbers predate the siege fixes below.
+uncompletable in the port. pp13 needed a bot change: its main quest
+`defend_smithy` is lost when the smithy is annihilated (a defeat
+condition), and the bot read only victory and launch conditions; the
+defeat condition's annihilation tags now become protect goals (assist
+health-locks them). Before that the smithy fell at 6 minutes, also on
+main (49a3a50) [checked: loss at 348 s there, 372 s with this work].
+
+The fair bot wins 3 (11_tutorial at 10, 21_gasterbaters at 54, pp14 at 1;
+the earlier run, before the siege fixes, won 6). 44 runs are losses, at
+8 to 53 game minutes (median 23), and 11 time out with the quest open.
+The siege fixes made the port harder and closer to the game: spawned
+monsters now have their def's level (L5 to L20 instead of L1), and the
+game's own castles fall to the monsters alone at 13-14 minutes in single_02
+and single_03 (docs/missions.md §8.1). A bot that builds and hires but
+does not defend loses about as fast.
 
 ## Why castles fell: the siege recordings
 
@@ -156,8 +166,8 @@ time for every unit (lairs refilled 20 s early); lair units placed on the
 wrong side of door-less lairs; a city value of 1 per building (extra houses
 and mills); and zone attackers that ignored the guards hitting them. The
 game's castles fall at 813 s and 833 s; the port's held 418 s / 562 s
-before and now hold the full 15 minutes. The bot's numbers above have not
-been rerun since.
+before and now hold the full 15 minutes. The results above are a rerun
+with these fixes.
 
 ## Port fixes found by the playthrough
 
