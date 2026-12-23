@@ -570,6 +570,7 @@ impl MissionWorld for Adapter<'_> {
                 for id in self.targets(p, subject) {
                     if let Some(e) = self.w.ents.get_mut(&id) {
                         e.kingdom = Some(k);
+                        self.w.events.push(super::Event::KingdomChanged { id, kingdom: k });
                     }
                 }
             }

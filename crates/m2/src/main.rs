@@ -44,6 +44,7 @@ mod mpmenu;
 mod mpnet;
 mod mprun;
 mod models;
+mod moviesound;
 mod msgbox;
 mod options;
 mod optionswin;
@@ -55,6 +56,7 @@ mod saves;
 mod visuals;
 mod sound;
 mod stats;
+mod launcher;
 mod waiting;
 mod world;
 
@@ -90,6 +92,9 @@ const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--wind
 struct Opts {
     game: Option<PathBuf>,
     edition: Edition,
+    /// `--expansion` was given (else the launcher asks when an expansion
+    /// is installed).
+    edition_set: bool,
     map: Option<String>,
     shot: Option<String>,
     ticks: u32,
@@ -105,6 +110,9 @@ struct Opts {
     /// `--fxdemo`: a shot of the game's effects (heroes with gear, a fight
     /// with missiles, a damaged castle).
     fxdemo: bool,
+    /// `--fx NAME`: start that fx entity at the camera's target before the
+    /// ticks run (repeatable).
+    fx: Vec<String>,
     /// Shots: buy this building at the castle before the ticks run.
     build: Option<String>,
     /// Shots: place a flag (attack, protect, fear, explore) before the ticks.
@@ -170,6 +178,7 @@ fn parse() -> Result<Opts> {
     let mut o = Opts {
         game: None,
         edition: Edition::Base,
+        edition_set: false,
         map: None,
         shot: None,
         ticks: 0,
@@ -182,6 +191,7 @@ fn parse() -> Result<Opts> {
         distance: None,
         headless: false,
         fxdemo: false,
+        fx: Vec::new(),
         build: None,
         flag: None,
         open: None,
@@ -209,7 +219,10 @@ fn parse() -> Result<Opts> {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--game" => o.game = Some(args.next().context("--game DIR")?.into()),
-            "--expansion" => o.edition = Edition::Expansion(args.next().context("--expansion N")?.parse()?),
+            "--expansion" => {
+                o.edition = Edition::Expansion(args.next().context("--expansion N")?.parse()?);
+                o.edition_set = true;
+            }
             "--map" => o.map = Some(args.next().context("--map NAME")?),
             "--shot" => o.shot = Some(args.next().context("--shot OUT.png")?),
             "--ticks" => o.ticks = args.next().context("--ticks N")?.parse()?,
@@ -265,6 +278,7 @@ fn parse() -> Result<Opts> {
             "--only" => o.ap.only = Some(args.next().context("--only TEXT")?),
             "--wall" => o.ap.wall = Some(args.next().context("--wall SECONDS")?.parse()?),
             "--fxdemo" => o.fxdemo = true,
+            "--fx" => o.fx.push(args.next().context("--fx NAME")?),
             "--mp" => o.mp = Some(args.next().context("--mp host|join")?),
             "--players" => o.mp_players = args.next().context("--players N")?.parse()?,
             "--seconds" => o.mp_seconds = Some(args.next().context("--seconds S")?.parse()?),
@@ -399,8 +413,13 @@ fn main() -> Result<()> {
             o.size = r;
         }
     }
+    // The original's launcher (0x40e4f0) asks for the edition when an
+    // expansion is installed; `--expansion` or `--map` skip it.
+    let launcher = (!o.edition_set && o.map.is_none()).then(|| launcher::Launcher::new(&game)).flatten();
     let el = EventLoop::new()?;
     let mut app = App {
+        game: game.clone(),
+        launcher: launcher.map(Box::new),
         instance: Some(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())),
         gfx: None,
         screen: Screen::Start,
@@ -409,6 +428,7 @@ fn main() -> Result<()> {
         vfs,
         gui,
         audio,
+        movie_sounds: Default::default(),
         opts: o,
         cursor: (0.0, 0.0),
         drag: None,
@@ -583,8 +603,10 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         let t0 = std::time::Instant::now();
         let mut game = Game::load(vfs.clone(), &gui, map, o.seed, (w, h))?;
         println!("loaded {} in {:.1} s", game.scene.title, t0.elapsed().as_secs_f32());
+        let settings = options::Settings::load(&vfs, &SaveStore::default_profile().profile);
+        apply_texture_quality(&vfs, &settings);
         let mut r = Renderer::new(device.clone(), queue.clone(), &game.scene);
-        apply_shadows(&mut r, &options::Settings::load(&vfs, &SaveStore::default_profile().profile));
+        apply_shadows(&mut r, &settings);
         let t1 = std::time::Instant::now();
         game.frame(world::TICK_MS);
         let castle = game.castle();
@@ -624,9 +646,16 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             }
         }
         let demo = o.fxdemo.then(|| visuals_demo(&mut game)).flatten();
+        for name in &o.fx {
+            let t = game.cam.cam.target;
+            let m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [t.x, t.y, game.world.ground(m2_sim::loco::V2::new(t.x, t.y))]];
+            if game.fx.as_mut().and_then(|f| f.spawn(&vfs, name, m, 1)).is_none() {
+                println!("fx {name}: not started");
+            }
+        }
         for _ in 0..o.ticks {
             game.frame(world::TICK_MS);
-            if o.fxdemo {
+            if o.fxdemo || !o.fx.is_empty() {
                 // Pose the units every frame: effects ride on their bones.
                 game.upload(&mut r);
             }
@@ -849,6 +878,21 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             game.world.treasury(game.world.player),
             game.world.hash()
         );
+    } else if o.menu.eq_ignore_ascii_case("LAUNCHER") {
+        // `--menu LAUNCHER [--cursor X,Y]`: the edition chooser.
+        let game = o.game.clone().or_else(default_install).context("install")?;
+        let mut l = launcher::Launcher::new(&game).context("no expansion installed: no launcher")?;
+        for (k, img) in l.images() {
+            gui.store.images.insert(k.clone(), img.clone());
+        }
+        if let Some((x, y)) = o.cursor {
+            l.input((w as i32, h as i32), Input::Move { x, y });
+        }
+        let list = l.draw((w as i32, h as i32));
+        painter.paint(&list, &gui.store);
+        let mut enc = device.create_command_encoder(&Default::default());
+        painter.render(&mut enc, &view, fmt, Some(wgpu::Color::BLACK));
+        queue.submit([enc.finish()]);
     } else if o.menu.eq_ignore_ascii_case("LOADING_SCR") {
         // `--menu LOADING_SCR [--map M]`: the loading screen of a mission,
         // loaded (Start shown) after `--ticks` frames of 40 ms.
@@ -896,6 +940,13 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
 
 /// The shadow type of the player's `shadow_quality` (the map's size stays
 /// as the renderer made it), the texture filtering and the glow.
+/// `video/texture_quality` (the `/texture/quality.set` preset): textures
+/// uploaded from now on drop that many top mip levels.
+fn apply_texture_quality(vfs: &Vfs, s: &options::Settings) {
+    let name = s.word("video/texture_quality");
+    m2_render::texture::set_quality(m2_render::texture::TextureQuality::load(vfs, &name));
+}
+
 fn apply_shadows(r: &mut Renderer, s: &options::Settings) {
     use m2_render::shadow::{ShadowQuality as Q, ShadowSettings};
     let q = [Q::Off, Q::Low, Q::Medium, Q::High, Q::Highest][s.shadow_quality().min(4)];
@@ -906,6 +957,13 @@ fn apply_shadows(r: &mut Renderer, s: &options::Settings) {
     r.set_filtering(m2_render::gpu::Filtering { trilinear: s.word("video/texture_filtering") == "trilinear", anisotropy: aniso });
     // The glow pass's amount (video/glow, 0 turns it off).
     r.glow_amount = s.float("video/glow", m2_render::post::GLOW_AMOUNT).max(0.0);
+    // lights_quality (MostEffective, render.dll 0x10040980): off no local
+    // lights, medium 3, full all.
+    r.max_local_lights = match options::enum_index(&s.word("video/lights_quality"), &options::LIGHTS) {
+        Some(0) => 0,
+        Some(1) => 3,
+        _ => m2_render::gpu::MAX_LOCAL_LIGHTS,
+    };
 }
 
 /// A key's name as the profile's `key_bindings` write it.
@@ -959,9 +1017,15 @@ enum Screen {
     /// Load this on the next frame (the menu stays on screen meanwhile).
     Loading(Menu, Launch),
     Game(Box<Game>, Box<Renderer>),
+    /// The edition chooser before the main menu (launcher.rs).
+    Launcher(Box<launcher::Launcher>),
 }
 
 struct App {
+    /// The install, for mounting the edition the launcher picks.
+    game: PathBuf,
+    /// The launcher until the window opens.
+    launcher: Option<Box<launcher::Launcher>>,
     instance: Option<wgpu::Instance>,
     gfx: Option<Gfx>,
     screen: Screen,
@@ -971,6 +1035,8 @@ struct App {
     vfs: Arc<Vfs>,
     gui: Gui,
     audio: Option<audio::Audio>,
+    /// The sound of the menu movie, a message box clip and the result movie.
+    movie_sounds: [moviesound::MovieSound; 3],
     opts: Opts,
     cursor: (f64, f64),
     drag: Option<MouseButton>,
@@ -1063,6 +1129,7 @@ impl App {
         }
         match loaded {
             Ok(game) => {
+                apply_texture_quality(&self.vfs, &self.settings);
                 let mut r = Renderer::new(g.device.clone(), g.queue.clone(), &game.scene);
                 apply_shadows(&mut r, &self.settings);
                 if let Some((img, _)) = &game.hud.minimap {
@@ -1479,6 +1546,14 @@ impl App {
                 return;
             }
         }
+        if let Screen::Launcher(l) = &mut self.screen {
+            match l.input((w as i32, h as i32), input) {
+                Some(launcher::Pick::Edition(e)) => self.start_edition(e),
+                Some(launcher::Pick::Quit) => self.screen = Screen::Start,
+                None => {}
+            }
+            return;
+        }
         match &mut self.screen {
             Screen::Menu(m) => {
                 let (evs, act) = m.input(&mut self.gui, &self.vfs, input);
@@ -1618,7 +1693,7 @@ impl App {
                     n.close();
                 }
             }
-            Screen::Start => {}
+            Screen::Start | Screen::Launcher(_) => {}
         }
         self.screen = Screen::Start;
     }
@@ -1661,6 +1736,40 @@ impl App {
         };
     }
 
+    /// The launcher's pick: mount that edition, load its interface and
+    /// options, and open the main menu.
+    fn start_edition(&mut self, e: Edition) {
+        let vfs = match Vfs::mount_install(&self.game, e) {
+            Ok(v) => Arc::new(v),
+            Err(err) => {
+                eprintln!("mounting {e:?}: {err:#}");
+                self.screen = Screen::Start;
+                return;
+            }
+        };
+        let gui = match Gui::load(&vfs) {
+            Ok(g) => g,
+            Err(err) => {
+                eprintln!("loading the interface: {err:#}");
+                self.screen = Screen::Start;
+                return;
+            }
+        };
+        self.opts.edition = e;
+        self.vfs = vfs;
+        self.gui = gui;
+        self.settings = options::Settings::load(&self.vfs, &self.store.profile);
+        if self.audio.is_some() {
+            self.audio = audio::Audio::new(self.vfs.clone());
+            if let Some(a) = &self.audio {
+                a.apply_options(&self.settings.audio());
+            }
+        }
+        let name = self.opts.menu.clone();
+        self.screen = self.open_menu(&name).map(Screen::Menu).unwrap_or(Screen::Start);
+        self.frame_at = std::time::Instant::now();
+    }
+
     fn redraw(&mut self) {
         // The loading screen is drawn once before the load blocks.
         let wait = matches!(self.screen, Screen::Loading(..)) && self.load_scr.as_ref().is_some_and(|l| !l.1);
@@ -1672,10 +1781,15 @@ impl App {
             if let Launch::Multiplayer { .. } = launch {
                 self.mp_net = m.take_net();
             }
+            let mp = matches!(launch, Launch::Multiplayer { .. });
             self.screen = match self.load_game(&launch) {
                 Some(s) => {
                     if let Some((l, _)) = &mut self.load_scr {
-                        l.loaded();
+                        if mp {
+                            l.waiting(&self.gui);
+                        } else {
+                            l.loaded();
+                        }
                     }
                     s
                 }
@@ -1696,9 +1810,15 @@ impl App {
                 self.menu_act(act);
             }
         }
-        // A multiplayer game: what the network said.
+        // A multiplayer game: what the network said; the loading screen
+        // goes once every machine has loaded and the session runs.
         if let Screen::Game(g, _) = &mut self.screen {
             g.mp_notes(&self.gui);
+            let running = g.mp.as_ref().is_some_and(|n| n.session.as_ref().is_none_or(|s| s.state() != &m2_net::lockstep::State::Lobby));
+            if running && self.load_scr.as_ref().is_some_and(|l| !l.0.ready) {
+                self.load_scr = None;
+                self.frame_at = std::time::Instant::now();
+            }
         }
         let now = std::time::Instant::now();
         let ms = now.duration_since(self.frame_at).as_millis().min(1000) as u32;
@@ -1734,6 +1854,9 @@ impl App {
         }
         match &mut self.screen {
             Screen::Menu(m) | Screen::Loading(m, _) => {
+                self.movie_sounds[0].feed(m.player_mut(), self.audio.as_ref());
+                self.movie_sounds[1].feed(None, self.audio.as_ref());
+                self.movie_sounds[2].feed(None, self.audio.as_ref());
                 if m.advance(ms as f64 / 1000.0) {
                     if let Some(f) = m.picture() {
                         g.painter.update_image("movie", f);
@@ -1816,6 +1939,9 @@ impl App {
                 if let Some(img) = gm.hud.advance_movie(ms as f64 / 1000.0) {
                     g.painter.update_image(hud::AFTERMATH_MOVIE, img);
                 }
+                self.movie_sounds[0].feed(None, self.audio.as_ref());
+                self.movie_sounds[1].feed(gm.boxes.player_mut(), self.audio.as_ref());
+                self.movie_sounds[2].feed(gm.hud.aftermath_movie.as_mut().map(|m| &mut m.0), self.audio.as_ref());
                 let list = gm.hud_list(&mut self.gui);
                 if let Some((img, _)) = &gm.hud.minimap_fog {
                     g.painter.update_image("minimap_fog", img);
@@ -1823,6 +1949,13 @@ impl App {
                 g.painter.paint(&list, &self.gui.store);
                 let mut enc = g.device.create_command_encoder(&Default::default());
                 g.painter.render(&mut enc, &view, g.config.format, None);
+                g.queue.submit([enc.finish()]);
+            }
+            Screen::Launcher(l) => {
+                let list = l.draw((w as i32, h as i32));
+                g.painter.paint(&list, &self.gui.store);
+                let mut enc = g.device.create_command_encoder(&Default::default());
+                g.painter.render(&mut enc, &view, g.config.format, Some(wgpu::Color::BLACK));
                 g.queue.submit([enc.finish()]);
             }
             Screen::Start => {}
@@ -1875,6 +2008,14 @@ impl ApplicationHandler for App {
         surface.configure(&g.device, &config);
         let painter = UiPainter::new(g.device.clone(), g.queue.clone());
         self.gfx = Some(Gfx { window, surface, config, device: g.device, queue: g.queue, painter, gamma, caps });
+        if let Some(l) = self.launcher.take() {
+            for (k, img) in l.images() {
+                self.gui.store.images.insert(k.clone(), img.clone());
+            }
+            self.screen = Screen::Launcher(l);
+            self.frame_at = std::time::Instant::now();
+            return;
+        }
         let next = match self.opts.map.clone() {
             // `--map` goes straight into the mission.
             Some(map) => self.load_game(&Launch::Map { map, campaign: None }),
@@ -1917,7 +2058,7 @@ impl ApplicationHandler for App {
                             d.resize(w, h);
                         }
                     }
-                    Screen::Start => {}
+                    Screen::Start | Screen::Launcher(_) => {}
                 }
                 g.window.request_redraw();
             }

@@ -1,7 +1,7 @@
 //! `sshot.dds`, a save's thumbnail.
 //!
 //! The game writes it from a screen grab (`tmp_sshot.dds`, Majesty2.exe
-//! 0x6dd... near the "tmp_sshot.dds" / "/sshot.dds" names, docs/saves.md
+//! 0x613740 uses "tmp_sshot.dds", 0x6150d0 "/sshot.dds", 0x66fc00 "sshot.dds"; docs/saves.md
 //! §7.7): a 256 x 256 DXT1 DDS with one level. The header of the real
 //! files: size 0x7c, flags 0x1007 (caps, height, width, pixel format), no
 //! pitch, depth or mip count, pixel format FOURCC `DXT1`, caps 0x1000

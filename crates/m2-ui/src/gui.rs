@@ -555,17 +555,28 @@ impl Gui {
     /// docs/hud.md): `value` 0..100 (clamped, 0x7e9c80) of the client width
     /// less `bar_hspace` on each side, `bar_vspace` off the top and bottom,
     /// from the right with `inversed_progress`; `texture_bar` tinted
-    /// `bar_color`, then `texture_frame` over the whole frame.
+    /// `color & bar_color`, then `texture_frame` tinted `color` over the
+    /// whole frame. GUI::ProgressBar 0x7e9da0 gives its "bar" child the
+    /// bitwise AND of the two parsed colours (`and eax, edi` at 0x7e9f5d)
+    /// and its "bar_frame" child the plain `color`, so FUCHSIA is no
+    /// colour key: it only drops the green channel.
     fn draw_progress(&mut self, vfs: &Vfs, c: &Component, clip: Rect, list: &mut DrawList) {
         let r = progress_rect(c);
+        let base = match c.props.str("color").trim() {
+            "" => 0xFFFF_FFFF,
+            s => self.color(s),
+        };
         let bar = c.props.str("texture_bar");
         if r.w > 0 && r.h > 0 && !bar.trim().is_empty() {
-            let color = self.color(&c.props.str("bar_color"));
-            self.draw_texture(vfs, bar.trim(), r, color, clip, list);
+            let tint = match c.props.str("bar_color").trim() {
+                "" => 0xFFFF_FFFF,
+                s => self.color(s),
+            };
+            self.draw_texture(vfs, bar.trim(), r, base & tint, clip, list);
         }
         let frame = c.props.str("texture_frame");
         if !frame.trim().is_empty() {
-            self.draw_texture(vfs, frame.trim(), c.frame, 0xFFFF_FFFF, clip, list);
+            self.draw_texture(vfs, frame.trim(), c.frame, base, clip, list);
         }
     }
 
@@ -709,11 +720,25 @@ impl Gui {
         }
     }
 
-    /// Draw text with a bitmap font inside a rectangle.
-    #[allow(clippy::too_many_arguments)]
     /// Height of a label's caption laid out in its own width (the
     /// ScrollText "height" the credits window reads, 0x62ae10).
     pub fn caption_height(&mut self, vfs: &Vfs, c: &Component) -> i32 {
+        let font = c.props.str("font");
+        let shown = self.loc.resolve(&c.props.str("caption")).to_owned();
+        if shown.is_empty() || font.is_empty() {
+            return 0;
+        }
+        for p in text::parse_tagged(&shown, &font, 0xffff_ffff, &self.skin) {
+            if let text::Piece::Run(run) = p {
+                self.font(vfs, &run.font);
+            }
+        }
+        self.text_height(c)
+    }
+
+    /// [`Gui::caption_height`] with the fonts loaded so far only (a font
+    /// not drawn yet counts as missing).
+    pub fn text_height(&self, c: &Component) -> i32 {
         let font = c.props.str("font");
         let shown = self.loc.resolve(&c.props.str("caption")).to_owned();
         if shown.is_empty() || font.is_empty() {
@@ -737,8 +762,9 @@ impl Gui {
         let mut fonts: HashMap<String, Font> = HashMap::new();
         for p in &runs {
             if let text::Piece::Run(run) = p {
-                if let Some(f) = self.font(vfs, &run.font) {
-                    fonts.insert(run.font.to_ascii_uppercase(), f);
+                let key = run.font.trim().to_ascii_uppercase();
+                if let Some(Some(f)) = self.fonts.get(&key) {
+                    fonts.insert(run.font.to_ascii_uppercase(), f.clone());
                 }
             }
         }
@@ -753,6 +779,8 @@ impl Gui {
         lines.iter().map(|l| line_h(l) + o.spacing as f32 + l.after).sum::<f32>().ceil() as i32
     }
 
+    /// Draw text with a bitmap font inside a rectangle.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_text(&mut self, vfs: &Vfs, s: &str, font: &str, color: u32, r: Rect, o: &text::Options, clip: Rect, list: &mut DrawList) {
         let runs = text::parse_tagged(s, font, color, &self.skin);
         let mut fonts: HashMap<String, Font> = HashMap::new();

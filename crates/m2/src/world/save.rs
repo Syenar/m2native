@@ -36,7 +36,7 @@ use super::defs::{DefData, Defs};
 use super::{fight, fog, Ent, Id, World};
 
 /// Version of the state layout; a save of another version is refused.
-pub const STATE_VERSION: u32 = 14;
+pub const STATE_VERSION: u32 = 15;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -95,6 +95,7 @@ struct StateOut<'a> {
     script: &'a super::mstate::ScriptState,
     heroes: &'a super::heroes::Heroes,
     mp: &'a Option<super::mp::MpState>,
+    stats: &'a crate::stats::Stats,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +129,7 @@ struct StateIn {
     script: super::mstate::ScriptState,
     heroes: super::heroes::Heroes,
     mp: Option<super::mp::MpState>,
+    stats: crate::stats::Stats,
 }
 
 /// The map folder and seed a state was saved with, without loading it.
@@ -178,6 +180,7 @@ impl World {
             script: &self.script,
             heroes: &self.heroes,
             mp: &self.mp,
+            stats: &self.stats,
         };
         postcard::to_allocvec(&out).map_err(|e| anyhow!("save state: {e}"))
     }
@@ -238,6 +241,7 @@ impl World {
         self.heroes = s.heroes;
         self.heroes.c = c;
         self.mp = s.mp;
+        self.stats = s.stats;
         self.events.clear();
         Ok(())
     }

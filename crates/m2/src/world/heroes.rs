@@ -1245,6 +1245,7 @@ impl World {
         self.apply_lord(id, &rec);
         self.heroes.lord_ids.insert(id, rec.mission.clone());
         self.kingdoms.list[k].add(Treasure::Money, -price).ok()?;
+        self.events.push(Event::LordCame(id));
         Some(id)
     }
 

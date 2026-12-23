@@ -179,6 +179,11 @@ an `entity/fx/fx_meshes` def per particle, frame = frame channel × animation le
 M·O (origin: emitter rows swapped back, no translation; billboard: camera rows with row 1
 negated and M rotated by Rx(π); `world` and `speed` both keep the identity rows), then + pos;
 alpha ≠ 255 forces the alpha layer. `shape.none` and the default debug cross draw nothing.
+Port (round 3): `Effects::mesh` loads the def's model once and draws it at the particle
+matrix in its bind pose (the animation frame is not played [I]); the particle alpha
+multiplies the opacity and moves opaque draws to alphazwrite; the def's UV animation and
+luminosity overrides apply (render/materials.md). Fx lights become the renderer's local
+lights (rendering.md); `{target glow}` sprites draw into the glow pass only [I].
 
 REA evidence: pf-decomp 0x10011a10.c (bytes truncate and wrap), 0x10011ba0.c (matrix order),
 0x1000cc90.c, 0x1000d290.c (orientation switch 0 billboard, 1 trace, 2–4 axis rows, else pos +

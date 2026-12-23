@@ -390,8 +390,8 @@ object is set [unconfirmed: what it does].
 
 Port: the script puts `video:<name>` in the box's picture slot
 (`world::VIDEO_PICTURE`, so a saved box keeps it without a layout change);
-`msgbox::MsgBoxes` opens `video/window_video/<name>.ogg` looped, muted
-[I: the clips' sound], advances it every frame and draws its picture over
+`msgbox::MsgBoxes` opens `video/window_video/<name>.ogg` looped with its
+sound (round 3, `moviesound.rs`), advances it every frame and draws its picture over
 `PANEL_video` under the key `msgbox_video`. Test:
 `install_tutorial_box_plays_its_clip`. The real game's box was not
 grabbed with a clip playing.
@@ -608,6 +608,19 @@ video-oracle "<install>\rk_theora.dll" <movie.ogg>...
   - rk_theora pacing and the loop sequence
   - that every playlist resolves
 
+## Movie sound (round 3)
+
+Game::Ui::Video::Play sets the movie's volume from `m2_audio/master`
+(0x6398f0) and rk_theora feeds a DirectSound buffer of 0.3 s [O]. The port
+(`crates/m2/src/moviesound.rs`) opens an m2-audio stream at the movie's
+rate and channels with the master volume and keeps 0.3 s of decoded samples
+queued (`Player::read_audio`); a new movie or format reopens it. Users: the
+menu background movies, the campaign and outro movies played as the menu
+screen, the message boxes' tutorial clips and the aftermath result movie
+(winMission / loseMission are silent files). Test:
+`install_movie_sound_is_heard` (the campaign intro reaches the mixer, peak
+over 500).
+
 ## Not done
 
 - Sound is checked against ffmpeg's decoder, not against the libvorbis
@@ -626,8 +639,7 @@ video-oracle "<install>\rk_theora.dll" <movie.ogg>...
   `install_aftermath_plays_the_result_movie`), the campaign map background
   and the outros (play.md). The aftermath window's root `texture` is
   changed with an AutoChangeProperty (0x45f0d0) to a constant read as the
-  empty name, so the movie shows through [I]. The movie is silent here like
-  the other movies.
+  empty name, so the movie shows through [I]. Its sound plays (below).
 - How campaign intros, outros and the map background are started was not
   traced past Campaign::Load. 0x63a570, which plays a movie inside a named
   GUI control, has no direct callers and is probably reached from script.

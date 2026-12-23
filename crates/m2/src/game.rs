@@ -126,8 +126,6 @@ pub struct Game {
     marker: crate::selection::Marker,
     /// The entity under the cursor.
     pub hovered: Option<Id>,
-    /// The end screen's statistics.
-    pub stats: crate::stats::Stats,
     /// The original save this game was loaded from: a save for the original
     /// game starts from it (docs/saves.md §7.8).
     pub orig_template: Option<crate::world::origsave::Template>,
@@ -199,7 +197,7 @@ impl Game {
         let w = &self.world;
         let col = |k: usize, name: String| {
             let c = w.kingdoms.list.get(k).map_or(0xffff_ffff, |k| k.color | 0xff00_0000);
-            (name, c, self.stats.kingdoms.get(k).cloned().unwrap_or(crate::stats::KingdomStats { days: 1, ..Default::default() }))
+            (name, c, self.world.stats.kingdoms.get(k).cloned().unwrap_or(crate::stats::KingdomStats { days: 1, ..Default::default() }))
         };
         match (&w.mp, &self.mp) {
             (Some(st), Some(net)) => st
@@ -293,10 +291,10 @@ impl Game {
             g.cam.cam.yaw = y;
         }
         let n = g.world.kingdoms.list.len();
-        g.stats.kingdoms.resize(n, crate::stats::KingdomStats { days: 1, ..Default::default() });
+        g.world.stats.kingdoms.resize(n, crate::stats::KingdomStats { days: 1, ..Default::default() });
         for (k, s) in stats {
             if k < n {
-                g.stats.kingdoms[k] = s;
+                g.world.stats.kingdoms[k] = s;
             }
         }
         for n in &notes {
@@ -323,7 +321,7 @@ impl Game {
             method,
             systime: crate::saves::now(),
             camera: Some([self.cam.cam.target.x, self.cam.cam.target.y, self.cam.cam.distance, self.cam.cam.yaw]),
-            stats: &self.stats.kingdoms,
+            stats: &self.world.stats.kingdoms,
             sshot: crate::world::origwrite::sshot_of(&self.world),
         };
         let w = self.world.to_original(&tpl, &x);
@@ -406,7 +404,6 @@ impl Game {
             bars_alt: false,
             marker: Default::default(),
             hovered: None,
-            stats: Default::default(),
             orig_template: None,
             cinema: Default::default(),
             boxes,
@@ -422,6 +419,7 @@ impl Game {
     /// game's QuantControl clamps the frame), the camera and the effects.
     pub fn frame(&mut self, ms: u32) {
         self.hud.chat.tick(ms as f32 / 1000.0);
+        self.hud.tick_index(ms as f32 / 1000.0);
         if let Some(net) = &mut self.mp {
             // The lockstep game: commands go to the session, the world runs
             // the ticks every player sealed; no pause, speed or modal
@@ -531,7 +529,9 @@ impl Game {
                 self.hud.ping(&self.world, *target);
             }
         }
-        self.stats.observe(&self.world, &self.world.events);
+        let mut stats = std::mem::take(&mut self.world.stats);
+        stats.observe(&self.world, &self.world.events);
+        self.world.stats = stats;
         self.events.append(&mut self.world.events);
         if self.sel.is_some_and(|s| !self.world.ents.contains_key(&s) && !self.world.flags.iter().any(|f| f.id == s)) {
             self.sel = None;
@@ -573,7 +573,9 @@ impl Game {
         map.frame();
         r.set_fog(Some((map.texture(), map.uv_transform())));
         let seen = fog.map(player).map(|m| m.count());
-        let gone = self.world.ents.values().filter(|e| e.ruined.is_some() && !e.spawned).count();
+        // Ruins and damaged map buildings leave the static scene (their
+        // pieces are drawn with the units); the hash notices a change.
+        let gone = self.world.ents.iter().filter(|(_, e)| !e.spawned && (e.ruined.is_some() || damaged_static(e))).fold(0usize, |h, (id, e)| h.wrapping_mul(31).wrapping_add(*id as usize + 1).wrapping_mul(31).wrapping_add(health_step(e)));
         if seen != self.fog_seen || gone != self.ruins_hidden {
             self.fog_seen = seen;
             self.ruins_hidden = gone;
@@ -923,13 +925,37 @@ impl Game {
 /// drawn with the units (`Models::build`) until it is deleted.
 pub fn hide_ruins(scene: &Scene, world: &crate::world::World, hidden: &mut [bool]) {
     for (id, draws) in &scene.entity_draws {
-        let id = *id as crate::world::Id;
-        if world.ents.get(&id).is_some_and(|e| e.ruined.is_some() && !e.spawned) {
+        let wid = *id as crate::world::Id;
+        let ruined = world.ents.get(&wid).is_some_and(|e| !e.spawned && e.ruined.is_some());
+        // A piece of a map building: at full health as loaded, damaged as
+        // its health step shows it.
+        let broken = || {
+            let owner = scene.piece_owner.get(id)?;
+            match world.ents.get(&(*owner as crate::world::Id)).filter(|e| !e.spawned && damaged_static(e)) {
+                Some(e) => scene.health_hidden.get(health_step(e)).map(|set| set.contains(id)),
+                None => Some(scene.damage_pieces.contains(id)),
+            }
+        };
+        if ruined || broken().unwrap_or(false) {
             for h in &mut hidden[draws.clone()] {
                 *h = true;
             }
         }
     }
+}
+
+/// The 5 % step of a building's health the broken pieces are looked up at.
+fn health_step(e: &crate::world::Ent) -> usize {
+    if e.max_hp <= 0.0 {
+        return 20;
+    }
+    ((e.hp / e.max_hp * 20.0).ceil().clamp(0.0, 20.0)) as usize
+}
+
+/// A map building below full health: its broken pieces leave the static
+/// scene (Scene::health_hidden).
+pub fn damaged_static(e: &crate::world::Ent) -> bool {
+    !e.is_unit() && e.alive && e.ruined.is_none() && e.max_hp > 0.0 && e.hp < e.max_hp && e.site.is_none()
 }
 
 pub fn fog_hidden(scene: &Scene, fogged: impl Fn(f32, f32) -> bool) -> Vec<bool> {

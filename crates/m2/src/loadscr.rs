@@ -135,7 +135,12 @@ impl LoadScreen {
         // window's own background panel is hidden when there is one [I].
         win.set_var("briefing_title", Value::Str(title));
         win.set_var("mission_description", Value::Str(desc));
-        win.set_var("info_panel_vis", Value::Bool(true));
+        // 0x4083e0 (both branches): PANEL_info and panel_base_design2
+        // show only without `@background` (playlist +0x11), the logo is
+        // `@showlogo` (+0x15), the legal panel `@showlegal` (+0x14);
+        // CONTENT_MSG shows #uiContentVerificationFailed only when the
+        // game's content check failed (0x5fd260), never here [O].
+        win.set_var("info_panel_vis", Value::Bool(!list.background));
         if let Some(c) = win.root.find_mut("PANEL_new_text") {
             c.props.set("visible", Value::Bool(info));
         }
@@ -145,7 +150,7 @@ impl LoadScreen {
         win.set_var("CONTENT_MSG_vis", Value::Bool(false));
         win.set_var("PANEL_main_calliber_fr_vis", Value::Bool(list.logo));
         win.set_var("PANEL_img_legal_vis", Value::Bool(list.legal));
-        win.set_var("panel_background_vis", Value::Bool(list.pictures.is_empty()));
+        win.set_var("panel_background_vis", Value::Bool(!list.background));
         win.set_var("state", Value::Str(gui.loc.resolve("#uiLoading").to_owned()));
         win.set_var("percent", Value::Int(0));
         win.set_var("progress_visible", Value::Bool(true));
@@ -185,6 +190,16 @@ impl LoadScreen {
         self.win.set_var("percent", Value::Int(100));
         self.win.set_var("progress_visible", Value::Bool(false));
         self.win.set_var("start_visible", Value::Bool(true));
+    }
+
+    /// A multiplayer mission has loaded here (0x4081a0 when
+    /// Game::Multiplayer::Initialized): the bar stays full under
+    /// `#uiWaiting` and no Start button shows; the screen goes when every
+    /// machine has loaded and the game starts [O]. `ready` stays false so
+    /// no key or click starts it.
+    pub fn waiting(&mut self, gui: &Gui) {
+        self.win.set_var("percent", Value::Int(100));
+        self.win.set_var("state", Value::Str(gui.loc.resolve("#uiWaiting").to_owned()));
     }
 
     /// Time passes: the slide show and the tips.
@@ -269,5 +284,18 @@ mod tests {
         let before = s.pic;
         s.advance(&gui, 10.5);
         assert_ne!(s.pic, before, "the slide show moves on after @slideshow seconds");
+        // @background hides PANEL_info and panel_base_design2 (0x4083e0).
+        assert!(!s.win.root.find("PANEL_info").unwrap().visible());
+        // A multiplayer mission loaded here: a full bar under #uiWaiting,
+        // no Start (0x4081a0).
+        let mp = What::Multiplayer { title: "#single_01_name".into(), description: "x".into() };
+        let mut s = LoadScreen::new(&gui, &vfs, &mp, (1280, 720), 1).unwrap();
+        s.waiting(&gui);
+        s.win.layout(1280, 720);
+        assert!(!s.ready);
+        assert!(!s.win.root.find("but_start").unwrap().visible());
+        assert!(s.win.root.find("progress").unwrap().visible());
+        assert_eq!(s.win.root.find("progress").unwrap().props.int("value"), 100);
+        assert_eq!(s.win.root.find("state").unwrap().props.str("caption"), gui.loc.resolve("#uiWaiting"));
     }
 }

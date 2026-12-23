@@ -19,14 +19,17 @@
 //! are players (0x62d540: the player's alone in a single game), hiding the
 //! rest: `statistic_text` the player's name (0x62d380), `player_color` the
 //! kingdom's colour (+0xf4), `statistic_caption_pos1..7` the seven numbers.
-//! The statistics are not saved by the port [I: the original's records are
-//! ISDLSerialized].
+//! The original saves them with a game: the `game_statistic` save section
+//! (registered 0x86e340 with the store/load pair 0x676eb0 / 0x5cf8a0) [O].
+//! The port keeps them in the world, so its saves carry them too.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 
 use crate::world::{Event, Id, World};
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct KingdomStats {
     pub days: i32,
     pub money: f32,
@@ -63,10 +66,10 @@ pub const ROWS: [&str; 7] = [
     "#ui_After_killed_enemy_buildings",
 ];
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stats {
     pub kingdoms: Vec<KingdomStats>,
-    gold: HashMap<Id, f32>,
+    gold: BTreeMap<Id, f32>,
 }
 
 impl Stats {
@@ -112,7 +115,7 @@ impl Stats {
                 _ => {}
             }
         }
-        let mut seen = HashMap::with_capacity(self.gold.len());
+        let mut seen = BTreeMap::new();
         for e in w.ents.values() {
             let Some(k) = e.kingdom else { continue };
             let before = self.gold.get(&e.id).copied().unwrap_or(e.gold);

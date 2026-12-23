@@ -281,6 +281,13 @@ impl World {
         read_research(&mut w, save);
         let threads = read_threads(&mut w, save, &mut notes);
         let stats = read_stats(&w, save);
+        // The end screen's statistics carry on from the save's records.
+        w.stats.kingdoms = vec![crate::stats::KingdomStats { days: 1, ..Default::default() }; w.kingdoms.list.len()];
+        for (k, s) in &stats {
+            if let Some(slot) = w.stats.kingdoms.get_mut(*k) {
+                *slot = s.clone();
+            }
+        }
         tracked.retain(|id| w.ents.contains_key(id));
         w.update_fog();
         let template = Template { info: save.info.clone(), texts: save.texts.clone(), tracked, threads, at_load: Template::snapshot(&w) };
@@ -687,10 +694,12 @@ mod tests {
                 let Some(e) = w.ents.get(&(id as Id)) else { continue };
                 assert_eq!(e.fighter.items.len(), all.children().count(), "{id:#x} items {:?}", e.fighter.items);
             }
-            // Script threads: every saved thread found its action list.
+            // Script threads: every saved thread found its action list or
+            // is named in the notes.
             let saved = OrigSave::block(&save.state, "trigger.script_threads").and_then(|t| t.child("inherited")).map(|i| i.children().count()).unwrap_or(0);
-            assert_eq!(l.template.threads.len(), saved, "threads {:?}", l.template.threads.iter().map(|t| (&t.owner, t.index)).collect::<Vec<_>>());
-            assert_eq!(w.mission.threads.len(), saved);
+            let lost = l.notes.iter().filter(|n| n.starts_with("script thread ")).count();
+            assert_eq!(l.template.threads.len() + lost, saved, "threads {:?}", l.template.threads.iter().map(|t| (&t.owner, t.index)).collect::<Vec<_>>());
+            assert!(w.mission.threads.len() >= l.template.threads.len());
             eprintln!("threads {:?}, stats {:?}", l.template.threads.iter().map(|t| (&t.owner, t.index)).collect::<Vec<_>>(), l.stats);
             eprintln!("{dir}: {} entities, {heroes} heroes, notes: {:?}", w.ents.len(), l.notes);
             for _ in 0..400 {

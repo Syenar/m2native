@@ -93,7 +93,7 @@ impl MsgBoxes {
             if let Some(path) = video_path(&m.picture) {
                 // Silent like the menu movies here [I: the clips' sound
                 // goes through the game's own player].
-                if let Some(mut p) = vfs.read(&path).ok().and_then(|d| Player::open(d, PlayerOptions { looping: true, pacing: Pacing::Game, mute: true }).ok()) {
+                if let Some(mut p) = vfs.read(&path).ok().and_then(|d| Player::open(d, PlayerOptions { looping: true, pacing: Pacing::Game, mute: false }).ok()) {
                     p.play();
                     self.video = Some((p, None));
                 }
@@ -122,6 +122,11 @@ impl MsgBoxes {
             }
         }
         list
+    }
+
+    /// The front box's clip, for its sound.
+    pub fn player_mut(&mut self) -> Option<&mut Player> {
+        self.video.as_mut().map(|v| &mut v.0)
     }
 
     /// Advance the front box's clip by `dt` seconds; the new picture to

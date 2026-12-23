@@ -110,8 +110,15 @@ The fires are not scaled by the building's health: 0x547320 only crosses the
 larger fire in grabs of the real game comes from more bones crossing, not
 from a scale.
 
-A breaking building piece spawns `building_broken_parts` at its position
-(0x540f60) [O exe-decomp]; not played yet. The piece fades as the
+A breaking building piece of a rigid-body building (flag +0x3a, eRigidBody)
+switches its volumes off once its velocity and angular velocity rest
+(0x540100 six times) and, with 50 % (the synced randomizer's bit 8), spawns
+`building_broken_parts` at the owner's position; after its +0x90 delay it
+fades at delta / 6 [O exe-decomp 0x540f60]. The port has no rigid bodies: a
+piece that goes from a damaged building falls from its bone height under
+9.81 m/s² [I: a scripted fall], then with 50 % (a hash of owner, piece and
+time) spawns `building_broken_parts` where it lands and fades over 6 s
+(`Models::site_at`, `debris`; `Visuals::update` spawns the dust). The piece fades as the
 BuildingPiece quant does (0x540f60): a broken piece goes from its opacity to
 0 at delta / 3 (3 s, flag +0x64), a new piece fades in at delta × 0.25 (4 s,
 flag +0x66) up to 0.99 − delta × 0.5 [O exe-decomp]. The port
@@ -132,8 +139,22 @@ on that layer and drops their CAST flag under 0x33 / 255. Users:
 * corpses: UnitDeath (quant 0x553e90, phases 0x553090) after the death clip
   (notify 0x37) takes off delta / `unit_putrefaction` (1.5 s, death.inc
   long_phases) [O]; the port fades from the end of the death clip;
-* building pieces (above). SoftDeleter (0x744ca0, 0x745080) fades by the
-  time left; the building ruin's 6 s (0x547eb0) is not used by the port.
+* building pieces (above);
+* the ruin: SoftDeleter (0x744ca0, 0x745080) sets the opacity to the time
+  left over the total, at least 0.01; a destroyed non-structure building
+  gets 6 s (0x547eb0 calls 0x745080(owner, 6.0), and soft-deletes its +0xe8
+  linked entity over 6 s too) [O exe-decomp]. The port fades the ruin's
+  pieces by `models::ruin_opacity` (test `ruin_fades_over_six_seconds`).
+
+Damaged map buildings (round 3, [R] against the real castle at 40 %): below
+full health a map building leaves its static mode, so its static model
+(`castle_l0`, `castle_l0_nati_`) goes and its single pieces show without
+the ones broken off. The port precomputes the hidden pieces per 5 % step at
+load (`Scene::health_hidden`, the fall order of crate::buildings) and
+switches the static draws (`game::hide_ruins`). The real castle lost more
+pieces at 40 % (the right roof and the right tower's top too) than the
+port's single fall from 100 % [R]: the real damage came from setHp in one
+step as well, so the order of breaking differs [I].
 
 ## Hero equipment (ItemsAttachment)
 
@@ -194,7 +215,7 @@ oracle tools have no frame grab (D3D9 back-buffer read-back) [?].
   gfx (when and on which bone the game starts them).
 * Effects on the bones named in `FXAttachment` of missiles (played at the
   missile origin).
-* `building_broken_parts` debris (rigid-body pieces), construction and upgrade effects beyond the
+* Rigid-body physics of broken pieces (a scripted fall stands in), construction and upgrade effects beyond the
   piece build-up ([buildings.md](buildings.md)), `RandomizerLootPickUpStrategy`
   painters, VisualPatchesManager mesh swaps (`visual_patches.xml`: the
   alternative castle and the evil and graft packs, shop items).

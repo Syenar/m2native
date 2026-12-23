@@ -102,6 +102,13 @@ fn money_text(src: &[u8], s: &Span, v: f32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The number after `"money"` in a span's text.
+fn money_of(src: &[u8], s: &Span) -> Option<f32> {
+    let t = std::str::from_utf8(&src[s.start..=s.end]).ok()?;
+    let p = t.find("\"money\"")? + 7;
+    t[p..].split(|c: char| c.is_whitespace() || c == '}' || c == '{').find(|w| !w.is_empty())?.parse().ok()
+}
+
 /// An item as its writer lays it out (see `origsave::item_of`).
 fn item_text(owner: Id, it: &Item) -> String {
     let base = |head: &str| format!("{{{head} {{owner {}}}\r\n\t\t\t\t\t\t{{active 1}}\r\n\t\t\t\t\t\t{{editorname \"\"}}\r\n\t\t\t\t\t}}", hex(owner));
@@ -414,6 +421,19 @@ impl World {
                 }
             }
         }
+        // A building's gold is the sum of its accounts: the tax account
+        // takes the difference.
+        if let Some(acc) = x.path(&["building", "cashmachine", "accounts"]) {
+            if let Some(tax) = acc.child("tax") {
+                let rest: f32 = acc.children.iter().filter(|c| c.head != "tax").filter_map(|c| money_of(src, c)).sum();
+                let was = money_of(src, tax).unwrap_or(0.0) + rest;
+                if fmt_f(was as f64) != fmt_f(e.gold as f64) {
+                    if let Some(t) = money_text(src, tax, e.gold - rest) {
+                        ed.replace(tax, t);
+                    }
+                }
+            }
+        }
         if e.kind == Kind::Unit && !e.fighter.items.is_empty() && !base.is_some_and(|b| b.items == e.fighter.items) {
             match x.child("m2inventory").and_then(|i| i.child("allitems")) {
                 Some(all) => ed.replace(all, allitems_text(e.id, &e.fighter.items)),
@@ -623,7 +643,7 @@ pub fn headless(vfs: std::sync::Arc<m2_vfs::Vfs>, map: Option<&str>, load: Optio
     let water_of = |dir: &str| -> anyhow::Result<f32> {
         Ok(m2_render::load(&vfs, dir, None, &m2_render::LoadOptions { sky: false, real_reflection: false, fog: false, grass: false, ..Default::default() })?.water_altitude)
     };
-    let (mut w, tpl, stats) = match load {
+    let (mut w, tpl) = match load {
         Some(d) => {
             let save = m2_origsave::OrigSave::open(d, &key)?;
             let dir = super::origsave::map_dir(&vfs, &save)?;
@@ -631,26 +651,22 @@ pub fn headless(vfs: std::sync::Arc<m2_vfs::Vfs>, map: Option<&str>, load: Optio
             for n in &l.notes {
                 eprintln!("load: {n}");
             }
-            let mut stats = vec![crate::stats::KingdomStats { days: 1, ..Default::default() }; l.world.kingdoms.list.len()];
-            for (k, s) in l.stats {
-                if k < stats.len() {
-                    stats[k] = s;
-                }
-            }
-            (l.world, l.template, stats)
+            (l.world, l.template)
         }
         None => {
             let dir = crate::game::map_dir(&vfs, map.unwrap_or("single_01"))?;
             let w = World::load(vfs.clone(), &dir, water_of(&dir)?, seed)?;
             let t = template_of_map(&w)?;
-            let n = w.kingdoms.list.len();
-            (w, t, vec![crate::stats::KingdomStats { days: 1, ..Default::default() }; n])
+            (w, t)
         }
     };
+    if w.stats.kingdoms.len() < w.kingdoms.list.len() {
+        w.stats.kingdoms.resize(w.kingdoms.list.len(), crate::stats::KingdomStats { days: 1, ..Default::default() });
+    }
     for _ in 0..ticks {
         w.quant(super::TICK_MS);
     }
-    let x = Extra { name: format!("m2native-{}", out.file_name().and_then(|n| n.to_str()).unwrap_or("save")), method: 2, systime: crate::saves::now(), camera: None, stats: &stats, sshot: sshot_of(&w) };
+    let x = Extra { name: format!("m2native-{}", out.file_name().and_then(|n| n.to_str()).unwrap_or("save")), method: 2, systime: crate::saves::now(), camera: None, stats: &w.stats.kingdoms.clone(), sshot: sshot_of(&w) };
     let wr = w.to_original(&tpl, &x);
     m2_origsave::write_save(out, &key, &wr.files)?;
     for n in &wr.notes {
@@ -671,7 +687,7 @@ mod tests {
         let mut v: Vec<String> = w
             .ents
             .values()
-            .filter(|e| e.alive && e.def.name != "null_spawner")
+            .filter(|e| e.alive && e.hp > 0.0 && e.def.name != "null_spawner")
             .map(|e| {
                 let g = |v: f32| fmt_f(v as f64);
                 format!("{:#x} {} hp {} / {} exp {} gold {} home {:?} items {}", e.id, e.def.name, g(e.hp), g(e.max_hp), g(e.fighter.level.exp), g(e.gold), e.home, e.fighter.items.len())
@@ -706,7 +722,7 @@ mod tests {
             for _ in 0..100 {
                 w.quant(super::super::TICK_MS);
             }
-            let stats = vec![crate::stats::KingdomStats::default(); w.kingdoms.list.len()];
+            let stats = w.stats.kingdoms.clone();
             let x = Extra { name: "t".into(), method: 2, systime: [2026, 1, 1, 0, 0, 0], camera: Some([1.0, 2.0, 40.0, 0.5]), stats: &stats, sshot: m2_origsave::sshot::write(&vec![0; 256 * 256 * 4]) };
             let wr = w.to_original(&l.template, &x);
             let out = tmp.join(format!("s{i}"));
@@ -716,6 +732,9 @@ mod tests {
             let (a, b) = (summary(&w), summary(&l2.world));
             let diff: Vec<_> = a.iter().filter(|x| !b.contains(x)).chain(b.iter().filter(|x| !a.contains(x))).collect();
             assert!(diff.is_empty(), "{dir}: differs: {diff:#?}");
+            let p = w.player.unwrap();
+            let (sa, sb) = (&stats[p], &l2.world.stats.kingdoms[p]);
+            assert_eq!((sa.days, fmt_f(sa.money as f64), sa.own_heroes, sa.enemy_heroes, sa.monsters, sa.own_buildings, sa.enemy_buildings), (sb.days, fmt_f(sb.money as f64), sb.own_heroes, sb.enemy_heroes, sb.monsters, sb.own_buildings, sb.enemy_buildings), "{dir}: statistics");
             assert_eq!(l2.world.mission.threads.len(), l.template.threads.len().min(w.mission.thread_positions().iter().filter(|t| l.template.threads.iter().any(|s| s.owner == t.0 && Some(s.index) == t.1)).count()));
             eprintln!("{dir}: {} lines equal, notes {:?}", a.len(), wr.notes);
         }
