@@ -18,9 +18,11 @@
 //! Addresses in the docs are Majesty2.exe virtual addresses (image base
 //! 0x400000), see `docs/ui.md`.
 
+pub mod controls;
 pub mod draw;
 pub mod dynamic;
 pub mod gui;
+pub mod hint;
 pub mod image;
 pub mod list;
 pub mod loc;

@@ -25,6 +25,8 @@ pub enum Launch {
 pub enum MenuAction {
     Launch(Launch),
     Exit,
+    /// The options window's answer (applied by the program).
+    Options(crate::optionswin::OptionsAct),
     None,
 }
 
@@ -37,6 +39,8 @@ pub struct Menu {
     frame: Option<Image>,
     pub store: SaveStore,
     campaigns: Option<Vec<Campaign>>,
+    /// The monitor's display modes, for the options window.
+    pub modes: Vec<(u32, u32)>,
 }
 
 /// The main menu movie: the first entry of `video/mainmenu.playlist`.
@@ -59,7 +63,7 @@ impl Menu {
                 None
             }
         };
-        let mut m = Menu { dlg, size: (w, h), movie, frame: None, store, campaigns: None };
+        let mut m = Menu { dlg, size: (w, h), movie, frame: None, store, campaigns: None, modes: Vec::new() };
         m.open(gui, vfs, name)?;
         Ok(m)
     }
@@ -97,6 +101,10 @@ impl Menu {
             _ => {}
         }
         match kind {
+            Kind::Options => {
+                let s = crate::options::Settings::load(vfs, &self.store.profile);
+                d.options = Some(crate::optionswin::OptionsWin::new(vfs, s, &self.modes));
+            }
             Kind::Missions => {
                 d.missions = missions::single_missions(vfs, &gui.loc);
                 d.sel = (!d.missions.is_empty()).then_some(0);
@@ -283,6 +291,12 @@ impl Menu {
                 MenuAction::Launch(Launch::Map { map: c.level_dir(level), campaign: Some((c.name.clone(), c.levels[level].name.clone())) })
             }
             Act::Exit => MenuAction::Exit,
+            Act::Options(o) => {
+                if !matches!(o, crate::optionswin::OptionsAct::Apply(_)) {
+                    self.go(gui, vfs, "MENU_MAIN");
+                }
+                MenuAction::Options(o)
+            }
             _ => MenuAction::None,
         }
     }

@@ -20,6 +20,10 @@ pub enum Kind {
     InGame,
     Campaigns,
     CampaignMap { campaign: usize },
+    /// QUEST_LOG over the game (`questlog`).
+    QuestLog,
+    /// OPTIONS (`optionswin`).
+    Options,
 }
 
 /// What a dialog asks the program to do.
@@ -40,6 +44,8 @@ pub enum Act {
     Restart,
     MainMenu,
     Exit,
+    /// The options window's answer.
+    Options(crate::optionswin::OptionsAct),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +74,10 @@ pub struct Dialog {
     battles: Vec<(String, usize, bool)>,
     /// Scroll the list to keep the selection in view (off after the wheel).
     follow: bool,
+    /// The quest log's rows (Kind::QuestLog).
+    pub quests: Option<crate::questlog::QuestLog>,
+    /// The options being edited (Kind::Options).
+    pub options: Option<crate::optionswin::OptionsWin>,
 }
 
 fn set(win: &mut Window, name: &str, prop: &str, v: Value) {
@@ -100,6 +110,8 @@ impl Dialog {
             "MENU_INGAME" => Kind::InGame,
             "CAMPAIGN_SELECT" => Kind::Campaigns,
             "CAMPAIGN_MAP" => Kind::CampaignMap { campaign: 0 },
+            "QUEST_LOG" => Kind::QuestLog,
+            "OPTIONS" => Kind::Options,
             _ => Kind::Plain,
         }
     }
@@ -124,6 +136,8 @@ impl Dialog {
             last_click: None,
             battles: Vec::new(),
             follow: true,
+            quests: None,
+            options: None,
         })
     }
 
@@ -227,6 +241,18 @@ impl Dialog {
                 set(&mut self.win, "but_start", "active", Value::Bool(c.is_some()));
             }
             Kind::CampaignMap { campaign } => self.place_battles(gui, campaign),
+            Kind::QuestLog => {
+                if let Some(q) = &self.quests {
+                    self.win.layout(self.size.0, self.size.1);
+                    q.fill(&mut self.win, gui, vfs);
+                }
+            }
+            Kind::Options => {
+                if let Some(o) = &self.options {
+                    self.win.layout(self.size.0, self.size.1);
+                    o.fill(&mut self.win, gui, vfs);
+                }
+            }
             _ => {}
         }
         self.win.layout(self.size.0, self.size.1);
@@ -335,6 +361,11 @@ impl Dialog {
 
     /// The mouse wheel scrolls the list a row per notch.
     pub fn wheel(&mut self, gui: &mut Gui, vfs: &Vfs, notches: i32) {
+        if let Some(o) = &mut self.options {
+            o.wheel(&mut self.win, gui, vfs, notches);
+            self.win.layout(self.size.0, self.size.1);
+            return;
+        }
         if list_name(&self.kind).is_none() {
             return;
         }
@@ -408,6 +439,18 @@ impl Dialog {
             return (evs, Act::None);
         }
         let evs = self.win.handle(input);
+        if let Some(o) = &mut self.options {
+            let a = o.input(&mut self.win, gui, vfs, input, &evs);
+            self.win.layout(self.size.0, self.size.1);
+            if a != crate::optionswin::OptionsAct::None {
+                return (evs, Act::Options(a));
+            }
+        }
+        if let Some(q) = &mut self.quests {
+            if q.input(&self.win, input) {
+                self.refresh(gui, vfs);
+            }
+        }
         // List rows: a press selects; a second press on the same row soon
         // after is the double click (MT_ITEM_DBL_CLICK).
         if let (Input::Down { x, y, .. }, Some(l)) = (input, list_name(&self.kind)) {
@@ -457,6 +500,8 @@ impl Dialog {
                 },
                 ("CloseWindow" | "MissionLoadBackAction", _) => Act::Close,
                 ("IngameSaveMissionAction", _) => Act::OpenSave,
+                // but_options of MENU_INGAME and MENU_MAIN.
+                ("IngameOpenOptionsAction" | "OpenOptionsWindowAction", _) => Act::Open("OPTIONS".into()),
                 ("IngameLoadMissionAction", _) => Act::OpenLoad,
                 ("MissionRestartAction", _) => Act::Restart,
                 ("OpenMainMenuAction", _) => Act::MainMenu,

@@ -43,6 +43,11 @@ impl Audio {
         }
     }
 
+    /// The player's volumes (`m2_audio` of the options).
+    pub fn apply_options(&self, o: &m2_audio::defs::AudioOptions) {
+        self.with(|e| e.apply_options(o));
+    }
+
     /// An interface sound by its GUI name (`PUSH_BUTTON`).
     pub fn ui(&self, name: &str) {
         let path = format!("interface/gui_button/{}", name.to_ascii_lowercase());
