@@ -89,6 +89,10 @@ pub struct DefData {
     /// `.citizen_options` (reader 0x63ff30): the castle and market panels'
     /// citizen rows (`LIST_sitizens`, 0x5d6520).
     pub citizens: Vec<m2_game::behaviour::data::CitizenInfo>,
+    /// The hit splash: fx name (empty = none) and bone.
+    pub splash: (String, String),
+    /// `entityspawner` (the trading post's caravans).
+    pub crowd: Option<super::caravan::Crowd>,
 }
 
 impl DefData {
@@ -117,6 +121,8 @@ pub struct Defs {
     pub decour: Rc<Decour>,
     /// `set/inventory/bottles.set`.
     pub bottles: Rc<Bottles>,
+    /// `unit_artefacts.xml`, `unit_elixirs.xml`, `unit_enchants.xml`.
+    pub perk_items: Rc<m2_game::items::PerkItems>,
     /// `Healing time` of the shops' `rest` commodity (seconds to heal fully
     /// inside a building; CommodityRest 0x442bd0).
     pub rest_healing_time: f32,
@@ -193,6 +199,7 @@ impl Defs {
             perks: Rc::new(PerkDb::load(vfs).unwrap_or_default()),
             decour: Rc::new(Decour::load(vfs).unwrap_or_default()),
             bottles: Rc::new(Bottles::load(vfs)),
+            perk_items: Rc::new(m2_game::items::PerkItems::load(vfs)),
             rest_healing_time,
         }
     }
@@ -251,6 +258,17 @@ impl Defs {
                 }
             }
         }
+        // Actions a hero can buy (CommodityAction, BuyActionOrderCallback
+        // 0x585ac0 -> ActionManager::Add 0x70d110): every action whose
+        // `Units` list names this def (0x70c7b0), switched off until bought.
+        let mut buyable: Vec<&ActionDef> = self.actions.actions.values().filter(|a| a.units.iter().any(|u| u.eq_ignore_ascii_case(&def.name))).collect();
+        buyable.sort_by(|a, b| a.name.cmp(&b.name));
+        for a in buyable {
+            if !actions.iter().any(|x| x.name.eq_ignore_ascii_case(&a.name)) {
+                actions.push(a.clone());
+                actions_on.push(false);
+            }
+        }
         let items = initial_items(&def);
         let item_cache = cache_of(&items, &self.decour);
         let anims = if actions.is_empty() { AttackAnims::default() } else { AttackAnims::load(vfs, &def) };
@@ -296,6 +314,16 @@ impl Defs {
             parts_builder: def.component("parts_builder").is_some(),
             grave: def.component("grave_extender").is_some(),
             citizens: find_node(&def.nodes, ".citizen_options").map(|n| m2_game::behaviour::data::CitizenOptionsDef::parse(n).infos).unwrap_or_default(),
+            crowd: def.component("entityspawner").and_then(super::caravan::Crowd::from_node),
+            splash: {
+                // SplashHitProperty (`splash_hit`, ctor 0x566530, reader
+                // 0x566770): fx `name` on bone `place`, by default
+                // `blood_splash` on `chest_fx_point`; 14 unit defs and three
+                // property incs set it (`.splash_hit`), `name ""` = none.
+                let n = find_node(&def.nodes, ".splash_hit");
+                let get = |k: &str| n.and_then(|n| n.child(k)).and_then(|c| c.value(0)).and_then(Value::as_str).map(str::to_owned);
+                (get("name").unwrap_or_else(|| "blood_splash".into()), get("place").unwrap_or_else(|| "chest_fx_point".into()))
+            },
         })
     }
 }

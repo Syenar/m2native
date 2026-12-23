@@ -262,7 +262,20 @@ impl World {
         if !t.alive || !a.alive {
             return false;
         }
-        let act = a.def.actions[action].clone();
+        let mut act = a.def.actions[action].clone();
+        // Attack enchants on the worn weapon (0x4a2010 from 0x4a3820, harm
+        // actions only): each perk the action does not already add joins
+        // its effects as an addPerk, at most 8 effects.
+        if act.alignment == Alignment::Harm {
+            for p in m2_game::items::weapon_perks(&a.fighter.items) {
+                if act.effects.len() >= 8 {
+                    break;
+                }
+                if !act.effects.iter().any(|e| matches!(e, Effect::AddPerk(x) if x.eq_ignore_ascii_case(p))) {
+                    act.effects.push(Effect::AddPerk(p.to_owned()));
+                }
+            }
+        }
         let Some(att) = a.fighter.rpg.clone() else { return false };
         let tgt = t.fighter.rpg.clone().unwrap_or_else(no_rpg);
         let mut tgt_l = tgt.clone();

@@ -51,8 +51,7 @@
 //!   `f32(((level - 1) * k2 + 1) * k1 * hire)`, at most 3 lords present.
 //!
 //! [I] marks what the port simplifies: the facing test before a pickup,
-//! the weapon, elixir and artefact chest items (the draws are made, the
-//! items are not given), the fog test of the loot candidates, the ring of
+//! the fog test of the loot candidates, the ring of
 //! the casting wait.
 
 use std::collections::BTreeMap;
@@ -88,6 +87,8 @@ pub struct Consts {
     pub chest_potion: i32,
     pub chest_armour_1: i32,
     pub chest_armour_2: i32,
+    pub chest_weapon_1: i32,
+    pub chest_weapon_2: i32,
     pub resurrect_k1: f32,
     pub resurrect_k2: f32,
     pub lord_k1: f32,
@@ -98,6 +99,8 @@ pub struct Consts {
     pub party_accelerate: f32,
     pub party_tranquillity: f32,
     pub present_prize: f32,
+    /// `set/caravans.set` (0x4e87e0).
+    pub caravans: Vec<m2_game::behaviour::data::CaravanIncome>,
 }
 
 impl Default for Consts {
@@ -111,6 +114,8 @@ impl Default for Consts {
             chest_potion: 43,
             chest_armour_1: 50,
             chest_armour_2: 30,
+            chest_weapon_1: 50,
+            chest_weapon_2: 30,
             resurrect_k1: 1.0,
             resurrect_k2: 0.5,
             lord_k1: 1.0,
@@ -121,6 +126,7 @@ impl Default for Consts {
             party_accelerate: 15.0,
             party_tranquillity: 10.0,
             present_prize: 17.0,
+            caravans: Vec::new(),
         }
     }
 }
@@ -136,6 +142,8 @@ impl Consts {
             chest_potion: s.i32("m2RandomChestPotionPossibility"),
             chest_armour_1: s.i32("m2RandomChestArmour1Possibility"),
             chest_armour_2: s.i32("m2RandomChestArmour2Possibility"),
+            chest_weapon_1: s.i32("m2RandomChestWeapon1Possibility"),
+            chest_weapon_2: s.i32("m2RandomChestWeapon2Possibility"),
             resurrect_k1: s.f32("m2ResurrectCostCoefficient_1"),
             resurrect_k2: s.f32("m2ResurrectCostCoefficient_2"),
             lord_k1: s.f32("m2LordCostCoefficient_1"),
@@ -146,6 +154,7 @@ impl Consts {
             party_accelerate: s.f32("m2Party_AccelerateRadius"),
             party_tranquillity: s.f32("m2Party_TranquillityRadius"),
             present_prize: s.f32("m2Radius_PresentPrize"),
+            caravans: vfs.read("set/caravans.set").ok().and_then(|b| m2_game::behaviour::data::parse_caravans(&b).ok()).unwrap_or_default(),
         }
     }
 }
@@ -257,6 +266,8 @@ pub struct Heroes {
     pub relays: Vec<(Id, bool, Id)>,
     /// The campaign's lords (the profile record), set by the campaign.
     pub roster: LordRoster,
+    /// Next crowd time of each building with an `entityspawner` (ms).
+    pub crowds: BTreeMap<Id, i64>,
     #[serde(skip)]
     pub c: Consts,
 }
@@ -378,14 +389,9 @@ impl World {
         let shares = lt::Shares { armour: c.chest_armour, weapon: c.chest_weapon, elixir: c.chest_elixir, potion: c.chest_potion };
         let given = match lt::share(&mut self.rng, &shares) {
             Share::Armour => self.chest_armour(hero),
-            Share::Weapon => {
-                // 0x414330 [I]: its grade draw only, no weapon given.
-                self.rng.next_raw();
-                false
-            }
-            // 0x414050 / 0x414880 [I]: the port carries no elixirs or
-            // artefacts (their draws are not made).
-            Share::Elixir | Share::Artefact => false,
+            Share::Weapon => self.chest_weapon(hero),
+            Share::Elixir => self.chest_elixir(hero),
+            Share::Artefact => self.chest_artefact(hero),
             Share::Potion => self.chest_potion(hero),
         };
         let _ = loot;
@@ -418,6 +424,101 @@ impl World {
             return false;
         }
         self.give_item(hero, Item::Armour { class, grade });
+        true
+    }
+
+    /// 0x414330: draw a grade g (1, 2 or 3 by the Weapon1/2 shares) and
+    /// take g + 1; the first worn weapon whose name's last character reads
+    /// (as a number, `FromString`, 0 for a letter) below it is swapped for
+    /// the weapon with that last character replaced by g + 1, when the
+    /// decour defines it (0x711db0): the old weapon and every non-static
+    /// enchant leave, the new one is added and activated.
+    fn chest_weapon(&mut self, hero: Id) -> bool {
+        let (p1, p2) = (self.heroes.c.chest_weapon_1, self.heroes.c.chest_weapon_2);
+        let grade = m2_game::loot::armour_grade(&mut self.rng, p1, p2) + 1;
+        let Some(e) = self.ents.get(&hero) else { return false };
+        let Some(name) = e.fighter.items.iter().find_map(|i| match i {
+            Item::Weapon(n) => Some(n.clone()),
+            _ => None,
+        }) else {
+            return false;
+        };
+        let Some(last) = name.chars().last() else { return false };
+        let have = last.to_digit(10).map_or(0, |d| d as i32);
+        if have >= grade {
+            return false;
+        }
+        let new = format!("{}{}", &name[..name.len() - last.len_utf8()], grade);
+        let Some(w) = self.defs.decour.weapon(&new) else { return false };
+        let item = Item::Weapon(w.name.clone());
+        self.give_item(hero, item);
+        true
+    }
+
+    /// 0x414050: the elixir needs 11..19 (not 18, antipoison) whose
+    /// Purchaser level is below 3 (max, high, medium) are the candidates;
+    /// none: nothing (no draw). One draw picks a need; when the Purchaser
+    /// wants more of it (0x4fb180) a second draw picks one of the
+    /// `unit_elixirs.xml` elixirs of that type, which goes into the
+    /// inventory (not drunk).
+    fn chest_elixir(&mut self, hero: Id) -> bool {
+        let Some(e) = self.ents.get(&hero) else { return false };
+        let Some(p) = e.def.purchaser.clone() else { return false };
+        let needs: Vec<usize> = (11..20).filter(|&t| t != 18 && p.level[t] < 3).collect();
+        if needs.is_empty() {
+            return false;
+        }
+        let t = needs[((self.rng.next_raw() >> 8) % needs.len() as u32) as usize];
+        let kind = (t - 11) as u8;
+        let have = e.fighter.items.iter().filter(|i| matches!(i, Item::Elixir { kind: k, .. } if *k == kind)).count() as i32;
+        let limit = p.limit[t];
+        if limit < 1 || have >= limit {
+            return false;
+        }
+        let list: Vec<Item> = self
+            .defs
+            .perk_items
+            .elixirs
+            .iter()
+            .filter(|x| x.1 == kind)
+            .map(|(n, k, pk)| Item::Elixir { name: n.clone(), kind: *k, perk: pk.clone() })
+            .collect();
+        if list.is_empty() {
+            return false;
+        }
+        let item = list[((self.rng.next_raw() >> 8) % list.len() as u32) as usize].clone();
+        self.give_item(hero, item);
+        true
+    }
+
+    /// 0x414880: the candidates are the artefact offers of every shop
+    /// (0x4159e0: shops.set order, version 0 only, at most 64); one draw
+    /// picks one; a hero who already carries it gets nothing, else it is
+    /// added and activated (0x47c530). No price is paid.
+    fn chest_artefact(&mut self, hero: Id) -> bool {
+        use m2_game::economy::trading::{CommodityKind, CommodityType, Version};
+        let names: Vec<String> = self
+            .shops
+            .shops
+            .iter()
+            .flat_map(|s| s.list(CommodityType::Artefact))
+            .filter(|c| c.version == Version::Original)
+            .filter_map(|c| match &c.kind {
+                CommodityKind::Artefact { artefact, .. } => Some(artefact.clone()),
+                _ => None,
+            })
+            .take(64)
+            .collect();
+        if names.is_empty() {
+            return false;
+        }
+        let name = names[((self.rng.next_raw() >> 8) % names.len() as u32) as usize].clone();
+        let Some(e) = self.ents.get(&hero) else { return false };
+        if e.fighter.items.iter().any(|i| matches!(i, Item::Artefact { name: n, .. } if n.eq_ignore_ascii_case(&name))) {
+            return false;
+        }
+        let Some(item) = self.defs.perk_items.item(&name).filter(|i| matches!(i, Item::Artefact { .. })) else { return false };
+        self.give_item(hero, item);
         true
     }
 

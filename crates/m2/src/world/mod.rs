@@ -16,6 +16,7 @@
 
 pub mod ability;
 pub mod build;
+pub mod caravan;
 pub mod ai;
 pub mod defs;
 pub mod fog;
@@ -1122,6 +1123,7 @@ impl World {
         }
         quest::quant(self, now);
         self.spawners(delta);
+        self.crowds(now);
         self.production(delta);
         self.research(delta);
         self.combat_quant(now, delta);
