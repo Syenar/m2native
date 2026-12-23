@@ -42,8 +42,14 @@ output. Rebuild the open list with a grep for `[unconfirmed]` and `[I]` over `do
 | docs/simulation.md:1153 | confirmed [O] | ev_71054807 | relation enum |
 | docs/simulation.md:672 | recorded [R] | ev_203f594aff53939f13cb9632cb0dc82791379b462d31710decb340464accb363 + oracle_pnet | clip keeps outside |
 | docs/simulation.md:693 | recorded [R] | ev_564694c356117091fdd67d0a201477030d6883b0ed76f3cf380a1417b326888b + oracle_pnet | BSP reads synced randomizer |
+| docs/simulation.md:664 | recorded [R] | ev_da2e6a7959a6a844123a804901443d98c1d1b03276f16e23d8bd30c75ccd760f + oracle_pnet | factor = 1 + sum(1+T+S) |
+| docs/missions.md:111 | corrected in code (with test) | ev_9c29a7d2fe32c7ef7d63d0b12ec6330e7b49feba78a7d9ad45795bca615ab0cf | Building exist: completely_built + missing zone fixed in port, test building_exist_completely_built |
+| docs/simulation.md:754 | confirmed [O] + recorded [R] | ev_c8a71d2ce9d223ef621934d7870072eb0ecedd4ad2c652bfcac65c24177d1d69 + oracle_netedit | block range from Construct box of bounding object |
+| docs/gameplay.md:2534 | recorded [R] | record_pmlag.js pid 996 (16/16 one PM quant later) | PM lag |
+| docs/gameplay.md:3903 | recorded [R] | (same) | PM lag table |
+| docs/gameplay.md:2602 | confirmed [O] | ev_5542d0ca31ebd69549c4f7e2e3c84b4aaba059d71a156609783d58a4d0eaddb7 | disabled due entry pending forever; port matches |
 
-No code change was needed: each correction was in the docs only, and the port already behaved as the exe does.
+One code change: `Building exist` now follows `completely_built` and fails on a named zone that is not found (`crates/m2/src/world/script.rs`, test `building_exist_completely_built`). Every other correction was in the docs only.
 
 ## Still open
 
@@ -52,9 +58,7 @@ Why the items are still open, by area:
 - **render/, video, audio, ui** (cosmetic): the code is in render.dll, video.dll, mss.dll and the UI module. Each one needs its own REA
   target. The shared MCP session holds Majesty2.exe, and a cold REA CLI import costs about 11 minutes per call, so these
   were left for later. They do not affect gameplay outcomes.
-- **simulation.md, scene-side items** (colliders, BSP, path cost): the code is in scene.dll. The bit-exact oracle tests
-  (`oracle_pnet`, `oracle_cost`) already match the recordings, so these are effectively [R], but the docs keep the tag
-  until a live scene.dll REA call is recorded.
+- **simulation.md, scene side**: 798 and 812 describe when the port applies network edits, a lockstep design choice (the game applies them at the next path query). 814 (zone placement by facing) needs a recording of zone vertices in play. 822 (eGrider grid unused) needs a survey of entities without a profile slot.
 - **gameplay.md**: the rest are consequences of observed code that only a run can show (orphan orders, PM lag, preview
   flag owner, rounding-only removals, the hero-hire payer through `RecruitHeroUserAction`), or port approximations that
   are kept on purpose.
@@ -91,9 +95,7 @@ Why the items are still open, by area:
 | docs/gameplay.md:2143 | Sewers (`Game::Sewers`, vt 0x896f50, size 0x4c; a Game::Guil | I | open | "model not found". [U] who sends GotoNextUpgrade to sewers. [I] the new entity's own NC_Spawn may run |
 | docs/gameplay.md:2267 | Global program DB [O] | I | open | - **Lookup.** By name, through 0x6888c0. I assume the match is exact [I]. |
 | docs/gameplay.md:2523 | Order flow after the order is accepted (production.rs) | I | open | - If the queue is full, the request is deleted but the trade order is left placed. [I] That orphan order still completes. |
-| docs/gameplay.md:2534 | Order flow after the order is accepted (production.rs) | I | open | - [I] The PM is a scene manager, so it sees a completion one quant after the seller. |
 | docs/gameplay.md:2578 | Guild unit lists (residents.rs) [O] | I | open | - No compaction of guild lists was found [I]. |
-| docs/gameplay.md:2602 | KeepPopulation [O] | I | open | - A due entry (time != 0 and time <= now) gets time 0. When enabled it is spawned with 0x68ca70 and erased. When disabled it stays and keeps counting as pend... |
 | docs/gameplay.md:2630 | DelayedUnitUpgrade and TemporaryActionHolder (upgrade.rs) [O | I | open | - **Update 0x5658b0:** elapsed = f32(sum). If sum >= life, the action is removed (0x70c900) and the fx deleted. Then 0x5663d0 drops records with life <= elap... |
 | docs/gameplay.md:2648 | Research (research.rs) [O] | I | open | - The trade order and the Inventor run side by side [I]. |
 | docs/gameplay.md:2765 | Casting | I | skipped (other agent: 6.19/7.5/7.4.2) | grave 2 or 3. [I] The port codes 3 own kingdom, 1 at war, 0 otherwise. |
@@ -124,14 +126,12 @@ Why the items are still open, by area:
 | docs/gameplay.md:3482 | 8. Runtime recordings | unconfirmed | open | - The synced generator is `xRnd::randomizer` (pointer at IAT 0x87d0d0: +0 state, +4 counter); log state and counter at every hook so the draw order can be re... |
 | docs/gameplay.md:3675 | 8.2.4 Open questions to answer while recording | unconfirmed | open | REA evidence (8.2): 0x426f90 asm ev_43aefa33aa1d8d100734a58d75a665650cde7b544200397268066aee62d103c3 (0x4270ef `fldz` then `fcomp [esi+ebp*8]`, 0x4270f9 `jp`... |
 | docs/gameplay.md:3788 | 8.3.9 Not hookable from here | unconfirmed | open | REA evidence (8.3): 0x427052/0x427056/0x4270e9 (`call eax`, 2 bytes)/0x4270ff in ev_43aefa33aa1d8d100734a58d75a665650cde7b544200397268066aee62d103c3; 0x4c1d9... |
-| docs/gameplay.md:3903 | 8.4.3 Hiring and production | I | open | \| 0x57df70 \| queue key, front uid, IsDone result \| PM lag of one quant [I] \| |
 | docs/gameplay.md:3916 | 8.4.3 Hiring and production | unconfirmed | open | REA evidence (8.4): GuardPoint 0x56e280 asm ev_f1fb4ecfbda6112e207d70423b5f6000359389a1e2b5b3dbfe0a07e5b2703c8e (0x56e2e3, 0x56e2e5, returns 0x56e3c8/0x56e3d... |
 | docs/gameplay.md:4006 | 8.5.3 Treasury, income, death and rewards | I | open | \| upgrade gold \| 0x564720 \| `push 0x82641c` at 0x564722 (5 bytes); present flag set by `call 0x4b0fe0` at 0x564aa3, then `fld [0xacb5c4]` at 0x564aa8 and ... |
 | docs/missions.md:94 | 3. Quests (`Game::SC_Quest`) [O] | I | open | one, so it never fails. [I] Under the empty-is-true rule of 0x6664f0 such a |
 | docs/missions.md:103 | 4. Terms (conditions) | I | open | \| `Mission start` \| true once the mission runs \| [I] event 0x331e \| |
 | docs/missions.md:105 | 4. Terms (conditions) | I | open | \| `Trigger complete {trigger}` \| the trigger is on \| [I] \| |
 | docs/missions.md:109 | 4. Terms (conditions) | I | open | \| `Arrival {Observe type ...} {zone} {count}` \| Player unit / Tagged entity / Entity model in the zone, at least `count` \| tagged 0x6faea0 [O]; others [I] \| |
-| docs/missions.md:111 | 4. Terms (conditions) | I | open | \| `Building exist {kingdom} {building} {count} {operation} {zone} {completely_built}` \| count of the kingdom's buildings compared with `count` \| [I] \| |
 | docs/missions.md:112 | 4. Terms (conditions) | I | open | \| `Tags count`, `Check health`, `Check player gold`, `Counter {type raw}` \| counts compared with `Operation` \| [I] \| |
 | docs/missions.md:113 | 4. Terms (conditions) | I | open | \| `Counter {type days} {count} {current}` \| days since first checked + `current` ≥ `count` \| [I] \| |
 | docs/missions.md:115 | 4. Terms (conditions) | I | open | \| `Randomization`, `Autolaunch` \| true \| [I] \| |
@@ -201,24 +201,22 @@ Why the items are still open, by area:
 | docs/simulation.md:359 | 1.15 Multiplayer lockstep (server-authoritative; 1 turn = 1  | I | open | **Effective MP step [I]:** between 7 and 70 ms, identical on all peers. `speedScale` stays 1.0 because `BeginSpeed` is gated in MP. The q-1 time quirk still ... |
 | docs/simulation.md:364 | 1.16 Open tick questions | I | open | - [U] The runtime x87 precision control word (PC53 is [I]). |
 | docs/simulation.md:487 | 2.4 PathHandle state machine [O] | I | open | [I] As a result, turning in place happens almost only at path start and after repaths. |
-| docs/simulation.md:664 | 3.3 Obstacles [O] | I | open | - [I] The effective cost multiplier inside emitted terrain is `2 + T + S`, versus 1 on plain ground. Shipped values: 3.25 at 28-34°, 3.5 for shallow water. |
 | docs/simulation.md:699 | 3.5 Dynamic updates [O] | unconfirmed | open | the real game; **[unconfirmed]** = inferred, not seen. |
-| docs/simulation.md:754 | 3.5 Dynamic updates [O] | unconfirmed | open | - [unconfirmed] The block range of an **actor's** polygon zone comes from the |
-| docs/simulation.md:798 | 3.5 Dynamic updates [O] | I | open | - [I] Buildings in the port are raised at spawn; a quanted building in |
-| docs/simulation.md:812 | 3.5 Dynamic updates [O] | unconfirmed | open | next quant, not at the next query: **[unconfirmed]** timing, the same |
-| docs/simulation.md:814 | 3.5 Dynamic updates [O] | unconfirmed | open | building's facing as `pos + x*fwd + y*side` [unconfirmed]. The edited |
-| docs/simulation.md:822 | 3.6 Queries [O] | I | open | - Otherwise `GetFullPath`: the network if `slot >= 0`, else the eGrider grid (unused with shipped data [I]). |
-| docs/simulation.md:972 | 4.1 RPG stats [O] | I | open | - **Tunable:** `m2LevelUpSpeed` is 1.0 in code; the shipped `m2gameconst.con` sets 6 ([I] how the `.con` is applied). |
-| docs/simulation.md:1051 | 4.5 Execute, selection, ActionManager, Attacker [O] | I | open | - [I] There is no fixed attack interval: cadence is animation timing plus AI latency. |
-| docs/simulation.md:1127 | 4.10 Port in the playable game (`crates/m2/src/world/fight.r | I | open | zero [I]), Level (def `Level` block), perks, per-action cooldowns, the swing in |
-| docs/simulation.md:1147 | 4.11 Open combat questions | I | open | - [I] Target choice in the port is the nearest attackable enemy, not the allure order. |
-| docs/simulation.md:1151 | 4.11 Open combat questions | unconfirmed | open | - [unconfirmed] The ruin's look for its 6 s (section 4.8a); the port shows the fallen pieces. |
-| docs/simulation.md:1167 | 5.1 Clock and order | I | open | - [I] Per-quant order, from observed bucket and notify order: |
-| docs/simulation.md:1200 | 5.3 `eStateAnimator` [O] | I | open | - [I] **End timing:** at a constant step `s = fps*dt*speed`, the end is detected on tick `floor(L/s) + 1` after start. |
-| docs/simulation.md:1241 | 5.7 eFsm core [O] | I | open | - [I] The gated FootMover re-sends `'move'` every tick, which can cut `pose_to_*` blends short. |
-| docs/simulation.md:1254 | 6. Per-quant order summary | I | open | Order inside one `NextQuant`. [O] except where marked [I]. |
-| docs/simulation.md:1267 | 6. Per-quant order summary | I | open | 6. **NC 9 to all quantables**: Behaviour (AI cadence), FootMover (locomotion), AnimationsFSM (FSM, events, deferred requests), ActionManager watchdog, Missil... |
-| docs/simulation.md:1308 | 7. Implementation plan for the `m2-sim` crate | I | open | - Segment clipping (start with an [I] inside-removal, behind a flag). |
+| docs/simulation.md:797 | 3.5 Dynamic updates [O] | I | open | - [I] Buildings in the port are raised at spawn; a quanted building in |
+| docs/simulation.md:811 | 3.5 Dynamic updates [O] | unconfirmed | open | next quant, not at the next query: **[unconfirmed]** timing, the same |
+| docs/simulation.md:813 | 3.5 Dynamic updates [O] | unconfirmed | open | building's facing as `pos + x*fwd + y*side` [unconfirmed]. The edited |
+| docs/simulation.md:821 | 3.6 Queries [O] | I | open | - Otherwise `GetFullPath`: the network if `slot >= 0`, else the eGrider grid (unused with shipped data [I]). |
+| docs/simulation.md:971 | 4.1 RPG stats [O] | I | open | - **Tunable:** `m2LevelUpSpeed` is 1.0 in code; the shipped `m2gameconst.con` sets 6 ([I] how the `.con` is applied). |
+| docs/simulation.md:1050 | 4.5 Execute, selection, ActionManager, Attacker [O] | I | open | - [I] There is no fixed attack interval: cadence is animation timing plus AI latency. |
+| docs/simulation.md:1126 | 4.10 Port in the playable game (`crates/m2/src/world/fight.r | I | open | zero [I]), Level (def `Level` block), perks, per-action cooldowns, the swing in |
+| docs/simulation.md:1146 | 4.11 Open combat questions | I | open | - [I] Target choice in the port is the nearest attackable enemy, not the allure order. |
+| docs/simulation.md:1150 | 4.11 Open combat questions | unconfirmed | open | - [unconfirmed] The ruin's look for its 6 s (section 4.8a); the port shows the fallen pieces. |
+| docs/simulation.md:1166 | 5.1 Clock and order | I | open | - [I] Per-quant order, from observed bucket and notify order: |
+| docs/simulation.md:1199 | 5.3 `eStateAnimator` [O] | I | open | - [I] **End timing:** at a constant step `s = fps*dt*speed`, the end is detected on tick `floor(L/s) + 1` after start. |
+| docs/simulation.md:1240 | 5.7 eFsm core [O] | I | open | - [I] The gated FootMover re-sends `'move'` every tick, which can cut `pose_to_*` blends short. |
+| docs/simulation.md:1253 | 6. Per-quant order summary | I | open | Order inside one `NextQuant`. [O] except where marked [I]. |
+| docs/simulation.md:1266 | 6. Per-quant order summary | I | open | 6. **NC 9 to all quantables**: Behaviour (AI cadence), FootMover (locomotion), AnimationsFSM (FSM, events, deferred requests), ActionManager watchdog, Missil... |
+| docs/simulation.md:1307 | 7. Implementation plan for the `m2-sim` crate | I | open | - Segment clipping (start with an [I] inside-removal, behind a flag). |
 | docs/ui.md:29 | Where the interface lives | unconfirmed | open | [unconfirmed]. (The exe itself also links `xUi` classes, such as |
 | docs/ui.md:158 | Layout | unconfirmed | open | borders grow it (inferred from the property names) [unconfirmed]. |
 | docs/ui.md:227 | Drawing | unconfirmed | open | of a paragraph"; that is inferred [unconfirmed]. |

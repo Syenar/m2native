@@ -72,6 +72,7 @@ other windows.
     | `record_repair.js` | health adds (peasant repair, damage), magic construction regrowth, fire thresholds, upgrade start | `oracle_repair` (`M2_REPAIR_RECORDING`) |
     | `record_hire.js` | seller order payment, trade progress, hero hire completion, spawn placement and push-out | `oracle_hire` (`M2_HIRE_RECORDING`) |
     | `record_shop.js` | every order copy (0x582b90, the queued 0x57d390 / 0x57d620 / 0x57d8b0, the Purchaser's 0x4fe980..0x4ff8e0) with tag, price, buyer, payer and seller account before and after; Purchaser needs order and choice; inventory adds and removes; health and mana potion drinks; income bonus set and daily income with the bonus; upgrade per-day adds | `oracle_shop` (`M2_SHOP_RECORDING`, `;`) |
+    | `record_pmlag.js` | seller order completion vs the ProductionManager's IsDone, per quant | none (docs/gameplay.md 6.18 step 5) |
     | `record_netedit.js` | path network edits: obstacle inserts and removals, the rebuild queue and its applies, block rebuilds, terrain changes, disables; every 5 s, walker probes (eHandle(entity) by caller, PassageCost with a walker, the walker IsPassable/Try paths) | `oracle_netedit` in m2-sim (`M2_NETEDIT_RECORDING`, `;`) |
 
     `record_areas.js` has a walker mode: create the empty file

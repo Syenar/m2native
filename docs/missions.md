@@ -108,14 +108,14 @@ an empty defeat condition was not found **[U]**.
 | `inverse` on a term | the result is negated (`{! ...}` prefix) | 0x6fd0c0 [O] |
 | `Arrival {Observe type ...} {zone} {count}` | Player unit / Tagged entity / Entity model in the zone, at least `count` | tagged 0x6faea0 [O]; others [I] |
 | `Arrival {Observe type "Named entity"}` | zone not found → **true**; no name → any entity in the zone | 0x6fab70 [O] |
-| `Building exist {kingdom} {building} {count} {operation} {zone} {completely_built}` | count of the kingdom's buildings compared with `count` | [I] |
+| `Building exist {kingdom} {building} {count} {operation} {zone} {completely_built}` | the number of the kingdom's buildings of that raw type (scene building list 0xacad98; with a zone, those whose position is inside it), compared as unsigned integers with `count`. A finished building and one being upgraded always count; one under its first construction counts only when `completely_built` is off. Unknown kingdom, or a named zone that is not found: error and false. | 0x6eea00 [O] (MCP procedure_assembly ev_9c29a7d2fe32c7ef7d63d0b12ec6330e7b49feba78a7d9ad45795bca615ab0cf) |
 | `Tags count`, `Check health`, `Check player gold`, `Counter {type raw}` | counts compared with `Operation` | [I] |
 | `Counter {type days} {count} {current}` | days since first checked + `current` ≥ `count` | [I] |
 | `Random {MaxRndValue} {Operation} {Value}` | a draw in 1..=MaxRndValue compared with Value | [I: range] |
 | `Randomization`, `Autolaunch` | true | [I] |
 
 Operations in the data: `==` (365), `<<=` (48), `>=` (43), `<<` (3), `!=`
-(1); `<<` is "less than" [O]: the comparer 0x6ebb60 knows `==`, `!=`, `>`, `<<`, `>=`, `<<=` and returns `value < count` for `<<` (`>` is a single character; `>=` is false on NaN). Its only caller is 0x6eba30, which passes the measured value first (MCP procedure_callers ev_3f09fcbab6c3e660f57011fd9b1de98f653e078bf1333ec23ec66379fb8da6e7; bodies in exe-decomp 0x6ebb60.c, 0x6eba30.c). `Building exist` (0x6eea00) tests the same six strings, but its decompile loses the count compare [U].
+(1); `<<` is "less than" [O]: the comparer 0x6ebb60 knows `==`, `!=`, `>`, `<<`, `>=`, `<<=` and returns `value < count` for `<<` (`>` is a single character; `>=` is false on NaN). Its only caller is 0x6eba30, which passes the measured value first (MCP procedure_callers ev_3f09fcbab6c3e660f57011fd9b1de98f653e078bf1333ec23ec66379fb8da6e7; bodies in exe-decomp 0x6ebb60.c, 0x6eba30.c). `Building exist` (0x6eea00) tests the same six strings and compares the building count unsigned (`==` SETZ, `!=` SETNZ, `>` SETA, `<<` SETC, `>=` SETNC, `<<=` SETBE; any other string leaves false) [O] (ev_9c29a7d2fe32c7ef7d63d0b12ec6330e7b49feba78a7d9ad45795bca615ab0cf). Port (`crates/m2/src/world/script.rs`): follows `completely_built` and the missing-zone rule; it still counts any kingdom when the kingdom name does not resolve, and also matches a building class, where the game wants the exact raw type.
 
 ## 5. Commands
 
