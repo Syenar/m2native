@@ -436,9 +436,41 @@ impl SaveStore {
     }
 }
 
+/// The lords of each campaign (the game keeps a `Lords` block per campaign
+/// record of the profile, printed by 0x4ad180): `lords/<campaign>.json`.
+impl SaveStore {
+    fn lords_file(&self, campaign: &str) -> PathBuf {
+        let safe: String = campaign.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+        self.profile.join("lords").join(format!("{safe}.json"))
+    }
+
+    pub fn lords(&self, campaign: &str) -> m2_game::lords::LordRoster {
+        std::fs::read(self.lords_file(campaign)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn set_lords(&self, campaign: &str, roster: &m2_game::lords::LordRoster) -> Result<()> {
+        let f = self.lords_file(campaign);
+        std::fs::create_dir_all(f.parent().unwrap())?;
+        std::fs::write(f, serde_json::to_vec_pretty(roster)?)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lords_are_kept_per_campaign() {
+        let dir = std::env::temp_dir().join(format!("m2-lords-{}", std::process::id()));
+        let store = SaveStore::at(dir.clone());
+        let mut r = m2_game::lords::LordRoster::default();
+        r.commit(m2_game::lords::LordRecord { mission: "12_trade_posts".into(), name: "Ronald".into(), level: 3, ..Default::default() });
+        store.set_lords("Campaign_01", &r).unwrap();
+        assert_eq!(store.lords("Campaign_01"), r);
+        assert!(store.lords("Campaign_Exp_01").lords.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn info(name: &str, method: SaveMethod, t: [u32; 6]) -> SaveInfo {
         SaveInfo {

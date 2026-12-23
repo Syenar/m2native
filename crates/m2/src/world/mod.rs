@@ -20,6 +20,7 @@ pub mod ai;
 pub mod defs;
 pub mod fog;
 pub mod fight;
+pub mod heroes;
 pub mod items;
 pub mod magic;
 pub mod mstate;
@@ -214,6 +215,26 @@ pub enum Command {
     Cast { kingdom: u8, spell: String, x: f32, y: f32, target: Option<Id> },
     /// The local player closed a script's message box (CloseM2MsgBox).
     CloseMessage,
+    /// The local player skipped the cut-scene (Escape, Enter or Space).
+    SkipCinematic,
+    /// RessurectHeroUserAction: `kingdom` pays to raise dead `hero` at
+    /// `graveyard` (`heroes`).
+    Resurrect { graveyard: Id, hero: Id, kingdom: u8 },
+    /// GatherPartyUserAction: the tavern starts casting a party.
+    GatherParty { tavern: Id },
+    /// AddPartyMemberUserAction / RemovePartyMemberUserAction.
+    AddPartyMember { tavern: Id, hero: Id },
+    RemovePartyMember { tavern: Id, hero: Id },
+    /// ClearPartyUserAction.
+    ClearParty { tavern: Id },
+    /// RandomFillPartyUserAction (the shuffle uses the synced generator).
+    RandomFillParty { tavern: Id },
+    /// ApprovePartyUserAction: make the party (`ok`) or cancel the casting.
+    ApproveParty { tavern: Id, ok: bool },
+    /// DisbandPartyUserAction.
+    DisbandParty { kingdom: u8, party: u32 },
+    /// SummonSelectedLord: the lord of `mission` comes out of `hall`.
+    SummonLord { hall: Id, mission: String },
 }
 
 /// Little-endian reader of a command's bytes.
@@ -312,6 +333,44 @@ impl Command {
                 v.extend_from_slice(&target.unwrap_or(u32::MAX).to_le_bytes());
             }
             Command::CloseMessage => v.push(30),
+            Command::SkipCinematic => v.push(31),
+            Command::Resurrect { graveyard, hero, kingdom } => {
+                v.push(40);
+                v.extend_from_slice(&graveyard.to_le_bytes());
+                v.extend_from_slice(&hero.to_le_bytes());
+                v.push(*kingdom);
+            }
+            Command::GatherParty { tavern } => {
+                v.push(41);
+                v.extend_from_slice(&tavern.to_le_bytes());
+            }
+            Command::AddPartyMember { tavern, hero } | Command::RemovePartyMember { tavern, hero } => {
+                v.push(if matches!(self, Command::AddPartyMember { .. }) { 42 } else { 43 });
+                v.extend_from_slice(&tavern.to_le_bytes());
+                v.extend_from_slice(&hero.to_le_bytes());
+            }
+            Command::ClearParty { tavern } => {
+                v.push(44);
+                v.extend_from_slice(&tavern.to_le_bytes());
+            }
+            Command::RandomFillParty { tavern } => {
+                v.push(45);
+                v.extend_from_slice(&tavern.to_le_bytes());
+            }
+            Command::ApproveParty { tavern, ok } => {
+                v.push(46);
+                v.extend_from_slice(&tavern.to_le_bytes());
+                v.push(*ok as u8);
+            }
+            Command::DisbandParty { kingdom, party } => {
+                v.extend([47, *kingdom]);
+                v.extend_from_slice(&party.to_le_bytes());
+            }
+            Command::SummonLord { hall, mission } => {
+                v.push(48);
+                v.extend_from_slice(&hall.to_le_bytes());
+                s(&mut v, mission);
+            }
         }
         v
     }
@@ -331,6 +390,16 @@ impl Command {
             10 => Command::Invent { building: r.u32()?, invention: r.str()? },
             11 => Command::Cast { kingdom: r.u8()?, spell: r.str()?, x: r.f32()?, y: r.f32()?, target: Some(r.u32()?).filter(|&t| t != u32::MAX) },
             30 => Command::CloseMessage,
+            31 => Command::SkipCinematic,
+            40 => Command::Resurrect { graveyard: r.u32()?, hero: r.u32()?, kingdom: r.u8()? },
+            41 => Command::GatherParty { tavern: r.u32()? },
+            42 => Command::AddPartyMember { tavern: r.u32()?, hero: r.u32()? },
+            43 => Command::RemovePartyMember { tavern: r.u32()?, hero: r.u32()? },
+            44 => Command::ClearParty { tavern: r.u32()? },
+            45 => Command::RandomFillParty { tavern: r.u32()? },
+            46 => Command::ApproveParty { tavern: r.u32()?, ok: r.u8()? != 0 },
+            47 => Command::DisbandParty { kingdom: r.u8()?, party: r.u32()? },
+            48 => Command::SummonLord { hall: r.u32()?, mission: r.str()? },
             _ => return None,
         };
         r.end(c)
@@ -348,6 +417,9 @@ pub enum Event {
     LevelUp(Id, u32),
     NewDay(i32),
     Message(String),
+    /// A script's `Message box` (GAME_MSG): `waits` when the script stays
+    /// suspended until the player closes it (Command::CloseMessage).
+    MessageBox { title: String, message: String, picture: String, waits: bool },
     /// A quest launched (`state` None) or ended (true: won).
     Quest { name: String, title: String, state: Option<bool> },
     /// The mission is over for the local player.
@@ -458,6 +530,8 @@ pub struct World {
     pub magic: magic::MagicState,
     /// Script orders, locks, links, autofog and cut-scenes (`mstate`).
     pub script: mstate::ScriptState,
+    /// Loot chests, the dead, parties and lords (`heroes`).
+    pub heroes: heroes::Heroes,
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -629,7 +703,7 @@ impl World {
                 outlines.push(Outline { name: o.name.clone(), radius: o.radius, verts: verts.collect() });
                 owner_of.push(id);
             }
-            let gameplay = d.is_building() && (d.spawner.is_some() || x0.nationality.is_some() || d.generator.is_some());
+            let gameplay = d.is_building() && (d.spawner.is_some() || x0.nationality.is_some() || d.generator.is_some()) || d.loot_pickup;
             if !(gameplay || d.is_unit() && d.behaviour.is_some()) {
                 continue;
             }
@@ -790,6 +864,7 @@ impl World {
             invention_db: Rc::new(m2_game::buildings::hire::data::load_inventions(&vfs_spells).unwrap_or_default()),
             magic: magic::MagicState::default(),
             script: mstate::ScriptState::load(&vfs_spells, docs),
+            heroes: heroes::Heroes::new(&vfs_spells),
         };
         let ids: Vec<Id> = w.ents.keys().copied().collect();
         for id in ids {
@@ -957,8 +1032,12 @@ impl World {
                 }
             }
             Command::CloseMessage => {
-                self.mission.close_message();
+                if self.mission.close_message() && !self.script.boxes.is_empty() {
+                    self.script.boxes.remove(0);
+                }
             }
+            Command::SkipCinematic => self.skip_cinematic(),
+            c => self.hero_command(c),
         }
     }
 
@@ -1009,6 +1088,7 @@ impl World {
         script::run(self, now);
         if self.script.auto_close {
             while self.mission.close_message() {}
+            self.script.boxes.clear();
         }
         quest::quant(self, now);
         self.spawners(delta);
@@ -1016,6 +1096,7 @@ impl World {
         self.research(delta);
         self.combat_quant(now, delta);
         self.summons(now);
+        self.heroes_quant(now);
         self.units(now, delta);
         self.towers();
         self.construction();
@@ -1181,8 +1262,14 @@ impl World {
                         let q = Reflex { hp: c as f64 / m.max(1.0) as f64 * 100.0, safe: !danger };
                         if mods.as_ref().is_some_and(|mm| mm.on_safety_event(&q, gate(b, &cx))) {
                             b.enter_safety(&mut cx);
-                        } else if let (true, false, Some(e)) = (fights, busy, enemy) {
-                            // Notify 0x4a from the sensor: an enemy came into sight.
+                        } else if let (true, false, Some(e), false) = (fights, busy, enemy, b.current_strategy == m2_game::behaviour::ids::Strategy::Golem) {
+                            // An enemy in sight starts a fight [I]. In the game
+                            // notify 0x4a has one sender, Death's hit handler
+                            // 0x43a420 (it tells an OrderFlag's protectors),
+                            // not the sensor [O]; so a unit on an order (golem)
+                            // fights only through its task (zone checks, hit
+                            // reactions): single_01's ogre walks past the
+                            // player's mill (record_ogre.js) [R].
                             b.on_react(Some(ai::eid(e)), &mut cx);
                         }
                     }
@@ -1266,10 +1353,13 @@ impl World {
     /// Kill an entity (health reached 0).
     pub fn kill(&mut self, id: Id, killer: Option<Id>) {
         let now = self.now();
-        let Some(e) = self.ents.get_mut(&id) else { return };
-        if !e.alive {
+        if !self.ents.get(&id).is_some_and(|e| e.alive) {
             return;
         }
+        // Death notifies 0x4d / 0x50: a running CollectLoot or casting
+        // ends, the hero leaves its party's slots.
+        self.heroes_death(id);
+        let Some(e) = self.ents.get_mut(&id) else { return };
         e.alive = false;
         e.hp = 0.0;
         if let Some(u) = e.unit.as_mut() {
@@ -1325,7 +1415,11 @@ impl World {
             .map(|(i, _)| *i)
             .collect();
         for id in gone {
-            self.ents.remove(&id);
+            // UnitDeath phase 7: a dead hero goes to its kingdom's list of
+            // the dead (the graveyard), other corpses are deleted.
+            if !self.bury(id) {
+                self.ents.remove(&id);
+            }
         }
     }
 
@@ -1377,6 +1471,7 @@ impl World {
             h.u32(*id);
             h.u32(*until as u32);
         }
+        self.heroes.hash(&mut h);
         if let Some(net) = &self.nav.net {
             h.u32(net.obstacles.len() as u32);
             h.u32(net.obstacle_free.len() as u32);

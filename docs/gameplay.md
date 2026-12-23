@@ -2860,6 +2860,11 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
   flags, dependees, filter, invention) [R].
 * `ranges` {min max multi}: the cost multiplier bands (shipped: 0-25 ×1,
   25-50 ×3, 50-100 ×5, 100-150 ×7, 150-200 ×9, 200-250 ×10, 250-10000 ×15).
+  The loader 0x4de320 keeps at most 10, defaults min 0, max 10000, multi 1,
+  and stores min and max SQUARED (`min*min`, `max*max`, f32) [O,
+  ev_8630c821f4b282ecff6472ca3ea552e76388e75de73d97d1b72d4f606cf5dcb3].
+  (Corrected: the port compared the squared distance with the unsquared
+  bounds.)
 
 #### Casting
 1. **Wand** (PointSpellWand 0x6582a0 [O E7]): a point spell snaps to the
@@ -2880,14 +2885,22 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
    multiplier 0x4de790 and sends SpellCastUserAction.
 5. **Cost multiplier** 0x4de790 [O E1, E4]: 1 when the kingdom has no
    finished building with a `cost_dependees` class (CostCache 0x4de800);
-   else the band (0x4de2e0: first with `min <= d2 < max`, else 1) of the
+   else the band (0x4de2e0: first with `min <= d2 <= max`, both ends
+   inclusive, ev_908c96f3...; corrected from `< max`, else 1) of the
    SQUARED 2-D distance to the nearest one (0x4de4e0: no square root,
    start 3.4028235e38, strict less; the distance stays unrounded in x87
    until passed on as an f32, which the port now does in f64). [R] With no
    dependee building of the caster (cost cache empty) the multiplier is 1
    (38 casts); the banded case was not recorded (the only magic building,
    a guild_mage, belonged to another kingdom, which the cache add 0x4deb60
-   skips).
+   skips). `record_research.js` `mult` then spawned a player guild_mage
+   (`m2SpawnCrowd`) and asked 0x4de790 at points 0..150 m from it: 840
+   multipliers (magic_lightning, magic_tunderstorm) all match
+   `SpellDb::cost_multiplier` [R]: d2 625 ×1, 676 ×3, 2500 ×3, 2601 ×5,
+   10000 ×5, 10201 ×7, 22322 ×7, 36662 ×9, 39635 ×9, 44336 ×10 (the
+   boundary belongs to the lower band). magic_heal and magic_recon have no
+   dependees (×1). Test `install_research_replay`
+   (`M2_RESEARCH_RECORDING`).
 6. **Apply** 0x5ad550 [O E3]: multiplier 1 for `instant` spells, else the
    sent one; refused when the treasury is below `cost_money × mult`; cast
    0x47f400 [O E2]; the kingdom pays `f32(cost_money × mult)` [R: 36
@@ -2938,6 +2951,25 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
   `World::invent`, the one set that unlocks spells, shop items (§7.5) and
   `{invention}` prerequisites. [I] Inventions are per kingdom, not per
   laboratory; a destroyed building's queue is dropped.
+* Recorded (`tools/oracle/record_research.js`, pid 47992, single_01, orders
+  built with the InventUserAction ctor 0x634d20(entity id, invention, kd
+  id) and applied through Game::ApplyUserAction; the UI path 0x5aeea0 and
+  the Kingdom Bot 0x673120 build it from entity +0xa8) [R]:
+  magic_call_to_arms at the guild_warrior 300, magic_recon at a
+  guild_hunter 150, magic_lightning then mage_fireball_attack at a
+  guild_mage 200 each. The price leaves the treasury in the order's quant,
+  also for an order queued behind another; StartInvent 0x642370 for a
+  queued one runs in the quant its predecessor completes. Each takes 15.0 s
+  of Inventor steps (243 real-time quants, first the quant after the
+  order) and the Laboratory quant marks it invented (0x432180) in the
+  quant it reaches 1: done 15.025 s after the order, the queued fireball
+  30.0 s after the lightning. Level-2 research (warrior_imp_attack,
+  warrior_maim_attack, hunter_imp_attack) is refused before the guild's
+  upgrade. InventUserAction does not check that the building is the
+  orderer's: the map's guild_mage belonged to another kingdom. The port
+  (`install_research_replay`): 4/4 prices and completions within one quant
+  (15.050 vs 15.025 s, 24.950 vs 24.926, 97.300 vs 97.283, 112.350 vs
+  112.320 s from the first order).
 * Prerequisites `{invention X}` (build, hire) now need the invention.
 
 #### Hero mana (Game::Mana, vt 0x89af5c)
@@ -2954,8 +2986,7 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
   (`the_exref+0x504`): `f32(v + dt)` clamped [R: 4,390 quants of 3 mages
   after their mana was lowered through the game's setter 0x5694d0].
 * Not recorded: mana spent by hero actions (no mage cast in 15 minutes),
-  research (the Kingdom Bot researched nothing in 10 minutes, and
-  InventUserAction needs the building's entity id, not found), the area
+  the area
   gather radius, the target filter codes against the port's relations,
   extortion amounts.
 * CanUse 0x4a2780 [O E7] → 0x4a2190 [O E1]: an action with a mana cost above
@@ -2972,6 +3003,131 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
   actions only), invention-gated hero abilities bought at guilds
   (`CommodityAction`), resurrection (`resurrect_if_can`), spell effects
   (FX), the hero AI's own spell casting (CastingTask vt 0x893aa4).
+
+### 6.20 Loot chests, the dead, parties and lords (`world::heroes`)
+
+Traced with REA (decompile-all output and live `procedure_pseudo_code` /
+`read_bytes` calls), recorded with `tools/oracle/record_heroes.js`
+(`oracle_heroes`, `M2_HEROES_RECORDING`). Code: `crates/m2/src/world/heroes.rs`,
+`m2_game::loot`, `m2_game::lords`.
+
+**Loot chests.**
+* Chests (`entity/items/loot/chest/chest.def`, classes `loot chest`, the
+  `LootPickup` extender, EntityPrimeCost 300) are placed in `.mi` files
+  (45 on single_01, 135 on pp02). The world now loads every entity whose
+  def has `LootPickup` [O].
+* LootPickup (vtables 0x8bff24/0x8bfefc/0x8bfef4, ctor 0x725e90): vanish
+  time 7.5 s, opened flag +0x3c, strategy +0x40 = RandomizerLootPickUpStrategy
+  always (vtable 0x881d1c, ev_a0ceb4592ac306b64855762b4965e6f221bb20dfc1dd5dafa6061c7941a6cf83).
+  The `.mi` `treasures {money 50}` block is not used while a strategy is
+  set [O]. Open 0x725f70: opened = 1, class `loot` removed (LootObserver
+  drops it, event 0x6ad188), `open` animation, deadline now + 7500 ms,
+  sound event 0xd. Quant 0x725e30: past the deadline the opacity falls by
+  the quant delta, deleted at 0 [O].
+* CollectLootTask (vtable 0x895764, evidence ev_40aa41918ccbab4b9c3cdf93a5b777c0aa9e6447772628397e5fb3e988b3f027):
+  candidates 0x529880/0x52a170 are the loot list entries without
+  `loot_locked`, 2-D distance below the sensor view radius, not fogged;
+  OnStart 0x5295e0 adds `loot_locked`, OnStop 0x529630 removes it.
+  Process 0x528ca0: pursue; within h2h distance + radii open the chest,
+  voice `collect_loot`, deadline now + 1 s; then PickUp [O]. Allure: the
+  AttackEntity form with the prime-cost loot term (§5.1). The port: [I] no
+  facing test, no fog test, reach = h2h + 1 m.
+  [R] 2 of 2 recorded pickups came 1003-1007 ms after the open.
+* RandomizerLootPickUpStrategy::PickUp 0x414dc0
+  (ev_36a115792e59c59f866796b236056288fc562f9a8b2f9103433b2f19b486b248):
+  `r = (s >> 8) % 100 + 1`, minus Armour (10) → armour 0x414b00, minus
+  Weapon (10) → weapon 0x414330, minus Elixir (30) → elixir 0x414050,
+  minus Potion (43) → potion 0x413d50, else artefact 0x414880. When the
+  item function gives nothing: `(s >> 8) % m2ChestRandomGold + 1` gold
+  (GiveMoney 0x718280) and the `m2RandomChestGoldFX` effect [O].
+  [R] 2 of 2 recorded pickups: the first draw picked the item function
+  (potion both times), the potion made exactly one draw and gave the
+  bottle. After the item the game makes 4 more draws (the pickup effect
+  spawn) that the port does not make [I].
+  Armour 0x414b00: a grade g by Armour1/2 (50/30), the armour offered is
+  g + 1, given only above the worn grade [O]. Potion 0x413d50: health or
+  mana by a draw, only when the Purchaser's limit for that type is ≥ 1 and
+  not reached (0x4fb180) [O]. Weapons, elixirs and artefacts are not given
+  by the port [I] (their draws differ: see the recorded draw counts).
+* No death drops: Death 0x439d30 drops an item only when its vt+0x30 is
+  true, and it is 0 for every item class (read_bytes 0x89ddf4 = 0x58d340,
+  ev_6e74fa144fcac0450d34a39b7748e8c3e87242615bf4f002356e0ecbb55c554c) [O].
+
+**The dead and the graveyard.**
+* UnitDeath phase 7 hands a dead hero to its kingdom's KingdomDeadUnits
+  list (GraveManager, scene extender 0xacc658), at most 32 [O]. The port
+  moves the hero out of `World::ents` when its corpse would vanish
+  (CORPSE_MS) into `Heroes::graves` [I: the moment].
+* Price 0x5a5380: `f32(((level - 1) * k2 + 1) * k1 * hire)`, k =
+  m2ResurrectCostCoefficient_1/_2 (1, 0.5), hire = the CommodityUnit gold
+  (0x449670) [O]. Resurrect 0x5a5e40 (RessurectHeroUserAction 0x5c98f0 →
+  GraveExtender 0x5a7650, ev_e7d480deaf2a41c5a8729072b9f9f18b218f6bb236cdc6d99c62295aed198693):
+  the hero must be in its kingdom's list and the price affordable; pay,
+  health `max * 0.8` (m2UnitDeath_ResurrectHealth 80), placed at the
+  graveyard's door bone, `ressurect` fx [O]. The graveyard's own kingdom
+  is not checked [O].
+* CheckGraveyardResurrectAction 0x620380: active iff the player has a
+  dead hero [O]. The port's button raises the cheapest (the panel's
+  default sort) [I: no panel].
+
+**Parties** (PartsBuilder `parts_builder` on the tavern; evidence
+ev_3edf212609a03371495af918f9f0d7e00fbfb6305836db7a872a79e3ecd7f90d,
+ev_2582f635f6f1fd0a905a534cde01db29ed4f663ef66724717e39ca040272a53d,
+ev_9885c5e05f8490d035c76dd860fef9753d92b6ce2c08b62aed5cc6590c3df49f,
+ev_d2347bf79b5d812118e02534d67e25bc881892eb5e95f51c0447fbf763a6dbcf,
+ev_992d1908e296fce00a32ded1e9ada729eef24f15c0768621f2204a50e2fd2f9b,
+ev_64d3b7b33a8ce21493630a2ab2c9b1f976e91b46c4fa4014869659049709066a,
+ev_362ea5de1b4af88d50c85c57d050e47b5257b1be6db00038c634d4da14a60c6e,
+ev_4867464e829575f930a68c418aa53194bd5ec9ac9e80737809e273709a079ad0,
+CastingTask vtable ev_500065ce204e72f5250f11d21643065263607bfe6008ab8efebe1d04138845d0):
+* GatherPartyUserAction 0x5b5dc0: free; the tavern casts; one casting
+  tavern per kingdom [O].
+* CastingTask: only heroes with party id −1; candidates are own taverns
+  that cast; allure `casting_task_total_allure` (50); OnStart registers
+  the hero with the builder, OnEnd removes it; notify 0x5a ends it [O].
+  The port waits within m2Radius_PresentPrize of the door [I: the ring].
+* Four rank slots, sorted by unsigned rank, the first leads (0x4253c0).
+  Add 0x4f6710 (registered, not slotted, free slot, rank = ++counter),
+  Remove 0x4f67c0, RandomFill (candidates within m2PartyGatherRadius 15,
+  3-D; synced shuffle 0x5b6fe0: for i in 1..n, j = rng(i + 1), swap) [O].
+* Approve 0x5b4300: pays m2PartyGatherCost (500) from the treasury
+  (nothing when short), then 0x4f70a0: party id = ++counter (first 1),
+  members lock safety mode (+0x35), take id and rank, followers
+  ProtectEntity(leader, 10, 12); Cancel is free [O]. No party pay beyond
+  the 500 [O as far as traced].
+* PartsObserver quant 0x4f2b60: parties marked for destruction go once
+  out of buildings; per party a Periodic m2Party_UpdatePeriod (0.8 s, the
+  first poll draws its phase): followers ≥ 15 m from the leader speed ×1.5,
+  ≤ 10 m back to normal (0x4eaf00 / 0x4eaf30) [O].
+  [R] one Kingdom-Bot party on single_01 (record_heroes.js, 4 members):
+  the first poll 13 ms after the approve, the second 447 ms later, then
+  every 800 ms (±10 ms of quant rounding) for 51 calls; the game calls
+  0x4eaf00/0x4eaf30 for every follower at every poll and the flag at +4
+  makes repeats no-ops, which the port's `fast` flag reproduces. The
+  synced shuffle 0x5b6fe0 matched 2 of 2 recorded shuffles bit-exact.
+* The leader enters a building: followers go in too; it leaves: they
+  follow again. Reactions are relayed to the others (notify 0x5b/0x5c)
+  [O]; the port relays them next quant [I]. Death: out of the slot, new
+  leader, an empty party disbands; resurrection puts the hero back at its
+  rank [O].
+
+**Lords** (ev_3c2c9dba2e4b7822dd1aeb4d1ede41dc309d78015490a63ecc8b4b019d516dd5 0x5c0050,
+ev_fad382d8aeb1633c8dbcc0c77172a0e3250c8b76121e8918df8290af3a2fd466 0x62ce00,
+ev_06d1bc92986affbfb808a104226a124e7c8a3ab7a15e3c8f639cfb6a5f5cbf2d 0x565270):
+* The profile's campaign record holds up to 28 LordEntry keyed by the
+  mission the hero was made a lord in (its lord id); find-or-add
+  overwrites the last at 28 [O]. `m2_game::lords::LordRoster`.
+* LordsTransferWindow commit 0x62e1c0: re-capture the living lords, capture
+  the chosen hero under the mission name, save the profile [O]. World API:
+  `lord_candidates`, `commit_lords(k, selected, &mut roster)`,
+  `set_lords(roster)`, `capture_lord`, `rename_unit`.
+* Hall of Lords (class `hall_lords`): active when ready, the player's,
+  fewer than 3 lords alive or dead (0x4d9b20) and a lord available
+  (campaign lords minus present lord ids); price `f32(((level - 1) * k2 +
+  1) * k1 * hire)` with m2LordCostCoefficient_1/_2; SummonSelectedLord
+  0x5c0400 spawns it at the door at once and pays [O]. The port's button
+  summons the first affordable lord [I: no list window]. Gold is captured
+  as 0 [O]; the port stores the fighter state as the `rpgmodule` blob [I].
 
 ## 7. Economy
 

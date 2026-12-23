@@ -43,6 +43,8 @@ pub struct Menu {
     /// one that follows a campaign's intro.
     movie_file: String,
     after: Option<String>,
+    /// Movies still to play before `after` (the campaign's other outros).
+    queue: Vec<String>,
     /// The monitor's display modes, for the options window.
     pub modes: Vec<(u32, u32)>,
 }
@@ -75,7 +77,7 @@ impl Menu {
                 None
             }
         };
-        let mut m = Menu { dlg, size: (w, h), movie, frame: None, store, campaigns: None, movie_file: String::new(), after: None, modes: Vec::new() };
+        let mut m = Menu { dlg, size: (w, h), movie, frame: None, store, campaigns: None, movie_file: String::new(), after: None, queue: Vec::new(), modes: Vec::new() };
         m.open(gui, vfs, name)?;
         Ok(m)
     }
@@ -184,10 +186,27 @@ impl Menu {
     }
 
     /// Show the map of the campaign named `name` (after a campaign level).
+    /// A campaign with no level left first plays its outro movies
+    /// (`CampaignCompleteInfo/Movies`), then the map.
     pub fn open_campaign_map(&mut self, gui: &mut Gui, vfs: &Vfs, name: &str) -> Result<()> {
         let all = self.campaigns(vfs);
         match all.iter().position(|c| c.name == name) {
-            Some(i) => self.open_map(gui, vfs, i),
+            Some(i) => {
+                let c = &all[i];
+                let done = self.store.campaign(c).is_some_and(|p| c.finished(&p));
+                if done {
+                    let mut movies = c.outro_movies(&|_| true);
+                    if !movies.is_empty() {
+                        let first = movies.remove(0);
+                        let bg = c.video.clone();
+                        if self.set_movie(vfs, &first, false) {
+                            self.queue = movies;
+                            self.after = Some(bg);
+                        }
+                    }
+                }
+                self.open_map(gui, vfs, i)
+            }
             None => self.open(gui, vfs, "MENU_CAMPAIGN"),
         }
     }
@@ -243,6 +262,18 @@ impl Menu {
 
     /// Skip the campaign intro to the movie after it.
     pub fn skip_intro(&mut self, vfs: &Vfs) {
+        while !self.queue.is_empty() {
+            let next = self.queue.remove(0);
+            let after = self.after.take();
+            let rest = std::mem::take(&mut self.queue);
+            if self.set_movie(vfs, &next, false) {
+                self.after = after;
+                self.queue = rest;
+                return;
+            }
+            self.after = after;
+            self.queue = rest;
+        }
         if let Some(next) = self.after.take() {
             if !self.set_movie(vfs, &next, true) {
                 self.set_movie(vfs, "", true);
@@ -587,5 +618,53 @@ mod tests {
         assert!(map.starts_with("map/campaign_01/1"), "{map}");
         assert_eq!(store.last_campaign().as_deref(), Some("Campaign_01"));
         let _ = std::fs::remove_dir_all(&store.profile);
+    }
+
+    /// The last level of a campaign done: the map plays the outro, then
+    /// the map's own movie.
+    #[test]
+    fn install_menu_campaign_outro() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let store = temp_store("outro");
+        let all = m2_game::campaign::Campaign::all(&vfs);
+        let c = all.iter().find(|c| c.name == "Campaign_01").unwrap();
+        let mut p = c.start();
+        while let Some(&i) = c.available(&p).first() {
+            c.complete(&mut p, i, 3, &|_| true);
+        }
+        store.set_campaign(c, &p).unwrap();
+        let mut m = Menu::new(&mut gui, &vfs, "MENU_MAIN", 1280, 720, store.clone()).unwrap();
+        m.open_campaign_map(&mut gui, &vfs, "Campaign_01").unwrap();
+        assert!(m.intro_playing(), "the outro plays");
+        assert!(m.movie_file.eq_ignore_ascii_case("M2_Campaign01_OUTRO_1024_theora.ogg"), "{}", m.movie_file);
+        m.skip_intro(&vfs);
+        assert!(!m.intro_playing());
+        assert_eq!(m.movie_file, c.video);
+        let _ = std::fs::remove_dir_all(&store.profile);
+    }
+
+    /// Every playable campaign level has the briefing's `#<level>_name` and
+    /// `#<level>_desc` texts in the decoded locdata table (BriefingWindow 0x62c710 builds them with Localization::GenerateEntityNameKey 0x46eae0 / GenerateEntityDescKey 0x5c6560: `#` + level name + `_name` / `_desc`, into the link-table controls
+    /// win_title_text and mission_description).
+    #[test]
+    fn install_briefing_keys_exist() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut missing = Vec::new();
+        let mut found = 0;
+        for c in m2_game::campaign::Campaign::all(&vfs) {
+            for l in c.levels.iter().filter(|l| !l.movie_only) {
+                for k in [format!("#{}_name", l.name), format!("#{}_desc", l.name)] {
+                    match gui.loc.get(&k) {
+                        Some(t) if !t.trim().is_empty() => found += 1,
+                        _ => missing.push(format!("{}: {k}", c.name)),
+                    }
+                }
+            }
+        }
+        eprintln!("{found} briefing texts found");
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(found >= 32, "{found}");
     }
 }

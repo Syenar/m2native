@@ -897,7 +897,7 @@ impl WorldSound {
             }
             Event::Ask { unit, event } => self.ask(eng, v, *unit, event, now),
             Event::LevelUp(id, _) => self.ask(eng, v, *id, "level_up", now),
-            Event::Message(key) => {
+            Event::Message(key) | Event::MessageBox { message: key, .. } => {
                 // VoiceNotifier (0x49cdc0 -> 0x49c630): a `#id` message has
                 // a voice line music/voice/#id.mp3.
                 if key.len() >= 2 && key.starts_with('#') {

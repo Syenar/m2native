@@ -155,6 +155,8 @@ pub fn best_offer(w: &World, id: Id, kind: m2_game::behaviour::ids::TaskKind) ->
         K::HealEntity => offer(w, id, allure::TaskKind::HealEntityTask, heal_candidates(w, id), false),
         K::BuffEntity => offer(w, id, allure::TaskKind::BuffEntityTask, buff_candidates(w, id), false),
         K::Theft => offer(w, id, allure::TaskKind::TheftTask, theft_candidates(w, id), true),
+        K::CollectLoot => offer(w, id, allure::TaskKind::CollectLootTask, w.loot_candidates(id), true),
+        K::Casting => offer(w, id, allure::TaskKind::CastingTask, w.casting_candidates(id), true),
         _ => return None,
     })
 }

@@ -85,7 +85,21 @@ pub struct Campaign {
     pub video: String,
     pub video_intro: String,
     pub video_outro: String,
+    /// `CampaignCompleteInfo/Movies` (reader 0x765200, at most 4): the
+    /// movies shown when the campaign is complete, each with the quests it
+    /// needs done (`CompletedQuests`, empty: always) [O: the fields; I: the
+    /// use].
+    pub outros: Vec<Outro>,
     pub levels: Vec<Level>,
+}
+
+/// One `CampaignCompleteInfo` movie.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Outro {
+    /// `s_movie` of `video/` (`s_effect` entries, the other kind, are
+    /// skipped).
+    pub movie: String,
+    pub quests: Vec<String>,
 }
 
 /// A player's progress in one campaign.
@@ -179,8 +193,30 @@ impl Campaign {
             video: s(&root, "video"),
             video_intro: s(&root, "videoINTRO"),
             video_outro: s(&root, "videoOUTRO"),
+            outros: root
+                .child("CampaignCompleteInfo")
+                .and_then(|c| c.child("Movies"))
+                .into_iter()
+                .flat_map(|m| m.children_named("Movie"))
+                .filter_map(|m| {
+                    let movie = s(m, "movie");
+                    (!movie.is_empty()).then(|| Outro { movie, quests: strs(m.child("CompletedQuests"), "quest") })
+                })
+                .take(4)
+                .collect(),
             levels,
         })
+    }
+
+    /// The campaign is over: no level is left to play.
+    pub fn finished(&self, p: &Progress) -> bool {
+        self.available(p).is_empty()
+    }
+
+    /// The outro movies to show at the campaign's end: those whose
+    /// completed quests are all done.
+    pub fn outro_movies(&self, quest_done: &dyn Fn(&str) -> bool) -> Vec<String> {
+        self.outros.iter().filter(|o| o.quests.iter().all(|q| quest_done(q))).map(|o| o.movie.clone()).collect()
     }
 
     /// Every campaign of a mounted install (`map/*/campaign.xml`), the main
@@ -341,6 +377,7 @@ mod tests {
             video: String::new(),
             video_intro: String::new(),
             video_outro: String::new(),
+            outros: Vec::new(),
             levels: vec![
                 lvl("intro", true, &["b", "a"], &[]),
                 lvl("a", false, &["b", "c", "d", "e"], &[]),
@@ -392,6 +429,14 @@ mod tests {
             }
             eprintln!("{}: {} levels, {played} played in order", c.name, c.levels.len());
             assert_eq!(played, c.levels.len(), "{}: every level is played on the way", c.name);
+            assert!(c.finished(&p));
+            // Every outro movie named is shipped.
+            for m in c.outro_movies(&|_| true) {
+                assert!(vfs.exists(&format!("video/{}", m.to_ascii_lowercase())), "{}: outro {m}", c.name);
+            }
+            if c.name == "Campaign_01" {
+                assert_eq!(c.outro_movies(&|_| false), ["M2_Campaign01_OUTRO_1024_theora.ogg"]);
+            }
         }
     }
 }

@@ -67,21 +67,21 @@ side in `world/ability.rs`). Target choice follows the allure order (5.1).
 | Bounty flags: attack, protect and explore scores and payouts | done-verified | gameplay.md §8.0 (1,021 quest scores) | – |
 | Fear flag effect | partial | play.md: only its cost is charged | S |
 | Construction by peasants, building pieces as health rises | done-unverified | world/build.rs; m2-game building | – |
-| Kingdom spells (magic panel), research, hero mana | done-unverified | gameplay.md §6.19; world/magic.rs (BldMoneyPercentMulti → Unsupported, magic.rs:307) | – |
+| Kingdom spells (magic panel), research, hero mana | done; research and cost multipliers verified | gameplay.md §6.19; world/magic.rs (BldMoneyPercentMulti → Unsupported); `install_research_replay`: 4/4 research prices and completions within a quant, 840 recorded cost multipliers | – |
 | Hero shopping, potions, weapon and armour upgrades | done-unverified | gameplay.md §7.5.3–7.5.5 (no purchase recording) | M (verify) |
 | Guard towers shooting (StationaryAttackTask) | done-verified | world/ability.rs `World::towers`; gameplay.md 4.3.5; oracle_abilities (5,035 tower targets = first living enemy of the gather, 2,714 retries ≥ 0.8 s) | – |
 | Heals (HealEntityTask) and buffs (BuffEntityTask) with help/buff UnitActions, mana spent per action | done-verified (rules) | world/ability.rs, ai.rs `Body::Cast`; oracle_abilities (202 heal hand-overs ≤ 90 %, 18 buffs, 134 mana spends bit-exact); AoE heals cast single-target, summons not cast. CastingTask is the tavern party casting (needs parties, below) | S (AoE, summons) |
 | Theft (rogues stealing, TheftTask) | done-verified (rules) | world/ability.rs `theft_target`, `World::steal`; oracle_abilities: 14 recorded steals, all from corpses, one GiveMoney each. Whether a corpse killed by a hero keeps its purse is open (the port empties it into the killer) | S |
-| **Loot and chests (CollectLootTask, LootPickupStrategy, random chests)** | missing | exe@0x5288f0, @0x415130; console `m2RandomChestGoldFX` | M |
+| Loot and chests (CollectLootTask, LootPickup, RandomizerLootPickUpStrategy) | done-verified (rules), partial (items) | world/heroes.rs, m2_game::loot; gameplay.md §6.20; oracle_heroes (share draw, potion draw count, 1 s open→pickup matched). Weapon, elixir and artefact chest items, the pickup fx draws, the facing test and the fade-out visuals are not carried out | M |
 | **Caravans (CaravanBehaviour) and trading-post income** | missing | exe@0x4e8840; 5 defs; gameplay.md §7.4.3; no `caravan` in crates/m2 | M |
-| **Parties (PartsBuilder, party panel, Inn/Tavern)** | missing | exe@0x4619e0 (PartyControl); `PartyPort` stubs in ai.rs:1048-1053 | L |
-| **Graveyard and resurrection** | missing | exe@0x5c9320 (GraveyardPanel); gameplay.md §6.16 traced, no world code | M |
+| Parties (PartsBuilder, CastingTask, Party, speed factor, relays) | done-unverified | world/heroes.rs; gameplay.md §6.20; Commands 41-47; the HUD's Gather button casts then fills at random and approves. [R] the 0.8 s update cadence and the shuffle match one recorded Kingdom-Bot party (oracle_heroes). No party panel | M (panel) |
+| Graveyard and resurrection | done-unverified | world/heroes.rs (graves, `resurrect`, Command 40); the button and the G key raise the cheapest dead hero. No graveyard panel; no resurrection recorded yet | S (panel) |
 | Guard points, ProtectEntity, AttackEntityInZone, Guard, UseBuilding, GoHome, Pursue tasks | missing / partial | exe@0x517330, @0x50a3e0, @0x527b50, @0x522550; not evaluated in ai.rs | M |
 | Waypoint tasks (WaypointBold/Timid): scripted unit movement | missing | exe@0x524a20; also script `Waypoint` (84 uses) | M |
 | Perks, elixirs, artefacts, enchants (hero items beyond weapon, armour and potions) | partial | gameplay.md §7.5.7 [U]; exe@0x66baf0 PerksStorage | L |
 | Hero abilities (`Ability`, `ShooterAbility`) and splash damage (`.splash_hit`, 14 defs) | missing | exe@0x44ebc0, @0x5664f0; no `splash` in crates | M |
 | Knockback (107 defs) | partial | m2-game/src/combat.rs reads it; world has no knockback | S |
-| Sensor lists and safety field instead of a fixed sight and 12 m danger | partial | play.md "Not yet"; m2-game targets/sensor.rs and safety.rs not wired | M |
+| Sensor lists and safety field instead of a fixed sight and 12 m danger | partial | play.md "Not yet"; m2-game targets/sensor.rs and safety.rs not wired. The sensor sends no notify 0x4a (its one sender is Death 0x43a420); the port's enemy-in-sight reaction [I] is now off for units on an order (missions.md §8) | M |
 | Building attack by allure order (fights take the nearest enemy) | partial | play.md "Fights take the nearest attackable enemy" | S |
 | Single generator for behaviour and task draws (port uses `World::task_rng`) | partial | play.md; needed for exact replays | M |
 | Emotions and emoticons (EmotionsManager, `.emotiocons` 33 defs) | missing | exe@0x4ed860 | S |
@@ -89,7 +89,7 @@ side in `world/ability.rs`). Target choice follows the allure order (5.1).
 | Terrain regions in the path network (water, steep slopes) | partial | play.md; water is kept out of destinations instead | M |
 | Commodity version and mission filters (0x4cf230); temple and market items in panels | partial | play.md: they show greyed | M |
 | Rebuilding the static scene when a map building is destroyed or upgraded (castle model) | partial | play.md | M |
-| Hall of Lords and lords (Kingmaker): summon a lord, lord commodity | missing | exe@0x619c90 (LordsTransferWindow); `SummonSelectedLord`; m2LordCostCoefficient in gameplay.md §1 | L |
+| Hall of Lords and lords: summon a lord | done-unverified | m2_game::lords (roster of 28 by mission, prices), World `commit_lords`/`set_lords`/`summon_lord` (Command 48); the campaign wires the profile and the LordsTransferWindow; no lord list window | M |
 | Kingdom bot (`m2KingdomAI`, console only, off in normal play) | partial | m2-game guards/kingdom_ai.rs; not wired; never runs in shipped play (gameplay.md §6.16) | S |
 
 ## 2. AI opponents and monsters
@@ -139,7 +139,7 @@ in the crates.
 | Profiles window (create, delete, select) | partial | layout is opened in menu.rs; ProfileWindow exe@0x60be70 actions not handled | S |
 | Loading screen (`loading_scr`) | missing | exe@0x4079f0 | S |
 | Credits / Extras (`credits`, `menu_extraz`) | missing | exe@0x62ab60 | S |
-| Message boxes (`game_msg`, `msg_system`, M2MessageBox), save reminder | partial | advisor text is shown; exe@0x6305d0 SaveReminderDialog | S |
+| Message boxes (`game_msg`, `msg_system`, M2MessageBox), save reminder | partial: script boxes (Message box, Show Advisor) are the modal GAME_MSG (msgbox.rs); system messages and the save reminder are not | missions.md §5; exe@0x6305d0 SaveReminderDialog | S |
 | Quest banners over entities (EntityQuestBanner) | missing | exe@0x489720 | S |
 | Minimap's own drawing: fog shading, signals and pings (MinimapSignal), spell props | partial | exe@0x4d9040; play.md "minimap's fog shading not done" | S |
 | Lists, scroll bars, edit boxes, progress bars, counters; 3-D portrait | partial | ui.md "Not done" | M |
@@ -161,20 +161,20 @@ Script command use counts are over all `.mi` scripts. The handled set is in
 | Triggers, quests, terms (Arrival, Annihilation, Building exist, Counter, Random, …), delays, if/while/for_each | done-unverified | missions.md §2-5; no oracle run (§8) | – |
 | Spawn (364), Set spawn prog, advisor and message (251+152), music and ambient, gold, diplomacy, fraction, delete | done-unverified | world/script.rs | – |
 | Fog of war script command (reveal) and autofog zones | done-unverified | missions.md §5; world/mstate.rs | – |
-| Cut-scenes (`css.play`, 44 css defs) and `camera.linked_trajectory`: script side, cut-scene mode, health lock | done-unverified (world) / missing (camera playback on screen: `Event::Script` is not drawn yet) | missions.md §5 | M (screen) |
-| `Waypoint`, `Protect entity`, `Attack entity`, spawn programs' AI tasks | done, partly verified | missions.md §5, §8 (order time matches the game in single_01; the ogre's walk does not yet) | – |
-| `Message box` stops the script until closed | done (world) / partial (screen: closed when the advisor panel goes away) | missions.md §5 | S (modal box) |
+| Cut-scenes (`css.play`, 44 css defs) and `camera.linked_trajectory`: script side, cut-scene mode, health lock | done-unverified: world, and on screen the trajectories (Hermite keys as eTrajectory), HUD hidden, shutter, fader, input lock, Esc/Enter/Space skip at speed 20 (cinema.rs) | missions.md §5.1; shutter look [I] | – |
+| `Waypoint`, `Protect entity`, `Attack entity`, `Go safety building`, spawn programs' AI tasks | done, partly verified | missions.md §5, §8 (single_01's ogre: den, leave time, path within 3.3 m and the mage quest within 1.1 s of the game, `install_single_01_ogre_replay`) | – |
+| `Message box` and `Show Advisor {pause_script}` stop the script until closed | done: world and the modal box; [R] 12_tradepost | missions.md §5, §8 | – |
 | `Experience`, `Unit action`, `Unit perk`, `Health lock`, `Pocket`, `player.regal_artefact`, `Cast spell`, `Link zone`, `Link fx`, `entity.spawn`, `gui.lock_item`, `Update behaviour` | done-unverified | missions.md §5 | – |
 | `Unit artefact`, `Unit elixir` | partial: kept per entity, no artefact or elixir items in the port | missions.md §5 | S |
 | Terms `Check level`, `AI task active`, `Flag exist`, `Invention exist`, `Player spell casted`, tags counter | done-unverified | missions.md §4; every script item of every mission is known (`install_every_mission_script_runs`) | – |
 | Message box with tutorial video (`{Video …}`, 5 uses) | missing | data; m2-video exists | S |
-| single_01 winnable in live play | done-unverified | buildings are attackable since b686372; the ogre walks and its quest launches (later than in the game, missions.md §8) | – |
+| single_01 winnable in live play | done-unverified | buildings are attackable since b686372; the ogre walks and its quest launches (about 1 s after the game, missions.md §8) | – |
 | Campaign flow: map, open levels, completion | partial | saves.md §5 | – |
 | Campaign medals | done: every won level completes with gold (result 3), as 0x62d010 / 0x5a2d00 pass to CompleteLevel 0x760920; the game computes no silver or bronze | main.rs proceed | – |
 | Level's starting shop | partial: the mission's `upgrades_limitations` cap upgrades [I]; `hasStartingShop` is never read by the game | world/build.rs | S |
-| Carried heroes (lords) | missing | LordsTransferWindow exe@0x619c90 [U] | L |
-| Briefing window | done-unverified: BRIEFING with `#<level>_name` / `#<level>_desc`, Start / Back (0x62c6c0) | dialogs.rs | – |
-| Campaign movies | partial: `s_videoINTRO` on a new campaign (0x458550, a click skips), the map's `s_video`; outro list (CampaignCompleteInfo) and sound not played | menu.rs | S |
+| Carried heroes (lords) | done-unverified: after a won campaign level LORD_TRANSFER (lords.rs) picks, renames and dismisses lords and commits them (`World::commit_lords`) into the campaign's roster in the profile (`lords/<campaign>.json`); the roster is set on the world when a campaign level starts | LordsTransferWindow exe@0x619c90, Open 0x61c7a0, Back 0x61d5e0; m2_game::lords | – |
+| Briefing window | done: BRIEFING with `#<level>_name` / `#<level>_desc` (0x62c710 via GenerateEntityNameKey 0x46eae0 / DescKey 0x5c6560), Start / Back; every campaign level's keys exist (test `install_briefing_keys_exist`, 52 texts) | dialogs.rs, menu.rs | – |
+| Campaign movies | partial: `s_videoINTRO` on a new campaign (0x458550, a click skips), the map's `s_video`, the outro list (CampaignCompleteInfo/Movies, reader 0x765200) when no level is left [I: when the game plays it]; sound not played | menu.rs | S |
 | Lord transfer between Kingmaker campaign levels | missing | exe@0x619c90 | L |
 | Expansion campaigns: content loads under `--expansion N` (exp1 9, exp2 9, exp3 11 levels) | done-unverified | m2tool ls per edition; no end-to-end run of an expansion campaign | M (verify) |
 | Monster Kingdom playable monster faction (mks_ buildings, SelectRaceMonster) | done-unverified (single player data) / missing (MP race select) | exe Game::Ui SelectRaceMonster | M |
@@ -316,9 +316,10 @@ player can see or hear.
 5. **Mission scripting gaps that break campaign stories.** Closed on the
    world side (missions.md §4-5, §8): every term and command of every
    mission runs, orders, fog reveals, cut-scene mode and message-box waits
-   included. Left: drawing the camera trajectories and cut-scenes on screen
-   (`Event::Script`), a modal message box, artefact and elixir items, and the
-   walk differences in §8. The plan below is kept for reference.
+   included; cut-scenes and the modal message box are on screen. Left:
+   artefact and elixir items, and the differences in missions.md §8 (fights,
+   single_02's temple guards, spawner cadence). The plan below is kept for
+   reference.
    * **Plan:**
      * Trace each `SC_*` atom (Game::TriggerSystem, 321 classes in REA).
      * Carry out Waypoint, Protect and Attack through the WaypointBold/Timid,
@@ -362,8 +363,10 @@ player can see or hear.
    * **Effort:** L.
 9. **Campaign progression fidelity.** Wins now complete with gold (the
    game's only result), a briefing precedes each level, the intro and map
-   movies play and `upgrades_limitations` apply. Carried lords, the outro
-   movies and an end-to-end run of the expansion campaigns are left.
+   movies play, the outro plays when no level is left, every briefing text
+   exists, lords are carried (LORD_TRANSFER after a won level, the roster in
+   the profile) and `upgrades_limitations` apply. An end-to-end run of the
+   expansion campaigns is left.
    * **Plan:**
      * Apply campaign.rs's traced medal conditions (0x75aae0) at mission end.
      * Trace GameStateCampaignIntermission (exe@0x5a1860) and BriefingWindow

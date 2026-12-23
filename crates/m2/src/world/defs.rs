@@ -80,6 +80,12 @@ pub struct DefData {
     pub prime_cost: f32,
     /// `safety_emitter` extender.
     pub safety_emitter: Option<m2_game::targets::safety::SafetyEmitter>,
+    /// A `LootPickup` extender (chests, 0x7263a0).
+    pub loot_pickup: bool,
+    /// A `PartsBuilder` extender (the tavern).
+    pub parts_builder: bool,
+    /// A `GraveExtender` (the graveyard).
+    pub grave: bool,
 }
 
 impl DefData {
@@ -283,6 +289,9 @@ impl Defs {
                     p.cost
                 }),
             safety_emitter: m2_game::targets::data::safety_emitter(&def),
+            loot_pickup: def.component("LootPickup").is_some(),
+            parts_builder: def.component("parts_builder").is_some(),
+            grave: def.component("grave_extender").is_some(),
         })
     }
 }

@@ -74,6 +74,9 @@ pub enum HudAction {
     CreateFlag(FlagKind),
     /// A world command (upgrade, hire, flag reward, delete flag, research).
     Command(Command),
+    /// A building button whose command depends on the world (the tavern's
+    /// party, the graveyard, the Hall of Lords): its action and building.
+    Building { action: String, owner: Id },
     /// BeginSpellCastAction: a spell of the magic panel was picked.
     BeginSpell(String),
     /// A hero list or log row: select the entity, and centre the camera on
@@ -204,11 +207,6 @@ impl Hud {
         Ok(())
     }
 
-    /// An advisor message is on screen.
-    pub fn showing_message(&self) -> bool {
-        self.message.is_some()
-    }
-
     /// Show an advisor message (a loc key such as `#sg01_D1_Hero_text1`).
     pub fn advise(&mut self, gui: &Gui, key: &str, now: i64) {
         let text = gui.loc.resolve(key).to_owned();
@@ -288,6 +286,7 @@ impl Hud {
             Some("IncreaseFlagRewardAction") => HudAction::Command(Command::RaiseFlag { flag: owner, by: c.userdata.trim().parse().unwrap_or(0.0) }),
             Some("DeleteFlagAction") => HudAction::Command(Command::DeleteFlag { flag: owner }),
             Some("InventAction") => HudAction::Command(Command::Invent { building: owner, invention: c.userdata.trim().to_owned() }),
+            Some(a @ ("GatherPartyAction" | "GraveyardResurrectAction" | "HallOfLordsOpenLordListAction")) => HudAction::Building { action: a.to_owned(), owner },
             _ => HudAction::None,
         };
         if let Some(t) = &c.transition {
@@ -718,6 +717,28 @@ pub fn control_state(w: &World, owner: Id, c: &ControlDef) -> OfferState {
         Some("CheckBuildUpgradebleAction") => w.upgrade_offer(owner),
         Some("CheckRecruitAction") => w.hire_offer(owner, &c.userdata),
         Some("CheckInventionAction") => w.invent_offer(owner, c.userdata.trim()),
+        Some("CheckGatherPartyAction") => {
+            // [I] the party window is not drawn: a first click starts the
+            // casting, a second fills the party and approves it.
+            let mine = w.ents.get(&owner).is_some_and(|t| t.kingdom.is_some() && t.kingdom == w.player);
+            let casting = w.builder(owner).is_some_and(|b| b.casting);
+            let room = w.builder(owner).map_or(0, |b| b.slots.iter().filter(|s| s.hero.is_some()).count()) + w.party_candidates(owner).len();
+            let cost = w.heroes.c.party_cost;
+            let ok = mine && if casting { room >= 2 && w.treasury(w.player) >= cost } else { w.can_gather(owner) };
+            OfferState::of(ok, if casting { cost } else { 0.0 })
+        }
+        Some("CheckGraveyardResurrectAction") => {
+            // 0x620380: active iff the player has a dead hero.
+            match w.player.and_then(|k| w.cheapest_dead(k)) {
+                Some((_, price)) => OfferState::of(true, price),
+                None => OfferState { offer: Offer::Inactive, cost: None },
+            }
+        }
+        Some("CheckHallOfLordsOpenLordListAction") => {
+            let k = w.ents.get(&owner).and_then(|h| h.kingdom).filter(|k| Some(*k) == w.player);
+            let ok = k.is_some_and(|k| !w.ents[&owner].in_build && w.lords_present(k) < m2_game::lords::MAX_PRESENT && !w.lord_offers(k).is_empty());
+            OfferState { offer: if ok { Offer::Active } else { Offer::Inactive }, cost: None }
+        }
         Some("CheckMoneyAction") => {
             let need: f32 = c.userdata.trim().parse().unwrap_or(0.0);
             OfferState { offer: if w.treasury(w.player) >= need { Offer::Active } else { Offer::Inactive }, cost: None }

@@ -22,8 +22,8 @@ pub struct ScriptData {
     pub waypoints: Waypoints,
     /// `autofog_zones/zones`: (id, circle) in file order.
     pub autofog: Vec<(String, Zone)>,
-    /// `/gameData/CSS/camera_trajectories.set`: name → length in seconds.
-    pub trajectories: BTreeMap<String, f32>,
+    /// `/gameData/CSS/camera_trajectories.set`: name → its keys.
+    pub trajectories: BTreeMap<String, Vec<CamKey>>,
     /// `upgrades_limitations`: building def → `max_up_level` (the
     /// mission's starting shop).
     pub upgrade_limits: BTreeMap<String, i64>,
@@ -36,18 +36,47 @@ pub struct Cinematic {
     pub name: String,
     /// Game ms it ends.
     pub until: i64,
+    /// Game ms it started.
+    pub start: i64,
+    /// The player skipped it (Escape, Enter or Space: 0x551950 → m2Rewind,
+    /// CSSManager state 2): the rest runs at `m2EndCSSSpeedFactor` (20)
+    /// with the screen black.
+    pub skipping: bool,
+}
+
+/// `m2EndCSSSpeedFactor` (static init at 0x86475a: 20.0 from 0x88d8a8) [O].
+pub const CSS_SKIP_SPEED: f32 = 20.0;
+/// `m2CSSFadeTime` (static init near 0x86460a: fld1) [O], in game ms.
+pub const CSS_FADE_MS: i64 = 1000;
+
+/// One `eKeyFrame` of a camera trajectory (scene.dll 0x100e8f00, DDA
+/// 0x100e9ba0): `time`, `position` (the eye), `look_at`, `fov` (degrees in
+/// the file, radians here), `ease_from`, `ease_to` and `tension` (default 1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CamKey {
+    pub time: f32,
+    pub pos: [f32; 3],
+    pub look: [f32; 3],
+    pub fov: f32,
+    pub ease_from: f32,
+    pub ease_to: f32,
+    pub tension: f32,
 }
 
 /// What a script presentation command asks of the screen.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScriptFx {
     /// `camera.linked_trajectory`: play the named trajectory relative to
-    /// the entity (LinkedCameraPlayer 0x5506f0).
-    Camera { trajectory: String, entity: Option<Id> },
-    /// `css.play` / `camera.trajectory` of a cut-scene: the keys
-    /// `(time, position, look_at, fov)` in world coordinates.
-    CutScene { name: String, keys: Vec<(f32, [f32; 3], [f32; 3], f32)> },
-    /// The cinematic mode ended (HUD back, input unlocked).
+    /// the entity (LinkedCameraPlayer 0x5506f0, its quant 0x550800 adds the
+    /// entity's position every frame).
+    Camera { trajectory: String, entity: Option<Id>, keys: Vec<CamKey> },
+    /// `css.play` / `camera.trajectory` of a cut-scene: the keys in world
+    /// coordinates (scene.dll ePlayer 0x100e86e0).
+    CutScene { name: String, keys: Vec<CamKey> },
+    /// The player skipped the cinematic (m2Rewind): black screen, speed 20.
+    Skip,
+    /// The cinematic mode ended (FinishCSS 0x551fc0: HUD back, input
+    /// unlocked, speed 1, `m2FadeOut` over `m2CSSFadeTime`).
     CinematicEnd,
     /// `Link fx`: attach or remove an effect on an entity's bone.
     LinkFx { entity: Id, fx: String, bone: String, add: bool },
@@ -79,6 +108,12 @@ pub struct ScriptState {
     pub autofog_loaded: bool,
     /// Cut-scene or linked trajectory in progress.
     pub cinematic: Option<Cinematic>,
+    /// Game ms the screen fader of the last FinishCSS runs to: message
+    /// boxes wait while it fades (0x6ea810 asks ScreenFader 0x550c60).
+    pub fade_until: i64,
+    /// Message boxes the scripts wait on, oldest first: (title, message,
+    /// picture). A loaded game shows them again.
+    pub boxes: Vec<(String, String, String)>,
     /// Interface buttons locked by `gui.lock_item`.
     pub gui_locked: BTreeSet<String>,
     /// Abilities, artefacts and elixirs given by the script that the
@@ -145,17 +180,15 @@ impl std::ops::Deref for ScriptState {
 }
 
 /// `camera_trajectories.set`: `{"name" {"key000" {time t} ...} ...}`, the
-/// length of each trajectory (its last key time).
-fn trajectories(vfs: &Vfs) -> BTreeMap<String, f32> {
+/// keys of each trajectory.
+fn trajectories(vfs: &Vfs) -> BTreeMap<String, Vec<CamKey>> {
     let mut out = BTreeMap::new();
     let Ok(b) = vfs.read("gamedata/css/camera_trajectories.set") else { return out };
     let Ok(doc) = m2_sdl::parse(&b) else { return out };
-    fn keys_len(n: &Node) -> Option<f32> {
-        n.children().filter_map(|k| k.child("time").and_then(|t| t.value(0)).and_then(Value::as_f64)).map(|t| t as f32).reduce(f32::max)
-    }
-    fn walk(n: &Node, out: &mut BTreeMap<String, f32>) {
-        if let Some(len) = keys_len(n) {
-            out.insert(n.name.trim().to_ascii_lowercase(), len);
+    fn walk(n: &Node, out: &mut BTreeMap<String, Vec<CamKey>>) {
+        let keys = camera_keys(n);
+        if !keys.is_empty() {
+            out.insert(n.name.trim().to_ascii_lowercase(), keys);
         } else {
             for c in n.children() {
                 walk(c, out);
@@ -168,18 +201,30 @@ fn trajectories(vfs: &Vfs) -> BTreeMap<String, f32> {
     out
 }
 
-/// The keys of a `{"camera.trajectory" {"keyNNN" {time}{position}{look_at}{fov}} ...}` block.
-pub fn camera_keys(n: &Node) -> Vec<(f32, [f32; 3], [f32; 3], f32)> {
+/// The length of a trajectory: its last key time.
+pub fn keys_len(keys: &[CamKey]) -> f32 {
+    keys.iter().map(|k| k.time).fold(0.0f32, f32::max)
+}
+
+/// The keys of a `{"camera.trajectory" {"keyNNN" {time}{position}{look_at}{fov}} ...}` block
+/// (eKeyFrame::DDA_Handle 0x100e9ba0: `fov` in degrees × 0.017453292;
+/// `ease_from`, `ease_to` default 0, `tension` 1).
+pub fn camera_keys(n: &Node) -> Vec<CamKey> {
     let v3 = |k: &Node, name: &str| -> [f32; 3] {
         let v: Vec<f32> = k.child(name).map(|c| c.values().filter_map(|v| v.as_f64()).map(|f| f as f32).collect()).unwrap_or_default();
         [v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0), v.get(2).copied().unwrap_or(0.0)]
     };
+    let f = |k: &Node, name: &str, d: f32| k.child(name).and_then(|t| t.value(0)).and_then(Value::as_f64).map_or(d, |v| v as f32);
     n.children()
         .filter(|k| k.child("time").is_some())
-        .map(|k| {
-            let t = k.child("time").and_then(|t| t.value(0)).and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            let fov = k.child("fov").and_then(|t| t.value(0)).and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            (t, v3(k, "position"), v3(k, "look_at"), fov)
+        .map(|k| CamKey {
+            time: f(k, "time", 0.0),
+            pos: v3(k, "position"),
+            look: v3(k, "look_at"),
+            fov: f(k, "fov", 65.0) * 0.017453292,
+            ease_from: f(k, "ease_from", 0.0),
+            ease_to: f(k, "ease_to", 0.0),
+            tension: f(k, "tension", 1.0),
         })
         .collect()
 }
@@ -204,10 +249,32 @@ impl World {
             }
         }
         if self.script.cinematic.as_ref().is_some_and(|c| now >= c.until) {
-            self.script.cinematic = None;
-            self.events.push(Event::Script(ScriptFx::CinematicEnd));
+            self.end_cinematic(now);
         }
         self.autofog_quant();
+    }
+
+    /// FinishCSS (0x551fc0): `{m2GlobalHealthLock 0}{m2ClipCam 1}
+    /// {m2SetGameSpeed 1}{m2FadeOut <m2CSSFadeTime>}`.
+    pub fn end_cinematic(&mut self, now: i64) {
+        if self.script.cinematic.take().is_some() {
+            self.clock.speed = 1.0;
+            self.script.fade_until = now + CSS_FADE_MS;
+            self.events.push(Event::Script(ScriptFx::CinematicEnd));
+        }
+    }
+
+    /// Escape, Enter or Space during a cinematic (CSSManager 0x551950 in
+    /// state 1 → 0x5518d0 `{m2Rewind}`, state 2; 0x551c10: `{m2FadeOut
+    /// 10000000}{m2SetGameSpeed <m2EndCSSSpeedFactor>}`): the rest plays at
+    /// speed 20 behind a black screen until FinishCSS.
+    pub fn skip_cinematic(&mut self) {
+        if let Some(c) = self.script.cinematic.as_mut().filter(|c| !c.skipping) {
+            c.skipping = true;
+            self.clock.stack.clear();
+            self.clock.speed = CSS_SKIP_SPEED;
+            self.events.push(Event::Script(ScriptFx::Skip));
+        }
     }
 
     /// AutofogZones tick (0x533730): one not-opened zone per call, round
