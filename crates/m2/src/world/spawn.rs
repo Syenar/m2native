@@ -108,7 +108,7 @@ impl SpawnWorld for SpawnAdapter<'_> {
             .ents
             .values()
             .filter(|e| e.kind == Kind::Building && e.alive && kid(e.kingdom) == k)
-            .map(|e| BuildingWorth { value: 1.0, slot_values: Vec::new(), upgrade: e.upgrade.unwrap_or(0) as i32 })
+            .map(|e| BuildingWorth { value: e.def.building_value, slot_values: e.def.slot_values.clone(), upgrade: e.upgrade.unwrap_or(0) as i32 })
             .collect()
     }
     fn dead_heroes(&self, _k: KingdomId) -> u32 {
@@ -132,8 +132,8 @@ impl SpawnWorld for SpawnAdapter<'_> {
             SpawnAt::Pos(p) => V2::new(p[0], p[1]),
         };
         let id = self.w.spawn_unit_at(req.raw, at, kingdom, Some(req.owner))?;
+        self.w.set_level(id, req.level);
         let e = self.w.ents.get_mut(&id)?;
-        e.level = req.level.max(1);
         if !req.tag.is_empty() {
             e.tags.push(req.tag.to_owned());
         }

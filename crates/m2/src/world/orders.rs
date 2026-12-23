@@ -273,6 +273,16 @@ fn fight_on(w: &World, target: Id, chase: bool) -> Fight {
 /// The task's reaction to an attacker (vt+0x3c): true when it took it.
 pub fn react(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run, attacker: Option<Id>) -> bool {
     let Some(a) = attacker.filter(|a| w.ents.get(a).is_some_and(attackable)) else { return true };
+    // AttackEntityInZone's reaction 0x50ac70 [O]: an attacker within the
+    // zone's external radius is asked of the running AttackEntity first
+    // (0x50c4d0), and taken as the new target when that lets go.
+    if let Run::AttackZone { center, external, .. } = run {
+        let near = w.ents.get(&a).is_some_and(|e| dist(e.pos, *center) < *external);
+        if near && !fight.as_ref().is_some_and(|f| ai::attack_keeps(w, id, f.target, a)) {
+            *fight = Some(fight_on(w, a, false));
+        }
+        return true;
+    }
     if fight.is_some() {
         return true;
     }
@@ -289,7 +299,7 @@ pub fn react(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run, at
                 *fight = Some(fight_on(w, a, false));
             }
         }
-        Run::Protect { .. } | Run::AttackZone { .. } => {
+        Run::Protect { .. } => {
             *fight = Some(fight_on(w, a, false));
         }
         _ => {}

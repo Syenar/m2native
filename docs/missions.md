@@ -391,16 +391,61 @@ script (12_tradepost: unclosed, the game gives no order for 470 s; the port
 used to run the cut-scene and spawn programs at once).
 
 Differences left:
-* single_02's opening `Protect entity` guards `temple1` / `temple2`, tags of
-  `place_temple`, a map object the port does not make a world entity (only
-  gameplay buildings and units are), so the two earth elementals get no
-  order.
+* single_02's opening `Protect entity`: fixed, tagged map objects
+  (`place_temple`) are world entities now, so the earth elementals get
+  their two Protect orders.
 * The spawn-program cadence: the port's spawner fires every 45.05 s (its
   f32 timer reaches 45 one 50 ms quant late), the game's every 44.98-45.01 s
-  with its varying quants.
-* Fights: single_03's castle falls 330 s early in the port, and single_02's
-  later groups are smaller (units die differently); single_01's ogre is late
-  (above).
+  with its varying quants [R: 95.05, 140.10, 185.15 s against 95.0, 140.0,
+  185.0 s; I: harmless, +0.05 s a wave].
+* Fights: see the siege recordings below; single_01's ogre is late (above).
+
+### 8.1 Siege recordings: why the castle falls
+
+`tools/oracle/record_siege.js` (with record_quests.js `CLOSE_BOXES` and
+record_combat.js) traces the player's castle health on every change, every
+unit or building with Health as it appears, dies and leaves the scene, and a
+snapshot of all of them every 5 s. `m2 --headless --siege DIR --minutes 15
+--out F --compare REC` writes the same trace from the port (no player
+action, boxes closed at once) and prints the comparison; `M2_SIEGE_PROBE=raw`
+prints that def's units' tasks every 2 s. Recordings (not committed):
+`siege-single_03-45140-*` and `siege-single_02-32960-*` (siege, combat3,
+quests). `siege_replay` (`M2_SIEGE_RECORDINGS=target/oracle-recordings`)
+replays both.
+
+Game: single_03's castle dies at 813.0 s (an earlier run 747.6 s),
+single_02's at 832.9 s. Before this work the port's single_03 castle fell
+at 418 s, later 561.6 s. The causes found, all port bugs, and their fixes:
+
+| Port bug | Game (evidence) | Fix |
+|---|---|---|
+| Spawned monsters at level 1 (serpents L1, game L5) | Unit spawn 0x681220 calls Level::SetLevel 0x56a820 only when the program's level is 1 < l < MaxLevel and the level is not locked; `level 0` keeps the def's CurrentLevel [O ev_52b87088…; R: serpent, skeleton, archer L5, zombie L10, ogre, guard skeleton, sniper L15, vampire, bearman L20, 14 kinds in both missions] | `World::set_level`, units start at the def's level |
+| Peasants hid in the castle while any enemy was near, so repairs stopped (single_03: repair 0 after 480 s) | GoSafetyBuildingMovement OnEnter 0x514340 sets a stay deadline for heroes only; IsDone 0x514450 polls the task's exit condition every 2.5 s (0x48f760(2.5)): PeasantExit 0x4e4cf0 = a RepairBuilding target, TaxerExit 0x4e39f0 = a CollectDuty target; with none the unit leaves at once [O ev_3e8579c6…, ev_022de47d…] | the stay follows those exit conditions; the danger extension is gone |
+| A destroyed building stayed in the world for ever, so the city spawner never rebuilt the house | The destroyed handler 0x547eb0 hands it to the SoftDeleter (6 s) [O ev_4c600b6e…]; [R] houses and the castle leave the scene 14.0 s after health 0 | `BUILDING_GONE_MS` 14 s, then removed; single_03 rebuilds its house |
+| Every corpse stayed 8 s, so lairs refilled 20 s early | UnitDeath 0x553090 / 0x553e90: death clip, `unit_putrefaction` (+0x28), then with a `grave_name` `grave_alive`, `grave_putrefaction`, `grave_resurrection` (+0x38, +0x30, +0x34); a lair counts the unit until phase 7 [O ev_984ce685…, ev_a166f902…; R: guard 4.33 s, skeleton 30.6, serpent 29.1, zombie 30.4 from death to gone] | `corpse_ms` per def: death clip + 0.2 s + the phases |
+| Lair units came out on the wrong side (rotated 90°), some stuck in the lair's obstacles | No `door_p` bone: [R] units appear on the model's side axis (fwd turned +90°), the obstacles' bounding radius out (single_02: 8 wolf, 4 skeleton lairs, vampire, ogre, dragon; within 0.3 m) | `place_approach` for door-less buildings |
+| City value counted 1 for every building (single_02 spawned a second and third house and a mill at 35 s) | 0x543a90: the `building` extender's `building_value` (houses none, castle 1) plus the built upgrades' values [O, def data] | `DefData::building_value` and `slot_values` |
+| An attacked wolf on an attack-zone order kept hitting the castle (guards got 0 wolf hits) | AttackEntityInZone's reaction 0x50ac70: an attacker within the external radius is offered to the running AttackEntity, whose reaction 0x50c4d0 lets go when the current target is > 25 m (`m2AttackEntityTask_ResetDistance`) and the attacker nearer, or when the attacker has a harm action and the target none [O] | `ai::attack_keeps`, used by AttackEntity and the zone order |
+
+After the fixes, per minute of single_03 (repair / damage on the castle):
+game 171/136, 303/356, 220/229, 316/255 for minutes 3-6, port 239/242,
+551/576, 519/520, 388/369 [R: same order of magnitude; RNG-dependent]. The
+port's castle no longer falls within 15 minutes in either mission.
+
+Left [I]:
+* The synced RNG cannot follow the game's (single_03 at ~95 s: game counter
+  111327, port 13182): house places (the place finder reshuffles with it)
+  and target draws differ, so runs diverge after the first fights.
+* single_02's skeletons hunt houses and peasants in the port; in the game
+  they hit the castle 753 times in 840 s (port 0): HeroMonsterTargetManager
+  allure of a castle against a house is not matched yet.
+* Fewer wolves die in the port (10 against 22 by 840 s), so the lairs (max
+  count) spawn 21 wolves against 46.
+* Peasants spawn and die about twice as often (single_03 50 against 22
+  females): their own death clip (`death01`) is not found, so their corpse
+  time falls back to 4.5 s (game 7.5 s female, 4.5 s male).
+* The game's castle falls in minutes 11-13 to heavier damage (single_03
+  1310 in minute 11, repairs 199); the port's repairs keep pace.
 
 Not verified: the polling order, the per-quant loop limit and the `Random`
 range.

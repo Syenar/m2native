@@ -235,6 +235,30 @@ pub fn find_enemy(w: &World, id: Id, r: f32) -> Option<Id> {
     best.map(|b| b.1)
 }
 
+/// AttackEntityTask's reaction 0x50c4d0 [O]: does the fight on `current`
+/// go on when `attacker` hits the unit? It switches when the current
+/// target is farther than `m2AttackEntityTask_ResetDistance` (25) and the
+/// attacker nearer than it, or when the attacker has a harm action and the
+/// current target has none (0x4f8c70 ActionManager, 0x506990(0): an action
+/// of alignment 0) [I: alignment 0 read as harm; the +0x32 behaviour flag
+/// that skips the distance rule is taken as clear].
+pub fn attack_keeps(w: &World, id: Id, current: Id, attacker: Id) -> bool {
+    if current == attacker {
+        return true;
+    }
+    let (Some(me), Some(c), Some(a)) = (w.ents.get(&id), w.ents.get(&current), w.ents.get(&attacker)) else { return false };
+    let reset = w.task_set.attack_entity_reset_distance;
+    let d3 = |p: &super::Ent| ((p.pos.x - me.pos.x).powi(2) + (p.pos.y - me.pos.y).powi(2) + (p.z - me.z).powi(2)).sqrt();
+    if d3(c) > reset && d3(a) < reset {
+        return false;
+    }
+    let harm = |e: &super::Ent| e.def.actions.iter().any(|x| x.alignment == m2_game::combat::Alignment::Harm);
+    if a.def.actions.is_empty() {
+        return true;
+    }
+    harm(a) <= harm(c)
+}
+
 /// The nearest living building of the unit's kingdom that passes `f`.
 fn nearest_building(w: &World, id: Id, f: impl Fn(&super::Ent) -> bool) -> Option<Id> {
     let me = w.ents.get(&id)?;
@@ -570,6 +594,23 @@ pub fn leave(w: &mut World, id: Id) {
 }
 
 /// Settle a visit once the time inside is over.
+/// The exit condition of a non-hero's safety stay (see Body::Visit): true
+/// when the unit may leave.
+fn safety_exit(w: &World, id: Id) -> bool {
+    let Some(e) = w.ents.get(&id) else { return true };
+    if e.has_class("hero") {
+        return true;
+    }
+    let none = TaskParams::None;
+    if e.has_class("peasant") {
+        evaluate(w, id, TaskKind::RepairBuilding, &none).flatten().is_some()
+    } else if e.has_class("taxer") {
+        evaluate(w, id, TaskKind::CollectDuty, &none).flatten().is_some()
+    } else {
+        true
+    }
+}
+
 fn settle(w: &mut World, id: Id, purpose: Purpose, b: Id) {
     let Some(k) = w.ents.get(&id).and_then(|e| e.kingdom) else { return };
     match purpose {
@@ -837,7 +878,11 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                             let secs = match purpose {
                                 Purpose::Purchase => w.task_set.purchase_buying_time,
                                 Purpose::Treatment => 10.0,
-                                Purpose::Safety => 8.0,
+                                // GoSafetyBuildingMovement OnEnter 0x514340 [O]
+                                // sets the stay deadline (+0x20) for a hero
+                                // only; a non-hero's stay is polled below.
+                                Purpose::Safety if w.ents.get(&id).is_some_and(|e| e.has_class("hero")) => 8.0,
+                                Purpose::Safety => 0.0,
                                 Purpose::Collect | Purpose::Pay => 1.5,
                             };
                             enter(w, id, b);
@@ -846,11 +891,15 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                         }
                     }
                 }
+            } else if *purpose == Purpose::Safety && now >= *until && !safety_exit(w, id) {
+                // IsDone 0x514450 [O]: a non-hero with an exit condition
+                // (GoSafetyBuildingDynamicParams +4) polls it every 2.5 s
+                // (0x48f760(2.5)) and stays while it fails: PeasantExit
+                // 0x4e4cf0 = a RepairBuilding target, TaxerExit 0x4e39f0 =
+                // a CollectDuty target. Without one it leaves at once.
+                *until = now + 2500;
+                Status::Working
             } else if now < *until {
-                // Hiding lasts while the danger does.
-                if *purpose == Purpose::Safety && !w.is_safe(id) {
-                    *until = now + 2000;
-                }
                 // GoSafetyBuildingMovement::IsDone (0x514450): a hurt hero
                 // stays inside until healed.
                 if *purpose == Purpose::Safety && w.ents.get(&id).is_some_and(|e| e.hp < e.max_hp) {
@@ -1142,7 +1191,14 @@ impl TaskPort for UnitEnv<'_> {
                 u.task = Some(t);
             }
         }
-        self.current() == Some(TaskKind::AttackEntity) || self.unit().and_then(|u| u.task.as_ref()).is_some_and(|t| t.fight.is_some())
+        // AttackEntity's reaction (0x50c4d0): keep the fight or let the
+        // behaviour react to the attacker.
+        let cur = self.unit().and_then(|u| u.task.as_ref()).and_then(|t| t.fight.as_ref().map(|f| f.target).or(if t.kind == TaskKind::AttackEntity { t.target } else { None }));
+        match (cur, e.map(uid)) {
+            (Some(c), Some(a)) => attack_keeps(self.w, id, c, a),
+            (Some(_), None) => true,
+            (None, _) => self.current() == Some(TaskKind::AttackEntity),
+        }
     }
     fn label(&self) -> String {
         self.current().map(|k| label(k).to_owned()).unwrap_or_default()

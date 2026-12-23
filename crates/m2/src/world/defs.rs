@@ -86,6 +86,13 @@ pub struct DefData {
     pub parts_builder: bool,
     /// A `GraveExtender` (the graveyard).
     pub grave: bool,
+    /// How long a dead unit stays in the world (ms): see [`corpse_ms`].
+    pub corpse_ms: i64,
+    /// The `building` extender's `building_value` (Building+0x24, 0
+    /// without one) and the Upgrades slots' values (+0x1c), for the city
+    /// value (0x543a90).
+    pub building_value: f32,
+    pub slot_values: Vec<f32>,
     /// A `zones` node with `body {permit body}`: buildings may stand on
     /// it (place_tradepost, place_temple).
     pub permit_body: bool,
@@ -251,6 +258,7 @@ impl Defs {
         let hero = def.classes.iter().any(|c| c.eq_ignore_ascii_case("hero"));
         let level = level_of(&def);
         let upgrades = def.component("Upgrades").map(m2_game::buildings::upgrades::UpgradesDef::from_node);
+        let slot_values: Vec<f32> = upgrades.as_ref().map(|u| u.slots.iter().map(|s| s.building_value).collect()).unwrap_or_default();
         let mut actions: Vec<ActionDef> = actions_of(&def).iter().filter_map(|a| self.actions.get(a).cloned()).collect();
         let mut actions_on = vec![true; actions.len()];
         for name in upgrades.iter().flat_map(|u| u.slots.iter()).flat_map(|s| s.add_action.iter()) {
@@ -275,6 +283,7 @@ impl Defs {
         let items = initial_items(&def);
         let item_cache = cache_of(&items, &self.decour);
         let anims = if actions.is_empty() { AttackAnims::default() } else { AttackAnims::load(vfs, &def) };
+        let corpse_ms = corpse_ms(vfs, &def, &anims);
         let view_radius = m2_game::targets::data::sensor(&def).map_or(0.0, |s| s.view_radius);
         let max_health = def.rpg.as_ref().map_or(100.0, |r| rpg_of(r, hero, level.level).max_health()).max(1.0);
         Some(DefData {
@@ -316,6 +325,9 @@ impl Defs {
             loot_pickup: def.component("LootPickup").is_some(),
             parts_builder: def.component("parts_builder").is_some(),
             grave: def.component("grave_extender").is_some(),
+            corpse_ms,
+            building_value: def.component("building").and_then(|n| n.child("building_value")).and_then(|c| c.value(0)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+            slot_values,
             permit_body: m2_game::defs::zones(&def).iter().any(|z| z.permit.iter().any(|p| p.eq_ignore_ascii_case("body"))),
             citizens: find_node(&def.nodes, ".citizen_options").map(|n| m2_game::behaviour::data::CitizenOptionsDef::parse(n).infos).unwrap_or_default(),
             crowd: def.component("entityspawner").and_then(super::caravan::Crowd::from_node),
@@ -330,4 +342,45 @@ impl Defs {
             },
         })
     }
+}
+
+/// A dead unit's stay in ms, from its `IDeath.UnitDeath` block. UnitDeath
+/// (phases 0x553090, tick 0x553e90 [O]) plays the death clip (phase 1, until
+/// the FSM's FINAL_DEATH notify), then phase 2 for `unit_putrefaction`
+/// seconds (+0x28); without a `grave_name` it goes to phase 7 (gone),
+/// otherwise through phases 6, 4 and 5 (`grave_alive`,
+/// `grave_putrefaction`, `grave_resurrection`: +0x38, +0x30, +0x34) to 7.
+/// A lair or a spawner counts the unit until phase 7 (0x68bbf0). The death
+/// clip is the `death` / `death_anim` tagged clip's duration plus 0.2 s
+/// (the pose blend; [R] single_03: guard 4.33 s, skeleton 30.6 s, serpent
+/// 29.1 s, zombie 30.4 s from death to gone); 3 s without one [R].
+pub fn corpse_ms(vfs: &Vfs, def: &EntityDef, anims: &AttackAnims) -> i64 {
+    const DEFAULT: i64 = 8000;
+    let Some(d) = def.component("IDeath.UnitDeath") else { return DEFAULT };
+    let grave = d.child("grave_name").and_then(|c| c.value(0)).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+    let mut phase = HashMap::new();
+    if let Some(lp) = d.child("long_phases") {
+        let v: Vec<&Value> = lp.values().collect();
+        for p in v.chunks(2) {
+            if let [k, t] = p {
+                if let (Some(k), Some(t)) = (k.as_str(), t.as_f64()) {
+                    phase.insert(k.to_ascii_lowercase(), t);
+                }
+            }
+        }
+    }
+    let at = |k: &str| phase.get(k).copied().unwrap_or(0.0);
+    let own;
+    let anims = if anims.by_tag.is_empty() {
+        own = AttackAnims::load(vfs, def);
+        &own
+    } else {
+        anims
+    };
+    let clip = ["death", "death_anim"].iter().find_map(|t| anims.by_tag.get(*t).and_then(|c| c.first())).map_or(2.8, |c| c.duration);
+    let mut s = clip + 0.2 + at("unit_putrefaction");
+    if grave {
+        s += at("grave_alive") + at("grave_putrefaction") + at("grave_resurrection");
+    }
+    (s * 1000.0).round() as i64
 }

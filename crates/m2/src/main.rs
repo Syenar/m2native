@@ -15,6 +15,7 @@
 //! m2 --map NAME --ticks N --headless      (the world tick alone; prints its state hash and explored share)
 //! m2 --headless --mp host|join [--map MP] ...  (a multiplayer player without a screen; docs/net.md)
 //! m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F]  (a bot plays one mission; docs/playthrough.md)
+//! m2 --headless --siege DIR [--minutes N] [--out F] [--compare REC]  (no player action; tools/oracle/record_siege.js)
 //! m2 --playthrough [--jobs N] [--minutes N] [--assist] [--out DIR] [--only S]  (every mission, in parallel)
 //! ```
 //!
@@ -27,6 +28,7 @@
 
 mod audio;
 mod autoplay;
+mod siege;
 mod bars;
 mod bpanels;
 mod cinema;
@@ -138,6 +140,8 @@ struct Opts {
 #[derive(Default)]
 struct AutoArgs {
     autoplay: Option<String>,
+    siege: Option<String>,
+    compare: Option<String>,
     playthrough: bool,
     minutes: Option<u32>,
     report: Option<String>,
@@ -226,6 +230,8 @@ fn parse() -> Result<Opts> {
             "--mute" => o.mute = true,
             "--headless" => o.headless = true,
             "--autoplay" => o.ap.autoplay = Some(args.next().context("--autoplay MISSION")?),
+            "--siege" => o.ap.siege = Some(args.next().context("--siege MISSION")?),
+            "--compare" => o.ap.compare = Some(args.next().context("--compare RECORDING")?),
             "--playthrough" => o.ap.playthrough = true,
             "--minutes" => o.ap.minutes = Some(args.next().context("--minutes N")?.parse()?),
             "--report" => o.ap.report = Some(args.next().context("--report OUT.json")?),
@@ -291,6 +297,17 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let vfs = Arc::new(Vfs::mount_install(&game, o.edition)?);
+    if let (true, Some(m)) = (o.headless, &o.ap.siege) {
+        let dir = game::map_dir(&vfs, m)?;
+        let lines = siege::play(vfs, &dir, o.seed, o.ap.minutes.unwrap_or(15) as i64 * 60_000)?;
+        if let Some(f) = &o.ap.out {
+            siege::write(f, &lines)?;
+        }
+        if let Some(g) = &o.ap.compare {
+            println!("{}", siege::compare(&siege::read(g)?, &lines));
+        }
+        return Ok(());
+    }
     if let (true, Some(m)) = (o.headless, &o.ap.autoplay) {
         let dir = game::map_dir(&vfs, m)?;
         let ao = autoplay::Opts {
