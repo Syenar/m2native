@@ -453,6 +453,9 @@ fn quest_goals(w: &World, launch: bool) -> Vec<Goal> {
             }
             if r.launched {
                 goals_of(&q.victory, false, w, 0, &mut out);
+                // What the defeat condition must not see (pp13's
+                // `defend_smithy`: annihilation of the smithy) is guarded.
+                goals_of(&q.defeat, true, w, 0, &mut out);
             }
         }
         for (i, q) in m.script.quests.iter().enumerate() {
