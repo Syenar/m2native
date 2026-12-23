@@ -22,6 +22,7 @@ m2-world.workspace = true
 m2-terrain.workspace = true
 m2-render.workspace = true
 m2-ui.workspace = true
+m2-origsave.workspace = true
 m2-video.workspace = true
 # The sound card output is turned on for this binary only.
 m2-audio = { workspace = true, features = ["output"] }

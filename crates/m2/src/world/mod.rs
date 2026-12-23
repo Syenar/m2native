@@ -20,6 +20,7 @@ pub mod defs;
 pub mod fog;
 pub mod fight;
 pub mod nav;
+pub mod origsave;
 pub mod save;
 pub mod script;
 pub mod spawn;
@@ -405,6 +406,15 @@ impl World {
                 docs.push(m2_sdl::parse(&vfs.read(&f)?).map_err(|e| anyhow::anyhow!("{f}: {e:?}"))?);
             }
         }
+        World::load_docs(vfs, &dir, &docs, water, seed)
+    }
+
+    /// Load a mission from its map and mission documents: the map folder's
+    /// `map` and `.mi`, or an original save's `map.sav` and `mission.sav`,
+    /// which have the same form (docs/saves.md §7). The terrain comes from
+    /// the map folder `dir`.
+    pub fn load_docs(vfs: std::sync::Arc<Vfs>, dir: &str, docs: &[m2_sdl::Document], water: f32, seed: u32) -> Result<World> {
+        let dir = m2_vfs::normalize(dir).trim_end_matches('/').to_owned();
         let heightmap = m2_terrain::parse_heightmap(&vfs.read(&format!("{dir}/.heightmap"))?).context("heightmap")?;
         let (mut clip_world, mut clip_pather, mut clip_haze) = (None, None, None);
         let mut kingdoms = Kingdoms::default();
@@ -414,7 +424,7 @@ impl World {
         let (mut trigger_node, mut quest_node): (Option<Node>, Option<Node>) = (None, None);
         let mut days = DaysCounter::default();
         let mut diplomacy: Option<(Vec<String>, Vec<i64>)> = None;
-        for doc in &docs {
+        for doc in docs {
             for n in doc.nodes() {
                 let name = n.name.to_ascii_lowercase();
                 match name.as_str() {
@@ -500,7 +510,7 @@ impl World {
         let clip_pather = clip_pather.unwrap_or(clip_world);
         let mut defs = Defs::new(&vfs);
         let mut all = m2_world::Instances::default();
-        for doc in &docs {
+        for doc in docs {
             let i = m2_world::Instances::parse(doc);
             all.entities.extend(i.entities);
             all.links.extend(i.links);

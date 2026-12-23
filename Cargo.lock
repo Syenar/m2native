@@ -1201,6 +1201,7 @@ dependencies = [
  "m2-game",
  "m2-launch",
  "m2-net",
+ "m2-origsave",
  "m2-render",
  "m2-sdl",
  "m2-sim",

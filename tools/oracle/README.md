@@ -38,6 +38,11 @@ other windows.
    * `unpause.js`: clears the scene clock's pause set (and refuses new
      pauses while recording).
    * `record_tick.js`: records the game clock.
+   * `quicksave.js`: quick saves (0x4ac480) three times, 1500 frames apart,
+     for `M2_ORIG_SAVE` tests (docs/saves.md §7). It replaces GetMessageA
+     like `exec.js`, so unload that first. The saves land in the user's
+     profile: copy them out, then delete the new `save<N>` folders and put
+     the profile file back.
    * `record_movement.js`: records every FootMover tick and combat hits.
   * `record_avoid.js`: records avoidance calls (offset before/after, the
     neighbours seen, pushes); spawn a crowd with `exec.js` first.

@@ -76,6 +76,9 @@ pub struct SaveInfo {
 pub struct SaveEntry {
     pub dir: PathBuf,
     pub info: SaveInfo,
+    /// A save of the original game (in its own profile, read only; loaded
+    /// with `Game::load_orig`, docs/saves.md §7).
+    pub orig: bool,
 }
 
 const STATE_MAGIC: &[u8; 4] = b"M2NS";
@@ -176,6 +179,21 @@ impl SaveInfo {
         Ok(i)
     }
 
+    /// The header of an original save, for the load list.
+    pub fn from_orig(i: &m2_origsave::OrigInfo) -> SaveInfo {
+        SaveInfo {
+            name: i.name.clone(),
+            campaign: if i.is_campaign() { i.campaign_id.clone() } else { String::new() },
+            level: String::new(),
+            origin: i.origin.clone(),
+            method: SaveMethod::from_code(i.savemethod),
+            systime: i.systime,
+            day: i.day as i32,
+            map: i.map_dir().unwrap_or_default(),
+            camera: [0.0; 3],
+        }
+    }
+
     /// The load list's line (0x48e800): the name, or "Quick save" /
     /// "Autosave" (`#uiQuicksave` / `#uiAutosave`) by method, the mission,
     /// the day and `%1%/%2% %3%:%4%` (month/day hour:minute).
@@ -226,7 +244,7 @@ impl SaveStore {
         for d in rd.flatten() {
             let dir = d.path();
             match std::fs::read(dir.join("info.sav")).map_err(anyhow::Error::from).and_then(|b| SaveInfo::parse(&b)) {
-                Ok(info) if dir.join("state.sav").is_file() => out.push(SaveEntry { dir, info }),
+                Ok(info) if dir.join("state.sav").is_file() && !m2_origsave::is_orig_save(&dir) => out.push(SaveEntry { dir, info, orig: false }),
                 _ => {}
             }
         }
@@ -255,7 +273,7 @@ impl SaveStore {
         std::fs::write(dir.join("state.sav"), data)?;
         std::fs::write(dir.join("info.sav"), info.to_sdl())?;
         self.set_last(campaign, &info.name)?;
-        Ok(SaveEntry { dir, info: info.clone() })
+        Ok(SaveEntry { dir, info: info.clone(), orig: false })
     }
 
     /// The world state of a save.
@@ -269,8 +287,31 @@ impl SaveStore {
         Ok(out)
     }
 
-    /// Delete a save folder (the delete button after its confirm).
+    /// The port's saves, then the original game's from its own profiles
+    /// (`Documents\majesty2\profiles\<id>\saves\...`, read only), newest
+    /// first: what LOAD_GAME lists.
+    pub fn list_all(&self, campaign: bool) -> Vec<SaveEntry> {
+        self.list_with(campaign, &m2_origsave::game_save_roots(campaign))
+    }
+
+    /// The port's saves and the original saves under `roots`.
+    pub fn list_with(&self, campaign: bool, roots: &[PathBuf]) -> Vec<SaveEntry> {
+        let mut out = self.list(campaign);
+        for root in roots {
+            for (dir, i) in m2_origsave::list(&root) {
+                out.push(SaveEntry { dir, info: SaveInfo::from_orig(&i), orig: true });
+            }
+        }
+        out.sort_by(|a, b| b.info.systime.cmp(&a.info.systime).then(a.info.name.cmp(&b.info.name)));
+        out
+    }
+
+    /// Delete a save folder (the delete button after its confirm). The
+    /// original game's saves are never deleted.
     pub fn delete(&self, e: &SaveEntry) -> Result<()> {
+        if e.orig {
+            bail!("{}: a save of the original game; delete it in the game", e.dir.display());
+        }
         for f in ["info.sav", "state.sav"] {
             let p = e.dir.join(f);
             if p.exists() {
@@ -450,6 +491,53 @@ mod tests {
         s.delete(&l[0]).unwrap();
         assert_eq!(s.list(false).len(), 1);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// LOAD_GAME lists the original game's saves beside the port's own,
+    /// as read-only entries; the port's own list and quick save ignore
+    /// them, and they cannot be deleted from here.
+    #[test]
+    fn original_saves_listed_read_only() {
+        let tmp = std::env::temp_dir().join(format!("m2native-origlist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let s = SaveStore::at(tmp.join("own"));
+        s.write(false, &info("mine", SaveMethod::Named, [2026, 1, 1, 0, 0, 0]), b"state").unwrap();
+        let root = tmp.join("game").join("saves").join("singles");
+        let g = root.join("save0");
+        std::fs::create_dir_all(&g).unwrap();
+        std::fs::write(g.join("info.sav"), "{name \"QuickSave-020126_10-00-00\"}\r\n{campaing_id \"{00000000 00000000 00000000 00000000}\"}\r\n{origin \"single_missions/single_01:single_01\"}\r\n{savemethod 1}\r\n{systime 2026 1 2 10 0 0}\r\n{day 3}\r\n").unwrap();
+        std::fs::write(g.join("mission.sav"), b"m2s v1.1").unwrap();
+        let all = s.list_with(false, &[root]);
+        assert_eq!(all.len(), 2);
+        let o = &all[0];
+        assert!(o.orig && o.info.method == SaveMethod::Quick && o.info.day == 3, "{o:?}");
+        assert_eq!(o.info.map, "map/single_missions/single_01");
+        assert!(!all[1].orig);
+        assert_eq!(s.list(false).len(), 1);
+        assert!(s.quick(false).is_none());
+        assert!(s.delete(o).is_err());
+        assert!(g.join("info.sav").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The program's path for an original save (`M2_ORIG_SAVE`, skipped
+    /// without it): Game::load_orig, the camera where the save had it, and
+    /// frames played on.
+    #[test]
+    fn install_original_save_loads_as_game() {
+        let Ok(dirs) = std::env::var("M2_ORIG_SAVE") else { return };
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let vfs = std::sync::Arc::new(vfs);
+        let gui = m2_ui::Gui::load(&vfs).unwrap();
+        for dir in dirs.split(';').filter(|d| !d.is_empty()) {
+            let mut g = crate::game::Game::load_orig(vfs.clone(), &gui, Path::new(dir), 7, (1280, 720)).unwrap();
+            assert!(g.cam.cam.distance > 0.0);
+            let t0 = g.world.now();
+            for _ in 0..100 {
+                g.frame(crate::world::TICK_MS);
+            }
+            assert!(g.world.now() > t0);
+        }
     }
 
     /// The program's path: a mission played, saved through the store
