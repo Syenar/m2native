@@ -97,6 +97,10 @@ pub struct Panels {
     heroes_shown: Vec<ListItem>,
     /// The hero list is slid in (but_entity_index_open toggles it).
     pub index_open: bool,
+    /// The list shown: 0 every hero (`allheroes_LIST`), 1 the parties
+    /// (`party_LIST`); EntityListPanel_ShowAllHero / _ShowParty, 0x5d0f80.
+    pub index_mode: u8,
+    parties_shown: Vec<(u32, Vec<ListItem>)>,
     pub log: Vec<LogEntry>,
     /// The day of the last low-treasury row and of the last castle-attacked
     /// row (EventLogPanel +0x4c / +0x54).
@@ -305,6 +309,16 @@ impl Panels {
 
     /// Rebuild the hero list when due.
     pub fn fill_heroes(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, w: &World) {
+        // 0x5d0f80: one list visible by the mode.
+        for (i, l) in ["allheroes_LIST", "party_LIST"].iter().enumerate() {
+            if let Some(c) = win.root.find_mut(l) {
+                c.props.set("visible", Value::Bool(i == self.index_mode as usize));
+            }
+        }
+        if self.index_mode == 1 {
+            self.fill_parties(win, gui, vfs, w);
+            return;
+        }
         let now = w.now();
         if self.heroes_at.is_some_and(|t| now >= t && now - t < HEROES_EVERY_MS) {
             return;
@@ -316,6 +330,43 @@ impl Panels {
             win.fill_list(gui, vfs, "allheroes_LIST", &items, None, 0);
             self.heroes_shown = items;
         }
+    }
+
+    /// The parties page (0x5d0640): a TMP_PARTY_INDEX row per party of
+    /// the player's, tagged `"<id> name{}"` (0x46dc80), its
+    /// `party_member_<n>` panels filled like hero rows and the unused ones
+    /// hidden [O].
+    pub fn fill_parties(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, w: &World) {
+        let rows: Vec<(u32, Vec<ListItem>)> = w
+            .heroes
+            .parties
+            .iter()
+            .filter(|p| Some(p.kingdom) == w.player && p.members().next().is_some())
+            .map(|p| (p.id, p.members().filter(|m| w.ents.contains_key(m)).map(|m| Panels::hero_row(gui, w, m)).collect()))
+            .collect();
+        if rows == self.parties_shown {
+            return;
+        }
+        let items: Vec<ListItem> = rows.iter().map(|(id, _)| ListItem { captions: Vec::new(), textures: Vec::new(), vars: vec![("tag".into(), Value::Str(format!("{id} name{{}}")))] }).collect();
+        win.fill_list(gui, vfs, "party_LIST", &items, None, 0);
+        if let Some(list) = win.root.find_mut("party_LIST") {
+            let rows_c = list.children.iter_mut().filter(|c| c.name.starts_with("item") && c.name[4..].chars().all(|ch| ch.is_ascii_digit()));
+            for (row, (_, members)) in rows_c.zip(&rows) {
+                for n in 0..4 {
+                    let Some(slot) = row.find_mut(&format!("party_member_{n}")) else { continue };
+                    match members.get(n) {
+                        Some(m) => {
+                            slot.props.set("visible", Value::Bool(true));
+                            for (k, v) in &m.vars {
+                                slot.set_var(k, v.clone());
+                            }
+                        }
+                        None => slot.props.set("visible", Value::Bool(false)),
+                    }
+                }
+            }
+        }
+        self.parties_shown = rows;
     }
 
     /// Fill `EVENT_LOG_LIST` (TMP_EVENT_LOG rows: `event_text`,
@@ -743,6 +794,21 @@ mod tests {
             let Some((_, Value::Str(icon))) = r.vars.iter().find(|v| v.0 == "obj_icon") else { panic!("{r:?}") };
             assert!(has_texture(&gui, icon), "{icon} {:?}", w.ents[&hero].fighter.items);
         }
+        // The parties page: one row, the hero in its first member slot,
+        // the other three hidden (0x5d0640, 0x46dc80).
+        let mut slots: [crate::world::heroes::Slot; crate::world::heroes::SLOTS] = Default::default();
+        slots[0].hero = Some(hero);
+        slots[0].leader = true;
+        w.heroes.parties.push(crate::world::heroes::Party { id: 7, kingdom: k, slots, in_building: false, need_destroy: false, building: None, timer: 0 });
+        p.index_mode = 1;
+        p.fill_heroes(&mut win, &gui, &vfs, &w);
+        assert!(!win.root.find("allheroes_LIST").unwrap().props.bool("visible"));
+        let pl = win.root.find("party_LIST").unwrap();
+        let rows: Vec<_> = pl.children.iter().filter(|c| c.name == "item0" || c.name == "item1").collect();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].find("party_member_0").unwrap().visible());
+        assert!(!rows[0].find("party_member_1").unwrap().visible());
+        p.index_mode = 0;
         p.card = Some((hero, Tab::Backpack));
         p.fill_card(&mut win, &gui, &vfs, &w);
         let list = win.root.find("backpack_LIST").unwrap();

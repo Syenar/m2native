@@ -650,6 +650,10 @@ impl Hud {
                 self.toggle_card();
                 HudAction::None
             }
+            "EntityListPanel_ShowAllHero" | "EntityListPanel_ShowParty" => {
+                self.panels.index_mode = u8::from(a == "EntityListPanel_ShowParty");
+                HudAction::None
+            }
             "EntityListPanel_Show" => {
                 self.panels.index_open = !self.panels.index_open;
                 set_visible(&mut self.win, "PANEL_entity_index", self.panels.index_open);
@@ -791,7 +795,8 @@ impl Hud {
     }
 
     /// What the hint panel would show for a world entity: its name and
-X
+    /// `#<raw>_desc` [I: the times are the game's, the text the port's
+    /// reading of HintPanel 0x5c4dd0].
     fn entity_hint(gui: &Gui, w: &World, id: Id) -> Option<[String; 5]> {
         let e = w.ents.get(&id)?;
         if !e.visible() || !w.seen(e) {
