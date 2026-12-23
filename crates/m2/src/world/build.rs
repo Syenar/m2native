@@ -68,6 +68,15 @@ pub struct Flag {
     /// The prize, whole gold (`OrderInfo::prize = trunc(money)`, 0x4d0ab0).
     pub reward: f32,
     pub kingdom: usize,
+    /// Days left (OrderInfo +0x0: `m2ProtectFlag_ActivePeriod` for protect
+    /// orders, `m2FearFlag_ActivePeriod` for fear flags, else `i32::MAX`).
+    pub days: i32,
+    /// The heroes running the flag's quest (Order::AddHero 0x450900 on the
+    /// quest's OnStart, RemoveHero 0x4507c0 on its OnStop), in start order.
+    pub heroes: Vec<Id>,
+    /// An explore flag was reached and paid (ExploreFlag +0x5c); it goes
+    /// on the next quant.
+    pub completed: bool,
 }
 
 /// `name_N` of a prerequisite: the entity and the level it must reach.
@@ -357,7 +366,9 @@ impl World {
         self.kingdoms.list[k].add(Treasure::Money, -reward).ok()?;
         let id = self.alloc_id();
         let pos = target.and_then(|t| self.ents.get(&t)).map_or(pos, |t| t.pos);
-        self.flags.push(Flag { id, kind, pos, target: if matches!(kind, FlagKind::Attack | FlagKind::Protect) { target } else { None }, reward, kingdom: k });
+        let days = m2_game::targets::flags::OrderInfo::new(kind, reward, 0, k, &self.target_set).days;
+        let target = if matches!(kind, FlagKind::Attack | FlagKind::Protect) { target } else { None };
+        self.flags.push(Flag { id, kind, pos, target, reward, kingdom: k, days, heroes: Vec::new(), completed: false });
         Some(id)
     }
 
@@ -379,19 +390,51 @@ impl World {
         self.flags.len() != n
     }
 
-    /// An attack flag's target died: the killer's kingdom's flag pays the
-    /// prize to the killing hero (payout on death 0x598620, one recipient).
-    pub(super) fn flag_target_died(&mut self, id: Id, killer: Option<Id>) {
-        let (paid, kept): (Vec<Flag>, Vec<Flag>) = std::mem::take(&mut self.flags).into_iter().partition(|f| f.target == Some(id));
-        self.flags = kept;
-        for f in paid {
-            if f.kind != FlagKind::Attack {
-                continue;
+    /// The flags on a dying entity (OrderFlag OnNotify 0x598620 -> 0x5984e0):
+    /// the attack orders of every kingdom pool their prizes, add the gold
+    /// taken from the target (unless it is a `tower_guard` building), and
+    /// split it among the heroes present (`quest::present_heroes` with
+    /// relation 1, enemies of the target). Every order on the entity goes,
+    /// paid or not.
+    pub(super) fn flag_target_died(&mut self, id: Id) {
+        if !self.flags.iter().any(|f| f.target == Some(id)) {
+            return;
+        }
+        let orders: Vec<Flag> = self.flags.iter().filter(|f| f.target == Some(id) && f.kind == FlagKind::Attack).cloned().collect();
+        if !orders.is_empty() {
+            let total = {
+                let mut sum = 0.0f64;
+                for o in &orders {
+                    sum += m2_sim::num::trunc0(o.reward as f64) as f64;
+                }
+                m2_sim::num::st(sum)
+            };
+            let recipients = super::quest::present_heroes(self, id, 1);
+            let tower_guard = self.ents.get(&id).is_some_and(|e| e.has_class("tower_guard"));
+            let pct = self.ents.get(&id).map_or(0.0, |e| if e.has_class("hero") { self.target_set.percent_treasures_for_die } else { 0.0 });
+            let building = self.ents.get(&id).is_some_and(|e| e.kind == Kind::Building);
+            let gold = self.ents.get(&id).map_or(0.0, |e| e.gold);
+            // 0x597000 (unit purse, with the grave percentage) or 0x5970f0
+            // (building treasury, 0 %); taken only when the pool is paid.
+            let (t, d) = m2_game::targets::flags::gold_taken([Some(gold), None], if building { 0.0 } else { pct });
+            let unit_t = if building { 0.0 } else { t };
+            let bldg_t = if building { t } else { 0.0 };
+            let share = m2_game::targets::flags::attack_payout(total, recipients.len(), tower_guard, || unit_t, || bldg_t);
+            let taken = if share.is_some() && !tower_guard { -d[0] } else { 0.0 };
+            if let Some(e) = self.ents.get_mut(&id) {
+                e.gold = m2_sim::num::st(e.gold as f64 - taken as f64);
             }
-            if let Some(h) = killer.and_then(|k| self.ents.get_mut(&k)).filter(|h| h.has_class("hero") && h.kingdom == Some(f.kingdom)) {
-                h.gold += f.reward;
+            if let Some(share) = share {
+                for h in recipients {
+                    if let Some(h) = self.ents.get_mut(&h) {
+                        h.gold += share;
+                    }
+                }
             }
         }
+        let gone: Vec<Id> = self.flags.iter().filter(|f| f.target == Some(id)).map(|f| f.id).collect();
+        self.flags.retain(|f| f.target != Some(id));
+        self.events.extend(gone.into_iter().map(super::Event::FlagGone));
     }
 }
 

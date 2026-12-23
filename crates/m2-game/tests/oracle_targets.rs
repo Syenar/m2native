@@ -12,7 +12,7 @@ use common::{arr, ev, f, i, s, u, Tally};
 use m2_game::economy::rewards::{flag_prize_total, flag_reward_sum, give_money, take_unit_treasures, Card, UnitCards};
 use m2_game::economy::treasure::{Keeper, Kind, Treasure};
 use m2_game::targets::allure::{
-    HeroAllureFactors, HeroMonsterAllureFactors, HeroMonsterTargetManager, HeroTargetManager, OrderKind, OrderView, PeasantTargetManager,
+    order_reward, HeroAllureFactors, HeroMonsterAllureFactors, HeroMonsterTargetManager, HeroTargetManager, OrderKind, OrderView, PeasantTargetManager,
     Relations, TargetWorld, TaskKind, TaxerTargetManager,
 };
 use m2_game::targets::consts::Settings;
@@ -32,7 +32,15 @@ struct Rec<'a> {
 
 impl Rec<'_> {
     fn level(&self) -> i32 {
-        self.t.get("lvl").or(self.t.get("plvl")).map_or(-1, |v| i(v) as i32)
+        if let Some(v) = self.t.get("lvl").or(self.t.get("plvl")) {
+            return i(v) as i32;
+        }
+        // Explore quests have no danger term: the reward's divisor
+        // `(min(L, max) + 5) * min(count, 20)` gives the (capped) level.
+        match (self.t.get("div"), self.t.get("cnt")) {
+            (Some(d), Some(c)) => (i(d) / (i(c).min(20)).max(1) - 5) as i32,
+            _ => -1,
+        }
     }
     /// The relation entries of one chain as (synthetic name, factor, match).
     fn chain(&self, key: &str, tag: char) -> Vec<(String, f32, bool)> {
@@ -80,13 +88,26 @@ impl TargetWorld for Rec<'_> {
         self.missing.set(true);
         None
     }
+    /// The reward functions (0x4c4780 / 0x4c48b0 / 0x4c4670) log the prize
+    /// they read and the uncapped hero count + 1.
     fn order(&self, _: u8, _: u8, _: OrderKind) -> Option<OrderView> {
-        self.missing.set(true);
-        None
+        match (self.t.get("prize"), self.t.get("cnt")) {
+            (Some(p), Some(c)) => Some(OrderView { prize: f(p), assigned: (i(c) - 1).max(0) as usize }),
+            _ => {
+                self.missing.set(true);
+                None
+            }
+        }
     }
+    /// The flag term logs its statue factor (1.0 or m2StatueAllure).
     fn has_statue(&self, _: u8) -> bool {
-        self.missing.set(true);
-        false
+        match self.t.get("statue") {
+            Some(v) => f(v) != 1.0,
+            None => {
+                self.missing.set(true);
+                false
+            }
+        }
     }
 }
 
@@ -138,6 +159,7 @@ fn targets_match_recording() {
         let mut tms: HashMap<String, &Value> = HashMap::new();
         let mut take: Option<(&Value, usize)> = None;
         let mut payout0: Option<&Value> = None;
+        let mut orders: HashMap<String, Vec<String>> = HashMap::new();
         // The split in progress: (share, recipients left).
         let mut split: Option<(f32, usize)> = None;
         for (ln, v) in lines.iter().enumerate() {
@@ -248,6 +270,25 @@ fn targets_match_recording() {
                             w.t
                         ));
                     }
+                    if let (Some(r), Some(p), Some(c)) = (w.t.get("R"), w.t.get("prize"), w.t.get("cnt")) {
+                        // The reward value alone (0x4c2024 / 0x4c2264 / 0x4c24a4 read it back).
+                        let o = OrderView { prize: f(p), assigned: (i(c) - 1).max(0) as usize };
+                        let want_r = u(r);
+                        let got_r = st(order_reward(Some(o), w.level(), settings.max_hero_level)).to_bits();
+                        assert_eq!(got_r, want_r, "line {line}: flag reward {} t={}", s(&v["id"]), w.t);
+                        if let Some(st_) = w.t.get("statue") {
+                            let sf = f(st_);
+                            assert!(sf == 1.0 || sf == settings.statue_allure, "line {line}: statue factor {sf}");
+                        }
+                        t.add(match kind {
+                            TaskKind::AttackQuest => "flag reward attack",
+                            TaskKind::ProtectQuest => "flag reward protect",
+                            _ => "flag reward explore",
+                        });
+                    }
+                    if matches!(kind, TaskKind::AttackQuest | TaskKind::ProtectQuest | TaskKind::ExploreQuest) {
+                        t.add("allure hero quest");
+                    }
                     t.add(match u(&tm["ev3"]) {
                         0x4c2580 => "allure hero",
                         0x4c4130 => "allure hero-monster",
@@ -314,6 +355,24 @@ fn targets_match_recording() {
                     let total = flag_prize_total(s(&p0["tname"]) == "tower_guard", 0.0, unit, f(&p0["total"]));
                     assert_eq!(total.to_bits(), u(&v["amount"]), "line {line}: flag prize total (flag {}, unit part {unit})", f(&p0["total"]));
                     t.add("flag prize total");
+                }
+                // Order::AddHero 0x450900 / RemoveHero 0x4507c0: a hero is on
+                // an order at most once (AddHero returns when it is listed),
+                // and only a listed hero is removed.
+                "addhero" => {
+                    let set = orders.entry(s(&v["order"]).to_owned()).or_default();
+                    let h = s(&v["hero"]).to_owned();
+                    t.add(if set.contains(&h) { "order hero added again (no-op)" } else { "order hero added" });
+                    if !set.contains(&h) {
+                        set.push(h);
+                    }
+                }
+                "removehero" => {
+                    let set = orders.entry(s(&v["order"]).to_owned()).or_default();
+                    let h = s(&v["hero"]);
+                    let n = set.len();
+                    set.retain(|x| x != h);
+                    t.add(if set.len() < n { "order hero removed" } else { "order hero removed (not seen added)" });
                 }
                 other => panic!("line {line}: unknown event {other:?}"),
             }

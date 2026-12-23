@@ -22,6 +22,7 @@ pub mod fight;
 pub mod items;
 pub mod nav;
 pub mod origsave;
+pub mod quest;
 pub mod save;
 pub mod script;
 pub mod spawn;
@@ -107,6 +108,8 @@ pub struct Unit {
     pub ai_zone: Option<String>,
     /// A target picked by ChooseBest, handed to the task's Init.
     pub chosen: Option<Id>,
+    /// ExploreQuest's failed-pursuit count (kept on the task object in the game, never reset).
+    pub explore_tries: u32,
     /// Game ms when the unit died.
     pub died: Option<i64>,
     /// Animation clock (ms of the current clip).
@@ -323,6 +326,9 @@ pub enum Event {
     Unsupported(String),
     /// A building under construction (or an upgrade) is complete.
     Built(Id),
+    /// A bounty flag was removed by the game (paid out, expired, or its
+    /// entity died).
+    FlagGone(Id),
 }
 
 /// A circle zone of the mission (`helper/zones`).
@@ -384,6 +390,16 @@ pub struct World {
     /// Researched inventions per kingdom (shop prerequisites
     /// `{invention X}`); research fills it.
     pub inventions: BTreeMap<usize, BTreeSet<String>>,
+    /// Global hero allure factors (`/set/ai_hero_allure_factors.set`).
+    pub hero_factors: m2_game::targets::allure::HeroAllureFactors,
+    /// Target scoring and flag settings (`m2gameconst.con`).
+    pub target_set: m2_game::targets::consts::Settings,
+    /// Diplomacy codes between kingdoms (0 neutral, 1 enemy, 2 ally, 3 the
+    /// same kingdom on the diagonal).
+    pub relation: Vec<Vec<u8>>,
+    /// The safety field (`quest`), None before the first quant of a world
+    /// without kingdoms.
+    pub safety: Option<m2_game::targets::safety::SafetyField<usize>>,
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -642,6 +658,23 @@ impl World {
             let (names, rel) = diplomacy.clone().unwrap_or_default();
             fog::WorldFog::new(rect, fog::relations(nk, &names, &rel, |n| kingdoms.find(n)))
         });
+        let mut relation = {
+            let (names, rel) = diplomacy.clone().unwrap_or_default();
+            fog::relations(nk, &names, &rel, |n| kingdoms.find(n))
+        };
+        for (i, r) in relation.iter_mut().enumerate() {
+            r[i] = 3;
+        }
+        // The map's safety field grid (.mi `safety_field`, else the ctor's
+        // 32 x 32), sized to the world clipper (0x501110).
+        let sf_def = docs.iter().flat_map(|d| d.nodes()).find_map(|n| m2_game::targets::data::map_targets(std::slice::from_ref(n)).safety_field).unwrap_or_default();
+        let safety = {
+            let mut f = m2_game::targets::safety::SafetyField::new(sf_def);
+            f.init(clip_world, &(0..nk).collect::<Vec<_>>());
+            Some(f)
+        };
+        let target_set = m2_game::targets::data::load_settings(&vfs).unwrap_or(m2_game::targets::consts::Settings::SHIPPED);
+        let hero_factors = m2_game::targets::data::load_hero_factors(&vfs).unwrap_or_default();
         let globals = ProgramDb::load(&vfs).map_err(|e| anyhow::anyhow!("spawn programs: {e:?}"))?;
         let shops = Shops::load(&vfs).unwrap_or_default();
         let player = kingdoms.list.iter().position(|k| k.human);
@@ -683,6 +716,10 @@ impl World {
             fog,
             flags: Vec::new(),
             inventions: BTreeMap::new(),
+            hero_factors,
+            target_set,
+            relation,
+            safety,
         };
         let ids: Vec<Id> = w.ents.keys().copied().collect();
         for id in ids {
@@ -882,6 +919,7 @@ impl World {
             self.new_day(day);
         }
         script::run(self, now);
+        quest::quant(self, now);
         self.spawners(delta);
         self.production(delta);
         self.combat_quant(now, delta);
@@ -910,23 +948,42 @@ impl World {
 
     fn new_day(&mut self, day: i32) {
         self.events.push(Event::NewDay(day));
-        // TreasuresGenerator::Pay: the castle's income lands in its kingdom's
-        // treasury; other buildings fill their own account (collected by taxers).
+        let now = self.now();
+        // TreasuresGenerator new day (0x724dd0 -> Pay 0x724c00): a living,
+        // finished building earns `per_day` money plus its kingdom's income
+        // bonus (0x724ab0); the castle's lands in its kingdom's treasury,
+        // other buildings fill their own account (collected by taxers).
         let ids: Vec<Id> = self.ents.keys().copied().collect();
         for id in ids {
             let e = &self.ents[&id];
-            let (Some(g), true) = (e.generator, e.alive) else { continue };
-            let money = g.per_day[0];
+            let (Some(g), true, false) = (e.generator, e.alive, e.in_build) else { continue };
+            let castle = e.has_class("castle");
+            let bonus = e.kingdom.and_then(|k| self.kingdoms.list.get_mut(k)).map_or(0.0, |k| k.income_bonus(now));
+            let money = m2_sim::num::st(m2_game::economy::income::income_with_bonus(g.per_day[0], bonus));
+            let e = &self.ents[&id];
             if money <= 0.0 {
                 continue;
             }
-            if e.has_class("castle") {
+            if castle {
                 if let Some(k) = e.kingdom.and_then(|k| self.kingdoms.list.get_mut(k)) {
                     let _ = k.add(Treasure::Money, money);
                 }
             } else {
                 self.ents.get_mut(&id).unwrap().gold += money;
             }
+        }
+        // The flags' day ticks (Flag OnEvent 0x4d08a0 on the new-day event).
+        quest::flags_new_day(self);
+    }
+
+    /// Give kingdom `k` an income bonus of `percent` for `secs` seconds
+    /// (Kingdom +0x40564 / +0x40568, set by the `moneypercent` script
+    /// atom 0x7250b0 and the bonus spell 0x47f400).
+    #[allow(dead_code)] // for the bonus spell and the console (not wired yet)
+    pub fn set_income_bonus(&mut self, k: usize, percent: f32, secs: f32) {
+        let now = self.now();
+        if let Some(k) = self.kingdoms.list.get_mut(k) {
+            k.set_income_bonus(percent, secs, now);
         }
     }
 
@@ -1116,7 +1173,6 @@ impl World {
         }
         e.alive = false;
         e.hp = 0.0;
-        let loot = std::mem::take(&mut e.gold);
         if let Some(u) = e.unit.as_mut() {
             u.died = Some(now);
             u.task = None;
@@ -1129,7 +1185,13 @@ impl World {
         }
         let obs = std::mem::take(&mut e.obstacles);
         self.events.push(Event::Died(id));
-        self.flag_target_died(id, killer);
+        // The flags pay before the killer loots: the attack pool takes the
+        // target's gold with it (0x5984e0).
+        self.flag_target_died(id);
+        for f in &mut self.flags {
+            f.heroes.retain(|&h| h != id);
+        }
+        let loot = self.ents.get_mut(&id).map_or(0.0, |e| std::mem::take(&mut e.gold));
         if building {
             // Destroyed (BuildingDeath vt 0x8988d0, handler 0x547eb0): its
             // obstacle zones are switched off and taken out of the path
@@ -1172,6 +1234,12 @@ impl World {
         }
         for c in self.fog.iter().flat_map(|f| f.counts()) {
             h.u32(c);
+        }
+        for f in &self.flags {
+            h.u32(f.id);
+            h.u32(f.reward.to_bits());
+            h.u32(f.days as u32);
+            h.u32(f.heroes.len() as u32);
         }
         for (id, e) in &self.ents {
             h.u32(*id);
@@ -1225,6 +1293,7 @@ fn new_unit(d: &DefData, _home: Option<Id>) -> Unit {
         ai_task: String::new(),
         ai_zone: None,
         chosen: None,
+        explore_tries: 0,
         died: None,
         anim_ms: 0,
         anim_moving: false,

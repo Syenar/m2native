@@ -77,6 +77,14 @@ pub enum Body {
     Sleep { until: i64 },
     /// RepairBuildingTask: walk to the building, then raise its health.
     Repair { walk: Option<WalkTask> },
+    /// AttackQuest (0x506610): fight the flag's target until it or the
+    /// order is gone.
+    AttackQuest,
+    /// ProtectQuest (0x502b90) with its ProtectEntity sub-task (0x518300):
+    /// stay in the guard ring around the target, fight enemies near it.
+    Guard { walk: Option<WalkTask> },
+    /// ExploreQuest (0x504520): pursue the flag, then complete it.
+    Explore { walk: Option<WalkTask> },
 }
 
 /// A fight: the target and the chase.
@@ -86,6 +94,10 @@ pub struct Fight {
     pub walk: Option<WalkTask>,
     pub repath: i64,
     pub give_up: i64,
+    /// A quest's fight: chase the target however far it is, never give up
+    /// on time (AttackQuest has no such limits).
+    #[serde(default)]
+    pub chase: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
@@ -123,6 +135,9 @@ pub fn label(kind: TaskKind) -> &'static str {
         K::PayDuty => "Paying taxes",
         K::Sleep => "Sleeping",
         K::RepairBuilding => "Repairing",
+        K::AttackQuest => "Attack flag",
+        K::ProtectQuest => "Protect flag",
+        K::ExploreQuest => "Explore flag",
         _ => "Busy",
     }
 }
@@ -270,6 +285,12 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
             }
             nearest_building(w, id, |b| tags.iter().any(|t| b.has_class(t))).map(Some)
         }
+        K::AttackQuest | K::ProtectQuest | K::ExploreQuest => {
+            if let TaskParams::Chosen = params {
+                return u.chosen.map(Some);
+            }
+            super::quest::best_of(w, id, kind).map(|(_, t)| Some(t))
+        }
         K::RepairBuilding => {
             // PeasantTargetManager's RepairBuildingTask score: the home
             // first (1000), else the building missing the most health.
@@ -344,11 +365,29 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
             let secs = w.task_set.sleep_stand_time + w.task_set.sleep_sleep_time;
             t.body = Body::Sleep { until: now + (secs.max(1.0) * 1000.0) as i64 };
         }
+        K::AttackQuest | K::ProtectQuest | K::ExploreQuest => {
+            let Some(target) = t.target else {
+                t.body = Body::Idle;
+                return;
+            };
+            // OnStart (0x5066d0 / 0x5031c0 / 0x504ab0): join the order.
+            super::quest::add_hero(w, id, t.kind, target);
+            t.body = match t.kind {
+                K::AttackQuest => Body::AttackQuest,
+                K::ProtectQuest => Body::Guard { walk: None },
+                _ => {
+                    // 0x504ab0: one draw, `u < 0.75` uses a speed elixir
+                    // (heroes carry none here).
+                    let _ = m2_game::tasks::quests::explore_elixir_roll(&mut w.task_rng);
+                    Body::Explore { walk: None }
+                }
+            };
+        }
         K::AttackEntity => {
             let target = t.target.or_else(|| find_enemy(w, id, sight(w, id)));
             match target {
                 Some(target) => {
-                    t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000 });
+                    t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: false });
                     t.body = Body::Attack;
                 }
                 None => t.body = Body::Idle,
@@ -462,7 +501,7 @@ fn fight(w: &mut World, id: Id, f: &mut Fight) -> Status {
     let reach = melee.max(ranged);
     // Edge to edge (0x4f7c60).
     let d = (dist(me.pos, tp) - t_radius - my_radius).max(0.0);
-    if !swinging && (d > sight(w, id) * 2.0 || now > f.give_up) {
+    if !swinging && !f.chase && (d > sight(w, id) * 2.0 || now > f.give_up) {
         if let Some(mut wk) = f.walk.take() {
             stop_walk(w, id, &mut wk);
         }
@@ -507,9 +546,12 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
             t.fight = Some(f);
             return s;
         }
-        // The fight was a sub-task of a roam: the roam ends with it.
-        t.ok = s == Status::Done;
-        return s;
+        // The fight was a sub-task of a roam: the roam ends with it. A
+        // quest goes on (its Process looks at the target and the order).
+        if !matches!(t.body, Body::AttackQuest | Body::Guard { .. }) {
+            t.ok = s == Status::Done;
+            return s;
+        }
     }
     let mut body = std::mem::replace(&mut t.body, Body::Idle);
     let s = match &mut body {
@@ -628,6 +670,9 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 Status::Working
             }
         }
+        Body::AttackQuest => quest_attack(w, id, t),
+        Body::Guard { walk } => quest_guard(w, id, t, walk),
+        Body::Explore { walk } => quest_explore(w, id, t, walk),
         Body::Attack => Status::Done,
         Body::Sleep { until } => {
             if now >= *until {
@@ -644,6 +689,111 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
     s
 }
 
+/// AttackQuest Process (0x506610): done when the target is gone or inside
+/// a building or the kingdom's attack order on it is gone; otherwise fight
+/// it (the sub-task's end starts another attack, 0x505d50). The heal and
+/// buff sub-tasks between attacks (0x505730, 0x505690) need spells and are
+/// not run here.
+fn quest_attack(w: &mut World, id: Id, t: &mut Task) -> Status {
+    let Some(target) = t.target else { return Status::Failed };
+    let live = w.ents.get(&target).is_some_and(|e| attackable(e) && e.inside.is_none());
+    if !live || super::quest::order_of(w, id, target, m2_game::targets::flags::FlagKind::Attack).is_none() {
+        return Status::Done;
+    }
+    let now = w.now();
+    t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: true });
+    Status::Working
+}
+
+/// ProtectQuest Process (0x502b90): done when the target or the kingdom's
+/// protect order on it is gone. ProtectEntity keeps the hero in the ring
+/// `[0.85 r, r]` around the target (`flags::guard_radius`, 0x502a90 /
+/// 0x429710) and attacks enemies that come within `r` of it [I: the ring
+/// point is one draw for the angle and one for the radius].
+fn quest_guard(w: &mut World, id: Id, t: &mut Task, walk: &mut Option<WalkTask>) -> Status {
+    let Some(target) = t.target else { return Status::Failed };
+    let Some(te) = w.ents.get(&target).filter(|e| e.alive) else { return Status::Done };
+    if super::quest::order_of(w, id, target, m2_game::targets::flags::FlagKind::Protect).is_none() {
+        return Status::Done;
+    }
+    let (tp, building) = (te.pos, te.kind == Kind::Building);
+    let r = m2_game::targets::flags::guard_radius(building, &w.target_set) as f32;
+    let Some(me) = w.ents.get(&id) else { return Status::Failed };
+    let my_kingdom = me.kingdom;
+    let pos = me.pos;
+    let enemy = w
+        .ents
+        .values()
+        .filter(|e| e.id != id && e.id != target && attackable(e) && at_war(w, my_kingdom, e.kingdom) && dist(e.pos, tp) <= r)
+        .min_by(|a, b| dist(a.pos, tp).total_cmp(&dist(b.pos, tp)))
+        .map(|e| e.id);
+    if let Some(e) = enemy {
+        if let Some(mut wk) = walk.take() {
+            stop_walk(w, id, &mut wk);
+        }
+        let now = w.now();
+        t.fight = Some(Fight { target: e, walk: None, repath: 0, give_up: now + 30_000, chase: false });
+        return Status::Working;
+    }
+    if let Some(wk) = walk {
+        if walk_status(w, id, wk) == Status::Working {
+            return Status::Working;
+        }
+        stop_walk(w, id, wk);
+        *walk = None;
+        return Status::Working;
+    }
+    if dist(pos, tp) > r {
+        let a = (w.task_rng.unit() as f32) * std::f32::consts::TAU;
+        let rr = r * (0.85 + 0.15 * (w.task_rng.unit() as f32));
+        let mut wk = WalkTask::new(WalkParams { point: (tp.x + rr * a.cos(), tp.y + rr * a.sin()), distance: 1.0, stop_at_end: true });
+        with_mover(w, id, |mv, _| wk.on_start(mv));
+        *walk = Some(wk);
+    }
+    Status::Working
+}
+
+/// ExploreQuest Process (0x504520, m2-game `ExploreQuest::after_sub`):
+/// pursue the flag (radius `m2ExploreFlag_ActivationRadius`); when the
+/// pursuit ends within twice that radius (3-D) the flag is completed
+/// (0x59a670) and the task is done. A pursuit that ends further away counts
+/// a failure and the task ends with the pursuit's status; after more than
+/// two failures the flag is completed anyway. The count lives with the
+/// unit: the game keeps it on the task object and never resets it.
+fn quest_explore(w: &mut World, id: Id, t: &mut Task, walk: &mut Option<WalkTask>) -> Status {
+    let Some(flag) = t.target else { return Status::Failed };
+    let Some(i) = super::quest::explore_flag(w, id, flag) else { return Status::Done };
+    let fp = w.flags[i].pos;
+    if let Some(wk) = walk {
+        let st = walk_status(w, id, wk);
+        if st == Status::Working {
+            return Status::Working;
+        }
+        stop_walk(w, id, wk);
+        *walk = None;
+        let Some(me) = w.ents.get(&id) else { return Status::Failed };
+        let dz = me.z - w.ground(fp);
+        let d3 = ((dist(me.pos, fp) as f64).powi(2) + (dz as f64).powi(2)).sqrt();
+        let radius = w.target_set.explore_flag_activation_radius;
+        let u = w.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).unwrap();
+        let mut eq = m2_game::tasks::quests::ExploreQuest { attempts: u.explore_tries };
+        let step = eq.after_sub(true, st, d3, radius);
+        u.explore_tries = eq.attempts;
+        match step {
+            m2_game::tasks::quests::ExploreStep::Explore => {
+                super::quest::complete_explore(w, id, flag);
+                return Status::Done;
+            }
+            m2_game::tasks::quests::ExploreStep::PassStatus(s) => return s,
+            m2_game::tasks::quests::ExploreStep::Repursue => {}
+        }
+    }
+    let mut wk = WalkTask::new(WalkParams { point: p2(fp), distance: w.target_set.explore_flag_activation_radius, stop_at_end: true });
+    with_mover(w, id, |mv, _| wk.on_start(mv));
+    *walk = Some(wk);
+    Status::Working
+}
+
 /// A roaming task's step: the sub-task it started, or its walk.
 fn roam(w: &mut World, id: Id, t: &mut Task, started: Option<Attempt>, enemy: Option<Id>, sub: &mut Option<m2_game::tasks::wander::RoamSub>) -> Status {
     use m2_game::tasks::wander::RoamSub;
@@ -657,7 +807,7 @@ fn roam(w: &mut World, id: Id, t: &mut Task, started: Option<Attempt>, enemy: Op
                 });
             }
             let now = w.now();
-            t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000 });
+            t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: false });
             return Status::Working;
         }
     }
@@ -691,9 +841,15 @@ impl UnitEnv<'_> {
                 stop_walk(self.w, id, &mut wk);
             }
         }
+        if matches!(t.kind, TaskKind::AttackQuest | TaskKind::ProtectQuest | TaskKind::ExploreQuest) {
+            super::quest::remove_hero(self.w, id);
+        }
         match &mut t.body {
             Body::RandomWalk(rw) => stop_walk(self.w, id, &mut rw.walk),
-            Body::Visit { walk: Some(wk), .. } | Body::Patrol { walk: Some(wk), .. } => stop_walk(self.w, id, wk),
+            Body::Visit { walk: Some(wk), .. }
+            | Body::Patrol { walk: Some(wk), .. }
+            | Body::Guard { walk: Some(wk) }
+            | Body::Explore { walk: Some(wk) } => stop_walk(self.w, id, wk),
             Body::Hunting(HuntingTask { sub: Some(m2_game::tasks::wander::RoamSub::Walk(wk)), .. })
             | Body::Search(SearchAdventureTask { sub: Some(m2_game::tasks::wander::RoamSub::Walk(wk)), .. }) => stop_walk(self.w, id, wk),
             _ => {}
@@ -782,14 +938,11 @@ impl TaskPort for UnitEnv<'_> {
     }
     fn set_dynamic(&mut self, _kind: TaskKind, _params: DynamicParams) {}
     fn choose_best(&mut self, list: &[TaskKind]) -> Option<TaskKind> {
-        if !list.contains(&TaskKind::AttackEntity) {
-            return None;
-        }
-        let e = find_enemy(self.w, self.id, sight(self.w, self.id))?;
+        let (kind, target) = super::quest::choose_best(self.w, self.id, list)?;
         if let Some(u) = self.unit_mut() {
-            u.chosen = Some(e);
+            u.chosen = Some(target);
         }
-        Some(TaskKind::AttackEntity)
+        Some(kind)
     }
     fn evaluate(&mut self, kind: TaskKind, params: &TaskParams) -> Option<Option<EntityId>> {
         evaluate(self.w, self.id, kind, params).map(|t| t.map(eid))

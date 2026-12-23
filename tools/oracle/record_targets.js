@@ -20,6 +20,10 @@
 //       pc / plvl = st(prime cost) and level in the loot term, gold = the
 //       theft term's has-gold test, lm / thm = [match, factor] per loot /
 //       theft relation in map order
+//       Flag quests add prize / cnt / div (the reward function's inputs,
+//       prize as f32 bits) and R / statue (the reward and the statue
+//       factor the flag term multiplies)
+//   {ev:"addhero"|"removehero", order, hero}  Order::AddHero / RemoveHero
 //   {ev:"payout0", flag, target, tname, orders:[prize bits...], total}
 //       0x598556: the attack pool before the recipients are chosen
 //   {ev:"payout", n, heroes, amount, sum}  0x5985c3 (sum = st(U + total))
@@ -88,6 +92,41 @@ Interceptor.attach(at(0x4c1c9f), function () { const t = term(this.threadId); if
 // [match, factor] in map order.
 Interceptor.attach(at(0x4c1c22), function () { const t = term(this.threadId); if (t) (t.lm = t.lm || []).push([this.context.eax.toUInt32() & 0xff, u(this.context.edi.add(4))]); });
 Interceptor.attach(at(0x4c1cfa), function () { const t = term(this.threadId); if (t) (t.thm = t.thm || []).push([this.context.eax.toUInt32() & 0xff, u(this.context.edi.add(4))]); });
+
+// The flag reward functions (docs/gameplay.md 5.2): attack 0x4c4780 and
+// protect 0x4c48b0 at `mov [esp+0x18], ebp` (0x4c4890 / 0x4c49c0): ebp =
+// the divisor (min(L, max)+5) * min(count, 20), [esp+0x10] = st(trunc
+// prize) (0 without an order), [esp+0xc] = count = heroes + 1, uncapped.
+// Explore 0x4c4670 at `pop edi` 0x4c4734: ebx = divisor, [esp+0xc] =
+// count; its prize only lives in ST0 there (the slot it came from holds
+// the cap 20 by then), so it is read at 0x4c46ea, eax = trunc(prize).
+const rewardAt = (a, explore) => Interceptor.attach(at(a), function () {
+  const t = term(this.threadId); if (!t) return;
+  const sp = this.context.esp;
+  t.div = (explore ? this.context.ebx : this.context.ebp).toInt32();
+  t.cnt = sp.add(0xc).readS32();
+  if (!explore) t.prize = u(sp.add(0x10));
+});
+Interceptor.attach(at(0x4c46ea), function () {
+  const t = term(this.threadId); if (!t) return;
+  t.prize = Memory.alloc(4).writeFloat(this.context.eax.toInt32()).readU32();
+});
+rewardAt(0x4c4890, false);
+rewardAt(0x4c49c0, false);
+rewardAt(0x4c4734, true);
+// The flag terms 0x4c1e10 / 0x4c2050 / 0x4c2290 after the reward call
+// (0x4c2024 / 0x4c2264 / 0x4c24a4): [esp+0xc] = st(reward), [esp+0x1c] =
+// the statue factor (1.0, or m2StatueAllure when the kingdom has one).
+for (const a of [0x4c2024, 0x4c2264, 0x4c24a4]) {
+  Interceptor.attach(at(a), function () {
+    const t = term(this.threadId); if (!t) return;
+    t.R = u(this.context.esp.add(0xc)); t.statue = u(this.context.esp.add(0x1c));
+  });
+}
+// Order::AddHero 0x450900 / RemoveHero 0x4507c0 (ecx = order, [esp+4] =
+// the hero): who runs which flag quest.
+Interceptor.attach(at(0x450900), function () { const h = this.context.esp.add(4).readPointer(); emit({ ev: 'addhero', order: hex(this.context.ecx), hero: hex(h), name: nameOf(h) }); });
+Interceptor.attach(at(0x4507c0), function () { const h = this.context.esp.add(4).readPointer(); emit({ ev: 'removehero', order: hex(this.context.ecx), hero: hex(h) }); });
 
 // The hero-monster manager (vt[3] 0x4c4130; guards and hero hunters): its
 // terms, into the same fields. loot 0x4c3f40 (pc at 0x4c3f63, chain after
