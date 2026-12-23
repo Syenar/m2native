@@ -67,6 +67,11 @@ pub struct Models {
     variant_count: HashMap<String, u32>,
     /// Fire bones of each building model.
     fires: HashMap<String, Option<FireBones>>,
+    /// `{xform scale S}` of each def, by lower-case name.
+    scales: HashMap<String, f32>,
+    /// For each draw the last `site_at` added: whether it is of a
+    /// `*nati_*` piece.
+    site_nati: Vec<bool>,
 }
 
 impl Models {
@@ -93,7 +98,18 @@ impl Models {
             }
             if !e.is_unit() {
                 if e.spawned && e.alive {
+                    let first = d.draws.len();
                     self.building(vfs, r, e, d);
+                    // `*nati_*` pieces in the kingdom's colour (0x65c8a0).
+                    if let Some(k) = e.kingdom.and_then(|k| w.kingdoms.list.get(k)) {
+                        let c = k.color;
+                        let rgb = [((c >> 16) & 0xff) as f32 / 255.0, ((c >> 8) & 0xff) as f32 / 255.0, (c & 0xff) as f32 / 255.0];
+                        for (dr, nati) in d.draws[first..].iter_mut().zip(&self.site_nati) {
+                            if *nati {
+                                dr.material.tfactor = [rgb[0], rgb[1], rgb[2], dr.material.tfactor[3]];
+                            }
+                        }
+                    }
                 } else if e.ruined.is_some_and(|t| w.now() - t < crate::world::RUIN_MS) {
                     // The ruin: at 0 % every breakable piece has broken
                     // off (0x53fdb0); what stays stands until the
@@ -108,6 +124,7 @@ impl Models {
             let (anim, ms) = anim_of(e);
             let dir = e.def.dir.clone();
             let name = e.def.name.clone();
+            let k = self.def_scale(vfs, &name);
             if self.get(vfs, r, &dir, &name).is_none() {
                 continue;
             }
@@ -142,7 +159,8 @@ impl Models {
                 bones = skin.bones(None, 0.0);
             }
             let (rot, at) = placement(e);
-            place(m, &self.pose, e, d, &over);
+            let rot = rot * k;
+            place(m, &self.pose, rot, at, d, &over);
             self.posed.insert(e.id, Posed { def: name.clone(), rot, at, bones });
             // Equipment on the hero's bones (ItemsAttachment, unit_decour
             // `Upgrades` and the weapon).
@@ -221,6 +239,26 @@ impl Models {
         Some([r(b.rows[0]), y.into(), r(b.rows[2]), (p.rot * Vec3::from(b.pos) + p.at).into()])
     }
 
+    /// The def's `{xform scale S}` (1 without one): eEntity::LoadIt
+    /// (scene.dll 0x10002730) keeps it at entity+0x60 and the entity's world
+    /// matrix carries it, so the model, the bones linked items hang on and the
+    /// fire points all scale with it (heroes 1.0 to 1.45, the castle 0.6).
+    pub fn def_scale(&mut self, vfs: &Vfs, name: &str) -> f32 {
+        let key = name.to_ascii_lowercase();
+        if let Some(&k) = self.scales.get(&key) {
+            return k;
+        }
+        let index = self.index.get_or_insert_with(|| m2_render::scene::DefIndex::new(vfs));
+        let k = index
+            .path(&key)
+            .and_then(|p| vfs.read(p).ok())
+            .and_then(|d| m2_sdl::parse(&d).ok())
+            .and_then(|doc| doc.nodes().filter_map(m2_render::scene::def_scale).last())
+            .unwrap_or(1.0);
+        self.scales.insert(key, k);
+        k
+    }
+
     /// FXAttachment `defaults` fx of a missile model's def.
     pub fn missile_fx(&self, vfs: &Vfs, model: &str) -> Vec<String> {
         let Ok(src) = vfs.read(&format!("entity/items/missile/{model}/{model}.def")) else { return Vec::new() };
@@ -258,7 +296,7 @@ impl Models {
             })
             .clone()?;
         let f = Vec3::new(e.fwd.x, e.fwd.y, 0.0).normalize_or(Vec3::X);
-        let rot = Mat3::from_cols(f, Vec3::new(-f.y, f.x, 0.0), Vec3::Z);
+        let rot = Mat3::from_cols(f, Vec3::new(-f.y, f.x, 0.0), Vec3::Z) * self.def_scale(vfs, &e.def.name);
         Some((bones, rot, Vec3::new(e.pos.x, e.pos.y, e.z)))
     }
 
@@ -288,6 +326,7 @@ impl Models {
             }
             self.sites.insert(key.clone(), s);
         }
+        let scale = self.def_scale(vfs, name);
         let Some(s) = self.sites[&key].as_ref() else { return };
         let mut parts: Vec<Part> = s
             .pieces
@@ -328,8 +367,9 @@ impl Models {
             }
         };
         let f = glam::Vec3::new(fwd.x, fwd.y, 0.0).normalize_or(glam::Vec3::X);
-        let rot = Mat3::from_cols(f, Vec3::new(-f.y, f.x, 0.0), Vec3::Z);
+        let rot = Mat3::from_cols(f, Vec3::new(-f.y, f.x, 0.0), Vec3::Z) * scale;
         let at = Vec3::new(pos.x, pos.y, z);
+        self.site_nati.clear();
         for (p, part) in s.pieces.iter().zip(&parts) {
             if !pieces::drawn(&state, &part.flags) {
                 continue;
@@ -343,6 +383,8 @@ impl Models {
             let xf = |v: [f32; 3]| mir(b.transform(mir(v)));
             let xd = |v: [f32; 3]| mir(b.rotate(mir(v)));
             place_with(m, &m.scene.vertices, rot, at, &xf, &xd, d);
+            let nati = p.name.contains("nati_");
+            self.site_nati.extend(std::iter::repeat(nati).take(m.scene.draws.len()));
         }
     }
 
@@ -466,15 +508,14 @@ fn variant_texture(vfs: &Vfs, r: &mut Renderer, cache: &mut HashMap<String, Opti
 /// Posed model-space vertices to world space at the unit, appended to `d`
 /// with the model's draws; `over` swaps the diffuse texture of some draws
 /// (draw index, renderer texture).
-fn place(m: &Model, pose: &[Vertex], e: &Ent, d: &mut Dynamic, over: &[(usize, usize)]) {
-    let (rot, at) = placement(e);
+fn place(m: &Model, pose: &[Vertex], rot: Mat3, at: Vec3, d: &mut Dynamic, over: &[(usize, usize)]) {
     let base = d.vertices.len() as u32;
     let first = d.indices.len() as u32;
     for v in pose {
         let mut o = *v;
         o.pos = (rot * Vec3::from(v.pos) + at).into();
-        o.normal = (rot * Vec3::from(v.normal)).into();
-        let t = rot * Vec3::new(v.tangent[0], v.tangent[1], v.tangent[2]);
+        o.normal = (rot * Vec3::from(v.normal)).normalize_or_zero().into();
+        let t = (rot * Vec3::new(v.tangent[0], v.tangent[1], v.tangent[2])).normalize_or_zero();
         o.tangent = [t.x, t.y, t.z, v.tangent[3]];
         d.vertices.push(o);
     }
@@ -519,8 +560,8 @@ fn place_with(m: &Model, pose: &[Vertex], rot: Mat3, at: Vec3, xf: &dyn Fn([f32;
     for v in pose {
         let mut o = *v;
         o.pos = (rot * Vec3::from(xf(v.pos)) + at).into();
-        o.normal = (rot * Vec3::from(xd(v.normal))).into();
-        let t = rot * Vec3::from(xd([v.tangent[0], v.tangent[1], v.tangent[2]]));
+        o.normal = (rot * Vec3::from(xd(v.normal))).normalize_or_zero().into();
+        let t = (rot * Vec3::from(xd([v.tangent[0], v.tangent[1], v.tangent[2]]))).normalize_or_zero();
         o.tangent = [t.x, t.y, t.z, v.tangent[3]];
         d.vertices.push(o);
     }

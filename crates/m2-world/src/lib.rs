@@ -191,6 +191,11 @@ pub struct Entity {
     /// `xform` angles in degrees: `zl`, `y`, `zw` (composed by `Matrix33::Compose`).
     pub angles: [f32; 3],
     pub scale: f32,
+    /// The map gave `scale` (in `xform` or alone). Otherwise the entity keeps
+    /// its def's `{xform scale S}`: eEntity::LoadIt (scene.dll 0x10002730)
+    /// keeps the scale at +0x60 apart from the angles and sets it only for a
+    /// `scale` key, so a map `xform` with angles alone leaves the def's scale.
+    pub scale_given: bool,
     pub constrain: Option<String>,
     pub player: Option<i64>,
     /// `{"upgrades" {currentupgrade N}}` of a building.
@@ -322,6 +327,7 @@ fn parse_entity(n: &Node) -> Entity {
         z: None,
         angles: [0.0; 3],
         scale: 1.0,
+        scale_given: false,
         constrain: None,
         player: None,
         upgrade: None,
@@ -346,13 +352,19 @@ fn parse_entity(n: &Node) -> Entity {
                         Some("zl") => e.angles[0] = v,
                         Some("y") => e.angles[1] = v,
                         Some("zw") => e.angles[2] = v,
-                        Some("scale") => e.scale = v,
+                        Some("scale") => {
+                            e.scale = v;
+                            e.scale_given = true;
+                        }
                         _ => {}
                     }
                     i += 2;
                 }
             }
-            "scale" => e.scale = c.value(0).and_then(Value::as_f64).unwrap_or(1.0) as f32,
+            "scale" => {
+                e.scale = c.value(0).and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                e.scale_given = true;
+            }
             "constrain" => e.constrain = c.value(0).and_then(Value::as_str).map(str::to_owned),
             "player" => e.player = c.value(0).and_then(Value::as_i64),
             "upgrades" => e.upgrade = c.child("currentupgrade").and_then(|u| u.value(0)).and_then(Value::as_i64),

@@ -116,6 +116,11 @@ fn tree(vfs: &Vfs, args: &[String]) -> Result<()> {
                 extra.push_str(&format!(" {k}={v:?}"));
             }
         }
+        if std::env::var_os("M2_UI_ALL_PROPS").is_some() {
+            for (k, v) in &c.props.0 {
+                extra.push_str(&format!(" {k}={v:?}"));
+            }
+        }
         if !c.visible() {
             extra.push_str(" hidden");
         }

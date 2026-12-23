@@ -95,6 +95,21 @@ fn set_caption(win: &mut Window, name: &str, text: &str) {
     }
 }
 
+/// Text without its `<...>` markup.
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => inside = true,
+            '>' => inside = false,
+            c if !inside => out.push(c),
+            _ => {}
+        }
+    }
+    out.trim().to_owned()
+}
+
 fn set_visible(win: &mut Window, name: &str, on: bool) {
     if let Some(c) = win.root.find_mut(name) {
         c.props.set("visible", Value::Bool(on));
@@ -552,6 +567,14 @@ impl Hud {
         self.panels.fill_heroes(&mut self.win, gui, vfs, w);
         self.panels.fill_log(&mut self.win, gui, vfs, w.now());
         self.panels.fill_card(&mut self.win, gui, vfs, w);
+        // The selection's shown name: `#<RawId>_name` ("Royal Palace" for
+        // the castle, as the real game's panel reads), not the raw id.
+        if let Some(e) = self.sel.and_then(|id| w.ents.get(&id)) {
+            // Without the string's own font markup: the real panel draws it
+            // in the label's white `minion_paragraph_c`.
+            let name = strip_tags(&crate::panels::entity_name(gui, &e.def.name));
+            self.win.set_var("select_obj_name", Value::Str(name));
+        }
         self.fill_hint_panel(gui, w);
         self.win.layout(self.size.0, self.size.1);
         if self.aftermath.is_none() {
@@ -650,7 +673,11 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
     v(win, "PANEL_RIP", Value::Bool(!e.alive));
     v(win, "BUT_hero_info_vis", Value::Bool(true));
     // Buildings show their income in green (0x5d7c30).
-    let gold = if e.kind == Kind::Building && e.gold > 0.0 { format!("<green>+{}</green>", e.gold as i64) } else { format!("{}", e.gold as i64) };
+    // The castle keeps the kingdom's treasury: its panel shows that sum
+    // (the real game's castle reads the treasury, 6900 when the top bar
+    // did).
+    let held = if e.has_class("castle") && e.kingdom.is_some() { w.treasury(e.kingdom) } else { e.gold };
+    let gold = if e.kind == Kind::Building && !e.has_class("castle") && held > 0.0 { format!("<green>+{}</green>", held as i64) } else { format!("{}", held as i64) };
     v(win, "select_obj_gold_text", Value::Str(gold));
     v(win, "select_obj_gold_panel_visible", Value::Bool(true));
     let task = if !e.alive {
@@ -662,17 +689,25 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
             u.task.as_ref().map(|t| ai::label(t.kind).to_owned()).unwrap_or_default()
         }
     } else {
-        let k = e.kingdom.and_then(|k| w.kingdoms.list.get(k)).map(|k| k.name.clone()).unwrap_or_default();
+        // A finished building with nothing to train shows no task line
+        // (the real castle's panel, compared in docs/visual-compare.md).
         let queued = e.hire.first().map(|o| format!("Training {} ({}%), {} queued", pretty(&o.name), (o.progress * 100.0) as i32, e.hire.len()));
         if e.in_build {
             format!("Under construction ({}%)", (e.hp / e.max_hp * 100.0) as i32)
         } else if let Some(q) = queued {
             q
         } else {
-            k
+            String::new()
         }
     };
     v(win, "select_obj_task_text", Value::Str(task));
+    // The production line (bar and queue slots) only while something is
+    // trained: the real castle's panel shows none of it when idle.
+    set_visible(win, "panel_production", e.alive && !e.hire.is_empty());
+    // The castle's panel has no level bar and no task marker.
+    let castle = e.has_class("castle");
+    set_visible(win, "panel_obj_lvl", !castle);
+    set_visible(win, "panel_task_fr2", !castle);
     let (lvl, pc) = if e.is_unit() { (e.level, crate::panels::exp_percent(f.level.level, f.level.exp)) } else { (e.upgrade.unwrap_or(0) + 1, 100) };
     v(win, "select_obj_lvl_text", Value::Str(format!("Level {lvl}")));
     v(win, "select_obj_lvl_pbar_value", Value::Int(pc));

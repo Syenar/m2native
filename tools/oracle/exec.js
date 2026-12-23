@@ -18,6 +18,84 @@ const msvcp = Process.getModuleByName('MSVCP80.dll');
 const strCtor = new NativeFunction(msvcp.getExportByName('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z'), 'pointer', ['pointer', 'pointer'], 'thiscall');
 const exec = new NativeFunction(gb.getExportByName('?ExecString@xConsole@@YAXABVstring@@PAVeValue@xDda@@@Z'), 'void', ['pointer', 'pointer'], 'mscdecl', { exceptions: 'propagate' });
 const log = [];
+const DIR = Process.getTmpDir ? Process.getTmpDir() : '.';
+const stdString = (s) => { try { return (s.add(0x18).readU32() >= 16 ? s.add(4).readPointer() : s.add(4)).readCString(); } catch (e) { return null; } };
+const nameOf = (e) => stdString(e.add(0x84));
+function ext(e, idxAddr) {
+  const t = e.add(0xa0).readPointer();
+  if (t.isNull()) return ptr(0);
+  const b = t.add(0x14).readPointer(), end = t.add(0x18).readPointer();
+  const i = ptr(idxAddr).readU32();
+  if (b.isNull() || i >= end.sub(b).toInt32() >> 2) return ptr(0);
+  return b.add(4 * i).readPointer();
+}
+const HEALTH = 0xa0f118, LEVEL = 0xa12a0c;
+const units = new Map();
+Interceptor.attach(ptr(0x4ebb90), { onEnter() { try { const o = this.context.ecx.add(0x14).readPointer(); units.set(o.toString(), o); } catch (e) {} } });
+const living = (sub) => [...units.values()].filter((e) => { try { const h = ext(e, HEALTH); return !h.isNull() && h.add(0x1c).readFloat() > 0 && (nameOf(e) || '').indexOf(sub) >= 0; } catch (x) { return false; } });
+const selCtl = new NativeFunction(ptr(0x574a50), 'pointer', [], 'mscdecl', { exceptions: 'propagate' });
+const select = new NativeFunction(ptr(0x6287a0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
+const castle = new NativeFunction(ptr(0x63e810), 'pointer', [], 'mscdecl', { exceptions: 'propagate' });
+const setHp = new NativeFunction(ptr(0x56d260), 'void', ['pointer', 'float', 'uint8'], 'thiscall', { exceptions: 'propagate' });
+const addExp = new NativeFunction(ptr(0x56a460), 'void', ['pointer', 'float'], 'thiscall', { exceptions: 'propagate' });
+const camExp = Process.getModuleByName('render.dll').enumerateExports().find((x) => x.name.indexOf('cameraPerspective') >= 0);
+const u32m = Process.getModuleByName('user32.dll');
+const postMsg = new NativeFunction(u32m.getExportByName('PostMessageW'), 'int', ['pointer', 'uint', 'uint', 'uint'], 'stdcall');
+const findWin = new NativeFunction(u32m.getExportByName('FindWindowW'), 'pointer', ['pointer', 'pointer'], 'stdcall');
+const clientRect = new NativeFunction(u32m.getExportByName('GetClientRect'), 'int', ['pointer', 'pointer'], 'stdcall');
+const evBase = Process.getModuleByName('base.dll');
+const evCtor = new NativeFunction(evBase.getExportByName('??0eEvent@@IAE@KPBVeEventData@@@Z'), 'pointer', ['pointer', 'uint32', 'pointer'], 'thiscall');
+const evSend = new NativeFunction(evBase.getExportByName('?Send@eEvent@@QAEXXZ'), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' });
+const uiMod = Process.getModuleByName('ui.dll');
+const inCtor = new NativeFunction(uiMod.getExportByName('??0eEvent@xInput@xUi@@QAE@W4eType@012@@Z'), 'pointer', ['pointer', 'uint32'], 'thiscall');
+const inProc = new NativeFunction(uiMod.getExportByName('?Process@eEvent@xInput@xUi@@QAEXXZ'), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' });
+function uiKey(code, flags) { const e = Memory.alloc(0x40); inCtor(e, 1); e.writeU16(flags); e.add(4).writeU32(code); inProc(e); }
+function special(cmd) {
+  let m;
+  if ((m = /^dikey\s+(0x[0-9a-f]+|\d+)$/i.exec(cmd))) { const c = parseInt(m[1]); uiKey(c, 1); uiKey(c, 2); return 'dikey ' + m[1]; }
+  if ((m = /^callv\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)$/i.exec(cmd))) {
+    const o = ptr(m[1]).readPointer(); if (o.isNull()) return 'callv: null object';
+    new NativeFunction(o.readPointer().add(parseInt(m[2], 16)).readPointer(), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(o);
+    return 'called ' + m[2] + ' on ' + o;
+  }
+  if ((m = /^event\s+(0x[0-9a-f]+)$/i.exec(cmd))) { const ev = Memory.alloc(0x40); evCtor(ev, parseInt(m[1], 16), Memory.alloc(16)); evSend(ev); return 'sent ' + m[1]; }
+  if ((m = /^click\s+(\d+)\s+(\d+)$/.exec(cmd))) {
+    const hw = findWin(Memory.allocUtf16String('GEM_MainWindow'), ptr(0)); const r = Memory.alloc(16); clientRect(hw, r);
+    const x = Math.round(r.add(8).readS32() * parseInt(m[1], 10) / 1280), y = Math.round(r.add(12).readS32() * parseInt(m[2], 10) / 720);
+    const lp = ((y & 0xffff) << 16) | (x & 0xffff);
+    postMsg(hw, 0x200, 0, lp); setTimeout(() => postMsg(hw, 0x200, 0, lp), 150); setTimeout(() => postMsg(hw, 0x201, 1, lp), 350); setTimeout(() => postMsg(hw, 0x202, 0, lp), 500);
+    return 'click ' + x + ',' + y;
+  }
+  if ((m = /^key\s+(\d+)$/.exec(cmd))) {
+    const hw = findWin(Memory.allocUtf16String('GEM_MainWindow'), ptr(0)); const vk = parseInt(m[1], 10);
+    postMsg(hw, 0x100, vk, 1); setTimeout(() => postMsg(hw, 0x101, vk, 0xc0000001), 150);
+    return 'key ' + vk;
+  }
+  if ((m = /^shot\s+(.+)$/.exec(cmd))) { const g = new File(DIR + '/m2oracle-' + Process.id + '-grab.txt', 'a'); g.write(m[1] + '\n'); g.close(); return 'shot ' + m[1]; }
+  if ((m = /^gui\s+(\S+)$/.exec(cmd))) return null; // rewritten below
+  if ((m = /^select\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
+    const l = living(m[1]); const e = l[parseInt(m[2] || '0', 10)];
+    if (!e) return 'select ' + m[1] + ': none of ' + units.size;
+    select(selCtl(), e); return 'selected ' + nameOf(e) + ' ' + e;
+  }
+  if ((m = /^castlehp\s+([\d.]+)$/.exec(cmd))) {
+    const c = castle(); const h = ext(c, HEALTH);
+    const max = h.add(0x24).readFloat(); setHp(h, max * parseFloat(m[1]), 1);
+    return 'castle ' + nameOf(c) + ' hp ' + h.add(0x1c).readFloat() + ' of ' + max;
+  }
+  if ((m = /^exp\s+(\S+)\s+([\d.]+)$/.exec(cmd))) {
+    const r = [];
+    for (const e of living(m[1])) { const l = ext(e, LEVEL); if (l.isNull()) continue; addExp(l, parseFloat(m[2])); r.push(nameOf(e) + ' lvl ' + l.add(0x1c).readS32()); }
+    return 'exp: ' + r.join(', ');
+  }
+  if (cmd === 'cam') {
+    if (!camExp) return 'cam: no cameraPerspective export';
+    const c = camExp.address.readPointer(); // PAVeCamera: a pointer to the camera
+    const f = (o) => c.add(o).readFloat().toFixed(4);
+    return 'cam ' + camExp.name + ' pitch ' + f(0xc) + ' yaw ' + f(0x10) + ' fov ' + f(0x14) + ' dist ' + f(0x18) + ' target ' + [f(0x2c), f(0x30), f(0x34)] + ' eye ' + [f(0x3c), f(0x40), f(0x44)];
+  }
+  return undefined;
+}
 // Console output (xConsole::eWriter::Add) while a command runs.
 let running = false, out = '';
 Interceptor.attach(Process.getModuleByName('base.dll').getExportByName('?Add@eWriter@xConsole@@IAEXPBD@Z'), { onEnter(a) { if (running) { try { out += a[0].readCString(); } catch (e) {} } } });
@@ -34,8 +112,14 @@ Interceptor.replace(gm, new NativeCallback(function (msg, hwnd, lo, hi) {
   // `wait N` holds the next command back N more frames.
   const w = /^wait\s+(\d+)$/.exec(cmd);
   if (w) { frames = 5 - parseInt(w[1], 10); log.push('waiting ' + w[1]); return gmOrig(msg, hwnd, lo, hi); }
+  let c2 = cmd;
+  const g = /^gui\s+(\S+)$/.exec(cmd);
+  if (g) c2 = 'm2ExecuteGUIAction "' + g[1] + '"';
+  else {
+    try { const r = special(cmd); if (r !== undefined) { log.push(r); return gmOrig(msg, hwnd, lo, hi); } } catch (e) { log.push(cmd + ' threw ' + e); return gmOrig(msg, hwnd, lo, hi); }
+  }
   running = true; out = '';
-  try { const s = Memory.alloc(64); strCtor(s, Memory.allocUtf8String(cmd)); exec(s, ptr(0)); log.push('ran ' + cmd + (out ? ': ' + out : '')); } catch (e) { log.push(cmd + ' threw ' + e); }
+  try { const s = Memory.alloc(64); strCtor(s, Memory.allocUtf8String(c2)); exec(s, ptr(0)); log.push('ran ' + c2 + (out ? ': ' + out : '')); } catch (e) { log.push(cmd + ' threw ' + e); }
   running = false;
   return gmOrig(msg, hwnd, lo, hi);
 }, 'int', ['pointer', 'pointer', 'uint', 'uint'], 'stdcall'));

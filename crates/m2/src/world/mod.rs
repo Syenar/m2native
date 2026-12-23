@@ -705,6 +705,10 @@ impl World {
             }
             let Some(d) = defs.get(&vfs, &e.def) else { continue };
             let ground = heightmap.ground(x, y);
+            // The def's obstacles and door already carry its scale; a map
+            // `scale` replaces the def's (eEntity::LoadIt 0x10002730).
+            let mut e = e.clone();
+            e.scale = if e.scale_given { e.scale / d.scale.max(1e-6) } else { 1.0 };
             let m = e.matrix(if e.constrain.as_deref() == Some("water") { water } else { ground });
             let x0 = extra.get(&id).cloned().unwrap_or_default();
             for o in d.obstacles.iter().filter(|o| !x0.disabled.contains(&o.name.to_ascii_lowercase())) {
