@@ -19,6 +19,7 @@ pub mod ai;
 pub mod defs;
 pub mod fog;
 pub mod fight;
+pub mod items;
 pub mod nav;
 pub mod save;
 pub mod script;
@@ -26,7 +27,7 @@ pub mod spawn;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
@@ -370,6 +371,9 @@ pub struct World {
     pub fog: Option<fog::WorldFog>,
     /// Bounty flags.
     pub flags: Vec<build::Flag>,
+    /// Researched inventions per kingdom (shop prerequisites
+    /// `{invention X}`); research fills it.
+    pub inventions: BTreeMap<usize, BTreeSet<String>>,
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -647,6 +651,7 @@ impl World {
             quants: 0,
             fog,
             flags: Vec::new(),
+            inventions: BTreeMap::new(),
         };
         let ids: Vec<Id> = w.ents.keys().copied().collect();
         for id in ids {

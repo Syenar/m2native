@@ -24,6 +24,7 @@ pub mod consts;
 pub mod defs;
 pub mod economy;
 pub mod install;
+pub mod items;
 pub mod mission;
 pub mod passage;
 pub mod sdl;

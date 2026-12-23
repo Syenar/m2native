@@ -92,7 +92,7 @@ impl World {
     /// The prerequisite chain of 0x4ce5c0 the world can answer. A
     /// `buildings` entry `name_N` needs a finished `name` at level N (level
     /// 1 is the building as bought) [I: the helper is called through a
-    /// vtable, 0x43f030]; inventions are never researched here.
+    /// vtable, 0x43f030]; inventions are looked up in [`World::invented`].
     pub fn prerequisites_met(&self, k: usize, p: &Prerequisites) -> bool {
         if p.gold.is_some_and(|g| self.treasury(Some(k)) < g) {
             return false;
@@ -104,7 +104,7 @@ impl World {
             let (name, level) = split_level(s);
             self.owned(k, name).any(|e| !e.in_build && level.is_none_or(|l| e.upgrade.unwrap_or(0) + 1 >= l))
         };
-        p.buildings.iter().all(built) && p.inventions.is_empty()
+        p.buildings.iter().all(built) && p.inventions.iter().all(|i| self.invented(k, i))
     }
 
     fn seller_commodity(&self, seller: Id, t: CommodityType, f: impl Fn(&Commodity) -> bool) -> Option<&Commodity> {
@@ -280,6 +280,7 @@ impl World {
             e.in_build = false;
             e.hp = e.max_hp;
             e.spawner_on = true;
+            self.upgrade_built(id);
             self.events.push(Event::Built(id));
         }
     }

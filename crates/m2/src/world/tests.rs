@@ -458,3 +458,108 @@ fn install_upgrade_the_warrior_guild() {
     // The second level costs 1000; guild_warrior's `Max upgrade` is 3.
     assert_eq!(w.upgrade_offer(g).cost, Some(1000.0));
 }
+
+/// The def inventories put the guard bonuses and the hero armour into the
+/// RPG cache: a guard's halberd adds 1 melee dps, a warrior's grade-0
+/// armour 20 melee defence (both match recorded hits, oracle_items).
+#[test]
+fn install_def_items_fill_the_cache() {
+    let Some(mut w) = single_01(4) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    let pos = w.ents[&castle].pos;
+    let guard = w.spawn_unit_at("guard", pos, Some(k), None).expect("a guard");
+    let g = &w.ents[&guard].fighter;
+    assert!(g.items.iter().any(|i| matches!(i, m2_game::items::Item::Weapon(n) if n == "sitizen_guard_halberd_01")), "{:?}", g.items);
+    assert_eq!(g.rpg.as_ref().unwrap().cache.dps, [1.0, 0.0, 0.0]);
+    let hero = w.spawn_unit_at("hero_warrior", pos, Some(k), None).expect("a warrior");
+    assert_eq!(w.ents[&hero].fighter.rpg.as_ref().unwrap().cache.defence[0], 20.0);
+}
+
+/// A hero buys a better sword at a smithy once it is researched: the price
+/// leaves its purse for the smithy's cash, the old sword is replaced and
+/// the new sword's dps is in the cache. Saved and loaded intact.
+#[test]
+fn install_hero_buys_a_better_sword() {
+    use m2_game::items::Item;
+    let Some(mut w) = single_01(6) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    let cpos = w.ents[&castle].pos;
+    w.kingdoms.list[k].add(Treasure::Money, 5000.0).unwrap();
+    let at = free_spot(&mut w, "smithy", cpos).expect("room for a smithy");
+    let s = w.build(castle, "smithy", at, V2::new(1.0, 0.0)).expect("a smithy");
+    let e = w.ents.get_mut(&s).unwrap();
+    e.hp = e.max_hp;
+    w.construction();
+    assert!(!w.ents[&s].in_build);
+    let hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).expect("a warrior");
+    w.ents.get_mut(&hero).unwrap().gold = 1000.0;
+    assert_eq!(w.purchase_offer(hero, s), None, "nothing researched yet");
+    w.invent(k, "swords_1");
+    let (item, price) = w.purchase_offer(hero, s).expect("a sword to buy");
+    assert_eq!(item, Item::Weapon("hero_warrior_sword_02".into()));
+    let sword = w.defs.decour.weapon("hero_warrior_sword_02").unwrap().clone();
+    assert_eq!(price, sword.cost);
+    let (shop_gold, dps) = (w.ents[&s].gold, w.ents[&hero].fighter.rpg.as_ref().unwrap().cache.dps[0]);
+    assert_eq!(w.buy(hero, s), Some(item));
+    let h = &w.ents[&hero];
+    assert_eq!(h.gold, 1000.0 - price);
+    assert_eq!(w.ents[&s].gold, shop_gold + price);
+    assert_eq!(h.fighter.items.iter().filter(|i| matches!(i, Item::Weapon(_))).count(), 1);
+    let old = w.defs.decour.weapon(&match w.ents[&hero].def.items.iter().find(|i| matches!(i, Item::Weapon(_))) {
+        Some(Item::Weapon(n)) => n.clone(),
+        _ => unreachable!(),
+    }).map_or(0.0, |x| x.params.dps[0]);
+    assert_eq!(h.fighter.rpg.as_ref().unwrap().cache.dps[0], dps - old + sword.params.dps[0]);
+    // The same sword is not dearer than the one worn: nothing more to buy.
+    assert_eq!(w.purchase_offer(hero, s), None);
+    let saved = w.state().expect("save");
+    let b = World::restore(w.vfs.clone(), 0.0, &saved).expect("load");
+    assert_eq!(b.ents[&hero].fighter.items, w.ents[&hero].fighter.items);
+    assert!(b.invented(k, "swords_1"));
+    assert_eq!(b.state().unwrap(), saved);
+}
+
+/// A finished tower upgrade swaps the tower's attack for the improved one
+/// (`add_action` / `remove_action`), and a finished castle level raises its
+/// daily money (TreasuresGenerator 0x724880).
+#[test]
+fn install_upgrades_add_actions_and_income() {
+    let Some(mut w) = single_01(8) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    let cpos = w.ents[&castle].pos;
+    w.kingdoms.list[k].add(Treasure::Money, 20000.0).unwrap();
+    let at = free_spot(&mut w, "tower_guard", cpos).expect("room for a tower");
+    let t = w.build(castle, "tower_guard", at, V2::new(1.0, 0.0)).expect("a tower");
+    let finish = |w: &mut World, id: Id| {
+        let e = w.ents.get_mut(&id).unwrap();
+        e.hp = e.max_hp;
+        w.construction();
+    };
+    finish(&mut w, t);
+    let on = |w: &World, name: &str| {
+        let e = &w.ents[&t];
+        e.def.actions.iter().position(|a| a.name.eq_ignore_ascii_case(name)).map(|i| e.fighter.active[i])
+    };
+    assert_eq!((on(&w, "tower_guard_attack"), on(&w, "tower_guard_imp_attack")), (Some(true), Some(false)));
+    if w.upgrade(t) {
+        finish(&mut w, t);
+        assert_eq!((on(&w, "tower_guard_attack"), on(&w, "tower_guard_imp_attack")), (Some(false), Some(true)));
+    } else {
+        eprintln!("tower upgrade not offered: {:?}", w.upgrade_offer(t));
+    }
+    let before = w.ents[&castle].generator.map(|g| g.per_day[0]);
+    let slot = w.ents[&castle].upgrade.unwrap_or(0);
+    let money = w.ents[&castle].def.upgrades.as_ref().and_then(|u| u.slots.get(slot as usize)).map(|s| s.money);
+    if w.upgrade(castle) {
+        finish(&mut w, castle);
+        assert_eq!(w.ents[&castle].generator.map(|g| g.per_day[0]), before.zip(money).map(|(b, m)| b + m));
+    } else {
+        eprintln!("castle upgrade not offered: {:?}", w.upgrade_offer(castle));
+    }
+}
