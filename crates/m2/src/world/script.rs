@@ -64,7 +64,7 @@ fn counts_as_built(in_build: bool, upgrades: i64, completely_built: bool) -> boo
     !in_build || upgrades > 0 || !completely_built
 }
 
-fn has_tag(e: &super::Ent, tag: &str) -> bool {
+pub(crate) fn has_tag(e: &super::Ent, tag: &str) -> bool {
     e.tags.iter().any(|t| t.eq_ignore_ascii_case(tag))
 }
 

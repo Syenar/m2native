@@ -76,12 +76,15 @@ were; 12 differences remain (below).
 
 ## Remaining
 
-* Minimap: the real one is black where unexplored with the explored land in
-  yellow and building icons and a camera trapezoid; the port draws the
-  terrain image with dots (gaps.md "minimap fog") [R].
-* Castle panel residents: the real castle lists its citizens with counts
-  (`LIST_sitizens`, three portraits 6/2/3 and one more) and income `+50`
-  next to the treasury; the port shows empty slots and no income [R].
+* Minimap (round 2, real grab `m2oracle-53728-b11`, port `--map single_01
+  --ticks 200`): now matched in kind: black unexplored, explored land
+  yellow with the terrain grain and a soft edge, building signs, the
+  camera trapezoid [R]. Still different: the real unit dots are orange,
+  the port's in the nation colour; the camera edges' colour is a guess.
+* Castle panel residents and income (round 2): the port lists the castle's
+  citizens with counts and `+50` after the treasury [O] (hud.md "Entity
+  card"); the `+50` is not green yet and the counts were not grabbed at the
+  same moment as the real frame.
 * A row of six small slots above the selection panel in the port; none in
   the real game [R].
 * Quest list rows: real two-line titles use 22 px lines, the port 17 [R].

@@ -537,6 +537,23 @@ impl Game {
                 for c in building_commands(&self.world, action, *owner) {
                     self.command(c);
                 }
+                match action.as_str() {
+                    "GatherPartyAction" => self.hud.bp.open_party(*owner),
+                    "GraveyardResurrectAction" => self.hud.bp.open_graveyard(*owner),
+                    "HallOfLordsOpenLordListAction" => self.hud.bp.open_lords(*owner),
+                    _ => {}
+                }
+            }
+            HudAction::Panel { action, component, row } => {
+                use crate::bpanels::PanelAction as P;
+                match self.hud.bp.click(&self.world, action, component, *row, false) {
+                    P::Command(c) => self.command(c),
+                    P::Select(id) => {
+                        self.sel = Some(id);
+                        self.focus(Some(id));
+                    }
+                    P::None => {}
+                }
             }
             HudAction::BeginSpell(name) => {
                 // Instant spells go at once (no target point).
@@ -738,7 +755,14 @@ impl Game {
         if let Some(bw) = self.bars.window(&bars, (w as i32, h as i32)) {
             under.cmds.extend(gui.draw(&self.vfs, &bw, (w as i32, h as i32)).cmds);
         }
-        let mut list = self.hud.draw(gui, &self.vfs, &self.world, (t.x, t.y));
+        // The minimap's fog overlay and the camera footprint.
+        self.hud.minimap_fog = match (&self.fog_map, &self.hud.minimap) {
+            (Some(f), Some((img, m))) => Some((crate::hud::fog_minimap(img, *m, f.texture(), f.rect()), *m)),
+            _ => None,
+        };
+        let corners = [(0.0, 0.0), (w as f32, 0.0), (w as f32, h as f32), (0.0, h as f32)].map(|(x, y)| self.ground_at(x, y, w, h));
+        let view = if corners.iter().all(Option::is_some) { Some(corners.map(|c| c.map(|p| (p.x, p.y)).unwrap())) } else { let _ = t; None };
+        let mut list = self.hud.draw(gui, &self.vfs, &self.world, view);
         list.cmds.splice(0..0, under.cmds);
         if let Some((pts, ok)) = ring {
             let color = if ok { 0xff40_e040 } else { 0xffe0_3030 };
@@ -851,26 +875,13 @@ fn nation_colours(scene: &mut m2_render::Scene, world: &World) {
     }
 }
 
-/// The commands of a building button whose window the port does not draw
-/// [I]: the tavern's GatherParty (first click: start the casting; then fill
-/// the party at random and approve it), the graveyard (raise the cheapest
-/// dead hero, the panel's default sort) and the Hall of Lords (summon the
-/// first lord the treasury can pay).
+/// The commands a building button sends before its window opens: the
+/// tavern's GatherPartyAction starts the casting (GatherPartyUserAction
+/// 0x5b5dc0) when it can; the graveyard and the Hall of Lords only open
+/// their windows (`bpanels`).
 pub fn building_commands(w: &World, action: &str, owner: Id) -> Vec<Command> {
-    let Some(k) = w.player else { return Vec::new() };
     match action {
-        "GatherPartyAction" => {
-            if w.builder(owner).is_some_and(|b| b.casting) {
-                vec![Command::RandomFillParty { tavern: owner }, Command::ApproveParty { tavern: owner, ok: true }]
-            } else {
-                vec![Command::GatherParty { tavern: owner }]
-            }
-        }
-        "GraveyardResurrectAction" => w.cheapest_dead(k).into_iter().map(|(hero, _)| Command::Resurrect { graveyard: owner, hero, kingdom: k as u8 }).collect(),
-        "HallOfLordsOpenLordListAction" => {
-            let gold = w.treasury(Some(k));
-            w.lord_offers(k).into_iter().find(|(_, p)| *p <= gold).map(|(mission, _)| Command::SummonLord { hall: owner, mission }).into_iter().collect()
-        }
+        "GatherPartyAction" if w.can_gather(owner) => vec![Command::GatherParty { tavern: owner }],
         _ => Vec::new(),
     }
 }

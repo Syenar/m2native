@@ -25,6 +25,7 @@
 
 mod audio;
 mod bars;
+mod bpanels;
 mod cinema;
 mod dialogs;
 mod game;
@@ -650,6 +651,9 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             painter.update_image("minimap", img);
         }
         let list = game.hud_list(&mut gui);
+        if let Some((img, _)) = &game.hud.minimap_fog {
+            painter.update_image("minimap_fog", img);
+        }
         painter.paint(&list, &gui.store);
         let mut enc = device.create_command_encoder(&Default::default());
         painter.render(&mut enc, &view, fmt, None);
@@ -1086,13 +1090,13 @@ impl App {
                         }
                     }
                     B::Graveyard => {
-                        // [I] no graveyard window: raise the cheapest dead
-                        // hero at the player's first graveyard.
+                        // G: the graveyard window of the player's first
+                        // graveyard, or closed again.
                         let gy = g.world.ents.values().find(|e| e.alive && e.def.grave && e.kingdom.is_some() && e.kingdom == g.world.player).map(|e| e.id);
-                        if let Some(gy) = gy {
-                            for c in crate::game::building_commands(&g.world, "GraveyardResurrectAction", gy) {
-                                g.command(c);
-                            }
+                        match gy {
+                            Some(_) if g.hud.bp.graveyard.is_some() => g.hud.bp.graveyard = None,
+                            Some(gy) => g.hud.bp.open_graveyard(gy),
+                            None => {}
                         }
                     }
                     _ => {}
@@ -1292,7 +1296,7 @@ impl App {
                             g.sel = c;
                             g.focus(c);
                         }
-                        HudAction::Build { .. } | HudAction::CancelBuild | HudAction::CreateFlag(_) | HudAction::Command(_) | HudAction::Building { .. } | HudAction::BeginSpell(_) => g.hud_action(&a),
+                        HudAction::Build { .. } | HudAction::CancelBuild | HudAction::CreateFlag(_) | HudAction::Command(_) | HudAction::Building { .. } | HudAction::Panel { .. } | HudAction::BeginSpell(_) => g.hud_action(&a),
                         HudAction::Select { id, focus } => {
                             g.sel = Some(id);
                             if focus {
@@ -1511,6 +1515,9 @@ impl App {
                 gm.upload(r);
                 r.render(&view, g.config.format, w, h, &gm.view(w, h));
                 let list = gm.hud_list(&mut self.gui);
+                if let Some((img, _)) = &gm.hud.minimap_fog {
+                    g.painter.update_image("minimap_fog", img);
+                }
                 g.painter.paint(&list, &self.gui.store);
                 let mut enc = g.device.create_command_encoder(&Default::default());
                 g.painter.render(&mut enc, &view, g.config.format, None);
@@ -1732,6 +1739,12 @@ impl ApplicationHandler for App {
                 match (&mut self.screen, &event.logical_key) {
                     // Escape closes the window over the game, else opens MENU_INGAME.
                     (Screen::Game(..), Key::Named(NamedKey::Escape)) if in_overlay => self.overlay_act(Act::Close),
+                    // A building window (graveyard, party, lords) closes first.
+                    (Screen::Game(g, _), Key::Named(NamedKey::Escape)) if g.hud.bp.any_open() => {
+                        if let crate::bpanels::PanelAction::Command(c) = g.hud.bp.close_top() {
+                            g.command(c);
+                        }
+                    }
                     (Screen::Game(..), Key::Named(NamedKey::Escape)) => self.overlay("MENU_INGAME"),
                     (Screen::Menu(m), Key::Named(NamedKey::Escape)) => {
                         if m.back(&mut self.gui, &self.vfs) {
