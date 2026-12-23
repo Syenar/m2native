@@ -8,7 +8,7 @@ use m2_sim::num::st;
 
 /// Min/max of city_value (vt 0x8b2b54) and dead_heroes (vt 0x8b2b08); after
 /// reading, max = max(min, max) (0x687290 / 0x686f70).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MinMax {
     /// Lower bound (inclusive).
     pub min: i64,
@@ -36,7 +36,7 @@ impl MinMax {
 }
 
 /// building_level operator (compare 0x687660).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LevelOp {
     /// "==" (ctor default 0x687430).
     Eq,
@@ -70,7 +70,7 @@ impl LevelOp {
 }
 
 /// building_level prerequisite (vt 0x8b2bc0, DDA 0x6875e0, check 0x687570).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LevelReq {
     /// `Level` (default 1; values below 2 become 1).
     pub level: i64,
@@ -103,7 +103,7 @@ impl LevelReq {
 /// The three optional checks; enabled by `Prerequsities_list` (kind table
 /// 0x8b2ab0: city_value 0, dead_heroes 1, building_level 2), fields in
 /// `Prerequsities { <kind> {...} }`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Prereqs {
     /// `Min_city_summ` / `Max_city_summ`.
     pub city_value: Option<MinMax>,

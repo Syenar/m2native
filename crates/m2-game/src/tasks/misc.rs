@@ -10,7 +10,7 @@ pub const DEG2RAD: f32 = 0.017_453_292;
 /// post (the guard's home building). +0x18 step 144, +0x1c phase 0, +0x20
 /// zone radius 5, +0x24 guard radius 10. No shipped `.def` sets them
 /// (DDA fields "zone radius", "guard radius", "guards/count").
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct GuardPoint {
     pub step: f32,
     pub phase: f32,

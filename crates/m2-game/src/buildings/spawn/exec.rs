@@ -24,7 +24,7 @@ pub fn draw_count(min: i32, max: i32, rng: &mut Lcg) -> u32 {
 }
 
 /// Address of an executor, used as the place-finder callback.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ExecRef {
     /// Spawner entity.
     pub owner: EntityId,
@@ -61,7 +61,7 @@ fn unit_req<'a>(u: &'a UnitType, owner: EntityId, at: SpawnAt) -> UnitSpawn<'a> 
 /// `Game::LairSpawnProgramExecutor` (vt 0x8b310c, ctor 0x68b850, Init 0x68b5e0,
 /// tick 0x68bbf0). Saved: `spawned_entities`, `first_execute` (Store 0x68b7a0);
 /// the timer is not saved and restarts at 0.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct LairExecutor {
     /// Program name (tag +0x08).
     pub program: String,
@@ -119,7 +119,7 @@ impl LairExecutor {
 /// `Game::CitySpawnProgramExecutor` (vt 0x8b3624, ctor 0x68fb30, Init 0x68f7b0,
 /// tick 0x68f840, callback 0x68fe30). Saved: `spawned_entities` (0x68fac0); the
 /// timer is not saved. Event 0x6ad199 is ignored (0x68f760).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct CityExecutor {
     /// Program name (tag +0x08).
     pub program: String,
@@ -256,7 +256,7 @@ fn spawn_building<W: SpawnWorld>(p: &SpawnProgram, b: &BuildingType, owner: Enti
 }
 
 /// An executor of one program (made by the type's vt[4]: units 0x680e60, buildings 0x49e330).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum Executor {
     /// Unit program.
     Lair(LairExecutor),
@@ -293,7 +293,7 @@ fn run<W: SpawnWorld>(ex: &mut Executor, prog: Option<&SpawnProgram>, owner: Ent
 /// `global_spawn_progs` (+0x34, DB programs), executor lists +0x50 / +0x60.
 /// Saved: both name strings and per executor a `sp_executor` /
 /// `sp_global_executor` block (name, class, executor state; Store 0x688d40).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct SpawnerExtender {
     /// Local program names.
     pub local_names: String,

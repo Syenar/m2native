@@ -159,7 +159,7 @@ impl Nav {
 }
 
 /// One move request of a unit (`PathHandle`, docs/simulation.md §2.4).
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Move {
     pub handle: u32,
     /// [`bits`]: found, not found, moving, done, failed.
@@ -175,7 +175,7 @@ pub struct Move {
 }
 
 /// The unit's movement state: its FootMover and its current path handle.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Motion {
     pub foot: FootMover,
     pub radius: f32,

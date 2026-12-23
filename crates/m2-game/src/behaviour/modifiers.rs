@@ -46,7 +46,7 @@ impl ReflexGate {
 }
 
 /// The extender's state: the modifier list and the death flag.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct ModifierExtender {
     /// +0x18 isentitydie: set by death notifies, cleared by revive.
     pub is_entity_die: bool,

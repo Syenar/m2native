@@ -6,7 +6,7 @@
 use super::ids::{Ask, ElixirType, EntityId, ModeTag, Strategy, TaskKind, TaskStatus};
 
 /// Parameters a behaviour passes when it starts or evaluates a task.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum TaskParams {
     /// No params (a null params pointer, or `vt+0x24(0, 0)`).
     None,
@@ -44,6 +44,7 @@ pub enum TaskParams {
         /// Byte flag (1 for caravans, 0 for taxers).
         flag: bool,
         /// Class tags (`castle`, `tower_guard`, `market`).
+        #[serde(with = "crate::serde_util::static_strs")]
         tags: Vec<&'static str>,
     },
     /// `WaitingTask` seconds (0x429dd0).

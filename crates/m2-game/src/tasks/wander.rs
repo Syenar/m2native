@@ -10,7 +10,7 @@ use m2_sim::timers::{self, Periodic};
 
 /// `Game::AI::WaitingTask` (ctor 0x5237d0, size 0x48; vtable 0x8950ac).
 /// +0x3c deadline, +0x44 `WaitingStaticParams` time (s).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Default)]
 pub struct WaitingTask {
     pub time: f32,
     pub deadline: i64,
@@ -37,7 +37,7 @@ impl WaitingTask {
 /// `Game::AI::RandomWalkTask` (ctor 0x506f80; vtable 0x89318c). +0xa8/+0xac
 /// centre, +0xb0 min, +0xb4 max (set by the behaviour through 0x5071a0 before
 /// each start; vt17 resets the centre to FLT_MIN and the radii to −1).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct RandomWalkTask {
     pub center: P2,
     pub min: f32,
@@ -77,7 +77,7 @@ impl RandomWalkTask {
 /// [`evaluate`](super::framework::evaluate) of that task with param 0; the
 /// first one that yields an offer is activated and becomes the current
 /// sub-task (the walk is stopped first).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attempt {
     Heal,
     /// With `BuffEntityStaticParams { is_infinity: false }`.
@@ -116,7 +116,7 @@ pub fn roam_update(
 }
 
 /// Current sub-task of a roaming task.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum RoamSub {
     Walk(WalkTask),
     /// A sub-task started by [`roam_update`] or by a reaction.
@@ -125,7 +125,7 @@ pub enum RoamSub {
 
 /// `Game::AI::HuntingTask` (ctor 0x515620; vtable 0x8941bc): monster
 /// roaming. +0x3c timer, +0x40 Walk, +0xac BuffEntity, +0x254 AttackEntity.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct HuntingTask {
     pub timer: Periodic,
     pub sub: Option<RoamSub>,
@@ -175,7 +175,7 @@ pub fn roam_reaction(sub_handles: bool, attack_path_found: bool) -> bool {
 /// 0x894914): the hero's default task (HeroBehaviour starts it when
 /// ChooseBest finds nothing, 0x4e6150). +0x3c timer, +0x40 Walk, +0xac
 /// BuffEntity, +0x254 HealEntity, +0x3dc CollectLoot, +0x580 AttackEntity.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct SearchAdventureTask {
     pub timer: Periodic,
     pub sub: Option<RoamSub>,

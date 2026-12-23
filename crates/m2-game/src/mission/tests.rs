@@ -299,6 +299,30 @@ fn day_counter_counts_from_first_check() {
     assert_eq!(w.log, ["d"]);
 }
 
+/// A `Counter days` term in an `If` inside a loop counts from its first
+/// check, and the count goes through a save and a restore.
+#[test]
+fn day_counter_in_if_counts_and_saves() {
+    let src = r##"{"helper/triggers" {"t" {condition {"true"}} {actions
+        {"while" {condition {"not" {"Flag" {properties {name done}}}}}
+            {"if" {condition {"Counter" {properties {type days} {count 2} {current 0}}}}
+                {"Log" {properties {text d}}} {"Set" {properties {name done}}}}
+            {"delay" 1}}}}}"##;
+    let (mut m, mut w) = (Mission::new(script(src)), Flags::default());
+    w.day = 3;
+    run(&mut m, &mut w, 0, 3000);
+    w.day = 4;
+    run(&mut m, &mut w, 3050, 6000);
+    assert!(w.log.is_empty());
+    // Save on day 4 and go on in a fresh mission.
+    let saved = m.save();
+    let mut m2 = Mission::new(script(src));
+    m2.restore(saved).unwrap();
+    w.day = 5;
+    run(&mut m2, &mut w, 6050, 9000);
+    assert_eq!(w.log, ["d"], "counted from day 3 across the save");
+}
+
 /// Every mission of the installed game (base, the three expansions)
 /// parses: triggers, quests, conditions and commands.
 #[test]

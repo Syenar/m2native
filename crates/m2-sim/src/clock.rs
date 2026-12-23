@@ -14,14 +14,14 @@ const MS_TO_S: f32 = 0.001;
 
 /// One entry of the speed stack (`+0x24`): the speed ramps towards `target`
 /// by `rate` per quant.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct SpeedEntry {
     pub id: u32,
     pub target: f32,
     pub rate: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct QuantControl {
     /// Game time in milliseconds (`+0x40`).
     pub time_ms: u32,

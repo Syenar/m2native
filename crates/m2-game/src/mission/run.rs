@@ -67,13 +67,13 @@ pub enum MissionEvent {
     Unsupported(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TriggerState {
     pub on: bool,
     pub disabled: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuestRun {
     pub state: QuestState,
     pub launched: bool,
@@ -317,14 +317,17 @@ impl Mission {
                 return;
             }
             budget -= 1;
-            let cmd = match frame {
+            // The list the command came from: an `If` condition is evaluated
+            // in place, so its `Counter days` terms keep one address (the key
+            // of their counters, which a save maps to the list's terms).
+            let (cmd, from): (Cmd, Option<(Arc<Vec<Cmd>>, usize)>) = match frame {
                 Frame::Block { cmds, pc } => {
                     if *pc >= cmds.len() {
                         t.frames.pop();
                         continue;
                     }
                     *pc += 1;
-                    cmds[*pc - 1].clone()
+                    (cmds[*pc - 1].clone(), Some((cmds.clone(), *pc - 1)))
                 }
                 Frame::While { cond, body } => {
                     let (cond, body) = (cond.clone(), body.clone());
@@ -364,7 +367,14 @@ impl Mission {
                     }
                 }
                 Cmd::If { cond, body } => {
-                    if self.eval(w, &cond, t.subject) {
+                    let held = match &from {
+                        Some((list, i)) => match &list[*i] {
+                            Cmd::If { cond, .. } => self.eval(w, cond, t.subject),
+                            _ => self.eval(w, &cond, t.subject),
+                        },
+                        None => self.eval(w, &cond, t.subject),
+                    };
+                    if held {
                         t.frames.push(Frame::Block {
                             cmds: Arc::new(body),
                             pc: 0,
@@ -537,4 +547,169 @@ fn outer_subject(frames: &[Frame]) -> Option<u32> {
         Frame::ForEach { items, next, .. } if *next > 0 => items.get(*next - 1).copied(),
         _ => None,
     })
+}
+
+/// A running mission's state as a save game holds it: trigger and quest
+/// progress, the running action lists with their program counters and
+/// waits, the poll clock and the day counters. The script itself is not
+/// stored; it is read again from the map. Action lists shared by several
+/// frames are stored once, so they stay shared after a load.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct MissionSave {
+    triggers: Vec<TriggerState>,
+    quests: Vec<QuestRun>,
+    threads: Vec<ThreadSave>,
+    next_poll: i64,
+    /// Day counters by term number (script terms, then the stored lists).
+    counters: Vec<(usize, i64)>,
+    ended: Option<bool>,
+    reported: Vec<String>,
+    lists: Vec<Vec<Cmd>>,
+    conds: Vec<Cond>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ThreadSave {
+    frames: Vec<FrameSave>,
+    wait_until: i64,
+    last: Option<i64>,
+    subject: Option<u32>,
+    owner: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum FrameSave {
+    Block { cmds: usize, pc: usize },
+    While { cond: usize, body: usize },
+    ForEach { body: usize, items: Vec<u32>, next: usize },
+}
+
+/// Terms in a fixed walk order, for stable counter keys.
+fn cmd_terms<'a>(cmds: &'a [Cmd], out: &mut Vec<&'a Term>) {
+    for c in cmds {
+        match c {
+            Cmd::If { cond, body } | Cmd::While { cond, body } => {
+                cond_terms(cond, out);
+                cmd_terms(body, out);
+            }
+            Cmd::ForEach { body, .. } | Cmd::Rnd(body) => cmd_terms(body, out),
+            _ => {}
+        }
+    }
+}
+
+fn cond_terms<'a>(c: &'a Cond, out: &mut Vec<&'a Term>) {
+    match c {
+        Cond::And(v) | Cond::Or(v) => v.iter().for_each(|c| cond_terms(c, out)),
+        Cond::Not(c) => cond_terms(c, out),
+        Cond::Term(t) => out.push(t),
+        Cond::True | Cond::False => {}
+    }
+}
+
+fn all_terms<'a>(s: &'a MissionScript, lists: &[&'a Vec<Cmd>], conds: &[&'a Cond]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for t in &s.triggers {
+        cond_terms(&t.cond, &mut out);
+        cmd_terms(&t.actions, &mut out);
+    }
+    for q in &s.quests {
+        for c in [&q.launch, &q.victory, &q.defeat] {
+            cond_terms(c, &mut out);
+        }
+        cmd_terms(&q.on_victory, &mut out);
+        cmd_terms(&q.on_defeat, &mut out);
+    }
+    for l in lists {
+        cmd_terms(l, &mut out);
+    }
+    for c in conds {
+        cond_terms(c, &mut out);
+    }
+    out.into_iter().map(|t| t as *const Term as usize).collect()
+}
+
+impl Mission {
+    /// The state a save game stores.
+    pub fn save(&self) -> MissionSave {
+        let mut lists: Vec<Arc<Vec<Cmd>>> = Vec::new();
+        let mut conds: Vec<Arc<Cond>> = Vec::new();
+        fn idx<T>(v: &mut Vec<Arc<T>>, a: &Arc<T>) -> usize {
+            match v.iter().position(|x| Arc::ptr_eq(x, a)) {
+                Some(i) => i,
+                None => {
+                    v.push(a.clone());
+                    v.len() - 1
+                }
+            }
+        }
+        let threads = self
+            .threads
+            .iter()
+            .map(|t| ThreadSave {
+                frames: t
+                    .frames
+                    .iter()
+                    .map(|f| match f {
+                        Frame::Block { cmds, pc } => FrameSave::Block { cmds: idx(&mut lists, cmds), pc: *pc },
+                        Frame::While { cond, body } => FrameSave::While { cond: idx(&mut conds, cond), body: idx(&mut lists, body) },
+                        Frame::ForEach { body, items, next } => FrameSave::ForEach { body: idx(&mut lists, body), items: items.clone(), next: *next },
+                    })
+                    .collect(),
+                wait_until: t.wait_until,
+                last: t.last,
+                subject: t.subject,
+                owner: t.owner.clone(),
+            })
+            .collect();
+        let lr: Vec<&Vec<Cmd>> = lists.iter().map(|a| a.as_ref()).collect();
+        let cr: Vec<&Cond> = conds.iter().map(|a| a.as_ref()).collect();
+        let addrs = all_terms(&self.script, &lr, &cr);
+        let counters = self.counters.iter().filter_map(|(k, d)| addrs.iter().position(|a| a == k).map(|i| (i, *d))).collect();
+        MissionSave {
+            triggers: self.triggers.clone(),
+            quests: self.quests.clone(),
+            threads,
+            next_poll: self.next_poll,
+            counters,
+            ended: self.ended,
+            reported: self.reported.clone(),
+            lists: lists.iter().map(|a| a.as_ref().clone()).collect(),
+            conds: conds.iter().map(|a| a.as_ref().clone()).collect(),
+        }
+    }
+
+    /// Put a saved state back on this mission (made from the same script).
+    pub fn restore(&mut self, s: MissionSave) -> Result<(), String> {
+        if s.triggers.len() != self.triggers.len() || s.quests.len() != self.quests.len() {
+            return Err("the save does not match this mission's script".into());
+        }
+        let lists: Vec<Arc<Vec<Cmd>>> = s.lists.into_iter().map(Arc::new).collect();
+        let conds: Vec<Arc<Cond>> = s.conds.into_iter().map(Arc::new).collect();
+        let get = |v: &[Arc<Vec<Cmd>>], i: usize| v.get(i).cloned().ok_or_else(|| "bad action list".to_string());
+        let mut threads = Vec::new();
+        for t in s.threads {
+            let mut frames = Vec::new();
+            for f in t.frames {
+                frames.push(match f {
+                    FrameSave::Block { cmds, pc } => Frame::Block { cmds: get(&lists, cmds)?, pc },
+                    FrameSave::While { cond, body } => Frame::While { cond: conds.get(cond).cloned().ok_or("bad condition")?, body: get(&lists, body)? },
+                    FrameSave::ForEach { body, items, next } => Frame::ForEach { body: get(&lists, body)?, items, next },
+                });
+            }
+            threads.push(Thread { frames, wait_until: t.wait_until, last: t.last, subject: t.subject, owner: t.owner });
+        }
+        let lr: Vec<&Vec<Cmd>> = lists.iter().map(|a| a.as_ref()).collect();
+        let cr: Vec<&Cond> = conds.iter().map(|a| a.as_ref()).collect();
+        let addrs = all_terms(&self.script, &lr, &cr);
+        self.counters = s.counters.iter().filter_map(|(i, d)| addrs.get(*i).map(|a| (*a, *d))).collect();
+        self.triggers = s.triggers;
+        self.quests = s.quests;
+        self.threads = threads;
+        self.next_poll = s.next_poll;
+        self.ended = s.ended;
+        self.reported = s.reported;
+        self.events.clear();
+        Ok(())
+    }
 }

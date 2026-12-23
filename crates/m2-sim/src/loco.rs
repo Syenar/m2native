@@ -9,7 +9,7 @@ pub const DEG: f64 = 0.017453292_f32 as f64;
 const HALF_DEG: f64 = 0.008726646_f32 as f64; // 0x88ebb4
 
 /// Speed modes (table 0xac4f6c).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpeedMode {
     Walk = 0,
     Run = 1,
@@ -17,7 +17,7 @@ pub enum SpeedMode {
 }
 
 /// The movement fields of a FootMover, after its definition has loaded.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct FootMover {
     pub speed: [f32; 3],
     /// Degrees per second.
@@ -132,7 +132,7 @@ pub fn rotate_step(err: f32, step: f32) -> f32 {
     err.clamp(-step, step)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct V2 {
     pub x: f32,
     pub y: f32,

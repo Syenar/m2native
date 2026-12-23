@@ -296,7 +296,7 @@ impl MotivatorDef {
 
 /// One motivation modifier, by its class name in `MotivationModifiers`
 /// (factory map 0xac5074).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub enum ModifierDef {
     /// `HealthReflex {health_percent p}` (factory 0x4efcd0; +0x14). The ctor
     /// leaves the field unset, so a block without the key is undefined [U].

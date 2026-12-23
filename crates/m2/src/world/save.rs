@@ -1,0 +1,206 @@
+//! A running mission's state, as a save game stores it (docs/saves.md).
+//!
+//! The shipped game writes a save as the scene's storeable entities and
+//! their extenders in three layers (`map.sav`, `mission.sav`, `state.sav`,
+//! `xScene::eManager::Store`), plus the kingdoms' explored fog maps
+//! (`kingdoms.fogmap.tga`) and a header (`info.sav`). The port keeps the same
+//! information in its own format: everything the world tick changes is
+//! stored here, and what it only reads (the map, the definitions, the path
+//! network, the mission script) is read again from the install on load.
+//!
+//! [`World::state`] gives the bytes (postcard, so every float keeps its
+//! exact bits), [`World::restore`] loads the mission and puts them back.
+//! A world restored at tick N runs on exactly as the one it was saved from:
+//! the state hash after N + M ticks is the same (`world::tests`).
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use anyhow::{anyhow, Result};
+use m2_game::buildings::spawn::data::ProgramDb;
+use m2_game::buildings::spawn::exec::ExecRef;
+use m2_game::buildings::spawn::finder::PlaceFinder;
+use m2_game::economy::income::DaysCounter;
+use m2_game::economy::kingdom::Kingdoms;
+use m2_game::mission::run::MissionSave;
+use m2_sim::clock::QuantControl;
+use m2_sim::num::Lcg;
+use m2_vfs::Vfs;
+use serde::{Deserialize, Serialize};
+
+use super::defs::{DefData, Defs};
+use super::{fight, fog, Ent, Id, World};
+
+/// Version of the state layout; a save of another version is refused.
+pub const STATE_VERSION: u32 = 2;
+
+thread_local! {
+    /// The definitions a load resolves entity defs against.
+    static DEFS: RefCell<Option<(Arc<Vfs>, Defs)>> = const { RefCell::new(None) };
+}
+
+/// `Ent::def` is stored as the def's name and looked up again on load.
+pub mod def_ref {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(d: &Rc<DefData>, s: S) -> Result<S::Ok, S::Error> {
+        d.name.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Rc<DefData>, D::Error> {
+        let name = String::deserialize(d)?;
+        DEFS.with(|c| {
+            let mut c = c.borrow_mut();
+            let (vfs, defs) = c.as_mut().ok_or_else(|| serde::de::Error::custom("no definitions to load against"))?;
+            defs.get(vfs, &name).ok_or_else(|| serde::de::Error::custom(format!("unknown definition {name}")))
+        })
+    }
+}
+
+/// What a save stores (field order is the format; [`StateIn`] mirrors it).
+#[derive(Serialize)]
+struct StateOut<'a> {
+    version: u32,
+    dir: &'a str,
+    seed: u32,
+    clock: &'a QuantControl,
+    rng: &'a Lcg,
+    rng_std: &'a Lcg,
+    task_rng: &'a Lcg,
+    ents: &'a BTreeMap<Id, Ent>,
+    next_id: Id,
+    kingdoms: &'a Kingdoms,
+    player: Option<usize>,
+    days: &'a DaysCounter,
+    locals: &'a ProgramDb,
+    finder: &'a PlaceFinder<ExecRef>,
+    war: &'a Vec<Vec<bool>>,
+    hits: &'a Vec<(Id, Id, f32)>,
+    mission: MissionSave,
+    outcome: Option<bool>,
+    missiles: &'a Vec<fight::Missile>,
+    quants: u64,
+    fog: &'a Option<fog::WorldFog>,
+    flags: &'a Vec<super::build::Flag>,
+}
+
+#[derive(Deserialize)]
+struct StateIn {
+    version: u32,
+    dir: String,
+    seed: u32,
+    clock: QuantControl,
+    rng: Lcg,
+    rng_std: Lcg,
+    task_rng: Lcg,
+    ents: BTreeMap<Id, Ent>,
+    next_id: Id,
+    kingdoms: Kingdoms,
+    player: Option<usize>,
+    days: DaysCounter,
+    locals: ProgramDb,
+    finder: PlaceFinder<ExecRef>,
+    war: Vec<Vec<bool>>,
+    hits: Vec<(Id, Id, f32)>,
+    mission: MissionSave,
+    outcome: Option<bool>,
+    missiles: Vec<fight::Missile>,
+    quants: u64,
+    fog: Option<fog::WorldFog>,
+    flags: Vec<super::build::Flag>,
+}
+
+/// The map folder and seed a state was saved with, without loading it.
+pub fn state_head(bytes: &[u8]) -> Result<(String, u32)> {
+    #[derive(Deserialize)]
+    struct Head {
+        version: u32,
+        dir: String,
+        seed: u32,
+    }
+    let h: Head = postcard::from_bytes(bytes).map_err(|e| anyhow!("save state: {e}"))?;
+    if h.version != STATE_VERSION {
+        return Err(anyhow!("save state version {} (this program reads {STATE_VERSION})", h.version));
+    }
+    Ok((h.dir, h.seed))
+}
+
+impl World {
+    /// The world's state as save bytes.
+    pub fn state(&self) -> Result<Vec<u8>> {
+        let out = StateOut {
+            version: STATE_VERSION,
+            dir: &self.dir,
+            seed: self.seed,
+            clock: &self.clock,
+            rng: &self.rng,
+            rng_std: &self.rng_std,
+            task_rng: &self.task_rng,
+            ents: &self.ents,
+            next_id: self.next_id,
+            kingdoms: &self.kingdoms,
+            player: self.player,
+            days: &self.days,
+            locals: &self.locals,
+            finder: &self.finder,
+            war: &self.war,
+            hits: &self.hits,
+            mission: self.mission.save(),
+            outcome: self.outcome,
+            missiles: &self.missiles,
+            quants: self.quants,
+            fog: &self.fog,
+            flags: &self.flags,
+        };
+        postcard::to_allocvec(&out).map_err(|e| anyhow!("save state: {e}"))
+    }
+
+    /// Load the mission a state was saved in, with the seed it was loaded
+    /// with (the path network's build draws from it), and put the state
+    /// back. `water` is the map's water altitude.
+    pub fn restore(vfs: Arc<Vfs>, water: f32, bytes: &[u8]) -> Result<World> {
+        let (dir, seed) = state_head(bytes)?;
+        let mut w = World::load(vfs, &dir, water, seed)?;
+        w.apply_state(bytes)?;
+        Ok(w)
+    }
+
+    /// Put a saved state on a world loaded from the same mission.
+    pub fn apply_state(&mut self, bytes: &[u8]) -> Result<()> {
+        let defs = std::mem::replace(&mut self.defs, Defs::new(&self.vfs));
+        DEFS.with(|c| *c.borrow_mut() = Some((self.vfs.clone(), defs)));
+        let r: Result<StateIn, _> = postcard::from_bytes(bytes);
+        let (_, defs) = DEFS.with(|c| c.borrow_mut().take()).expect("definitions");
+        self.defs = defs;
+        let s = r.map_err(|e| anyhow!("save state: {e}"))?;
+        if s.version != STATE_VERSION {
+            return Err(anyhow!("save state version {} (this program reads {STATE_VERSION})", s.version));
+        }
+        if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
+            return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
+        }
+        self.mission.restore(s.mission).map_err(|e| anyhow!(e))?;
+        self.clock = s.clock;
+        self.rng = s.rng;
+        self.rng_std = s.rng_std;
+        self.task_rng = s.task_rng;
+        self.ents = s.ents;
+        self.next_id = s.next_id;
+        self.kingdoms = s.kingdoms;
+        self.player = s.player;
+        self.days = s.days;
+        self.locals = s.locals;
+        self.finder = s.finder;
+        self.war = s.war;
+        self.hits = s.hits;
+        self.outcome = s.outcome;
+        self.missiles = s.missiles;
+        self.quants = s.quants;
+        self.fog = s.fog;
+        self.flags = s.flags;
+        self.events.clear();
+        Ok(())
+    }
+}

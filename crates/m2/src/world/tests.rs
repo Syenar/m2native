@@ -273,6 +273,72 @@ fn install_heroes_destroy_rogue_houses() {
     assert!(won, "the quest is won");
 }
 
+/// Save and load: a world saved at tick N and loaded again runs on exactly
+/// as the one it was saved from. After N + M ticks both have the same state
+/// hash and the same saved state, byte for byte (docs/saves.md).
+#[test]
+fn install_save_and_load_continue_identically() {
+    let Some(mut a) = single_01(11) else { return };
+    let vfs = a.vfs.clone();
+    let k = a.player.unwrap();
+    let guild = a.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == a.player).map(|e| e.id).expect("warrior guild");
+    let castle = a.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    let cpos = a.ents[&castle].pos;
+    // Where the market goes is worked out on the world just before (the
+    // same in every run of the script).
+    let at = std::cell::Cell::new(V2::new(0.0, 0.0));
+    let enemy = a.ents.values().filter(|e| e.alive && ai::at_war(&a, Some(k), e.kingdom)).map(|e| e.id).min().expect("an enemy");
+    let epos = a.ents[&enemy].pos;
+    // Shortly before the save: a market under construction, a hero ordered
+    // at the guild and then its upgrade begun (no orders while it is being
+    // built), an attack flag and an explore flag.
+    let script = |t: u32| match t {
+        50 | 900 => vec![Command::Recruit { guild }],
+        400 => vec![Command::Speed(2.0)],
+        1300 => vec![Command::Speed(1.0)],
+        1500 => vec![Command::Build { seller: castle, raw: "market".into(), x: at.get().x, y: at.get().y, fx: 1.0, fy: 0.0 }],
+        1595 => vec![Command::Upgrade { building: guild }],
+        1560 => vec![Command::Flag { kind: 0, x: epos.x, y: epos.y, target: Some(enemy), reward: 100.0 }],
+        1570 => vec![Command::Flag { kind: 3, x: cpos.x + 40.0, y: cpos.y + 40.0, target: None, reward: 50.0 }],
+        1590 => vec![Command::Hire { guild, raw: "hero_warrior".into() }],
+        _ => Vec::new(),
+    };
+    const N: u32 = 1600;
+    const M: u32 = 1600;
+    for t in 0..N {
+        if t == 1500 {
+            at.set(free_spot(&mut a, "market", cpos).expect("room for a market"));
+        }
+        a.run_tick(&frame(t, &script(t)));
+    }
+    let hired = a.ents.values().filter(|e| e.def.name == "hero_warrior").count();
+    assert!(hired >= 1, "a recruited hero is in the saved world");
+    assert!(a.owned(k, "market").any(|m| m.in_build), "a market under construction is saved");
+    assert!(a.ents[&guild].in_build, "the guild's upgrade is saved");
+    assert!(!a.ents[&guild].hire.is_empty(), "the guild's hire queue is saved");
+    assert!(!a.flags.is_empty(), "the flags are saved");
+    let saved = a.state().expect("save");
+    let mut b = World::restore(vfs.clone(), 0.0, &saved).expect("load");
+    assert_eq!(b.state_hash(), a.state_hash(), "loaded world differs");
+    assert_eq!(b.state().unwrap(), saved, "the loaded state saves to the same bytes");
+    for t in N..N + M {
+        let f = frame(t, &script(t));
+        a.run_tick(&f);
+        b.run_tick(&f);
+        if t % 100 == 99 {
+            assert_eq!(a.state_hash(), b.state_hash(), "diverged by tick {t}");
+        }
+    }
+    assert_eq!(a.state().unwrap(), b.state().unwrap(), "states differ after {M} more ticks");
+    // An uninterrupted run from the start gives the same world too.
+    let mut c = single_01(11).unwrap();
+    for t in 0..N + M {
+        c.run_tick(&frame(t, &script(t)));
+    }
+    assert_eq!(c.state_hash(), b.state_hash());
+    eprintln!("save: {} bytes, {} entities, hash {:016x}", saved.len(), b.ents.len(), b.state_hash());
+}
+
 /// A spot near `p` where `raw` can stand.
 fn free_spot(w: &mut World, raw: &str, p: V2) -> Option<V2> {
     for ring in 3..40 {

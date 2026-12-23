@@ -46,7 +46,7 @@ impl SpawnKind {
 }
 
 /// `Nationality` relation (WarRelation table 0x898ae0).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Relation {
     /// 0.
     Neutral,
@@ -72,7 +72,7 @@ impl Relation {
 }
 
 /// `AI task` block of a unit program (task registry 0x6817c0); behaviour applies it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct AiTask {
     /// `task` name (none, waypoints, go_safety_building, protect, attack_in_zone ...); default "none" [I].
     pub task: String,
@@ -108,7 +108,7 @@ impl AiTask {
 }
 
 /// `Game::SpawnerTypeUnit` (vt 0x8b253c, ctor 0x681160, DDA 0x681410).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct UnitType {
     /// `raw` (+0x04).
     pub raw: String,
@@ -145,7 +145,7 @@ impl UnitType {
 }
 
 /// `Game::SpawnerTypeCityBuilding` (vt 0x88b938, ctor 0x49e660, DDA 0x49e6d0).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct BuildingType {
     /// `raw` (+0x04).
     pub raw: String,
@@ -175,7 +175,7 @@ impl BuildingType {
 }
 
 /// The type object selected by `spawn type` (only that one reads the node).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum SpawnType {
     /// Units.
     Unit(UnitType),
@@ -184,7 +184,7 @@ pub enum SpawnType {
 }
 
 /// One spawn program (`Game::SpawnProgram` vt 0x88ba18 = data + name tag +0x50).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct SpawnProgram {
     /// Program name (node head).
     pub name: String,
@@ -264,7 +264,7 @@ pub fn split_names(s: &str) -> Vec<&str> {
 
 /// `Game::GlobalSpawnProgramsDB` (vt 0x88bb24, singleton App+0x4c via 0x4a0410) or a
 /// map's `SpawnProgramCollection` (scene extender 0xad85dc).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct ProgramDb {
     /// Programs in file order.
     pub programs: Vec<SpawnProgram>,

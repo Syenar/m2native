@@ -58,7 +58,7 @@ impl OfferState {
 }
 
 /// A bounty flag (`Game::OrderFlag` with its order, or a fear/explore flag).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Flag {
     pub id: Id,
     pub kind: FlagKind,

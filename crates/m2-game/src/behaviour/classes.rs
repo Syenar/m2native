@@ -16,7 +16,7 @@ use super::ports::{Condition, DynamicParams, Env, TaskParams};
 use super::settings::CRAZY_FACTOR_DEFAULT;
 
 /// Hero fields (HeroBehaviour, 0x244 bytes).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct HeroState {
     /// +0x228 party id (-1 none); setting it toggles the 0x6ad146 handler (0x4e60c0).
     pub party_id: i32,
@@ -27,7 +27,7 @@ pub struct HeroState {
 }
 
 /// Subclass state.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum ClassState {
     /// HeroBehaviour.
     Hero(HeroState),

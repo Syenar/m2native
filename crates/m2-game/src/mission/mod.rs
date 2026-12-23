@@ -25,7 +25,7 @@ pub mod run;
 use m2_sdl::{Node, Value};
 
 /// A term's or action's `{properties ...}`, keys lower-cased.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct Props(pub Vec<(String, Option<Value>)>);
 
 impl Props {
@@ -82,7 +82,7 @@ impl Props {
 }
 
 /// A leaf condition: `Arrival`, `Annihilation`, `Building exist` ...
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Term {
     /// Lower-cased head (`arrival`, `mission start`).
     pub name: String,
@@ -92,7 +92,7 @@ pub struct Term {
     pub inverse: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum Cond {
     True,
     False,
@@ -103,7 +103,7 @@ pub enum Cond {
 }
 
 /// One command of an action list.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum Cmd {
     /// `{"delay" s}`: wait game seconds.
     Delay(f64),
@@ -131,7 +131,7 @@ pub enum Cmd {
 }
 
 /// A game command (`Spawn`, `Message box`, `Win mission` ...).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Action {
     /// Lower-cased head.
     pub name: String,
@@ -153,7 +153,7 @@ pub struct Trigger {
 
 /// Quest state, `Game::SC_Quest` +0xc (`QuestState` enum: Active 0,
 /// Victory 1, Defeat 2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuestState {
     Active,
     Victory,

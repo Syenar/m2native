@@ -296,6 +296,20 @@ hit; it shows its disabled texture. It produces:
 
 The main menu's Campaign button yields `OpenCampaignMenuAction`.
 
+## Lists
+
+`ControlsList` rows are built from templates (`list.rs`):
+`Window::fill_list` instances `s_template_name` once per item as children
+`item0`, `item1` … stacked at the template height plus `i_item_border`,
+from the scroll row, and puts `s_template_selected` under (or over, per
+`s_template_place`) the selected row; the list clips its rows. A template is
+looked up in `templates.xml`, then as a window layout of that name (the
+mission rows `TMP_LIST_MISSION` and `TMP_SELECT_MISSION` ship as layouts).
+`ListItem` sets captions of named children of a row (`mission_name`).
+`Window::list_item_at` maps a click to a row. The m2 program fills
+`LIST_mission`, `list_save`, `list_load` and `list_campaign` this way
+(docs/saves.md).
+
 ## Dynamic menus: the action panel
 
 The buttons in the bottom-right of the game window are not in any layout.

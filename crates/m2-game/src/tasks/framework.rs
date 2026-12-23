@@ -201,7 +201,7 @@ impl TaskKind {
 
 /// Behaviour classes that own task sets (`Game::AI::<name>`). The sets
 /// are built in the constructors and are hard-coded: no `.def` lists tasks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BehaviourClass {
     Hero,
     HeroMonster,

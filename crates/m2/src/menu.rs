@@ -1,25 +1,42 @@
 //! The front end: the game's menu windows over the main menu movie.
 
 use anyhow::{Context, Result};
-use m2_ui::{DrawCmd, DrawList, Gui, Image, Input, Rect, UiEvent, Window};
+use m2_game::campaign::Campaign;
+use m2_ui::{DrawCmd, DrawList, Gui, Image, Input, Rect, UiEvent};
+
+use crate::dialogs::{Act, Dialog, Kind};
+use crate::missions;
+use crate::saves::{SaveEntry, SaveStore};
 use m2_video::{Pacing, Player, PlayerOptions};
 use m2_vfs::Vfs;
+
+/// What to start.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Launch {
+    /// A mission by map folder or name; with the campaign and level names
+    /// when it is a campaign level.
+    Map { map: String, campaign: Option<(String, String)> },
+    /// A save game.
+    Save(SaveEntry),
+}
 
 /// What a menu click asks the program to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MenuAction {
-    /// Start a single mission.
-    Play,
+    Launch(Launch),
     Exit,
     None,
 }
 
 pub struct Menu {
-    pub win: Window,
+    /// The window shown (MENU_MAIN, MENU_SINGLE, MISSION_SINGLE ...).
+    pub dlg: Dialog,
     size: (i32, i32),
     movie: Option<Player>,
     /// The menu movie's picture, refreshed when the player decodes a frame.
     frame: Option<Image>,
+    pub store: SaveStore,
+    campaigns: Option<Vec<Campaign>>,
 }
 
 /// The main menu movie: the first entry of `video/mainmenu.playlist`.
@@ -33,9 +50,8 @@ fn open_movie(vfs: &Vfs) -> Result<Player> {
 }
 
 impl Menu {
-    pub fn new(gui: &Gui, vfs: &Vfs, name: &str, w: i32, h: i32) -> Result<Menu> {
-        let mut win = gui.window(vfs, name)?;
-        win.layout(w, h);
+    pub fn new(gui: &mut Gui, vfs: &Vfs, name: &str, w: i32, h: i32, store: SaveStore) -> Result<Menu> {
+        let dlg = Dialog::open(gui, vfs, name, Kind::Plain, (w, h))?;
         let movie = match open_movie(vfs) {
             Ok(p) => Some(p),
             Err(e) => {
@@ -43,24 +59,127 @@ impl Menu {
                 None
             }
         };
-        Ok(Menu { win, size: (w, h), movie, frame: None })
+        let mut m = Menu { dlg, size: (w, h), movie, frame: None, store, campaigns: None };
+        m.open(gui, vfs, name)?;
+        Ok(m)
     }
 
-    /// Switch to another menu window (MENU_MAIN, MENU_SINGLE ...).
-    pub fn open(&mut self, gui: &Gui, vfs: &Vfs, name: &str) -> Result<()> {
-        let mut win = gui.window(vfs, name)?;
-        win.layout(self.size.0, self.size.1);
-        self.win = win;
+    fn campaigns(&mut self, vfs: &Vfs) -> Vec<Campaign> {
+        self.campaigns.get_or_insert_with(|| Campaign::all(vfs)).clone()
+    }
+
+    /// Switch to another menu window (MENU_MAIN, MENU_SINGLE ...), filled
+    /// as the game fills it.
+    pub fn open(&mut self, gui: &mut Gui, vfs: &Vfs, name: &str) -> Result<()> {
+        let kind = Dialog::kind_of(name);
+        if let Kind::CampaignMap { .. } = kind {
+            let i = self.continue_campaign(vfs).unwrap_or(0);
+            return self.open_map(gui, vfs, i);
+        }
+        let mut d = Dialog::open(gui, vfs, name, kind.clone(), self.size)?;
+        let set_active = |d: &mut Dialog, n: &str, on: bool| {
+            if let Some(c) = d.win.root.find_mut(n) {
+                c.props.set("active", m2_ui::Value::Bool(on));
+            }
+        };
+        match name.to_ascii_uppercase().as_str() {
+            // 0x609130: Load needs a single save, Continue the last one too.
+            "MENU_SINGLE" => {
+                let any = !self.store.list(false).is_empty();
+                set_active(&mut d, "but_load_mission", any);
+                set_active(&mut d, "but_continue", any && self.store.last(false).is_some());
+            }
+            "MENU_CAMPAIGN" => {
+                let cont = self.continue_campaign(vfs).is_some();
+                set_active(&mut d, "but_continue", cont);
+                set_active(&mut d, "but_load_campaign", !self.store.list(true).is_empty());
+            }
+            _ => {}
+        }
+        match kind {
+            Kind::Missions => {
+                d.missions = missions::single_missions(vfs, &gui.loc);
+                d.sel = (!d.missions.is_empty()).then_some(0);
+            }
+            Kind::Load { .. } => {}
+            Kind::Campaigns => {
+                d.campaigns = self.campaigns(vfs);
+                d.sel = (!d.campaigns.is_empty()).then_some(0);
+            }
+            _ => {}
+        }
+        d.refresh(gui, vfs);
+        self.dlg = d;
         Ok(())
+    }
+
+    /// LOAD_GAME for single missions or campaigns.
+    fn open_load(&mut self, gui: &mut Gui, vfs: &Vfs, campaign: bool) -> Result<()> {
+        let mut d = Dialog::open(gui, vfs, "LOAD_GAME", Kind::Load { campaign }, self.size)?;
+        d.missions = missions::single_missions(vfs, &gui.loc);
+        d.saves = self.store.list(campaign);
+        d.sel = (!d.saves.is_empty()).then_some(0);
+        d.refresh(gui, vfs);
+        self.dlg = d;
+        Ok(())
+    }
+
+    /// The campaign map of campaign `i` with its stored progress.
+    fn open_map(&mut self, gui: &mut Gui, vfs: &Vfs, i: usize) -> Result<()> {
+        let all = self.campaigns(vfs);
+        let Some(c) = all.get(i) else { return Ok(()) };
+        let mut p = self.store.campaign(c).unwrap_or_else(|| c.start());
+        // Movie-only levels (the intro) are done once shown.
+        while let Some(&j) = c.available(&p).iter().find(|&&j| c.levels[j].movie_only) {
+            c.complete(&mut p, j, 1, &|_| false);
+            if let Err(e) = self.store.set_campaign(c, &p) {
+                eprintln!("campaign progress: {e:#}");
+            }
+        }
+        let mut d = Dialog::open(gui, vfs, "CAMPAIGN_MAP", Kind::CampaignMap { campaign: i }, self.size)?;
+        d.campaigns = all;
+        d.progress = Some(p);
+        d.refresh(gui, vfs);
+        self.dlg = d;
+        Ok(())
+    }
+
+    /// The campaign Continue goes back to: the last one played, if started.
+    fn continue_campaign(&mut self, vfs: &Vfs) -> Option<usize> {
+        let name = self.store.last_campaign()?;
+        let all = self.campaigns(vfs);
+        let i = all.iter().position(|c| c.name == name)?;
+        self.store.campaign(&all[i]).map(|_| i)
+    }
+
+    /// Show the map of the campaign named `name` (after a campaign level).
+    pub fn open_campaign_map(&mut self, gui: &mut Gui, vfs: &Vfs, name: &str) -> Result<()> {
+        let all = self.campaigns(vfs);
+        match all.iter().position(|c| c.name == name) {
+            Some(i) => self.open_map(gui, vfs, i),
+            None => self.open(gui, vfs, "MENU_CAMPAIGN"),
+        }
+    }
+
+    /// A new campaign (StartNewCampaignAction, then CAMPAIGN_SELECT's
+    /// Start): every level open, the movie-only levels (the intro) played
+    /// at once, then the map.
+    fn start_campaign(&mut self, gui: &mut Gui, vfs: &Vfs, i: usize) -> Result<()> {
+        let all = self.campaigns(vfs);
+        let Some(c) = all.get(i) else { return Ok(()) };
+        let p = c.start();
+        if let Err(e) = self.store.set_campaign(c, &p) {
+            eprintln!("campaign progress: {e:#}");
+        }
+        self.open_map(gui, vfs, i)
     }
 
     pub fn resize(&mut self, w: i32, h: i32) {
         if self.size != (w, h) {
             self.size = (w, h);
-            self.win.layout(w, h);
+            self.dlg.resize(w, h);
         }
     }
-
     /// Advance the movie by `dt` seconds; true when its picture changed.
     pub fn advance(&mut self, dt: f64) -> bool {
         let Some(p) = &mut self.movie else { return false };
@@ -83,7 +202,7 @@ impl Menu {
     /// The interface over the movie (the movie as the first command, key `movie`).
     pub fn draw(&mut self, gui: &mut Gui, vfs: &Vfs) -> DrawList {
         let (w, h) = self.size;
-        let mut list = gui.draw(vfs, &self.win, (w, h));
+        let mut list = self.dlg.draw(gui, vfs);
         if let Some(f) = &self.frame {
             let r = m2_video::letterbox(f.width, f.height, w as u32, h as u32);
             let dst = [r.x as f32, r.y as f32, (r.x + r.width) as f32, (r.y + r.height) as f32];
@@ -92,41 +211,128 @@ impl Menu {
         list
     }
 
-    pub fn input(&mut self, input: Input) -> Vec<UiEvent> {
-        self.win.handle(input)
+    /// Route a mouse event and follow what it asks for.
+    pub fn input(&mut self, gui: &mut Gui, vfs: &Vfs, input: Input) -> (Vec<UiEvent>, MenuAction) {
+        let (evs, act) = self.dlg.input(gui, vfs, &self.store.clone(), input);
+        // The window's own answer, else the plain menu buttons.
+        let own = act != Act::None;
+        let mut out = self.follow(gui, vfs, act);
+        if !own {
+            for e in &evs {
+                let a = self.action(gui, vfs, e);
+                if a != MenuAction::None {
+                    out = a;
+                    break;
+                }
+            }
+        }
+        (evs, out)
     }
 
-    /// Follow a click: open the next window, or ask to play or exit.
-    pub fn action(&mut self, gui: &Gui, vfs: &Vfs, ev: &UiEvent) -> MenuAction {
+    /// Typed text and the wheel go to the window shown.
+    pub fn text(&mut self, gui: &mut Gui, vfs: &Vfs, t: &str) {
+        let _ = self.dlg.key_text(gui, vfs, t);
+    }
+
+    pub fn wheel(&mut self, gui: &mut Gui, vfs: &Vfs, notches: i32) {
+        self.dlg.wheel(gui, vfs, notches);
+    }
+
+    /// Escape: back one window, or `true` to leave from the main menu.
+    pub fn back(&mut self, gui: &mut Gui, vfs: &Vfs) -> bool {
+        let to = match self.dlg.kind {
+            Kind::Missions => "MENU_SINGLE",
+            Kind::Load { campaign: false } => "MENU_SINGLE",
+            Kind::Load { campaign: true } | Kind::Campaigns | Kind::CampaignMap { .. } => "MENU_CAMPAIGN",
+            _ if self.dlg.name().eq_ignore_ascii_case("MENU_MAIN") => return true,
+            _ => "MENU_MAIN",
+        };
+        self.go(gui, vfs, to);
+        false
+    }
+
+    fn go(&mut self, gui: &mut Gui, vfs: &Vfs, name: &str) {
+        if let Err(e) = self.open(gui, vfs, name) {
+            eprintln!("{name}: {e:#}");
+        }
+    }
+
+    fn follow(&mut self, gui: &mut Gui, vfs: &Vfs, act: Act) -> MenuAction {
+        match act {
+            Act::None => MenuAction::None,
+            Act::Open(n) => {
+                self.go(gui, vfs, &n);
+                MenuAction::None
+            }
+            Act::Close => {
+                let back = if matches!(self.dlg.kind, Kind::Load { campaign: true }) { "MENU_CAMPAIGN" } else { "MENU_SINGLE" };
+                self.go(gui, vfs, back);
+                MenuAction::None
+            }
+            Act::StartMission(m) => MenuAction::Launch(Launch::Map { map: m.dir, campaign: None }),
+            Act::LoadSave(e) => MenuAction::Launch(Launch::Save(e)),
+            Act::StartCampaign(i) => {
+                if let Err(e) = self.start_campaign(gui, vfs, i) {
+                    eprintln!("campaign: {e:#}");
+                }
+                MenuAction::None
+            }
+            Act::PlayLevel { campaign, level } => {
+                let all = self.campaigns(vfs);
+                let c = &all[campaign];
+                MenuAction::Launch(Launch::Map { map: c.level_dir(level), campaign: Some((c.name.clone(), c.levels[level].name.clone())) })
+            }
+            Act::Exit => MenuAction::Exit,
+            _ => MenuAction::None,
+        }
+    }
+
+    /// Follow a button of a plain menu: open the next window, or ask to play
+    /// or exit.
+    fn action(&mut self, gui: &mut Gui, vfs: &Vfs, ev: &UiEvent) -> MenuAction {
         let UiEvent::Message { action: Some(a), message, component } = ev else { return MenuAction::None };
         if !message.eq_ignore_ascii_case("MT_MOUSELCLICK") {
             return MenuAction::None;
         }
-        let open = |m: &mut Menu, n: &str| {
-            if let Err(e) = m.open(gui, vfs, n) {
-                eprintln!("{n}: {e:#}");
-            }
-        };
-        match (a.as_str(), component.as_str()) {
-            ("OpenSingleMissionSelectAction", _) => {
-                open(self, "MENU_SINGLE");
-                MenuAction::None
-            }
-            // Quick mission (and continue, and load) start the mission directly:
-            // the mission list and the save games are not built yet.
-            ("SingleMenuSelect" | "SingleMenu_ContinueGame" | "SingleMenuLoad", _) => MenuAction::Play,
-            ("SingleMenuBack", _) => {
-                open(self, "MENU_MAIN");
-                MenuAction::None
-            }
-            ("OpenCampaignMenuAction", _) => MenuAction::Play,
-            ("ExitGameAction", _) => MenuAction::Exit,
-            (_, c) if c.eq_ignore_ascii_case("but_back") => {
-                open(self, "MENU_MAIN");
-                MenuAction::None
-            }
-            _ => MenuAction::None,
+        if self.dlg.win.root.find(component).is_some_and(|c| !c.active()) {
+            return MenuAction::None;
         }
+        match (a.as_str(), component.as_str()) {
+            ("OpenSingleMissionSelectAction", _) => self.go(gui, vfs, "MENU_SINGLE"),
+            // Quick Mission opens the mission list (evOpenSingleSelectMission).
+            ("SingleMenuSelect", _) => self.go(gui, vfs, "MISSION_SINGLE"),
+            // Continue loads the last single save (0x6098f0, 0x616610).
+            ("SingleMenu_ContinueGame", _) => {
+                if let Some(e) = self.store.last(false) {
+                    return MenuAction::Launch(Launch::Save(e));
+                }
+            }
+            ("SingleMenuLoad", _) => {
+                if let Err(e) = self.open_load(gui, vfs, false) {
+                    eprintln!("LOAD_GAME: {e:#}");
+                }
+            }
+            ("SingleMenuBack", _) => self.go(gui, vfs, "MENU_MAIN"),
+            ("OpenCampaignMenuAction", _) => self.go(gui, vfs, "MENU_CAMPAIGN"),
+            ("OpenCampaignSelectWindowAction", _) => {
+                if let Some(i) = self.continue_campaign(vfs) {
+                    if let Err(e) = self.open_map(gui, vfs, i) {
+                        eprintln!("CAMPAIGN_MAP: {e:#}");
+                    }
+                }
+            }
+            ("StartNewCampaignAction", _) => self.go(gui, vfs, "CAMPAIGN_SELECT"),
+            ("OpenCampaignLoadDlgAction", _) => {
+                if let Err(e) = self.open_load(gui, vfs, true) {
+                    eprintln!("LOAD_GAME: {e:#}");
+                }
+            }
+            ("ExitGameAction", _) => return MenuAction::Exit,
+            ("CloseWindow", _) if self.dlg.kind == Kind::Plain => self.go(gui, vfs, "MENU_MAIN"),
+            (_, c) if c.eq_ignore_ascii_case("but_back") && self.dlg.kind == Kind::Plain => self.go(gui, vfs, "MENU_MAIN"),
+            _ => {}
+        }
+        MenuAction::None
     }
 }
 
@@ -135,34 +341,130 @@ mod tests {
     use super::*;
     use m2_ui::MouseButton;
 
-    /// Click the centre of a named component; the actions it leads to.
-    fn click(m: &mut Menu, gui: &Gui, vfs: &Vfs, name: &str) -> (Vec<UiEvent>, Vec<MenuAction>) {
-        let r = m.win.root.find(name).unwrap_or_else(|| panic!("{name}")).frame;
-        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
-        let mut evs = m.input(Input::Move { x, y });
-        evs.extend(m.input(Input::Down { x, y, button: MouseButton::Left }));
-        evs.extend(m.input(Input::Up { x, y, button: MouseButton::Left }));
-        let acts = evs.iter().map(|e| m.action(gui, vfs, e)).filter(|a| *a != MenuAction::None).collect();
+    fn click_at(m: &mut Menu, gui: &mut Gui, vfs: &Vfs, x: i32, y: i32) -> (Vec<UiEvent>, Vec<MenuAction>) {
+        let mut evs = Vec::new();
+        let mut acts = Vec::new();
+        for i in [Input::Move { x, y }, Input::Down { x, y, button: MouseButton::Left }, Input::Up { x, y, button: MouseButton::Left }] {
+            let (e, a) = m.input(gui, vfs, i);
+            evs.extend(e);
+            if a != MenuAction::None {
+                acts.push(a);
+            }
+        }
         (evs, acts)
     }
 
-    /// Main menu > Single Mission > Quick Mission asks to play; Back returns;
-    /// Exit asks to leave. The buttons make their sounds.
+    /// Click the centre of a named component; the actions it leads to.
+    fn click(m: &mut Menu, gui: &mut Gui, vfs: &Vfs, name: &str) -> (Vec<UiEvent>, Vec<MenuAction>) {
+        let r = m.dlg.win.root.find(name).unwrap_or_else(|| panic!("{name}")).frame;
+        click_at(m, gui, vfs, r.x + r.w / 2, r.y + r.h / 2)
+    }
+
+    fn temp_store(tag: &str) -> SaveStore {
+        let p = std::env::temp_dir().join(format!("m2native-menu-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        SaveStore::at(p)
+    }
+
+    /// Main menu > Single Mission > Quick Mission opens the mission list;
+    /// picking a row shows its title and Start plays it; Back returns;
+    /// Exit asks to leave. Without saves, Continue and Load are off.
     #[test]
     fn install_menu_flow() {
         let Some(vfs) = m2_game::install::vfs() else { return };
-        let gui = Gui::load(&vfs).unwrap();
-        let mut m = Menu::new(&gui, &vfs, "MENU_MAIN", 1280, 720).unwrap();
+        let mut gui = Gui::load(&vfs).unwrap();
+        let store = temp_store("flow");
+        let mut m = Menu::new(&mut gui, &vfs, "MENU_MAIN", 1280, 720, store.clone()).unwrap();
         assert!(m.advance(0.04), "the menu movie shows a picture");
-        let (evs, acts) = click(&mut m, &gui, &vfs, "but_single");
+        let (evs, acts) = click(&mut m, &mut gui, &vfs, "but_single");
         assert!(acts.is_empty());
         assert!(evs.iter().any(|e| matches!(e, UiEvent::Sound(_))), "{evs:?}");
-        assert!(m.win.name.eq_ignore_ascii_case("MENU_SINGLE"), "{}", m.win.name);
-        let (_, acts) = click(&mut m, &gui, &vfs, "but_quick_mission");
-        assert_eq!(acts, [MenuAction::Play]);
-        click(&mut m, &gui, &vfs, "but_back");
-        assert!(m.win.name.eq_ignore_ascii_case("MENU_MAIN"));
-        let (_, acts) = click(&mut m, &gui, &vfs, "but_exit");
+        assert!(m.dlg.name().eq_ignore_ascii_case("MENU_SINGLE"), "{}", m.dlg.name());
+        assert!(!m.dlg.win.root.find("but_continue").unwrap().active());
+        assert!(!m.dlg.win.root.find("but_load_mission").unwrap().active());
+        let (_, acts) = click(&mut m, &mut gui, &vfs, "but_quick_mission");
+        assert!(acts.is_empty());
+        assert!(m.dlg.name().eq_ignore_ascii_case("MISSION_SINGLE"));
+        assert!(m.dlg.missions.len() >= 8);
+        let i = m.dlg.missions.iter().position(|e| e.name == "single_02").unwrap();
+        // Scroll it into view, then click its row.
+        m.wheel(&mut gui, &vfs, -(i as i32));
+        let r = m.dlg.win.root.find(&format!("item{i}")).expect("row of single_02").client;
+        click_at(&mut m, &mut gui, &vfs, r.x + 10, r.y + r.h / 2);
+        assert_eq!(m.dlg.sel, Some(i));
+        let title = m.dlg.win.root.find("select_mission_name").unwrap().props.str("caption");
+        assert_eq!(title, gui.loc.resolve("#single_02_name"));
+        let (_, acts) = click(&mut m, &mut gui, &vfs, "but_start");
+        assert_eq!(acts, [MenuAction::Launch(Launch::Map { map: "map/single_missions/single_02".into(), campaign: None })]);
+        let (evs, _) = click(&mut m, &mut gui, &vfs, "but_back");
+        assert!(m.dlg.name().eq_ignore_ascii_case("MENU_SINGLE"), "{evs:?}");
+        click(&mut m, &mut gui, &vfs, "but_back");
+        assert!(m.dlg.name().eq_ignore_ascii_case("MENU_MAIN"));
+        let (_, acts) = click(&mut m, &mut gui, &vfs, "but_exit");
         assert_eq!(acts, [MenuAction::Exit]);
+        let _ = std::fs::remove_dir_all(&store.profile);
+    }
+
+    /// With a save on disk: Continue loads it, Load lists it and loads the
+    /// picked row.
+    #[test]
+    fn install_menu_load() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let store = temp_store("load");
+        let info = crate::saves::SaveInfo {
+            name: "Before the ogre".into(),
+            campaign: String::new(),
+            level: String::new(),
+            origin: "single_missions/single_01:single_01".into(),
+            method: crate::saves::SaveMethod::Named,
+            systime: [2026, 12, 23, 10, 0, 0],
+            day: 2,
+            map: "map/single_missions/single_01".into(),
+            camera: [0.0, 0.0, 40.0],
+        };
+        let e = store.write(false, &info, b"state").unwrap();
+        let mut m = Menu::new(&mut gui, &vfs, "MENU_SINGLE", 1280, 720, store.clone()).unwrap();
+        let (_, acts) = click(&mut m, &mut gui, &vfs, "but_continue");
+        assert_eq!(acts, [MenuAction::Launch(Launch::Save(e.clone()))]);
+        click(&mut m, &mut gui, &vfs, "but_load_mission");
+        assert!(m.dlg.name().eq_ignore_ascii_case("LOAD_GAME"));
+        assert_eq!(m.dlg.saves.len(), 1);
+        let label = m.dlg.win.root.find("item0").and_then(|r| r.find("mission_name")).unwrap().props.str("caption");
+        assert!(label.starts_with("Before the ogre\nRomantics of the Road, day 2"), "{label}");
+        let (_, acts) = click(&mut m, &mut gui, &vfs, "but_load");
+        assert_eq!(acts, [MenuAction::Launch(Launch::Save(e))]);
+        let _ = std::fs::remove_dir_all(&store.profile);
+    }
+
+    /// Campaign > New > Start: the intro is played at once and the map
+    /// shows the first levels; clicking one plays it.
+    #[test]
+    fn install_menu_campaign() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let store = temp_store("campaign");
+        let mut m = Menu::new(&mut gui, &vfs, "MENU_MAIN", 1280, 720, store.clone()).unwrap();
+        click(&mut m, &mut gui, &vfs, "but_campaign");
+        assert!(m.dlg.name().eq_ignore_ascii_case("MENU_CAMPAIGN"), "{}", m.dlg.name());
+        assert!(!m.dlg.win.root.find("but_continue").unwrap().active());
+        click(&mut m, &mut gui, &vfs, "but_new_campaign");
+        assert!(m.dlg.name().eq_ignore_ascii_case("CAMPAIGN_SELECT"));
+        let i = m.dlg.campaigns.iter().position(|c| c.name == "Campaign_01").unwrap();
+        assert_eq!(i, 0, "the main campaign is first");
+        click(&mut m, &mut gui, &vfs, "but_start");
+        assert!(m.dlg.name().eq_ignore_ascii_case("CAMPAIGN_MAP"));
+        let p = m.dlg.progress.clone().unwrap();
+        let c = &m.dlg.campaigns[0];
+        let open: Vec<&str> = c.available(&p).iter().map(|&j| c.levels[j].name.as_str()).collect();
+        assert_eq!(open, ["11_tutorial", "12_tradepost"]);
+        let r = m.dlg.win.root.find("battle_1").unwrap().client;
+        let (_, acts) = click_at(&mut m, &mut gui, &vfs, r.x + r.w / 2, r.y + r.h / 2);
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        let MenuAction::Launch(Launch::Map { map, campaign: Some((cn, _)) }) = &acts[0] else { panic!("{acts:?}") };
+        assert_eq!(cn, "Campaign_01");
+        assert!(map.starts_with("map/campaign_01/1"), "{map}");
+        assert_eq!(store.last_campaign().as_deref(), Some("Campaign_01"));
+        let _ = std::fs::remove_dir_all(&store.profile);
     }
 }

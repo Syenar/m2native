@@ -25,7 +25,7 @@ impl Channel {
 }
 
 /// One RPG stat block (`RPGParams`, 0x68 bytes).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct Stats {
     /// str, agi, int, sta
     pub stat: [f32; 4],
@@ -42,7 +42,7 @@ impl Stats {
 }
 
 /// The base, random and cached (buff) blocks plus level.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Rpg {
     pub base: Stats,
     pub rnd: Stats,
@@ -204,7 +204,7 @@ pub fn check_level_up(level: &mut u32, exp: &mut f32, max_level: u32) -> bool {
 
 /// The `Level` extender (vt 0x89b05c): +0x18 max level, +0x1c level, +0x24
 /// experience, +0x1c4 lock (set while knocked back).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct Level {
     pub level: u32,
     pub max: u32,

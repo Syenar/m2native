@@ -20,6 +20,7 @@ pub mod defs;
 pub mod fog;
 pub mod fight;
 pub mod nav;
+pub mod save;
 pub mod script;
 pub mod spawn;
 #[cfg(test)]
@@ -55,6 +56,19 @@ use nav::{Motion, Nav, Outline};
 
 pub type Id = u32;
 
+/// The mission file of a map folder: `NAME.mi` after the folder, else the
+/// folder's only `.mi` (campaign folders such as `12_trade_posts` hold
+/// `12_tradepost.mi`, named after the level).
+pub fn mission_file(vfs: &Vfs, dir: &str) -> String {
+    let mission = dir.rsplit('/').next().unwrap_or("");
+    let f = format!("{dir}/{mission}.mi");
+    if vfs.exists(&f) {
+        return f;
+    }
+    let prefix = format!("{dir}/");
+    vfs.names().into_iter().find(|n| n.starts_with(&prefix) && n.ends_with(".mi") && !n[prefix.len()..].contains('/')).map(str::to_owned).unwrap_or(f)
+}
+
 /// `m2LongDay`, shipped 45 s.
 pub const LONG_DAY: f32 = 45.0;
 /// Fixed tick of a lockstep session (m2-net's default 50 ms).
@@ -62,13 +76,14 @@ pub const TICK_MS: u32 = 50;
 /// Dead units are removed this long after dying.
 const CORPSE_MS: i64 = 8000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Building,
     Unit,
 }
 
 /// One unit's brain and legs.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Unit {
     pub behaviour: Option<Behaviour>,
     pub motivator: Option<Motivator>,
@@ -93,8 +108,10 @@ pub struct Unit {
     pub anim_moving: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ent {
     pub id: Id,
+    #[serde(with = "save::def_ref")]
     pub def: Rc<DefData>,
     pub kind: Kind,
     /// Index into `World::kingdoms`.
@@ -307,6 +324,8 @@ pub struct Zone {
 pub struct World {
     pub vfs: std::sync::Arc<Vfs>,
     pub dir: String,
+    /// The seed the world was loaded with (the path network's build draws from it).
+    pub seed: u32,
     pub clock: QuantControl,
     /// Synced generator of behaviours, spawners and the place finder.
     pub rng: Lcg,
@@ -379,9 +398,9 @@ impl World {
     /// `water` is the map's water altitude.
     pub fn load(vfs: std::sync::Arc<Vfs>, dir: &str, water: f32, seed: u32) -> Result<World> {
         let dir = m2_vfs::normalize(dir).trim_end_matches('/').to_owned();
-        let mission = dir.rsplit('/').next().unwrap_or("").to_owned();
+        let mi = mission_file(&vfs, &dir);
         let mut docs = Vec::new();
-        for f in [format!("{dir}/map"), format!("{dir}/{mission}.mi")] {
+        for f in [format!("{dir}/map"), mi] {
             if vfs.exists(&f) {
                 docs.push(m2_sdl::parse(&vfs.read(&f)?).map_err(|e| anyhow::anyhow!("{f}: {e:?}"))?);
             }
@@ -595,6 +614,7 @@ impl World {
         let mut w = World {
             vfs,
             dir,
+            seed,
             clock: QuantControl::default(),
             rng: Lcg::new(seed),
             rng_std: Lcg::new(seed.rotate_left(13) ^ 0x9e37_79b9),

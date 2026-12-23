@@ -1,10 +1,12 @@
 //! m2: Majesty 2 played on m2native, from the player's own install.
 //!
 //! The main menu (the game's interface over the menu movie, with its music
-//! and button sounds), Single Mission (or `--map`) loads a mission: the map
-//! as m2-render draws it, the HUD, and the world tick (m2-sim movement and
-//! clock, m2-game behaviour, tasks, spawning and economy) moving the
-//! units, drawn with their animated models.
+//! and button sounds); Single Mission lists the missions of the install,
+//! Campaign opens the campaigns and their maps, Load lists the saves (or
+//! `--map` goes straight in). A mission is the map as m2-render draws it,
+//! the HUD, and the world tick (m2-sim movement and clock, m2-game
+//! behaviour, tasks, spawning and economy) moving the units, drawn with
+//! their animated models. Saves: docs/saves.md.
 //!
 //! ```text
 //! m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]
@@ -17,14 +19,18 @@
 //! In a mission: WASD or arrows scroll, the wheel zooms, the middle or
 //! right button rotates, left click selects, R recruits at a selected
 //! guild, Space pauses, + and - change the game speed, Home goes to the
-//! castle, Escape goes back to the menu.
+//! castle, F5 saves and F9 loads the quick save, Escape (or the menu
+//! button) opens the in-game menu: save, load, restart, leave.
 
 mod audio;
+mod dialogs;
 mod game;
 mod hud;
 mod menu;
+mod missions;
 mod models;
 mod painter;
+mod saves;
 mod world;
 
 use std::path::PathBuf;
@@ -42,16 +48,15 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 use game::Game;
 use hud::HudAction;
-use menu::{Menu, MenuAction};
+use dialogs::{Act, Dialog, Kind};
+use menu::{Launch, Menu, MenuAction};
+use saves::{SaveEntry, SaveMethod, SaveStore};
 use painter::UiPainter;
 use world::{Command, Event};
 
 const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]\n       \
                      m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW]] [--menu NAME] [--size WxH]\n       \
                      m2 --map NAME --ticks N --headless";
-
-/// The mission Single Mission starts (there is no mission list yet).
-const DEFAULT_MAP: &str = "single_01";
 
 struct Opts {
     game: Option<PathBuf>,
@@ -151,6 +156,7 @@ fn main() -> Result<()> {
         return shot(vfs, &o, &out);
     }
     let gui = Gui::load(&vfs).context("loading the interface")?;
+    let store = SaveStore::default_profile();
     let audio = if o.mute { None } else { audio::Audio::new(vfs.clone()) };
     let el = EventLoop::new()?;
     let mut app = App {
@@ -168,10 +174,15 @@ fn main() -> Result<()> {
         keys: [false; 4],
         modifiers: ModifiersState::empty(),
         frame_at: std::time::Instant::now(),
+        store,
+        current: None,
     };
     el.run_app(&mut app)?;
     Ok(())
 }
+
+/// The mission `--map` defaults to without the menu (headless, shots).
+const DEFAULT_MAP: &str = "single_01";
 
 /// The world tick alone: `ticks` lockstep ticks, then the state hash.
 fn headless(vfs: Arc<Vfs>, o: &Opts) -> Result<()> {
@@ -367,6 +378,22 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             c.distance = d;
         }
         game.cam.update(&game.scene, 50.0);
+        // `--menu` over a mission: one of the in-game windows.
+        if !o.menu.eq_ignore_ascii_case("MENU_MAIN") {
+            let mut d = Dialog::open(&gui, &vfs, &o.menu, Dialog::kind_of(&o.menu), (w as i32, h as i32))?;
+            if d.kind == Kind::Save || matches!(d.kind, Kind::Load { .. }) {
+                let store = SaveStore::default_profile();
+                d.missions = missions::single_missions(&vfs, &gui.loc);
+                d.saves = store.list(false);
+                if d.kind == Kind::Save {
+                    d.edit = saves::default_name(&missions::title(&vfs, &gui.loc, &game.world.dir), saves::now());
+                } else {
+                    d.sel = (!d.saves.is_empty()).then_some(0);
+                }
+            }
+            d.refresh(&mut gui, &vfs);
+            game.overlay = Some(d);
+        }
         game.hud.update(&game.world, game.sel);
         if let Some(g) = &o.open {
             game.hud.menu.group = g.clone();
@@ -417,7 +444,7 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             game.world.hash()
         );
     } else {
-        let mut menu = Menu::new(&gui, &vfs, &o.menu, w as i32, h as i32)?;
+        let mut menu = Menu::new(&mut gui, &vfs, &o.menu, w as i32, h as i32, SaveStore::default_profile())?;
         for _ in 0..o.ticks.max(1) {
             menu.advance(0.04);
         }
@@ -456,8 +483,8 @@ struct Gfx {
 enum Screen {
     Start,
     Menu(Menu),
-    /// Load this mission on the next frame (the menu stays on screen meanwhile).
-    Loading(Menu, String),
+    /// Load this on the next frame (the menu stays on screen meanwhile).
+    Loading(Menu, Launch),
     Game(Box<Game>, Box<Renderer>),
 }
 
@@ -476,6 +503,9 @@ struct App {
     keys: [bool; 4],
     modifiers: ModifiersState,
     frame_at: std::time::Instant,
+    store: SaveStore,
+    /// What the mission played was started from (Restart starts it again).
+    current: Option<Launch>,
 }
 
 fn ui_button(b: MouseButton) -> Option<UiButton> {
@@ -492,9 +522,9 @@ impl App {
         self.gfx.as_ref().map_or(self.opts.size, |g| (g.config.width, g.config.height))
     }
 
-    fn open_menu(&mut self) -> Option<Menu> {
+    fn open_menu(&mut self, name: &str) -> Option<Menu> {
         let (w, h) = self.size();
-        match Menu::new(&self.gui, &self.vfs, &self.opts.menu, w as i32, h as i32) {
+        match Menu::new(&mut self.gui, &self.vfs, name, w as i32, h as i32, self.store.clone()) {
             Ok(m) => {
                 if let Some(a) = &self.audio {
                     a.menu_music();
@@ -518,11 +548,18 @@ impl App {
         }
     }
 
-    fn load_game(&mut self, map: &str) -> Option<Screen> {
+    fn load_game(&mut self, launch: &Launch) -> Option<Screen> {
         let g = self.gfx.as_mut()?;
         let (w, h) = (g.config.width, g.config.height);
         let t0 = std::time::Instant::now();
-        match Game::load(self.vfs.clone(), &self.gui, map, self.opts.seed, (w, h)) {
+        let loaded = match launch {
+            Launch::Map { map, campaign } => Game::load(self.vfs.clone(), &self.gui, map, self.opts.seed, (w, h)).map(|mut g| {
+                g.campaign = campaign.clone();
+                g
+            }),
+            Launch::Save(e) => self.store.read_state(e).and_then(|st| Game::load_save(self.vfs.clone(), &self.gui, &st, &e.info, (w, h))),
+        };
+        match loaded {
             Ok(game) => {
                 let r = Renderer::new(g.device.clone(), g.queue.clone(), &game.scene);
                 if let Some((img, _)) = &game.hud.minimap {
@@ -532,6 +569,11 @@ impl App {
                 if let Some(a) = &self.audio {
                     a.stop_menu_music();
                 }
+                // A save restarts as the mission it was saved from.
+                self.current = Some(match launch {
+                    Launch::Save(_) => Launch::Map { map: game.world.dir.clone(), campaign: game.campaign.clone() },
+                    l => l.clone(),
+                });
                 Some(Screen::Game(Box::new(game), Box::new(r)))
             }
             Err(e) => {
@@ -541,33 +583,168 @@ impl App {
         }
     }
 
+    /// Load `launch` now from inside a mission (Load, F9, Restart).
+    fn relaunch(&mut self, launch: Launch) {
+        if self.audio.is_some() {
+            self.audio = None;
+            self.audio = audio::Audio::new(self.vfs.clone());
+        }
+        match self.load_game(&launch) {
+            Some(s) => {
+                self.screen = s;
+                self.frame_at = std::time::Instant::now();
+            }
+            None => self.leave_mission(),
+        }
+    }
+
+    /// Write a save of the mission played; the entry, or None if it failed.
+    fn save_game(&mut self, name: Option<&str>, method: SaveMethod) -> Option<SaveEntry> {
+        let Screen::Game(g, _) = &mut self.screen else { return None };
+        let t = saves::now();
+        let name = match name {
+            Some(n) => n.to_owned(),
+            None => saves::quick_name(t),
+        };
+        let info = g.save_info(&name, method);
+        let res = g.world.state().and_then(|st| self.store.write(g.campaign.is_some(), &info, &st));
+        match res {
+            Ok(e) => {
+                println!("saved {} ({})", e.info.name, e.dir.display());
+                Some(e)
+            }
+            Err(e) => {
+                eprintln!("save: {e:#}");
+                None
+            }
+        }
+    }
+
+    /// The in-game windows over the mission.
+    fn overlay(&mut self, name: &str) {
+        let (w, h) = self.size();
+        let Screen::Game(g, _) = &mut self.screen else { return };
+        let kind = match name {
+            "LOAD_GAME" => Kind::Load { campaign: g.campaign.is_some() },
+            n => Dialog::kind_of(n),
+        };
+        match Dialog::open(&self.gui, &self.vfs, name, kind.clone(), (w as i32, h as i32)) {
+            Ok(mut d) => {
+                let campaign = g.campaign.is_some();
+                match kind {
+                    Kind::Save | Kind::Load { .. } => {
+                        d.missions = missions::single_missions(&self.vfs, &self.gui.loc);
+                        d.saves = self.store.list(campaign);
+                        if kind == Kind::Save {
+                            // 0x613850: the default name is the mission and the time.
+                            let title = missions::title(&self.vfs, &self.gui.loc, &g.world.dir);
+                            d.edit = saves::default_name(&title, saves::now());
+                        } else {
+                            d.sel = (!d.saves.is_empty()).then_some(0);
+                        }
+                    }
+                    _ => {}
+                }
+                d.refresh(&mut self.gui, &self.vfs);
+                g.overlay = Some(d);
+            }
+            Err(e) => eprintln!("{name}: {e:#}"),
+        }
+    }
+
+    /// Follow what an in-game window asks.
+    fn overlay_act(&mut self, act: Act) {
+        match act {
+            Act::None => {}
+            Act::Close => {
+                if let Screen::Game(g, _) = &mut self.screen {
+                    // Save and Load go back to the in-game menu, which closes to the game.
+                    let back = g.overlay.as_ref().is_some_and(|d| matches!(d.kind, Kind::Save | Kind::Load { .. }));
+                    g.overlay = None;
+                    if back {
+                        self.overlay("MENU_INGAME");
+                    }
+                }
+            }
+            Act::OpenSave => self.overlay("SAVE_GAME"),
+            Act::OpenLoad => self.overlay("LOAD_GAME"),
+            Act::SaveAs(name) => {
+                if self.save_game(Some(&name), SaveMethod::Named).is_some() {
+                    if let Screen::Game(g, _) = &mut self.screen {
+                        g.overlay = None;
+                    }
+                }
+            }
+            Act::LoadSave(e) => self.relaunch(Launch::Save(e)),
+            Act::Restart => {
+                if let Some(l) = self.current.clone() {
+                    self.relaunch(l);
+                }
+            }
+            Act::MainMenu => self.leave_mission(),
+            Act::Exit => self.screen = Screen::Start,
+            _ => {}
+        }
+    }
+
+    /// After the aftermath window: a campaign level is complete (victory)
+    /// and the campaign map shows what opened; a single mission goes back
+    /// to the menu.
+    fn proceed(&mut self) {
+        let Screen::Game(g, _) = &self.screen else { return };
+        let won = g.world.outcome == Some(true);
+        let campaign = g.campaign.clone();
+        let Some((cname, level)) = campaign else {
+            self.leave_mission();
+            return;
+        };
+        let all = m2_game::campaign::Campaign::all(&self.vfs);
+        if let (true, Some(c)) = (won, all.iter().find(|c| c.name == cname)) {
+            if let Some(i) = c.level(&level) {
+                let mut p = self.store.campaign(c).unwrap_or_else(|| c.start());
+                // The medal of the level [I]: the game grades by its
+                // ExtraConditions; a won level counts as bronze here.
+                c.complete(&mut p, i, 1, &|_| true);
+                if let Err(e) = self.store.set_campaign(c, &p) {
+                    eprintln!("campaign progress: {e:#}");
+                }
+            }
+        }
+        self.leave_mission();
+        if let Screen::Menu(m) = &mut self.screen {
+            if let Err(e) = m.open_campaign_map(&mut self.gui, &self.vfs, &cname) {
+                eprintln!("{e:#}");
+            }
+        }
+    }
+
     fn mouse(&mut self, input: Input, world_click: Option<(f32, f32)>) {
         let (w, h) = self.size();
         match &mut self.screen {
             Screen::Menu(m) => {
-                let evs = m.input(input);
-                let mut act = MenuAction::None;
-                for e in &evs {
-                    let a = m.action(&self.gui, &self.vfs, e);
-                    if a != MenuAction::None {
-                        act = a;
-                    }
-                }
+                let (evs, act) = m.input(&mut self.gui, &self.vfs, input);
                 self.sounds(&evs);
                 match act {
-                    MenuAction::Play => {
+                    MenuAction::Launch(l) => {
                         let Screen::Menu(m) = std::mem::replace(&mut self.screen, Screen::Start) else { unreachable!() };
-                        let map = self.opts.map.clone().unwrap_or_else(|| DEFAULT_MAP.to_owned());
-                        self.screen = Screen::Loading(m, map);
+                        self.screen = Screen::Loading(m, l);
                     }
                     MenuAction::Exit => self.screen = Screen::Start,
                     MenuAction::None => {}
                 }
             }
+            Screen::Game(g, _) if g.overlay.is_some() => {
+                let store = self.store.clone();
+                let Some(d) = g.overlay.as_mut() else { return };
+                let (evs, act) = d.input(&mut self.gui, &self.vfs, &store, input);
+                self.sounds(&evs);
+                self.overlay_act(act);
+            }
             Screen::Game(g, _) => {
                 let (evs, over) = g.hud.input(input);
                 let acts: Vec<HudAction> = evs.iter().map(|e| g.hud.action(e)).collect();
-                let leave = acts.iter().any(|a| matches!(a, HudAction::Menu | HudAction::Proceed));
+                let menu = acts.contains(&HudAction::Menu);
+                let proceed = acts.contains(&HudAction::Proceed);
                 let replay = acts.contains(&HudAction::Replay);
                 for a in acts {
                     match a {
@@ -607,17 +784,13 @@ impl App {
                     g.world_click(x, y, w, h);
                 }
                 self.sounds(&evs);
-                // The in-game menu button: back to the main menu, as Escape.
-                if leave {
-                    self.leave_mission();
+                // The in-game menu button opens MENU_INGAME, as Escape.
+                if menu {
+                    self.overlay("MENU_INGAME");
+                } else if proceed {
+                    self.proceed();
                 } else if replay {
-                    // Load the same mission again.
-                    let map = self.opts.map.clone().unwrap_or_else(|| DEFAULT_MAP.to_owned());
-                    self.leave_mission();
-                    if let Screen::Menu(_) = &self.screen {
-                        let Screen::Menu(m) = std::mem::replace(&mut self.screen, Screen::Start) else { unreachable!() };
-                        self.screen = Screen::Loading(m, map);
-                    }
+                    self.overlay_act(Act::Restart);
                 }
             }
             _ => {}
@@ -631,7 +804,8 @@ impl App {
             self.audio = None;
             self.audio = audio::Audio::new(self.vfs.clone());
         }
-        self.screen = match self.open_menu() {
+        let name = self.opts.menu.clone();
+        self.screen = match self.open_menu(&name) {
             Some(m) => Screen::Menu(m),
             None => Screen::Start,
         };
@@ -639,8 +813,8 @@ impl App {
 
     fn redraw(&mut self) {
         if let Screen::Loading(..) = &self.screen {
-            let Screen::Loading(m, map) = std::mem::replace(&mut self.screen, Screen::Start) else { unreachable!() };
-            self.screen = match self.load_game(&map) {
+            let Screen::Loading(m, launch) = std::mem::replace(&mut self.screen, Screen::Start) else { unreachable!() };
+            self.screen = match self.load_game(&launch) {
                 Some(s) => s,
                 None => Screen::Menu(m),
             };
@@ -765,8 +939,11 @@ impl ApplicationHandler for App {
         self.gfx = Some(Gfx { window, surface, config, device: g.device, queue: g.queue, painter });
         let next = match self.opts.map.clone() {
             // `--map` goes straight into the mission.
-            Some(map) => self.load_game(&map),
-            None => self.open_menu().map(Screen::Menu),
+            Some(map) => self.load_game(&Launch::Map { map, campaign: None }),
+            None => {
+                let name = self.opts.menu.clone();
+                self.open_menu(&name).map(Screen::Menu)
+            }
         };
         match next {
             Some(s) => self.screen = s,
@@ -793,7 +970,12 @@ impl ApplicationHandler for App {
                 let (w, h) = (g.config.width as i32, g.config.height as i32);
                 match &mut self.screen {
                     Screen::Menu(m) | Screen::Loading(m, _) => m.resize(w, h),
-                    Screen::Game(gm, _) => gm.hud.resize(w, h),
+                    Screen::Game(gm, _) => {
+                        gm.hud.resize(w, h);
+                        if let Some(d) = &mut gm.overlay {
+                            d.resize(w, h);
+                        }
+                    }
                     Screen::Start => {}
                 }
                 g.window.request_redraw();
@@ -819,12 +1001,17 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if self.drag != Some(MouseButton::Middle) => {
-                if let Screen::Game(g, _) = &mut self.screen {
-                    let notches = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => y.round() as i32,
-                        MouseScrollDelta::PixelDelta(p) => (p.y / 120.0).round() as i32,
-                    };
-                    g.cam.cam.zoom_wheel(notches, self.modifiers.control_key(), self.modifiers.shift_key());
+                let notches = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y.round() as i32,
+                    MouseScrollDelta::PixelDelta(p) => (p.y / 120.0).round() as i32,
+                };
+                match &mut self.screen {
+                    Screen::Game(g, _) => match &mut g.overlay {
+                        Some(d) => d.wheel(&mut self.gui, &self.vfs, notches),
+                        None => g.cam.cam.zoom_wheel(notches, self.modifiers.control_key(), self.modifiers.shift_key()),
+                    },
+                    Screen::Menu(m) => m.wheel(&mut self.gui, &self.vfs, notches),
+                    _ => {}
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -854,13 +1041,43 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                // Typed text goes to the window with a name box (SAVE_GAME).
+                let typed = match &event.logical_key {
+                    Key::Named(NamedKey::Backspace) => Some("\u{8}".to_owned()),
+                    Key::Named(NamedKey::Enter) => Some("\r".to_owned()),
+                    _ => event.text.as_ref().map(|t| t.to_string()),
+                };
+                if let Some(t) = typed {
+                    match &mut self.screen {
+                        Screen::Game(g, _) if g.overlay.as_ref().is_some_and(|d| d.kind == Kind::Save) => {
+                            let d = g.overlay.as_mut().unwrap();
+                            let act = d.key_text(&mut self.gui, &self.vfs, &t);
+                            self.overlay_act(act);
+                            return;
+                        }
+                        Screen::Menu(m) => m.text(&mut self.gui, &self.vfs, &t),
+                        _ => {}
+                    }
+                }
+                let in_overlay = matches!(&self.screen, Screen::Game(g, _) if g.overlay.is_some());
                 match (&mut self.screen, &event.logical_key) {
-                    (Screen::Game(..), Key::Named(NamedKey::Escape)) => self.leave_mission(),
+                    // Escape closes the window over the game, else opens MENU_INGAME.
+                    (Screen::Game(..), Key::Named(NamedKey::Escape)) if in_overlay => self.overlay_act(Act::Close),
+                    (Screen::Game(..), Key::Named(NamedKey::Escape)) => self.overlay("MENU_INGAME"),
+                    // 0x626b30: F5 quick save (0x4ac480), F9 quick load (0x4abfb0).
+                    (Screen::Game(..), Key::Named(NamedKey::F5)) if !in_overlay => {
+                        self.save_game(None, SaveMethod::Quick);
+                    }
+                    (Screen::Game(g, _), Key::Named(NamedKey::F9)) if !in_overlay => {
+                        let campaign = g.campaign.is_some();
+                        if let Some(e) = self.store.quick(campaign) {
+                            self.relaunch(Launch::Save(e));
+                        }
+                    }
+                    (Screen::Game(..), _) if in_overlay => {}
                     (Screen::Menu(m), Key::Named(NamedKey::Escape)) => {
-                        if m.win.name.eq_ignore_ascii_case("MENU_MAIN") {
+                        if m.back(&mut self.gui, &self.vfs) {
                             el.exit();
-                        } else if let Err(e) = m.open(&self.gui, &self.vfs, "MENU_MAIN") {
-                            eprintln!("{e:#}");
                         }
                     }
                     (Screen::Game(g, _), Key::Named(NamedKey::Space)) => {

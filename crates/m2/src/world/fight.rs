@@ -18,7 +18,7 @@ pub const BUILDING_CAN_BE_ATTACKED: f32 = 12.0;
 
 /// A swing in progress: the action, when its `ATTACK` frame comes and when
 /// the clip ends.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Swing {
     pub action: usize,
     pub target: Id,
@@ -30,7 +30,7 @@ pub struct Swing {
 }
 
 /// A missile in flight: the hit is applied when it lands.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Missile {
     pub attacker: Id,
     pub target: Id,
@@ -40,7 +40,7 @@ pub struct Missile {
 }
 
 /// The fighting state of an entity.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Fighter {
     pub rpg: Option<Rpg>,
     pub level: Level,
