@@ -158,8 +158,8 @@ impl Decour {
         self.units.get(&class.to_ascii_lowercase())?.armour.get(&grade)
     }
 
-    /// Can a unit of `class` wield `weapon` (its group is in the class's
-    /// `UseableWeapons`)? [inferred: the purchase gate 0x4fcd80 is not read]
+    /// Can a unit of `class` wield `weapon`? 0x7129d0 walks the class's
+    /// usable weapon groups and their weapons by name.
     pub fn can_use(&self, class: &str, weapon: &str) -> bool {
         let (Some(u), Some(w)) = (self.units.get(&class.to_ascii_lowercase()), self.weapon(weapon)) else { return false };
         u.weapon_groups.iter().any(|g| g.eq_ignore_ascii_case(&w.group))
