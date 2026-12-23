@@ -26,6 +26,7 @@
 mod audio;
 mod bars;
 mod bpanels;
+mod loadscr;
 mod cinema;
 mod dialogs;
 mod game;
@@ -301,9 +302,28 @@ fn main() -> Result<()> {
         current: None,
         mp_net: None,
         mp_back: None,
+        load_scr: None,
     };
     el.run_app(&mut app)?;
     Ok(())
+}
+
+/// What the loading screen shows for a launch.
+fn loadscr_what(vfs: &Vfs, gui: &Gui, l: &Launch) -> loadscr::What {
+    match l {
+        // A campaign level: `#<level>_name` / `#<level>_desc` (0x62c6c0).
+        Launch::Map { campaign: Some((_, level)), .. } => loadscr::What::Mission { title: format!("#{level}_name"), description: format!("#{level}_desc"), campaign: true },
+        Launch::Map { map, .. } => {
+            let dir = if map.contains('/') { map.clone() } else { format!("map/single_missions/{map}") };
+            let mi = world::mission_file(vfs, &dir);
+            match missions::entry(vfs, &gui.loc, &mi, false) {
+                Some(e) => loadscr::What::Mission { title: e.title, description: e.description, campaign: false },
+                None => loadscr::What::Mission { title: map.clone(), description: String::new(), campaign: false },
+            }
+        }
+        Launch::Multiplayer { setup, .. } => loadscr::What::Multiplayer { title: setup.map.clone(), description: String::new() },
+        Launch::Save(_) => loadscr::What::Save,
+    }
 }
 
 /// The mission `--map` defaults to without the menu (headless, shots).
@@ -441,7 +461,7 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
     let view = tex.create_view(&Default::default());
     let mut painter = UiPainter::new(device.clone(), queue.clone());
     painter.size = (w, h);
-    if let (Some(map), None) = (&o.map, &o.mp) {
+    if let (Some(map), None, false) = (&o.map, &o.mp, o.menu.eq_ignore_ascii_case("LOADING_SCR")) {
         let t0 = std::time::Instant::now();
         let mut game = Game::load(vfs.clone(), &gui, map, o.seed, (w, h))?;
         println!("loaded {} in {:.1} s", game.scene.title, t0.elapsed().as_secs_f32());
@@ -671,6 +691,21 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             game.world.treasury(game.world.player),
             game.world.hash()
         );
+    } else if o.menu.eq_ignore_ascii_case("LOADING_SCR") {
+        // `--menu LOADING_SCR [--map M]`: the loading screen of a mission,
+        // loaded (Start shown) after `--ticks` frames of 40 ms.
+        let map = o.map.clone().unwrap_or_else(|| DEFAULT_MAP.into());
+        let what = loadscr_what(&vfs, &gui, &Launch::Map { map, campaign: None });
+        let mut l = loadscr::LoadScreen::new(&gui, &vfs, &what, (w as i32, h as i32), 1).context("LOADING_SCR")?;
+        l.loaded();
+        for _ in 0..o.ticks {
+            l.advance(&gui, 0.04);
+        }
+        let list = l.draw(&mut gui, &vfs);
+        painter.paint(&list, &gui.store);
+        let mut enc = device.create_command_encoder(&Default::default());
+        painter.render(&mut enc, &view, fmt, Some(wgpu::Color::BLACK));
+        queue.submit([enc.finish()]);
     } else {
         let first = if o.mp.is_some() { "MENU_MULTIPLAYER" } else { &o.menu };
         let mut menu = Menu::new(&mut gui, &vfs, first, w as i32, h as i32, SaveStore::default_profile())?;
@@ -786,6 +821,9 @@ struct App {
     mp_net: Option<mpnet::MpNet>,
     /// The network to show the room over after a failed load.
     mp_back: Option<mpnet::MpNet>,
+    /// The loading screen: over the menu while the mission loads (drawn
+    /// once before), then over the loaded game until Start.
+    load_scr: Option<(loadscr::LoadScreen, bool)>,
 }
 
 fn ui_button(b: MouseButton) -> Option<UiButton> {
@@ -1255,6 +1293,18 @@ impl App {
 
     fn mouse(&mut self, input: Input, world_click: Option<(f32, f32)>) {
         let (w, h) = self.size();
+        // The loading screen takes the mouse until Start.
+        if let Some((l, _)) = &mut self.load_scr {
+            if matches!(self.screen, Screen::Game(..)) {
+                if l.input(input) {
+                    self.load_scr = None;
+                    self.frame_at = std::time::Instant::now();
+                }
+                return;
+            } else if matches!(self.screen, Screen::Loading(..)) {
+                return;
+            }
+        }
         match &mut self.screen {
             Screen::Menu(m) => {
                 let (evs, act) = m.input(&mut self.gui, &self.vfs, input);
@@ -1369,6 +1419,10 @@ impl App {
         match act {
             MenuAction::Launch(l) => {
                 let Screen::Menu(m) = std::mem::replace(&mut self.screen, Screen::Start) else { return };
+                let (w, h) = self.size();
+                let what = loadscr_what(&self.vfs, &self.gui, &l);
+                let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
+                self.load_scr = loadscr::LoadScreen::new(&self.gui, &self.vfs, &what, (w as i32, h as i32), seed).map(|s| (s, false));
                 self.screen = Screen::Loading(m, l);
             }
             MenuAction::Exit => self.exit(),
@@ -1421,6 +1475,7 @@ impl App {
     /// Drop the mission and show the main menu, with a fresh sound engine so
     /// the mission's music and ambience stop.
     fn leave_mission(&mut self) {
+        self.load_scr = None;
         if self.audio.is_some() {
             self.audio = None;
             self.audio = audio::Audio::new(self.vfs.clone());
@@ -1433,14 +1488,25 @@ impl App {
     }
 
     fn redraw(&mut self) {
-        if let Screen::Loading(..) = &self.screen {
+        // The loading screen is drawn once before the load blocks.
+        let wait = matches!(self.screen, Screen::Loading(..)) && self.load_scr.as_ref().is_some_and(|l| !l.1);
+        if let Some(l) = &mut self.load_scr {
+            l.1 = true;
+        }
+        if let (Screen::Loading(..), false) = (&self.screen, wait) {
             let Screen::Loading(mut m, launch) = std::mem::replace(&mut self.screen, Screen::Start) else { unreachable!() };
             if let Launch::Multiplayer { .. } = launch {
                 self.mp_net = m.take_net();
             }
             self.screen = match self.load_game(&launch) {
-                Some(s) => s,
+                Some(s) => {
+                    if let Some((l, _)) = &mut self.load_scr {
+                        l.loaded();
+                    }
+                    s
+                }
                 None => {
+                    self.load_scr = None;
                     if let Some(n) = self.mp_back.take() {
                         m.open_room(&mut self.gui, &self.vfs, n);
                     }
@@ -1475,6 +1541,23 @@ impl App {
         let view = frame.texture.create_view(&Default::default());
         let (w, h) = (g.config.width, g.config.height);
         g.painter.size = (w, h);
+        if let Some((l, _)) = &mut self.load_scr {
+            if !matches!(self.screen, Screen::Menu(_) | Screen::Start) {
+                l.advance(&self.gui, ms as f64 / 1000.0);
+                let list = l.draw(&mut self.gui, &self.vfs);
+                g.painter.paint(&list, &self.gui.store);
+                let mut enc = g.device.create_command_encoder(&Default::default());
+                g.painter.render(&mut enc, &view, g.config.format, Some(wgpu::Color::BLACK));
+                g.queue.submit([enc.finish()]);
+                if let Some(pass) = g.gamma.as_mut() {
+                    let mut enc = g.device.create_command_encoder(&Default::default());
+                    pass.apply(&g.device, &g.queue, &mut enc, &frame.texture, &display_gamma(&self.settings));
+                    g.queue.submit([enc.finish()]);
+                }
+                g.queue.present(frame);
+                return;
+            }
+        }
         match &mut self.screen {
             Screen::Menu(m) | Screen::Loading(m, _) => {
                 if m.advance(ms as f64 / 1000.0) {
@@ -1636,6 +1719,9 @@ impl ApplicationHandler for App {
                 g.config.height = s.height.max(1);
                 g.surface.configure(&g.device, &g.config);
                 let (w, h) = (g.config.width as i32, g.config.height as i32);
+                if let Some((l, _)) = &mut self.load_scr {
+                    l.resize(w as i32, h as i32);
+                }
                 match &mut self.screen {
                     Screen::Menu(m) | Screen::Loading(m, _) => m.resize(w, h),
                     Screen::Game(gm, _) => {
