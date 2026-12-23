@@ -19,6 +19,9 @@ pub struct Hud {
     /// The map's `minimap.dds` and the world rectangle it covers
     /// (x0, y0, x1, y1): the terrain, centred in the square image.
     pub minimap: Option<(Image, [f32; 4])>,
+    /// The `AFTERMATH` window once the mission is over (victory or defeat),
+    /// over everything and taking every click.
+    pub aftermath: Option<Window>,
 }
 
 /// What a click on the HUD asks for.
@@ -30,6 +33,10 @@ pub enum HudAction {
     FocusSelection,
     FocusCastle,
     Menu,
+    /// The aftermath window's Proceed (`AftermathWindowDoneLevel`).
+    Proceed,
+    /// The aftermath window's Replay (`AftermathWindowReplyLevel`).
+    Replay,
     None,
 }
 
@@ -74,7 +81,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, size: (w, h), message: None, minimap: None })
+        Ok(Hud { win, size: (w, h), message: None, minimap: None, aftermath: None })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -108,7 +115,28 @@ impl Hud {
         if self.size != (w, h) {
             self.size = (w, h);
             self.win.layout(w, h);
+            if let Some(a) = &mut self.aftermath {
+                a.layout(w, h);
+            }
         }
+    }
+
+    /// Show the end of the mission: the `AFTERMATH` window as the game's
+    /// 0x62e980 fills it (title `#uiPlayerVictoryTitle` /
+    /// `#uiPlayerDefeatTitle`, banner `aftermath_win` / `aftermath_lose`).
+    pub fn finish(&mut self, gui: &Gui, vfs: &Vfs, victory: bool) -> Result<()> {
+        let mut win = gui.window(vfs, "AFTERMATH")?;
+        let (title, banner) = if victory { ("#uiPlayerVictoryTitle", "aftermath_win") } else { ("#uiPlayerDefeatTitle", "aftermath_lose") };
+        set_caption(&mut win, "win_title_text", gui.loc.resolve(title));
+        if let Some(c) = win.root.find_mut("win_title_fr") {
+            c.props.set("texture", Value::Str(banner.to_owned()));
+        }
+        // The statistics table is filled from systems this build does not keep.
+        set_visible(&mut win, "panel_list_stats", false);
+        win.layout(self.size.0, self.size.1);
+        self.message = None;
+        self.aftermath = Some(win);
+        Ok(())
     }
 
     /// Show an advisor message (a loc key such as `#sg01_D1_Hero_text1`).
@@ -169,6 +197,7 @@ impl Hud {
     /// selection.
     pub fn draw(&mut self, gui: &mut Gui, vfs: &Vfs, w: &World, sel: Option<Id>, camera: (f32, f32)) -> DrawList {
         let mut list = gui.draw(vfs, &self.win, self.size);
+        let after = self.aftermath.as_ref().map(|a| gui.draw(vfs, a, self.size));
         if let (Some(r), Some((_, m))) = (self.minimap_rect(), self.minimap.as_ref()) {
             let clip = r;
             let to = |x: f32, y: f32| (r.x as f32 + (x - m[0]) / (m[2] - m[0]) * r.w as f32, r.y as f32 + (y - m[1]) / (m[3] - m[1]) * r.h as f32);
@@ -199,6 +228,9 @@ impl Hud {
                 list.cmds.push(DrawCmd::Fill { dst, color: 0x6020_c040, clip: full });
             }
         }
+        if let Some(a) = after {
+            list.cmds.extend(a.cmds);
+        }
         list
     }
 
@@ -208,6 +240,9 @@ impl Hud {
         let (x, y) = match input {
             Input::Move { x, y } | Input::Down { x, y, .. } | Input::Up { x, y, .. } => (x, y),
         };
+        if let Some(a) = &mut self.aftermath {
+            return (a.handle(input), true);
+        }
         let over = self.win.hit(x, y).is_some_and(|p| !p.is_empty());
         let ev = self.win.handle(input);
         (ev, over)
@@ -225,6 +260,8 @@ impl Hud {
             "FocusCameraOnSelectionAction" => HudAction::FocusSelection,
             "SelectMyCastleAction" => HudAction::FocusCastle,
             "OpenIngameMenuAction" => HudAction::Menu,
+            "AftermathWindowDoneLevel" => HudAction::Proceed,
+            "AftermathWindowReplyLevel" => HudAction::Replay,
             "AdvisorPanelClick" => {
                 self.message = None;
                 HudAction::None

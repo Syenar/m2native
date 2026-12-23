@@ -100,3 +100,56 @@ fn install_recruit_a_warrior() {
     // (stamina 15 + maxHealth 12) x (level 1 + 2) x 1.2
     assert!((h.max_hp - 97.2).abs() < 0.01, "{}", h.max_hp);
 }
+
+/// single_01's objectives: the main quest launches at the start, and once
+/// every `rouge_house` is gone the quest is won, the advisor speaks and,
+/// five seconds later, the mission is won.
+#[test]
+fn install_single_01_destroying_the_houses_wins() {
+    let Some(mut w) = single_01(1) else { return };
+    let mut events = Vec::new();
+    for _ in 0..40 {
+        w.quant(TICK_MS);
+        events.append(&mut w.events);
+    }
+    assert!(events.iter().any(|e| matches!(e, Event::Quest { name, state: None, .. } if name == "destroy_roug_houses")), "the main quest launches");
+    assert!(events.iter().any(|e| matches!(e, Event::Message(m) if m.contains("D1"))), "the opening advisor message");
+    assert_eq!(w.outcome, None);
+    let houses: Vec<Id> = w.ents.values().filter(|e| e.tags.iter().any(|t| t == "rouge_house")).map(|e| e.id).collect();
+    assert!(!houses.is_empty(), "single_01 tags the rogue houses");
+    for id in houses {
+        w.kill(id, None);
+    }
+    events.clear();
+    let mut ticks = 0;
+    while w.outcome.is_none() && ticks < 400 {
+        w.quant(TICK_MS);
+        events.append(&mut w.events);
+        ticks += 1;
+    }
+    assert!(events.iter().any(|e| matches!(e, Event::Quest { name, state: Some(true), .. } if name == "destroy_roug_houses")));
+    assert!(events.iter().any(|e| matches!(e, Event::Message(m) if m.contains("D5"))), "the victory message");
+    assert_eq!(w.outcome, Some(true));
+    assert!(events.contains(&Event::MissionEnd { victory: true }));
+    // The reaction waits 5 s after the quest is won.
+    assert!(ticks * TICK_MS as i32 >= 5000, "won after {ticks} ticks");
+}
+
+/// Losing the castle loses single_01 (`destroy_player_castle`).
+#[test]
+fn install_single_01_losing_the_castle_loses() {
+    let Some(mut w) = single_01(1) else { return };
+    w.quant(TICK_MS);
+    let castle: Vec<Id> = w.ents.values().filter(|e| e.tags.iter().any(|t| t == "player_castle")).map(|e| e.id).collect();
+    assert!(!castle.is_empty());
+    for id in castle {
+        w.kill(id, None);
+    }
+    for _ in 0..200 {
+        w.quant(TICK_MS);
+        if w.outcome.is_some() {
+            break;
+        }
+    }
+    assert_eq!(w.outcome, Some(false));
+}
