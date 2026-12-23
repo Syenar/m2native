@@ -322,6 +322,11 @@ impl Visuals {
     /// Bring the visuals up to the world after a quant (`events` are the
     /// quant's events).
     pub fn update(&mut self, w: &World, events: &[Event], models: &mut Models, fx: &mut Effects, vfs: &Vfs) {
+        // Broken pieces at rest raise dust (0x540f60).
+        for p in std::mem::take(&mut models.debris) {
+            let m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], p];
+            self.spawn_at(fx, vfs, "building_broken_parts", m);
+        }
         for ev in events {
             match ev {
                 Event::LevelUp(id, _) => {

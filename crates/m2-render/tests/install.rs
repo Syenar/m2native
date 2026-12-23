@@ -104,5 +104,5 @@ fn glow_and_uv_scroll_users() {
         }
     }
     eprintln!("luminosity_glow in {} files: {:?}", glow.len(), &glow[..glow.len().min(12)]);
-    eprintln!("uv animations in {} defs, {} with shiftu/shiftv: {:?}", uv.len(), shift.len(), &shift[..shift.len().min(12)]);
+    eprintln!("uv animations in {} defs, {} with shiftu/shiftv: {:?}", uv.len(), shift.len(), &shift);
 }

@@ -59,7 +59,7 @@ pub struct Menu {
 /// A movie of `video/`, playing.
 fn open_video(vfs: &Vfs, file: &str, looping: bool) -> Result<Player> {
     let path = format!("video/{}", m2_vfs::normalize(file));
-    let mut p = Player::open(vfs.read(&path)?, PlayerOptions { looping, pacing: Pacing::Game, mute: true }).with_context(|| format!("opening {path}"))?;
+    let mut p = Player::open(vfs.read(&path)?, PlayerOptions { looping, pacing: Pacing::Game, mute: false }).with_context(|| format!("opening {path}"))?;
     p.play();
     Ok(p)
 }
@@ -69,7 +69,7 @@ fn open_movie(vfs: &Vfs) -> Result<Player> {
     let list = String::from_utf8_lossy(&vfs.read("video/mainmenu.playlist")?).into_owned();
     let first = list.lines().map(str::trim).find(|l| !l.is_empty()).context("empty playlist")?;
     let path = format!("video/{}", m2_vfs::normalize(first));
-    let mut p = Player::open(vfs.read(&path)?, PlayerOptions { looping: true, pacing: Pacing::Game, mute: true }).with_context(|| format!("opening {path}"))?;
+    let mut p = Player::open(vfs.read(&path)?, PlayerOptions { looping: true, pacing: Pacing::Game, mute: false }).with_context(|| format!("opening {path}"))?;
     p.play();
     Ok(p)
 }
@@ -325,6 +325,11 @@ impl Menu {
             }
         }
         false
+    }
+
+    /// The playing movie, for its sound.
+    pub fn player_mut(&mut self) -> Option<&mut Player> {
+        self.movie.as_mut()
     }
 
     /// The movie's current picture.

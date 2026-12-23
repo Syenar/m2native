@@ -41,6 +41,9 @@ pub struct Engine {
     applied: HashMap<String, f32>,
     ambient: Option<String>,
     streams: Vec<VoiceId>,
+    /// `m2_audio/master` of the options: the movies' volume (Game::Ui::Video
+    /// sets it from there, exe 0x6398f0).
+    pub master: f32,
 }
 
 impl Engine {
@@ -65,7 +68,7 @@ impl Engine {
             sound_volumes: HashMap::new(),
             applied: HashMap::new(),
             ambient: None,
-            streams: Vec::new(),
+            streams: Vec::new(), master: 1.0,
         };
         let opts = e.defs.options;
         e.apply_options(&opts);
@@ -85,6 +88,7 @@ impl Engine {
 
     /// Options volumes (exe 0x65f4a0): sound channels and music channels.
     pub fn apply_options(&mut self, o: &AudioOptions) {
+        self.master = o.master.clamp(0.0, 1.0);
         for (key, v) in o.channel_volumes() {
             if let Some(tag) = key.strip_prefix("sound/") {
                 self.sound_volumes.insert(tag.to_owned(), v);

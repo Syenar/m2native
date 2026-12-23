@@ -534,7 +534,9 @@ impl Game {
         map.frame();
         r.set_fog(Some((map.texture(), map.uv_transform())));
         let seen = fog.map(player).map(|m| m.count());
-        let gone = self.world.ents.values().filter(|e| e.ruined.is_some() && !e.spawned).count();
+        // Ruins and damaged map buildings leave the static scene (their
+        // pieces are drawn with the units); the hash notices a change.
+        let gone = self.world.ents.iter().filter(|(_, e)| !e.spawned && (e.ruined.is_some() || damaged_static(e))).fold(0usize, |h, (id, e)| h.wrapping_mul(31).wrapping_add(*id as usize + 1).wrapping_mul(31).wrapping_add(health_step(e)));
         if seen != self.fog_seen || gone != self.ruins_hidden {
             self.fog_seen = seen;
             self.ruins_hidden = gone;
@@ -884,13 +886,37 @@ impl Game {
 /// drawn with the units (`Models::build`) until it is deleted.
 pub fn hide_ruins(scene: &Scene, world: &crate::world::World, hidden: &mut [bool]) {
     for (id, draws) in &scene.entity_draws {
-        let id = *id as crate::world::Id;
-        if world.ents.get(&id).is_some_and(|e| e.ruined.is_some() && !e.spawned) {
+        let wid = *id as crate::world::Id;
+        let ruined = world.ents.get(&wid).is_some_and(|e| !e.spawned && e.ruined.is_some());
+        // A piece of a map building: at full health as loaded, damaged as
+        // its health step shows it.
+        let broken = || {
+            let owner = scene.piece_owner.get(id)?;
+            match world.ents.get(&(*owner as crate::world::Id)).filter(|e| !e.spawned && damaged_static(e)) {
+                Some(e) => scene.health_hidden.get(health_step(e)).map(|set| set.contains(id)),
+                None => Some(scene.damage_pieces.contains(id)),
+            }
+        };
+        if ruined || broken().unwrap_or(false) {
             for h in &mut hidden[draws.clone()] {
                 *h = true;
             }
         }
     }
+}
+
+/// The 5 % step of a building's health the broken pieces are looked up at.
+fn health_step(e: &crate::world::Ent) -> usize {
+    if e.max_hp <= 0.0 {
+        return 20;
+    }
+    ((e.hp / e.max_hp * 20.0).ceil().clamp(0.0, 20.0)) as usize
+}
+
+/// A map building below full health: its broken pieces leave the static
+/// scene (Scene::health_hidden).
+pub fn damaged_static(e: &crate::world::Ent) -> bool {
+    !e.is_unit() && e.alive && e.ruined.is_none() && e.max_hp > 0.0 && e.hp < e.max_hp && e.site.is_none()
 }
 
 pub fn fog_hidden(scene: &Scene, fogged: impl Fn(f32, f32) -> bool) -> Vec<bool> {

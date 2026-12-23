@@ -46,6 +46,19 @@ struct Frame {
     // x 1 when the shadow map is drawn, y 0.75 haze end, z 2 / (end - start),
     // w 1 when the haze falloff applies.
     shadow: vec4<f32>,
+    // x the number of local lights.
+    local_n: vec4<f32>,
+    locals: array<LocalLight, 8>,
+};
+
+// eLightDesc of a local light (PS c14..29 per light): diffuse rgb and
+// intensity, position, attenuations (-1/(r-r0), r/(r-r0), 1/(cos(a0/2) -
+// cos(a/2)), -cos(a/2) * z) and the spot direction (w 1 for a spot).
+struct LocalLight {
+    diffuse_intensity: vec4<f32>,
+    position: vec4<f32>,
+    attenuations: vec4<f32>,
+    dir: vec4<f32>,
 };
 
 struct Draw {
@@ -211,15 +224,39 @@ fn sun_k(n: vec3<f32>) -> f32 {
     return max(dot(n, -frame.sun_dir.xyz), 0.0) * frame.sun_diffuse.w;
 }
 
+// tools.inc GetLightAttenuationPoint / Spot for the local lights, summed
+// (their additive passes in the original; no shadow).
+fn local_lights(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let count = u32(frame.local_n.x);
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        if i >= count {
+            break;
+        }
+        let l = frame.locals[i];
+        var to_l = l.position.xyz - p;
+        let dist = length(to_l);
+        to_l = to_l / max(dist, 1e-6);
+        var k = max(dot(n, to_l), 0.0);
+        k = k * clamp(dist * l.attenuations.x + l.attenuations.y, 0.0, 1.0);
+        if l.dir.w > 0.5 {
+            let cos_l = dot(-l.dir.xyz, to_l);
+            k = k * clamp(cos_l * l.attenuations.z + l.attenuations.w, 0.0, 1.0);
+        }
+        sum = sum + l.diffuse_intensity.rgb * (k * l.diffuse_intensity.w);
+    }
+    return sum;
+}
+
 // The light sum of simple_ps/twotex_ps: sun times its shadow + ambient,
 // or 1 unlit.
-fn lighting(n: vec3<f32>, sh: f32) -> vec3<f32> {
+fn lighting(n: vec3<f32>, sh: f32, p: vec3<f32>) -> vec3<f32> {
     // The glow pass zeroes the sun's intensity (render.dll 0x1004c4f0).
     if has(F_LIT) && frame.clip.w > 0.5 {
         return frame.ambient.rgb;
     }
     if has(F_LIT) {
-        return frame.sun_diffuse.rgb * sun_k(n) * sh + frame.ambient.rgb;
+        return frame.sun_diffuse.rgb * sun_k(n) * sh + frame.ambient.rgb + local_lights(p, n);
     }
     return vec3<f32>(1.0);
 }
@@ -254,7 +291,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let sh = shadow_term(i.sm, i.falloff);
     var c: vec4<f32>;
     if kind == K_TWOTEX {
-        let base = vec4<f32>(lighting(i.normal, sh) + lum, 1.0);
+        let base = vec4<f32>(lighting(i.normal, sh, i.world) + lum, 1.0);
         if has(F_TEXMUL) {
             var m = tex0 * tex1;
             if has(F_MOD2X) {
@@ -277,7 +314,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
             c = c * i.color;
         }
     } else if kind == K_ENVMAP {
-        c = vec4<f32>(lighting(i.normal, sh) + lum, 1.0) * tex0;
+        c = vec4<f32>(lighting(i.normal, sh, i.world) + lum, 1.0) * tex0;
         var amount = vec3<f32>(d.params.x);
         if has(F_MASK) {
             amount = tex2.rgb;
@@ -307,7 +344,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
                 l = l + sk * d.color.rgb * tex2.rgb;
             }
             // Bump: the shadow scales the summed diffuse and specular.
-            l = l * sh + frame.ambient.rgb;
+            l = l * sh + frame.ambient.rgb + local_lights(i.world, n);
         } else {
             l = vec3<f32>(1.0);
         }
@@ -359,7 +396,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         c = c * d.tfactor;
     } else {
         // simple_ps
-        c = vec4<f32>(lighting(i.normal, sh) + lum, 1.0) * tex0;
+        c = vec4<f32>(lighting(i.normal, sh, i.world) + lum, 1.0) * tex0;
         if has(F_TFACTOR) {
             c = c * d.tfactor;
         }

@@ -30,7 +30,7 @@ fn aftermath_movie(vfs: &Vfs, victory: bool) -> Option<m2_video::Player> {
     let list = vfs.read(if victory { "video/winmission.playlist" } else { "video/losemission.playlist" }).ok()?;
     let first = m2_video::playlist::parse(&list).into_iter().next()?;
     let path = m2_vfs::normalize(first.path().trim_start_matches('/'));
-    let mut p = m2_video::Player::open(vfs.read(&path).ok()?, m2_video::PlayerOptions { looping: true, pacing: m2_video::Pacing::Game, mute: true }).ok()?;
+    let mut p = m2_video::Player::open(vfs.read(&path).ok()?, m2_video::PlayerOptions { looping: true, pacing: m2_video::Pacing::Game, mute: false }).ok()?;
     p.play();
     Some(p)
 }

@@ -74,7 +74,11 @@ bone's world rows and negates row 1).
 `shader.wgsl` holds one vertex and one fragment program with per-draw flags standing
 in for the game's shader defines (simple, two-texture blend, multiply, morph,
 envmap, bump with specular, water with bump volume and real reflection, the sky).
-Lighting is the sun pass only; local lights are not drawn yet.
+Lighting: the sun pass plus up to 8 local lights (fx lights: castle fires,
+spell lights) summed in the same pass with tools.inc's point and spot
+attenuation; the original draws one additive pass per group of 3 (2 on SM2)
+and picks the most effective per object (MostEffective 0x10040980), the port
+one list per frame nearest the camera target first [I].
 
 ## Scene
 
@@ -124,20 +128,26 @@ presentation only; the simulation's clip timing does not change. The capture sho
 | `screen/vertical_sync` | full screen only (the options window enables the box only there, exe 0x60f3c0): Fifo when on, else Immediate or Mailbox; a window always presents with Fifo [I] |
 | `texture_filtering`, `anisotropy` | xRender::SetFiltering (render.dll 0x10059bd0, values set by 0x1005b170) [O]: magnification linear; minification anisotropic when `anisotropy` is on, else linear; the mip filter linear only for `trilinear` (`none` and `bilinear` both give point mips); max anisotropy max(1, value). wgpu takes anisotropy only with a linear mip filter, so bilinear with anisotropy samples mips linearly [deviation]. Applied when a mission loads and when the options are accepted (`Renderer::set_filtering` remakes every material bind group) |
 | `glow` | the glow pass's amount (default 0.5; 0 turns it off) |
-| `texture_quality`, `screen/antialiasing/mode`, `lights_quality`, `model_quality`, `fx_quality` | not applied yet: textures load at full size, no multisampling (the default `mode none` matches) |
+| `lights_quality` | off: no local lights, medium: 3, full: all (MostEffective, render.dll 0x10040980) [O] |
+| `texture_quality` | the `/texture/quality.set` preset (detail_low / _medium / _high): a `default` count of top mip levels dropped and path prefixes with their own count, first prefix match, case-insensitive (GM_Create 0x1000d220, lookup 0x1000d060); only 2D textures at least 4 << n texels each way, at most levels − 1 (eSurface::ApplyQuality 0x10031850) [O]. The game reloads every bitmap; the port applies it from the next map load. `memory` (the video memory a preset needs) is ignored |
+| `model_quality` | not applied: it shifts the LOD class bands (`set/lod_classes.set`) one step nearer for `low` (scene.dll 0x10048730: band index + model_quality, xLod::GetInfo 0x10049710) [O], and the port has no LOD classes yet |
+| `fx_quality` | not applied: read by ps.dll (the string is there), not traced |
+| `screen/antialiasing/mode` | not applied: no multisampling (the default `mode none` matches) |
 
 ## Not done yet
 
-* Glow-target sprites of the fx system (the glow pass itself is done, see
-  render/materials.md).
-* Local lights (fx lights, building lights) and their additive passes.
-* UV animations of skinned units and fx meshes spawned by the fx system (static
-  map entities scroll, see render/materials.md), skeleton-shape particles, particle
-  lights and the refraction target.
-* Broken building pieces falling as rigid bodies (BuildingDeath debris); upgrades in
-  progress. Pieces fade in and out (crates/m2/src/models.rs, [O] 0x540f60).
+* Done in round 3: skeleton-shape particles (fx meshes, drawn in their bind
+  pose at the particle matrix with its alpha; their `animation` and `frame`
+  are not played), the defs' luminosity overrides (glow on fx meshes),
+  glow-target sprites (glow pass only [I]), UV animation on units and fx
+  meshes, local lights, the ruin fade, falling pieces with dust, damaged map
+  buildings losing pieces.
+* Lights of buildings' own light views outside the fx system, shadows from
+  local lights, the refraction target.
+* Broken building pieces as rigid bodies (a scripted fall stands in);
+  upgrades in progress.
 * Distance culling bands of shadows, grass removal under buildings. Entities fade
   over a second as the fog covers or uncovers them (0x59d000).
-* Comparison with the running game: everything here is read statically from the
-  binaries and data; frame captures of the original are needed to confirm colours,
-  bias and filtering.
+* Comparison with the running game: see visual-compare.md (round 3: the
+  scene's colours match the real frame to 1 % once the real game's 50 %
+  dimming under its message box is taken out).
