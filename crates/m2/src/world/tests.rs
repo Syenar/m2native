@@ -929,6 +929,13 @@ fn install_buildings_block_and_ruins_do_not() {
     w.run_tick(&frame(1, &[Command::Build { seller: castle, raw: "market".into(), x: at.x, y: at.y, fx: 1.0, fy: 0.0 }]));
     let m = w.owned(k, "market").next().expect("the market stands").id;
     assert!(!w.ents[&m].obstacles.is_empty(), "the market's zones are obstacles");
+    // The market is an actor: its obstacles carry the unit bit.
+    assert!(w.ents[&m].def.actor);
+    for &o in &w.ents[&m].obstacles {
+        assert_eq!(w.nav.net.as_ref().unwrap().obstacles[o as usize].flags & 2, 2);
+    }
+    // Units never become network obstacles (no ObstacleID: class 0xFF).
+    assert!(w.ents.values().filter(|e| e.kind == Kind::Unit).all(|e| e.obstacles.is_empty()));
     assert!(w.nav.edited);
     w.quant(TICK_MS);
     assert!(w.nav.net.as_ref().unwrap().pending.is_empty(), "the queue is applied at the next quant");

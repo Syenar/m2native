@@ -175,10 +175,10 @@ fn network_edits_match_recorded_game() {
                     // 0x100fa1c0 straight into 0x100f96f0) do not.
                     let entity = q["id"].as_i64().unwrap() >= 0;
                     let owned = u(&q["clone"]) & 1 != 0;
-                    // A unit's polygon comes as an eBoundingTemplate whose
+                    // An actor's polygon comes as an eBoundingTemplate whose
                     // cached box, not the polygon's own, sets the block
                     // range; that cache is not decoded [unconfirmed], so
-                    // for units the recorded range stands in when the
+                    // for actors the recorded range stands in when the
                     // polygon's own box gives another. Building zones must
                     // match.
                     let w = &q["obstacle"];

@@ -706,7 +706,7 @@ the real game; **[unconfirmed]** = inferred, not seen.
   removed and its clone freed. The bit is set by `OnStationary` (scene
   0x10096f90) for zones marked stationary (bit 0x10) and by `PnetInside`
   (0x10096f50); `UpdatePnet` (0x100971b0) removes and re-inserts.
-  Buildings are stationary from placement [unconfirmed]; units insert their zones too
+  Buildings are stationary from placement (below); units never insert
   (below).
 - **`xNetwork::InsertObstacle`** (0x100fab60, observed: ev_89b629f8…) runs
   the per-network insert 0x100f9fa0 (observed: ev_6857d6a4…) on every
@@ -751,21 +751,55 @@ the real game; **[unconfirmed]** = inferred, not seen.
   edge lists after each; the queue after 539 of them), 68 queue applies,
   37 terrain changes and 176 block rebuilds with the whole network compared
   after each, all bit for bit.
-- [unconfirmed] The block range of a **unit's** polygon zone comes from the
+- [unconfirmed] The block range of an **actor's** polygon zone comes from the
   `eBoundingTemplate<ePolygon2>`'s cached box, not the polygon's own: 14
-  unit inserts had a range other than the polygon box gives, so the replay
+  actor inserts had a range other than the polygon box gives, so the replay
   takes it from the record. Building zones all match.
-- **Unit obstacles in the real game** (oracle-checked): units insert their
-  zones as obstacles (unit bit set) and remove them again; in the run above
-  322 unit polygons and 42 unit OBBs were inserted. In a rebuild such an
-  obstacle does not clip other segments (0x100f8bc0 skips unit obstacles)
-  and a node it blocks gets `bit30` instead of being dropped (0x100f5820,
-  observed: ev_da2e6a79…). The rebuilds that include them match. What
-  makes a unit's zones stationary (the `eZones::Stationary(bool)` setter
-  0x100526f0 is referenced only from the export table, REA xrefs
-  ev_0b93694f…; `PnetInside(bool)` 0x10096f50 from scene code and its
-  export, ev_57824a6e…) is not found: **[unconfirmed]**, and the port does
-  not insert unit obstacles (gap).
+- **Which entities are network obstacles, and the "unit" bit.**
+  - [O] `eZones::Spawn` (scene 0x100981c0, REA ev_2b047c87…): an entity
+    that is not quanted (`eEntity+0xb4` bit 16, set by `UpdateQuantUsage`
+    0x10003db0) is marked stationary (`eZones+0xdf` bit 0x10) at once and
+    `OnStationary` (0x10096f90) puts its obstacle zones into the networks.
+    A quanted one becomes stationary in `eZones::Quant` (0x10097d70,
+    ev_031f5225…) once its placement stamp (`eEntity+0xac`) has stayed the
+    same for more than 0.1 s of quant time. A placement change (notify
+    0x1c, `NC_Placement`, `eZones::OnNotify` 0x10098cd0, ev_495f98c7…)
+    removes the obstacles; a non-quanted entity puts them back at once, a
+    quanted one drops the stationary bit and waits again. Notify 10 (quant
+    usage changed) and 0xe (enable) toggle the same way.
+  - [O] Every zone set gets an obstacle zone: from the model's `obstacle`
+    zones, else built from the volumes (`ConstructObstacle` 0x10097e60).
+    Its class is `eZones+0xde`, chosen by the def's `ObstacleID`
+    (`ObstacleSelect` 0x10097300, ev_07510389…); without one it stays 0xFF,
+    and the per-network insert 0x100f9fa0 skips class 0xFF (ev_6857d6a4…)
+    and classes whose profile costs are all 0.
+  - [O] No creature def has an `ObstacleID` in its `zones` (heroes,
+    peasants, guards, monsters: only `body` and `Collider`), so **units
+    never enter the path network**. Buildings have `ObstacleID fly_over`.
+  - [O] The "unit" bit (obstacle flags bit 1) is set by 0x100f9fa0 when the
+    owner is an **actor** (`eEntity+0xb7` bit 0, set by `SetupActor`
+    0x10003580, ev_9fadd7bb…, for defs with an `actor` node) and the
+    eHandle of the entity has a profile slot. Every building def is an
+    actor, as are the creatures.
+  - [R] In the 6.6-minute recording all 399 play-time inserts by actors
+    were building zones (357 polygons, 42 OBBs, none smaller than 2.3 m;
+    no circles, which is what a creature's volume would give) and all got
+    the unit bit; the 308 by non-actors did not. The map-load obstacles
+    (250 impassable ones on the first network) have no unit bit, and 37
+    later re-inserts of map zones by non-actors kept it clear.
+  - In a rebuild a unit-bit obstacle does not clip other segments
+    (0x100f8bc0) and a node it blocks gets `bit30` (0x100f5820,
+    ev_da2e6a79…); it still prices the node impassable. [R] (the 176
+    rebuilds match with the bit set this way.)
+  - **Port**: `DefData::actor`; `Nav::insert(.., actor)` sets the bit for
+    a building raised in play (spawned, upgraded); map-load obstacles keep
+    it clear. Units raise nothing. Moving units keep apart by local
+    avoidance (2.7), as in the game.
+  - [I] Buildings in the port are raised at spawn; a quanted building in
+    the game would be 0.1-0.2 s later. [U] what re-inserts map zones
+    during play (the recording shows remove/insert pairs of the same zone,
+    each queuing a rebuild that draws from the synced RNG); the port does
+    not repeat them.
 - **`PnetDisableObstacle`** (0x10096e60) has four preconditions. 0x100f5c90 **sets** the disabled flag (it does not toggle). It recomputes factors (over non-disabled obstacles) and portal costs of nodes whose center lies inside, but not `bit30` and not the BSP.
 - A mover's own obstacle is disabled during its own search (0x10100080).
 - **The port** (`crates/m2/src/world`): a building raises its outline zones
@@ -871,9 +905,9 @@ called. The only `eHandle(eEntity*)` constructions (scene 0x100f3a60, 399
 calls) came from inside the per-network obstacle insert 0x100f9fa0 (return
 scene+0xfa10d), where it reads the unit flag. Majesty2.exe imports only the
 `eHandle(eProfile const*)` constructor (REA search_strings ev_dd769b7c…).
-So units do not avoid each other through the walker area cost: a standing
-unit is an obstacle in the path network (3.5), and moving units steer
-around each other locally (2.7).
+So units do not avoid each other through the walker area cost, nor
+through the path network (no creature has an obstacle class, 3.5): they
+steer around each other locally (2.7).
 
 ### 3.7 Open pathfinding questions
 

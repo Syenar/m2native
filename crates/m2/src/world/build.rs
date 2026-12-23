@@ -318,8 +318,9 @@ impl World {
         let old = std::mem::take(&mut e.obstacles);
         let level = e.upgrade.unwrap_or(0);
         self.nav.remove(&old);
+        let actor = self.ents[&id].def.actor;
         let outlines = self.building_outlines(id, level);
-        let new = self.nav.insert(&outlines);
+        let new = self.nav.insert(&outlines, actor);
         self.ents.get_mut(&id).unwrap().obstacles = new;
     }
 

@@ -50,6 +50,10 @@ pub struct DefData {
     pub generator: Option<TreasuresGenerator>,
     /// Obstacle outlines from the model's `zones` (model space).
     pub obstacles: Vec<Outline>,
+    /// The def has an `actor` node (`eEntity::LoadLocal` -> `SetupActor`
+    /// scene 0x10003580: entity +0xb4 bit 24, `IsActor`). Obstacles an
+    /// actor raises during play carry the network's unit bit.
+    pub actor: bool,
     /// The `door_p` bone (model space).
     pub door: Option<[f32; 3]>,
     /// Bounding radius of the obstacles (selection and spacing).
@@ -231,6 +235,7 @@ impl Defs {
         let view_radius = m2_game::targets::data::sensor(&def).map_or(0.0, |s| s.view_radius);
         let max_health = def.rpg.as_ref().map_or(100.0, |r| rpg_of(r, hero, level.level).max_health()).max(1.0);
         Some(DefData {
+            actor: def.nodes.iter().any(|n| n.name.eq_ignore_ascii_case("actor")),
             name: def.name.clone(),
             dir,
             classes: def.classes.clone(),

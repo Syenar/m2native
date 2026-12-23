@@ -138,11 +138,19 @@ impl Nav {
     /// placed during play: each outline becomes an obstacle and its blocks
     /// are queued for a rebuild at the next [`Nav::apply`]. Returns the
     /// obstacle indices.
-    pub fn insert(&mut self, outlines: &[Outline]) -> Vec<u32> {
+    ///
+    /// `actor`: the owner is an actor (`eEntity` +0xb7 bit 0); 0x100f9fa0
+    /// then sets obstacle flag bit 1, the "unit" bit: in a rebuild such an
+    /// obstacle does not clip other edges (0x100f8bc0) and the nodes it
+    /// alone blocks get `bit30` (0x100f5820).
+    pub fn insert(&mut self, outlines: &[Outline], actor: bool) -> Vec<u32> {
         let Some(net) = &mut self.net else { return Vec::new() };
         let mut out = Vec::new();
         for o in outlines {
             if let Some(i) = o.ccw_shape().and_then(|s| net.insert_obstacle(&s, &COSTS, false)) {
+                if actor {
+                    net.obstacles[i].flags |= 2;
+                }
                 out.push(i as u32);
                 self.obstacles += 1;
                 self.edited = true;
@@ -407,7 +415,7 @@ mod tests {
         let (a, b) = (V2::new(30.0, 20.0), V2::new(70.0, 20.0));
         let straight = length(&nav.path(a, b, PROFILE_RADIUS).unwrap());
         assert!((straight - 40.0).abs() < 0.5, "{straight}");
-        let ids = nav.insert(&[wall(50.0)]);
+        let ids = nav.insert(&[wall(50.0)], false);
         assert_eq!(ids.len(), 1);
         assert!(nav.edited);
         // Blocking at once; the path network after the queued rebuild.
@@ -426,7 +434,25 @@ mod tests {
         let again = length(&nav.path(a, b, PROFILE_RADIUS).unwrap());
         assert!((again - 40.0).abs() < 0.5, "{again}");
         // The freed slot is reused by the next insert (last freed first).
-        assert_eq!(nav.insert(&[wall(60.0)]), ids);
+        assert_eq!(nav.insert(&[wall(60.0)], false), ids);
+    }
+
+    /// An actor's obstacle (a building raised in play) carries the unit
+    /// bit: it cuts no other edges, and the nodes it covers are marked
+    /// `bit30` and still priced impassable, so paths go around it.
+    #[test]
+    fn actor_obstacles_block_as_units() {
+        let mut rng = Lcg::new(9);
+        let (mut nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[], &mut rng);
+        let ids = nav.insert(&[wall(50.0)], true);
+        let net = nav.net.as_ref().unwrap();
+        assert_eq!(net.obstacles[ids[0] as usize].flags & 2, 2);
+        nav.apply(&mut rng);
+        let net = nav.net.as_ref().unwrap();
+        assert!(net.nodes.iter().any(|n| n.flags & 0x4000_0000 != 0), "no node marked as unit-blocked");
+        let (a, b) = (V2::new(30.0, 20.0), V2::new(70.0, 20.0));
+        let around = nav.path(a, b, PROFILE_RADIUS).unwrap();
+        assert!(length(&around) > 100.0, "{around:?}");
     }
 
     #[test]
