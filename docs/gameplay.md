@@ -8,15 +8,23 @@ What heroes, monsters and citizens decide, how buildings are built, upgraded and
 - Numbers that come from the player's install (definitions, `.set` files, console scripts) are read at run time and are not repeated here beyond examples. Constants compiled into the exe are given with their address.
 - **Checked against the running game:** the behaviour timers and motive counting (3.4, 3.6), task choice (4.1.3), target allure (5.2, 5.3), the flag and death prizes and GiveMoney (5.4.3, 7.4.4, 7.4.5), the per-area passage cost without a walker (2), the building piece direction (6.5), the place finder (6.11), Pay and building prices (7.2.2), duty, tax collection, the day counter and daily income (7.3, 8.5), protect and explore bounties (5.4.3), repairs, fire thresholds and upgrade starts (6.5, 6.7), hero hire cost and time, trade progress and spawn placement (6.18). Each such section says so; 8.0 lists the recordings and what they did not reach.
 - **Checked twice against the asm:** the per-area passage cost (section 2), the behaviour first deadline and cadence (3.4), task evaluation, sorting and choice with the slot-16 skip (4.1.3), hero allure (5.2), the attack bounty amounts (5.4.3), building cost and daily income (7.2.2, 7.4.2) and the building health pipeline (6.5) were each read a second time by someone who had not written them; the corrections that came out of it are in the code and the text.
+- **REA evidence sources.** "REA evidence" notes cite REA's decompile-all output by these short names (file `<addr>.c` per function); MCP and CLI results are cited by their full evidence id.
+
+| Short name | Module | Manifest evidence id |
+|---|---|---|
+| exe-decomp | Majesty2.exe | ev_9aafb6b411f7bd09c1e4f4b31e51c855a5c83c6e4214b91b5f92cf9f66ac2f97 |
+| scene-decomp | scene.dll | ev_8570f4d5734f65091e4a56311f34f23fad6d754f0884abd8d885754bd2ef4196 |
 
 ---
 
 ## 1. Console settings
 
-- **Registration [O].** Majesty2.exe's static initializers build 189 `xSet::eAbstract` objects (constructor base.dll `xSet::eAbstract::eAbstract(name, type_info)`, called through 0x87ccb8) and store each default right after the call. The value lives at object +0x2c; game code reads that global directly. Types by `type_info`: float 0x9afc68 (113), bool 0x9af180 (51), int 0x9af18c (25).
+- **Registration [O].** Majesty2.exe's static initializers build 189 `xSet::eAbstract` objects (constructor `xSet::eAbstract::eAbstract(name, type_info)`, imported (from base.dll [unconfirmed]) and called through 0x87ccb8) and store each default right after the call. The value lives at object +0x2c; game code reads that global directly. Types by `type_info`: float 0x9afc68 (`.M`, 113), bool 0x9af180 (`._N`, 51), int 0x9af18c (`.H`, 25).
   - 166 of them are `m2*` settings; the others are camera (`cam_*`), video and `Behaviour_SafetyTimer` (0xabeddc, 5.0).
   - The full table with addresses and defaults is `m2_game::consts::SETTINGS`.
-- **Start-up scripts [O data, I order].** `interface/cs/startup.con` and `m2startup.con` run console lines `name value` and `exec "file"` (`interface/cs/<file>.con`). Every gameplay change the shipped game makes is in `m2gameconst.con`; the other scripts set only camera, video, minimap and HP-bar settings. Script names that no `xSet` object matches (`m2TimeBetweenQuantCommands`, `m2QuantSmoothFactor`, `m2MagicPanelColor`, ...) are network or vector/string settings registered elsewhere [U].
+  - Two defaults are not constants: `debug_syncer` stores a zeroed register (false); `cam_invertMouseWheel` copies a byte from the imported global `invert_mouse_wheel` (pointer at 0x87cb80), whose start value lives in a DLL [unconfirmed; the table keeps false].
+  - Ten more calls through 0x87ccb8 register string settings (`type_info` 0x9af198, `.?AVstring@@`): `m2RandomChestGoldFX`, `m2RandomChestItemsFX`, `cam_type`, `lastCampaignSaveName`, `lastSingleSaveName`, `m2AutoUpdateURL`, `m2AutoUpdateRequest`, `m2SleepTask_ApplyPerk`, `m2UnitUpgradeFx`, `m2HpBarsMode`. They are not in the table; script lines naming them are kept as raw text.
+- **Start-up scripts [O data, I order].** `interface/cs/startup.con` and `m2startup.con` run console lines `name value` and `exec "file"` (`interface/cs/<file>.con`). Every gameplay change the shipped game makes is in `m2gameconst.con`; the other scripts set only camera, video, minimap and HP-bar settings. Script names that no `xSet` object matches (`m2TimeBetweenQuantCommands`, `m2QuantSmoothFactor`, `m2MagicPanelColor`, ...) are not named anywhere in exe-decomp, so they are registered outside the exe (network, colour or vector settings) [U].
 - **Defaults versus shipped values** (from `m2gameconst.con`; everything not listed keeps its default):
 
 | Setting | Value at | Type | Default | Shipped |
@@ -90,6 +98,8 @@ What heroes, monsters and citizens decide, how buildings are built, upgraded and
 
 - A float setting is parsed as a decimal and stored as f32 (`m2Health_MinPercent` 33.333 → 33.33300018) [I: the console's parser was not traced; decimal to f64 to f32 could differ from a direct decimal-to-f32 conversion only for halfway cases].
 
+REA evidence: MCP xrefs ev_287592cdf9a785fa2d9e82e8e5459719bfde9e0db3aafe7030f89b2274e2ec4e (199 call sites of 0x87ccb8, 0x855cd4..0x872774); read_bytes ev_bd90a37a2b6aacbb872f8d62f80f54922f6ae81d4391223110d1446280e20d2b (initializers 0x855c80..0x872800) and ev_3c72d879ebf18a80121fcc1451cc1c69d517776e1ce470370cc05c572543842b (names and float constants 0x87ff70..0x8bbe00); each site is `push type_info; push name; mov ecx, object; call [0x87ccb8]` followed by the default store to object+0x2c (`mov m32/m8, imm`, or `fldz`/`fld1`/`fld m32` then `fstp`), shapes checked with inspect_native_instruction ev_8b527b306fc7c7b0248cde015729cf02c55a1d01b0e64539c5c9806d0344f70e (0x85629a), ev_dc91c80aa7f022734102148a8e5deae4197dc77afcd0d4db1725bf3619e92500 (0x855d80), ev_b311d9ed639e7ce4f1a16994125c193228660d13c5457311074a25ca2c5a1ec5 / ev_827408195e92af4c92c96a573a57a0df4ebb086d3c47d4121b27005aa9dcad09 / ev_1f35e0c29d40553cc36ecbb16760cdce908fb23fe7dc61a231de05da9371d5f3 (0x85ea15/1b/37), ev_112061833378cea62b33fdb9f6e85758c5cd08c9be921153aed6c80253fbdddd (0x87cb80; its other reader 0x4cbfb0 in exe-decomp writes `invert_mouse_wheel`); type descriptors read_bytes ev_f248836b474460abad2664870e81040c15db77f4ec4db5a224222d4273734207, ev_26aefb50c8b205e1ece478ce9bcdffbe42e5d092fc373e6aa2598a903ec6906d; string settings in exe-decomp all.c. All 189 rows of `consts::SETTINGS` (name, value address, init address, type, default) match, so every row of the table above is confirmed.
+
 ## 2. Entity areas (pather input)
 
 The pather's cost walks (`m2_sim::cost`) take the cost of other entities' areas met on each step as an input. That cost comes from the entities, so it lives here (`m2_game::passage`, `m2_game::defs::zones`).
@@ -108,6 +118,8 @@ The pather's cost walks (`m2_sim::cost`) take the cost of other entities' areas 
 - [I] The collider mask test is implemented by tag name (a collider "collides with" another if its `collideWith` tags contain the other's `colliderId`); the tag-to-bit numbering was not traced.
 - [U] Which entities set +0xb7 bit 0 and the zones +0xdf bit 4 (stationary); both are inputs.
 
+REA evidence: scene-decomp 0x100ee9f0.c (owner +8, class +0x18, handle +0/+4/+9/+0xa, +0xb7, positions +0x54..+0x5c, zones +0xc0 via 0x10056700, descriptor +0x1c, profile +0xc), 0x100eeb30.c, 0x1008bcf0.c, 0x1005dec0.c (+0xdf & 0x10), 0x10056260.c, 0x100c1f90.c, 0x100c2600.c (same → 2, ids < 0x12, matrix +0x24 with row length +0x2c), 0x1005f2a0.c, 0x10101520.c (unknown → 0xFF), 0x10101570.c (`/set/obstacles.set`); REA CLI read-bytes ev_3d0d0afac02494080a32bda4cfd4e5d9ba6ae0a15fd57aa654b5d123e18a7b57 (0x101aed3c = 0x3f000000, 0.5); REA CLI instructions ev_5193931b4156fb0a2581bee600ed89213615c8b5b0fd1cc68ef6b9d89aac87d5 (0x100eeb30: `fadd`/`fst float` running total, `fcom` against 100000 on the unrounded st0, `fstp st1` returning 100000).
+
 ## 3. Behaviours and motivation
 
 Traced from Majesty2.exe (MSVC8, x86). Code: `m2_game::behaviour`. Tags: **[O]** observed in
@@ -121,6 +133,8 @@ dword` rounds to f32; `fistp` truncates (RC = chop). The synced generator is
 `xRnd::randomizer` (IAT 0x87d0d0; `*(*0x87d0d0)` = state, `+4` = counter).
 A "draw" below means one `next_raw`, `r = state >> 8` (24 bits) and usually
 `u = r · 2⁻²⁴` (f32 constant 0x33800000 at 0x88cdb8).
+
+REA evidence: inspect_native_instruction ev_195385773a91829b84c97dacc7e34644c6e4e12d543ce84d5805ea7fcba7ab78 (0x4b6ab2 in 0x4b6980: `mov eax,[0x87d0d0]`); exe-decomp 0x4b68a0.c, 0x4b6980.c (`randomizer_exref`: counter `+4` incremented, `state·0x7ff8a3ed + 0x2aa01d31`, `>> 8`); read_bytes ev_3c72d879ebf18a80121fcc1451cc1c69d517776e1ce470370cc05c572543842b (0x88cdb8 = 0x33800000).
 
 ### 3.1 Objects
 
@@ -258,6 +272,8 @@ not inside a building, party −1 → enter safety. is_safe is targets scope
 and typed; their consumers (SleepTask, the UI) are outside this scope.
 `set/caravans.set` (0x4e87e0): 20 rows (dist, money), read +8 then +4 [O].
 
+REA evidence (3.1): vtables by RTTI, read_bytes ev_3c72d879ebf18a80121fcc1451cc1c69d517776e1ce470370cc05c572543842b (locator pointer before each vtable), ev_9bba6aad3f7c3c9f051591fc033d62bf6a69d3505bb8a182957aaae6d364050d and ev_b6dc468a65f4c6868063b8cb10f828554bc86ef3a74d6fdd196ca17c302b1f6c (locators, offset 0), ev_d67ff2d41d109b612e4c286b4e6c3e0e444502d91c93db04a43a99beba878ec1 (type names): all twelve vtable addresses above name the stated class (0x8859f8 is `Utility::ValueBounds<float>`). Bodies read in exe-decomp: 0x4b4c10.c (vftable, +0x48/+0x4c/+0x50, handlers 0x6ad121/0x6ad122), 0x4f1040.c (+0x18 = 0, +0x1c = 2, bounds at +0x30 step 0x14, max 100, +0x58 = 1, +0x5c = 1.0), 0x442f50.c, 0x4ef9b0.c (`95.0 <= hp%`), 0x4ef9e0.c (event 0x6ad122), 0x4ee120.c (event 0x6ad096), 0x501160.c (sends 0x6ad095 and 0x6ad096), 0x4e87e0.c (reads +8 then +4). The other functions named in 3.1 exist as entries in exe-decomp; their bodies were not re-read in this pass. The factories' `operator_new` sizes 0x244, 0xb4, 0xa8, 0x94, 0x90 appear in exe-decomp all.c, but which factory builds which class was not traced [unconfirmed: class sizes]. Component counts and def keys in shipped files are data.
+
 ### 3.2 Console settings
 
 Value addresses are the f32/byte the code reads. `.con` = the shipped
@@ -284,6 +300,8 @@ Compiled constants: hit-ask threshold 60.0 (0x8817dc), HealthReflex leave
 React attack weight 100.0, RandomWalk ranges (hero 10–15, peasant/taxer
 20–25), tower Waiting 0.8, taxer Waiting 2.0 (0x40000000). [O]
 
+REA evidence (3.2): the setting rows match `consts::SETTINGS`, checked against the initializers (section 1 evidence); readers in exe-decomp 0x4b68a0.c (0xabed4c, 0xabee0c, 0xabed1c), 0x4b6980.c (0xabed1c, 0xabed7c), 0x4b63f0.c (0xabedac), 0x56d110.c (0xacb6e4), 0x569360.c (0xacb658), 0x512b70.c (0xac7b04), 0x54b080.c (0xacb07c, 0xacb0dc); 0xabeddc is read at 0x4b63c6 inside 0x4b6290 and 0xacb0ac at 0x54b4db (MCP xrefs ev_07abf69033b610f4ee07ad1c14449e0515e7696e04a742c9fa31ad9671ec98e4, ev_788ac93ae3830901430f89134d2ec0273902a95c2f061d01bbd82d451e2a89cd). Constants by read_bytes ev_3c72d879ebf18a80121fcc1451cc1c69d517776e1ce470370cc05c572543842b: 0x8817dc = 60.0, 0x8917a0 = 95.0, 0x882d88 = 4.0, 0x88d7c8 = 0x33666666, 0x88ba54 = 0x3f666666, 0x883334 = 1.5; 0.8 is `0x3f4ccccd` in 0x4b63f0.c and 60.0 is the hit-ask literal in 0x4b6980.c. React weight 100.0 is `0x42c80000` passed to 0x4b91c0 in 0x4e5ee0.c; RandomWalk (15, 10) in 0x4e5e30.c and (25, 20) in 0x4e44c0.c; Waiting `0x3f4ccccd` in 0x4e7be0.c and `0x40000000` in 0x4e3560.c.
+
 ### 3.3 The quant (notify 9, 0x4b69e6)
 
 Quant notifications reach the behaviour only while they are enabled:
@@ -296,7 +314,8 @@ caller of `Behaviour::on_quant` must honour `UnitPort::quant_enabled`.
 2. Lock (+0x2c ≠ 0): unless bit 0 is set and 0x44a180(owner) is non-null
    with its +0x18 zero, return. Otherwise clear bit 0; if the lock is now
    0 run Enable 0x4b38b0 (+0x35 = 0, quant notifications on, rejoin the
-   party); then Unit 0x716950; then **continue** with this quant. [O] The
+   party); then, if the owner has a Unit extender (0x415590), Unit
+   0x716950; then **continue** with this quant. [O] The
    meaning of 0x44a180 is [U].
 3. First quant (!+0x30): if a strategy is requested, stop the task and
    switch (0x4b5870); else if none is current, request everyday
@@ -315,6 +334,8 @@ caller of `Behaviour::on_quant` must honour `UnitPort::quant_enabled`.
 
 The Motivator's own quant handler (0x4f13d0) also runs 0x4f1220 each quant
 while alive in game mode (§3.6). [O]
+
+REA evidence (3.3): exe-decomp 0x4b6980.c, case 9 (0x4b69e6 lies inside it per the index): alive 0x461850 and game mode `+0x504`; lock +0x2c bit 0, 0x44a180(owner) +0x18, clear bit, Enable 0x4b38b0 at 0, then 0x716950 (called only when the owner's Unit extender, 0x415590, exists); first quant +0x30, +0x60/+0x64, 0x4b5870, 0x4b6100(1), draw and 0x420760; Periodic poll with UseElixirPeriod, motive 0x4f0ff0 = 0 → 0x4b3fe0; then 0x4b68a0. 0x4e7d80, 0x544290, 0x4f13d0 and 0x4f1220 exist in exe-decomp; 0x4e7d80 and 0x4f13d0 were not re-read [unconfirmed: step 6 and the Motivator quant].
 
 ### 3.4 Timers and formulas
 
@@ -375,6 +396,8 @@ more draw). `num::ask_period`.
 
 m2-sim's cadence now follows points 1, 2, 3, 5 and 6 (`timers.rs`: the exact first deadline, no stop after it, the elixir poll in between, the f32 period, the scene speed under `m2AIFix1`, which is on by default). Points 4, 7 and 8 belong to the whole quant, `Behaviour::on_quant`.
 
+REA evidence (3.4): exe-decomp 0x4b6980.c (0x4b6aac..0x4b6b13 inside it: `P·4.0`, `·1.5`, `·0.9`, `·5.364418e-08` = 0x33666666, then 0x420760), 0x4b68a0.c (gate on +0x31 / +0x44 against now, `u ≤ UpdateFrequency`, +0x31 = 0, 0x4b6780, speed under 0xabee0c, `now − trunc(k·P·−1000)`), 0x4b63f0.c (0x4b63fe inside it: `(r·2.9802322e-08 + 1)·HeroAskPeriod`, 2.98e-08 = 2⁻²⁵); constants as in 3.2. The x87 operation order and the f32 rounding points were checked at run time (8.0), not re-read in the asm in this pass.
+
 ### 3.5 Strategies
 
 #### 3.5.1 Request 0x4b6100(id) [O]
@@ -434,6 +457,8 @@ Work → 0x4b3540, relaxation → 0x4b35b0. Both call the Mover (extender
 index 0x41fdc0) vt+0x68(0), then the class's StartWork (vt+0x40) or
 StartRelaxation (vt+0x44) with the previous task name.
 
+REA evidence (3.5): exe-decomp 0x4b6100.c ("Strategy … not found" when +0x58[id] is null; same as +0x64 → nothing; else +0x60 = id, vt+0x30, 0x4b5870), 0x4b5870.c (u16 0x101 / 0 at Motivator +0x58, order 0x4b4e40 then delete, +0x60 = 2), 0x4b6780.c (vt+0x1c label against +0x74, event 0x6ad13a), 0x4b5950.c, 0x4b63f0.c (0xad0a38, 0x680820, `SearchAdventureTask`, +0x33, 0.8 `0x3f4ccccd`, 0x4b9ad0 then 0x4eff80, 0x4b3410, 0x4b59c0, vt+0x2c/+0x38/+0x10, `AttackEntityTask` in relaxation skips 0x4f1470, `SleepTask` with +0x68 → 0x4b5b90(0, 0, 1, fighter)), 0x4b4080.c (0 → 0x4b3540, 1 → 0x4b35b0). 0x4b59c0, 0x4b3540, 0x4b35b0, 0x4b4e40 and 0x4b3170 exist in exe-decomp but were not re-read; the order executor's three CRT `rand` calls appear in 0x4b4e40.c [unconfirmed: on which path].
+
 ### 3.6 Motive counting (Motivator) [O]
 
 **Checked at run time** (8.0): 123 Count calls (value, counter and motive flip) match `Motivator::task_done`.
@@ -450,6 +475,8 @@ StartRelaxation (vt+0x44) with the previous task name.
 
 Because 100/max is rounded to f32 and added in f32 steps, some max values
 need one task more than max (e.g. 15 needs 16, 12 needs 12; tested).
+
+REA evidence (3.6): exe-decomp 0x4f1470.c (max_tasks +0x20 ≤ 0 → return, counter +0x28 += 1, refresh +0x58 → 0x442f50, then 0x4f1220), 0x4f1380.c (`factor·100 + value`), 0x4f1220.c (`max ≤ value` → counter 0, Set(0), current = 1 − i). REA has no procedure at 0x4f1320: inspect_native_instruction ev_33873f814fd1ab04868b3ae30f78200bffd8535d6752c7e846ff9ea8acf8b555 shows code there entered by a jump from 0x4f14a9, so Ghidra shows Count inside 0x4f1470.c. The `100.0f / max` term of Count is not visible in that pseudocode [unconfirmed]; it was checked at run time (8.0).
 
 ### 3.7 Reactions and notifies
 
@@ -494,6 +521,8 @@ Elixir type ids (table 0x8ad800) [O]: 0 wisdom, 1 strength, 2 accuracy,
 3 melee_prot, 4 range_prot, 5 magic_prot, 6 speed, 7 antipoison,
 8 regeneration. "Usable" (0x64dcc0) = its effect is not already active.
 
+REA evidence (3.7): exe-decomp 0x4b6980.c (registers notifies on 0x7ffffff0; 0x7ffffff1 → 0x4b40d0 then vt+0x50; 7 → 0x4b5b40 then vt+0x4c; 0x30 gate and +0x31; 0x32; 0x45 → react(0, 0, 1, +8); 0x46 elixir type 5; 0x47 `hp% ≤ 60.0`, HealthPotion check, Ask object 0xad0a4c, `0 ≤ pct`, elixir types 0/1/2, react(1, 0, 1, attacker); 0x48 home +0x58 against the building +0xa8, draw against Unit +0x24, react(1, 0, 3, enemy)), 0x512b70.c (+0x3c, null e, `hp% < 0xac7b04`), 0x56d110.c (`hp% < 0xacb6e4`, HealthPotion), 0x569360.c (`mana% < 0xacb658`, ManaPotion), 0x4b3f60.c (only 0x6ad146 → 0x4b3af0), 0x56d260.c (sends 0x6ad122); elixir names and ids 0..8 at 0x8ad800 by read_bytes ev_3c72d879ebf18a80121fcc1451cc1c69d517776e1ce470370cc05c572543842b. 0x4b5b90, 0x4b4280, 0x4f2270, 0x4e5d70 and 0x64dcc0 exist in exe-decomp; their bodies were not re-read beyond the vt+0x3c call in 0x4b5b90.c.
+
 ### 3.8 Safety and attack mode [O]
 
 - Enter 0x4b6290 (from HealthReflex 0x4ef9e0, SafetyReflex 0x4ee120):
@@ -510,6 +539,8 @@ Elixir type ids (table 0x8ad800) [O]: 0 wisdom, 1 strength, 2 accuracy,
   attack (0xa0f6d0), Mover vt+0x64, vt+0x68(arg [U]); +0x38 = e; +0x33 =
   1. 0x4b3e30 (0x50c730): if alive: tag everyday, Mover calls [U],
   notify 0x36; +0x33 = 0.
+
+REA evidence (3.8): exe-decomp 0x4b6290.c (+0x35, +0x64 = 0 golem, 0x66c0e0, alive, stop, tag 0xa0f6cc with notify 0x39, Mover vt+0x64 and vt+0x68, 0x4b5a90, +0x34 = 1, 0x420760; 0xabeddc read at 0x4b63c6, MCP xrefs ev_07abf69033b610f4ee07ad1c14449e0515e7696e04a742c9fa31ad9671ec98e4), 0x4b3410.c (+0x35, alive, +0x33, 0x4b30b0, +0x40 = 0, +0x34 = 0). Callers by the exe-decomp index: 0x4b6290 from 0x4ee120 and 0x4ef9e0; 0x4b3410 from 0x4b5950, 0x4b63f0, 0x4b6980, 0x54b080; 0x4b3d00 from 0x50c600; 0x4b3e30 from 0x50c730. The RPGModule +0x1a0 test inside 0x66c0e0 and the bodies of 0x4b3d00/0x4b3e30 were not re-read [unconfirmed].
 
 ### 3.9 Class decisions [O]
 
@@ -551,6 +582,8 @@ home (0x4e50f0/0x56be80) and claim it (0x543c40), true; PeasantBreak
 0x4e4dd0 = the same with RepairBuildingStaticParams {0}, adopt only;
 TaxerExit 0x4e39f0 = CollectDuty has a candidate.
 
+REA evidence (3.9): every address in this section is a function entry in exe-decomp. Bodies read: 0x4e64b0.c (draw, `u ≤ +0x230`, AttackEntity with (1, 1, 0)), 0x4e6c80.c (home check 0x4e6890 first, then the try chain, fallback 0x4e5e30 = RandomWalk), 0x4e4c60.c (home +0x58 and 0x47f8b0, fallback 0x4e44c0 = RandomWalk), 0x4e3b70.c (`WaitingTask` test, 0x4e3560), 0x4e7be0.c, 0x4e3560.c, 0x4e5ee0.c (AttackEntityTask, weight 100.0 via 0x4b91c0), 0x4e8d70.c (game mode +0x504, positions +0x54/+0x58, `SQRT(dy² + dx²)`, 0x718280, 0x679e30). The order of the other try chains and the condition functions (0x4e4cf0, 0x4e4dd0, 0x4e39f0) were not re-read in this pass [unconfirmed].
+
 ### 3.10 Synced draws, in order
 
 | # | Site | When | Use |
@@ -568,6 +601,8 @@ TaxerExit 0x4e39f0 = CollectDuty has a candidate.
 Unsynced: the Ask functions (0x680820 → 0x680390) use `xRnd::std`
 (0x87d07c), gated by the local player's kingdom and camera distance; the
 golem order's CRT `rand` (fault path). [O]
+
+REA evidence (3.10): the draw sites lie inside the stated functions per the exe-decomp index: 0x4b6ab2 and 0x4b6e6b in 0x4b6980, 0x4b68c5 in 0x4b68a0, 0x4b63fe in 0x4b63f0, 0x4e64c8 in 0x4e64b0; each shows the `randomizer_exref` step in its .c file, and 0x4b6ab2 reads 0x87d0d0 (ev_195385773a91829b84c97dacc7e34644c6e4e12d543ce84d5805ea7fcba7ab78). 0x680390.c steps `std_exref`; MCP xrefs ev_173690043983c3b3d7640b1c3f2f8a9d475fd05aa57c8e0c7efef1d6b922d7b0 lists 0x680466, 0x680602 and 0x6806d1 among the readers of 0x87d07c. The Periodic first-poll draws (rows 2, 5, 6) happen inside the Periodic helper 0x48f760, not re-read [unconfirmed].
 
 ### 3.11 Calls into other scopes
 
@@ -589,6 +624,8 @@ Modelled as traits in `ports.rs` (`TaskPort`, `UnitPort`, `PartyPort`).
   it (0x4b3410) and orders own-guild heroes to protect (request golem +
   ProtectEntityTask order 0x4b9000 / 0x4b4e40).
 
+REA evidence (3.11): all addresses here are function entries in exe-decomp; 0x512b70.c and 0x4e8d70.c were read (see 3.7, 3.9), 0x4e87e0.c reads each caravans.set row +8 then +4; 0x54b080 reads 0xacb07c, 0xacb0ac (at 0x54b4db) and 0xacb0dc and names 0x4b3410 (index). The first-row-below rule of `data::caravan_income` and the building SOS order 0x4b9000 were not re-read [unconfirmed].
+
 ### 3.12 Unknowns
 
 - [U] 0x44a180 and its +0x18 (what holds the lock); Unit 0x716950.
@@ -600,6 +637,8 @@ Modelled as traits in `ports.rs` (`TaskPort`, `UnitPort`, `PartyPort`).
 - [U] Whether the hero potion handler filters the event entity.
 - CommuteValue and EmotionsManager are loaded but not simulated (cosmetic
   or unused here).
+
+REA evidence (3.12): 0x44a180, 0x716950 and 0x7172c0 are function entries in exe-decomp; 0x4b6980.c shows the lock test reading 0x44a180(owner) +0x18 and the 0x415590 gate before 0x716950. The unknowns stay unknown.
 
 ## 4. Tasks
 
@@ -640,7 +679,7 @@ run one sub-task of its own. [O]
 | 0 | dtor | |
 | 1 | display name | 0x426b60 |
 | 2 | Clone | |
-| 3 | CopyFrom (base copies +0x34/+0x38) | 0x4267c0 |
+| 3 | CopyFrom; every class's copy calls the shared helper 0x4267c0 (copies +0x34/+0x38) | purecall 0x7f37c4 |
 | 4, 5 | type name `char*` ("AttackEntityTask"), compared **by pointer** | |
 | 6 | loc key `#ai_<Type>` | |
 | 7 | image `IMG_<Type>` or "" | 0x4273c0 |
@@ -648,9 +687,9 @@ run one sub-task of its own. [O]
 | 9 | Activate(StaticParams*, Success* offer) | |
 | 10 | SetDynamicParams | |
 | 11 | Process → status (stored at +0x38) | |
-| 12 | CanInterrupt | 0x7f37c4 |
+| 12 | CanInterrupt | purecall 0x7f37c4 |
 | 13 | OnNotify (most forward to their sub-task first) | |
-| 14 | Succeeded (behaviour counts it for the motivator) | |
+| 14 | Succeeded (behaviour counts it for the motivator) | 0x6e49c0 (1) |
 | 15 | ReactTo(entity) = CanInterrupt ? slot19(entity) : 1 | 0x4273d0 |
 | 16 | skip candidates with score <= 0 | 0x6e49c0 (1) |
 | 17 | reset hook after stop (usually resets the static params) | |
@@ -682,8 +721,9 @@ Slot 16 is the shared "return true" 0x6e49c0 in 25 of the 33 task classes (Attac
   active)"); run Validate, a failure is only **logged** ("validate is fail")
   and the task starts anyway; active = 1; OnStart.
 - [O] Stop 0x426a60: if active: OnStop, active = 0, status = 0, slot 17.
-- [O] TaskManager::SetCurrentTask 0x427d00 (asserts the new task exists and
-  is inactive): current = new, Start(new).
+- [O] TaskManager::SetCurrentTask 0x427d00 (asserts that the new task is not
+  null and that the current task is null or inactive): current = new,
+  Start(new).
   TaskManager::Stop 0x427bf0: Stop(current), current = null.
   TaskManager::OnNotify 0x427c10: forward to the current task if active.
 - [O] Tasks are created once per behaviour (in the behaviour ctor) and reused:
@@ -764,12 +804,14 @@ Group 0 = strategy "golem" (orders/scripts), group 1 = "everyday". AddTask
 
 #### 4.1.5 Limits (`Motivator`)
 
-- [O] `{"Motivator" {max_tasks {work N} {relaxation N}}}` (handler 0x4f18d0,
-  "Max tasks", "Task counters"). Heroes in the install: work 8–15, relaxation
-  3–5 (beastmaster 12/3); peasants and taxers −1 ([I] no limit). The counter is
-  increased when a finished task reports Succeeded (behaviour 0x4f1470; not for
-  AttackEntity under the relaxation motive); the motive switch itself is in
-  §3.
+- [O] `{"Motivator" {max_tasks {work N} {relaxation N}}}` (DDA handler 0x4f18d0
+  runs the sublevels "Max tasks" 0x4f1630, "Task counters" 0x4f14b0, "Motives",
+  "Refresh", "Change factors"). Heroes in the install: work 8–15, relaxation
+  3–5 (beastmaster 12/3); peasants and taxers −1 ([I] no limit). The counter of
+  the current motive is increased by 0x4f1470 when a finished task reports
+  Succeeded (slot 14); the caller is Behaviour 0x4b63f0, which skips it for
+  AttackEntityTask when the motive (0x4f0ff0) is 1, relaxation. The motive
+  switch itself is in §3.
 
 #### 4.1.6 RNG draws made by tasks
 
@@ -779,12 +821,15 @@ Group 0 = strategy "golem" (orders/scripts), group 1 = "everyday". AddTask
 | disc point 0x411dd0 | 2 | radius, angle |
 | ring point (RandomWalk 0x5076b0, Hunting 0x515710, SearchAdventure 0x51da00) | 2 | via disc point |
 | SearchAdventure OnStart 0x51dbd0 | 2 + 1 | ring point, then elixir roll `u <= 0.5` (unconditional) |
-| ExploreQuest OnStart | 1 | elixir roll `u <= 0.75` |
-| ProtectEntity Activate / OnStart | 1 / 1 | side bit `(raw>>8)&1`; start angle `(raw>>8)%360` degrees |
+| ExploreQuest OnStart 0x504ab0 | 1 | elixir roll `u <= 0.75` |
+| ProtectEntity 0x5176e0 / 0x518190 | 1 / 1 | side bit `(raw>>8)&1`; start angle `(raw>>8)%360` degrees. [I] Activate / OnStart (vtable slots not read) |
+| ProtectEntity next point 0x5177d0 (called by 0x517910, 0x5179c0) | 1 + 0 or 1 | angle step from `raw>>8`, signed by the side bit; then `(raw>>8) % n` when n is non-zero. Not ported; [U] maths details |
 | GuardPoint 0x56e280 | 0 or 1 | `(raw>>8) % trunc(guard−zone)` when that is non-zero |
 | Guard OnStart 0x527d50 | +1 | reverse the 3 points when `raw & 0x100` |
 | AttackEntity Process 0x50c7e9 | 1 on first poll | Periodic 2.0 s at +0x184, polled every update while the target exists and +0x17c is clear; zeroed only by the ctor (stale-deadline catch-up after restarts) |
 | UseBuilding Process 0x522e6c | 1 on first poll | Periodic 0.2 s at +0xac (abort check), zeroed only by the ctor |
+
+REA evidence (4.1): exe-decomp bodies of every function cited in 4.1 (0x426930, 0x426bf0, 0x426a60, 0x427d00, 0x427bf0, 0x427c10, 0x4271a0, 0x426f90, 0x427a70, 0x4274c0, 0x427990, 0x4272f0, 0x427c40, 0x4e6b90, 0x4e6150, the 8 behaviour ctors with their AddTask 0x4b88b0 call order, 0x4e5e30/0x4e3250/0x4e44c0 → 0x5071a0, 0x4f18d0, 0x4f1470, 0x4b63f0, 0x48f6d0, 0x51dbd0, 0x504ab0, 0x5176e0, 0x518190, 0x5177d0, 0x56e280, 0x527d50, 0x50c790, 0x522e40). MCP read_bytes ev_d0f9b6e8ad3566d983785bf793cfa9d0f5a65e21e4057d0c42b6ec5d4118b207 (base vtable 0x883744, all 24 slots) and address_name ev_720b51e232d460caac243720a97b1bcf9bf91f64cc8f2fc07349b9aa245911a1 / ev_28539de1ddc632318e86e594aa01dde02e122d1b66648b03c4dfa70b3e4651fc (`Task::vftable`, `TaskManager::vftable`). Assembly: ev_43aefa33aa1d8d100734a58d75a665650cde7b544200397268066aee62d103c3 (0x426f90: skip test at 0x4270ef, no-scorer score read from 0x880a30), ev_5dfda449f9a558a2925bc6936aa2dbf670d6426de8cb4f42de59a1a279408c0c (0x427c40: `fcomp; test ah,0x41; jnz keep` = ties and NaN keep the earlier entry), ev_4eb5c4e6e30e30ff847bfc5547faf7dff66c1bb50bd0f7e64b13d05acfd95d9d (0x48f760: first poll fires; later fires at `now >= deadline`, deadline += period with chop), inspect_native_instruction ev_9980139f152ce02fa833f530bdf4c7e89d4cc7459996db7ed6fe05beacc0a3e3 (0x50c7e0 `lea ecx,[esi+0x184]`).
 
 ### 4.2 Shared maths
 
@@ -805,6 +850,8 @@ Group 0 = strategy "golem" (orders/scripts), group 1 = "everyday". AddTask
   Deadline 0 = unset; checks are `deadline != 0 && now >= deadline`.
 - [O] Health percent `cur/max·100` (Health ext +0x1c/+0x24) in f64;
   "full" = `max <= cur`.
+
+REA evidence (4.2): exe-decomp 0x411dd0 (two draws, `(1−u²)·R` with R the third float of the centre argument, angle `r24·3.7450704e-07`), 0x5076b0 / 0x515710 / 0x51da00 (ring point, `Vec2::I` read through the `I_exref` import), 0x420760, 0x48f6d0, 0x48f760, 0x521c90 / 0x521cf0 / 0x512b70 (health percent); read_bytes ev_ebe3a1e2da53529e9a07ef14c1dadbd65ccf1d08937a96481c7340501d7eec60 (0x893168 = 0x3727c5ac = 1e-5).
 
 ### 4.3 Catalogue
 
@@ -835,17 +882,19 @@ going, 0 = behaviour reacts, else the rule's address).
 | PursueTask | 0x8932a4 | 0x507d80 | n | 1 | 0 |
 | RandomWalkTask | 0x89318c | 0x506f80 | n | 1 | 0 |
 | RepairBuildingTask | 0x8946cc | 0x51ae30 | y | 1 | 0x51b270 |
-| RotateTask | 0x894854 | 0x51c8f0 | n | 1 | 0 |
+| RotateTask | 0x894854 | 0x51c590 | n | 1 | 0 |
 | SearchAdventureTask | 0x894914 | 0x51d8f0 | n | 1 | 0x51d570 |
 | SleepTask | 0x894a5c | 0x51e750 | n | 1 | 0x51e630 |
 | StationaryAttackTask | 0x894b8c | 0x51f130 | y | 1 | 0 |
 | TheftTask | 0x894cb4 | 0x520020 | y | 1 | 0 |
 | UndergoTreatmentTask | 0x894dd4 | 0x521400 | y | 0 | 0x521cf0 |
-| UseBuildingTask | 0x894f3c | [U] | n | 1 | 0 |
+| UseBuildingTask | 0x894f3c | 0x5227d0 | n | 1 | 0 |
 | WaitingTask | 0x8950ac | 0x5237d0 | n | 1 | 0 |
 | WalkTask | 0x89516c | 0x523d10 | n | 1 | 0 |
 | WaypointBoldTask | 0x895224 | 0x525780 | n | 1 | 0x524db0 |
 | WaypointTimidTask | 0x8953dc | 0x525ef0 | n | 1 | 1 |
+
+The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, HealEntity, WaypointTimid), 0x510fb0 (GoHome), 0x511af0 (GoSafetyBuildingFear). The "0" ones are the base 0x493f40 except GuardTask (own 0x527600, returns 0). Slot 16 "0" classes use their own `return 0` functions listed in 4.1.1. "sel" = slots 20/21 are not the base 0x428b00/0x7f7a90.
 
 #### 4.3.1 Movement: Walk, Rotate, Pursue
 
@@ -946,10 +995,12 @@ going, 0 = behaviour reacts, else the rule's address).
   order; peasant → its home; else GoSafetyBuildingTestFunctor (0x718080) over
   the building observer (scene ext 0xacad98). Reaction 0x512b70: stay or no
   entity → 1; health% < `m2GoSafetyBuilding_OnDamage_Health` (50) → 1; else 0.
-  Movement OnEnter 0x514340 (normal mode): a hero stays `.sleep_in_guild
-  {time}` (heroes 7 s, default 10 s) at movement +0x20. Other mode (+0x14):
-  hero healed to full and +0x24 = now + `m2GoSafetyBuildingMovement_DeleteTime`
-  (450) — [U] who sets +0x14 and what the deadline does.
+  Movement OnEnter 0x514340 (normal mode): when the flags +0x16 and +0x17 are
+  clear, a hero stays `.sleep_in_guild {time}` (heroes 7 s, default 10 s from
+  0x87ff78) at movement +0x20. Other mode (+0x14): a non-hero goes to 0x513fa0
+  and returns; a hero is healed to full and +0x24 = now +
+  `m2GoSafetyBuildingMovement_DeleteTime` (450) — [U] who sets +0x14 and what
+  the deadline does.
   GoSafetyBuildingFearTask: candidates 0x513090 only without to_castle
   (GoSafetyBuildingFearTestFunctor over the observer, peasants their home),
   reaction always 1, Process = UseBuilding status.
@@ -1008,14 +1059,15 @@ going, 0 = behaviour reacts, else the rule's address).
   around the waypoint with `m2WaypointBoldTask_Internal/ExternalRadius`
   (15/20), deadline +0x3c re-armed with `UpdateTime` (1); WaypointTimid just
   follows the chain (0x5263e0).
-- [O] ProtectEntityTask: draws listed in 1.6; Process 0x518300 [U] (helpers
+- [O] ProtectEntityTask: draws listed in 4.1.6; Process 0x518300 [U] (helpers
   0x517280, 0x5171e0, 0x5175d0, 0x5179c0, 0x517910, 0x517120, 0x518270,
-  0x5171a0 not read); settings `m2ProtectEntityTask_UpdateTime` 0.6,
-  `DeltaDistance` 5.
+  0x5171a0 not read); settings `m2ProtectEntityTask_UpdateTime` 0.6 (no
+  reader of 0xac838c in exe-decomp [unconfirmed] where it is used),
+  `DeltaDistance` 5 (read by 0x5179c0).
 - [O] RepairBuildingTask (peasants; +0x2cc building, +0x44 repairing, +0x48
-  Walk, +0xb4 Rotate): walk, turn, then **every update** while the building
+  Walk, +0xb4 Rotate): Process 0x51bb70: walk, turn, then **every update** while the building
   exists, is alive (0x461850) and `max > cur`:
-  `health += f32(eQuantImpl::delta · m2Repair_Speed)` (0xac8f2c, default 1,
+  `health += f32(eQuantImpl::delta · m2Repair_Speed)` (`fmul [0xac8f2c]` at 0x51bdf1, default 1,
   shipped 45) via ValueBounds 0x443070 (clamp 0x442f50) and Health::Set
   0x56d260(v, 0) (ignored while locked +0x2d/+0x2e, else event 0x6ad122 with
   the change). Done when gone, dead or full. An AttackEntity sub (self
@@ -1028,6 +1080,8 @@ going, 0 = behaviour reacts, else the rule's address).
   zzz off; SLEEP_UP(1) finished; SLEEP_DOWN(0) lying. Reaction 0x51e630
   (called directly): stand pending → 0; asleep → start waking ("idle"), 1.
   CanInterrupt in states 2/4; Succeeded = not woken.
+
+REA evidence (4.3): vtable slots 16–21 of all 33 task vtables read with MCP read_bytes (vtable+0x40, 24 bytes): AttackEntityInZone ev_2965db83aaf8274eef7528db7066c2686bc88b9047bf8d6bb2995f714190a3ed, AttackEntity ev_8f4033309e64ccd572834db99a78e23fdfce02ca300c0a363542b8cb2a17faad, AttackQuest ev_e26cef3c0dd00b609e5a6a4e0dd26905bf2dfeebd15b527e891b933a6378e606, BuffEntity ev_81fd3cb2f5f9e1c8e94a3ce36934d5798a2d70e6572e7a6325f88086f418688a, Casting ev_6d653ffd7cdc6f6815902f9433707d0dd0f83d2956e98c38f606c6eb9bae1d48, CollectDuty ev_1ecb5c2afa403a10e6bd2bbe765dd7bb5d53c675d18d11e48625c06049ee911f, CollectLoot ev_9176dc2497758550312d58d5f8651db34b17694a04248672ab664cfc104c61db, ExploreQuest ev_c5ca768801b2eea8188636c834b328e0de10f7ee1118ea53b6b37dcba2ebf352, GoHome ev_160e729209fd69c11e7b982860f4a0cd1fb75c5ef190f7abf97ec3a869ef577e, GoSafetyBuildingFear ev_f06d9920f1c7b0b2c7aafdfa2af59b1de9dd7e24234dfc4009efafb3ea8905ac, GoSafetyBuilding ev_2bc62aedca9304bce0ed513e79eeafffa0b893cb9bc9dedcc637551b789fc663, Guard ev_72967dc2d05cd47f5f9d74e6236c37c187ef6537cb6e2a3e7b0298e3d4297148, HealEntity ev_839b11cbffc06efaee0a9d16038e44a11053c6861c490d6dd18a0b05fc4f5aa5, Hunting ev_7774c4a0e0795a09380f73b9d51af577d2ac8a1e41b0d90da2c60e5e09531447, Patrol ev_181cade4e119cbc8e770f1dd4b464d79031c7952ed7c8bddcb46f10cf39119d8, PayDuty ev_2231ee252f0e7c78f6dc9f6828ee14fc2fcd9452b1bb038a41af9012e8de1f7d, ProtectEntity ev_b713b34cb5c3b96980233c80128b4be28a38b1f6e3a24f415cff19b6077eac31, ProtectQuest ev_e86ecf3b9c7fd0c48d1ea03342322a978db0519a751f6e356818bc2cdba03e41, Purchase ev_c881061b75be59a227a79063a2a3d794f0e40be24b0ad00b12018ae56fa0582c, Pursue ev_0405963a2626250bc7a35b8f6eeb81d6341c24df29076ab46468c872bc3a710a, RandomWalk ev_9bf650e23532eab7ec136e1dfa16411a29ee8eae42b1bd3f758ead977baa8206, RepairBuilding ev_56fe3b6d70fa3b6f346ab87678e3136c6b70004cbc123c766edc0809bf2382c3, Rotate ev_017433d05b7d4725a69fa8ec6ba814ce527df45ecc81faddf3af977255268766, SearchAdventure ev_3e2e6908430e697e8bdac7127b93fe06baa9dd73e04a14148f73bee73c8b196d, Sleep ev_6ac7754ff4f4339fe5c41ee2be1170b63f59e7df80cefbaecc1a4663cde56f94, StationaryAttack ev_b9f46f72577fd0667facb7f975f418ef9837d9b1b904a97d6404af3b6b9d0666, Theft ev_86def3de06a7e052feeef34455141356491ce4455aba80dc11bfcf68069fef8c, UndergoTreatment ev_ea52c11d26eb45cfe56f6bddac6377b4f696de7de7fae8efd8ef8ecc0683a5c1, UseBuilding ev_b791eee45d7342729e10ee37de7db21e8effb97eb335c86856d7b8591eb9bb66, Waiting ev_6d7d2d5d322a060f0af92b9ff359419102de2541a8a5499840a0d8562be53a0e, Walk ev_9298c5a5f03bdaa5972f34b9a5a4e49decb6a3e2ff6b14b1e7cc3552749bf890, WaypointBold ev_99b147aed6f7a6ac64eea9f9154f166cd5ffaf20acab821c22d39cd0862723d1, WaypointTimid ev_7ffb2ac29e2ca15ecb08c06826536709ee563f704c9c7232e4d5839454ea081d; address_name ev_d1c81e81cabd28d5c0a475ecc38eb2401650a0b27c5fd81730471f481c7c02a4 (0x8936d4 = `AttackEntityInZoneTask::vftable`; the other vtable addresses are tied to their class by slot functions that sit inside that class's code). Every ctor in exe-decomp stores its `Game::AI::<Task>::vftable` after the base ctor 0x426850 (RotateTask 0x51c590; 0x51c870 is its dtor; UseBuildingTask 0x5227d0). Bodies read in exe-decomp: 0x507f10, 0x5080e0, 0x507fe0, 0x507c30, 0x5243b0, 0x5244e0, 0x524490, 0x5235d0, 0x523780, 0x5157e0, 0x515710, 0x51dbd0, 0x504ab0, 0x50c790, 0x522630, 0x4c52f0, 0x4c5050, 0x512b70, 0x521c90, 0x521cf0, 0x56e0f0, 0x56e280, 0x51e700, 0x51bb70. Assembly ev_d6a0a160b6981a094add4392c08fd5b26bbd3e8ed8d72f6595c98d8d963e785e (0x514340; the decompiler output drops its early return); read_bytes ev_d509e2e6d94d5eaf8a9e45606e4545f76c32ce692ce86eb8e3e6a1faca900ff7 (0x51bdef: `fld [eax]; fmul [0xac8f2c]; fstp`), read_bytes ev_f25894298e8b3bed939826d655bcf17ca3783ada68b024d0625b920a5d872d57 (0x9bab0c = 0.0174532924).
 
 ### 4.4 Console settings
 
@@ -1070,6 +1124,8 @@ the install.
 | m2Repair_Speed | 0xac8f2c | 1 | 45 |
 | m2CheckExactPath (bool) | 0xac5130 | 0 | — |
 
+REA evidence (4.4): the full settings check in the Conventions section covers every row (all 189 rows of `consts::SETTINGS`). For the 18 task settings the registration stubs were also read here: search_strings ev_ea0c6b16fca21f6e10e567eefaf92efa832c53d5bfcaa7368b2d3f9abde4d0cd; xrefs ev_1f0b1b74e024c4a5c0e9acd56cb80e0bc51e351759c6d947ec47919d5f4f700b (0x86127a), ev_d7c14da32ac5ae5849cbbe53458ea9f3da6ca998657fa4be6d54c4d40d37be3d (0x861aba), ev_9c1e5af88f82e0a628ce11ef6de22b10c5ddfa00db324ae45940f9563e6f12d7 (0x86243a); stub bytes ev_8ef4f033d46c511101b168f0fec2901f4170f288b03c5f24940c413c5e21aecb, ev_d7b72232cb858a1986358f18b2c1b69e7382e0ed783b8404bc0b570f6988e144; default floats ev_1408c5619ddd72d10546e856c1846447bb504fa3e84becbd67c26f95645c3e5d (15, 10, 2), ev_ef0d26b4cec27cbef3d39b7f3d13972105a61dd61aa75625075d32e313bd0acc (20), ev_83921c6d8b08e3a59a0f08f55fe84949c900768d4cc676e0a2ca66c157535d0c (95), ev_aaf440b04cc02a9c9abbc997e5a2a6eb680b035d20f7c32258e05ebcaba837cc (25), ev_ae659f18c258a03599fbe8545d4f39bf3fdc967e468fb79010bcd9b7c550b4b8 (50), ev_4f1e00823c8ae7e926d67d8c676f153494d324a79724dce5627d3bdef423f484 (0.5), ev_0af7e561da75e56bd07678de25adfa6e23df47bc73229392c04743ce87ab073e (12), ev_1ccb0d09a2b088fafb06e93104912ce5c723dc036b562c4adc06a7d819b4b9fb (0.6), ev_e0a742b9a944f8f310945ce829246aaab35cdaa3b58ed5ef2b0b5a9ba9168be2 (5), ev_87574c47b940e867be0891ab4d537335004f6c95bef414aa40d47ab1fe4e5c6e (80). Readers in exe-decomp: 0xac65dc in 0x507f10, 0xac6ac0 in 0x50c790, 0xac7b04 in 0x512b70, 0xac7d88 in 0x514340, 0xac7dd4 in 0x5157e0, 0xac83bc in 0x5179c0, 0xac9a14 in 0x51e700, 0xabf17c in 0x4c52f0; 0xac8f2c only in the bytes of 0x51bb70 (see 4.3). 0xac838c has no reader in exe-decomp [unconfirmed].
+
 ### 4.5 Data
 
 - [O] No `.def` lists tasks. Task-related components: `Behaviour.<Class>`
@@ -1088,7 +1144,11 @@ the install.
   PartyMember (0x4bf3e0, 0x4bf720, 0x4c0260, timer 0x4c00e0): only the
   settings are listed.
 - [U] `Vec2::I` value; CollectLoot facing maths; GoSafety +0x14 mode.
+- [U] ProtectEntity next-point maths 0x5177d0 (two draws, not ported) and
+  where `m2ProtectEntityTask_UpdateTime` is read.
 - CollectDuty / PayDuty / Purchase buying: §7.
+
+REA evidence (4.5, 4.6): no new addresses in 4.5 (install data only). The open items in 4.6 were not checked further; their addresses exist as function entries in exe-decomp (0x50c4d0, 0x50bd70, 0x518300, 0x525400, 0x50ef50, 0x4f8b40, 0x4bf3e0, 0x4bf720, 0x4c0260, 0x4c00e0) [unconfirmed] beyond that.
 
 ## 5. Targets, bounties, purchases and perception
 
@@ -1111,7 +1171,8 @@ Notation:
    - Otherwise each candidate scores `st(TM->vt[3](&id, candidate))`. The store is at 0x427052, and the pair `{f32 allure, entity*}` is 8 bytes.
 3. **Sort.** The list is sorted by allure, highest first (driver 0x427a70; MSVC 8 `std::sort`, see §5.1.1).
 4. **Pick.** The engine walks the sorted list:
-   - If vt[16] (+0x40) is true and `allure <= 0`, the candidate is skipped. Only the 0x6e49c0 prototypes return true; Buff/Heal (0x40a770), PurchaseTask (0x518e50) and 0x50a600 / 0x511ae0 / 0x511900 / 0x515de0 / 0x521590 return false.
+   - If vt[16] (+0x40) is true and `allure <= 0`, the candidate is skipped. A NaN allure is skipped too (the test is `fcomp`, `test ah,5`). Only the 0x6e49c0 prototypes return true; Buff/Heal (0x40a770), PurchaseTask (0x518e50) and 0x50a600 / 0x511ae0 / 0x511900 / 0x515de0 / 0x521590 return false. Which prototype vtables hold the stubs other than PurchaseTask's is [unconfirmed].
+   - With no target manager there is no sort: vt[21] is tried with 100.0 for each candidate in gather order.
    - Otherwise vt[21] (+0x54) tries to create the task, and the first success wins.
 
 Across task kinds, `ChooseBest` (0x427c40) keeps the strictly greatest allure (task+4); on a tie the earlier task stays [O].
@@ -1128,9 +1189,11 @@ MSVC 8 introsort (`_ISORT_MAX` 32):
 
 `sort::msvc_sort` and `sort::insertion_sort` reproduce both paths.
 
+REA evidence (§5.1): exe-decomp 0x4271a0.c, 0x426f90.c, 0x427a70.c, 0x427c40.c, 0x427990.c, 0x4276c0.c, 0x427940.c, 0x427a10.c, 0x6e49c0.c (returns 1), 0x40a770.c / 0x518e50.c / 0x50a600.c / 0x511ae0.c / 0x511900.c / 0x515de0.c / 0x521590.c (return 0). MCP procedure_assembly 0x426f90 ev_43aefa33aa1d8d100734a58d75a665650cde7b544200397268066aee62d103c3 (`fld [0x880a30]` at 0x427142, `fstp` at 0x427052, vt +0x10/+0xc/+0x40/+0x54, TM at +0x30); xrefs 0x518e50 ev_7aa08af4b63b2316e8127a0437d368f59aaacab59161f8d509212f3ba6f5225a (slot 16 of 0x8945ac) and address_name ev_5cbefe968cb9579018aec6696a5998aa41b926167af572998ee67e64474135e3 (`Game::AI::PurchaseTask::vftable`); read_bytes 0x880a30 ev_f28407b2360c7848832b7a6df443923055a7d8f9e726c89a61cb31b8208fae49 (100.0); task-id strings read_bytes ev_8a14e1b08644bcdb850436c1660d14fdba67f25cbd87cdaa6ad848666a2ee6d6 (0x88e170..0x88e20f), ev_3669f9fe743bbb233e3472c057877fd85fe85fee758e4991a7d2cb605521bd38 (0x88cdd4..0x88ce4f), ev_699837a5d50cc59c2743671754eb2e2d28663efc69218e6c58b683c39864980a (0x88dfa4).
+
 ### 5.2 HeroTargetManager
 
-`Game::AI::HeroTargetManager`: vt 0x88e330, base ctor 0x4c45f0, ctor 0x4c2c20, loader 0x4c13d0. It is embedded in `HeroBehaviour` (vt 0x890bf8) at +0x1e4 and returned by vt15. Its owner is at +4 (set by 0x4e5e00) [O].
+`Game::AI::HeroTargetManager`: vt 0x88e330, base ctor 0x4c45f0, ctor 0x4c2c20, loader 0x4c13d0. It is a base of `HeroBehaviour` at +0x1e4: the HeroBehaviour ctor 0x4e6cd0 writes vt 0x890bf8 there (slot 1 = loader 0x4c13d0, slot 3 = Evaluate 0x4c2580, slot 4 = DDA 0x4c2830). That it is returned by HeroBehaviour vt15 is [unconfirmed]. Its owner is at +4 (0x4e5e00 writes HeroBehaviour+0x1e8) [O].
 
 | Offset | Field (def key in `AllureFactors`) | Default |
 |---|---|---|
@@ -1147,7 +1210,7 @@ MSVC 8 introsort (`_ISORT_MAX` 32):
 | +0x3c | `theft_relations` std::map (size +0x40) | empty |
 
 Loader details [O]:
-- Inside `AllureFactors`, the loader skips the keys `dist`, `loot`, `danger_1`, `danger_2`, `flag_attack`, `flag_protect`, `flag_explore`, `building`, `research`, `ord_flag` and `cl_ord_flag`, and the block `relations`.
+- Inside `AllureFactors` (literal `allurefactors`), the loader skips the keys `dist`, `loot`, `danger_1`, `danger_2`, `flag_attack`, `flag_protect`, `flag_explore`, `building`, `research`, `ord_flag` and `cl_ord_flag`, and the block `relations`.
 - Relation blocks are `{"loot_relations" "class" k ...}` pairs, inserted with `map::insert` (0x4c30f0), so a repeated class keeps its first value.
 - The map is ordered by the class tag's name (`std::string operator<`). That order is the order of the f32 products below.
 - DDA 0x4c2830 warns about a relation below 0.
@@ -1213,6 +1276,8 @@ Example (unit test `attack_entity_hand_checked`): cl_dist 3, L 2, target 5 away,
 
 Code: `allure::{HeroAllureFactors, HeroTargetManager, TargetWorld, order_reward, dist2d, danger_of, TaskKind}`.
 
+REA evidence (§5.2): exe-decomp 0x4c2c20.c (nine 1.0 defaults at +8..+0x28), 0x4c45f0.c, 0x4c13d0.c (keys; `cl_*` reads at +8..+0x28), 0x4c0fc0.c, 0x4c12f0.c (flag 0xabf068, path, static 0x9b5384), 0x4c2830.c, 0x4c30f0.c, 0x4e5e00.c, 0x4e6cd0.c, 0x4c4590.c, 0x56a490.c, 0x4c49e0.c, 0x4c4620.c, 0x4c4d20.c, 0x56f0d0.c, 0x56f200.c, 0x4d2960.c, 0x4c1280.c, 0x5575d0.c, 0x654b60.c, 0x4c1de0.c, 0x4c1d70.c, 0x4c1bc0.c, 0x4c1c90.c, 0x571fe0.c, 0x4c1e10.c, 0x4c2050.c, 0x4c2290.c, 0x4c4780.c, 0x4c48b0.c, 0x4c4670.c, 0x4c2580.c. MCP procedure_assembly 0x4c2580 ev_6b4afb3a6dba7d59d0754dfbd1f9a7b59d93504f4ddbbfdde643a4e9eb0f685f (the store pattern of every row of §5.2.3, `fld [0xabf0c8]`), 0x4c1d70 ev_f332a921f6002fdf2f312d60868f0ae9ef53c605b7860823bdbb75abf4905b64 (`fidiv`, `fst` at 0x4c1db4, `0 < u` on the unrounded value), 0x4c49e0 ev_e6d35c806f0ed297ccc99b2b5d3e19867ee10dec13c7c1ce4303250845c4ebab (NaN gives 0); address_name ev_ca43f33a69c6f8fe0c52e817e60d0cb882d71f9f7c26a59fdf08268a635b9226 (0x88e330), ev_a3134cc9d9ea16049cae78cfa17bbd322f3d09b12db93fda05ac647e2089b950 (0x890bf8), ev_9358aa48dbf41af051de268a9e7a45ba0c3236b50f826850e62ab6f7a4ef96e4 (0x88e210), ev_f2bc7970444e048077b8680f60c9f2bb8bf8843476b18d327e797a23a1bf362c (0x89b640 `EntityPrimeCost`); read_bytes 0x890bf8 ev_029d2ec81e87cd5bb93742ef25f7a0a974b10aab8b1faf6509c484daf096115d; xrefs 0x890bf8 ev_4b474537b3fabb08edf5f3736e91d6082195c2bb910182d68db38fe485540d98 and inspect_native_instruction 0x4e6d26 ev_8f18e6438a58f39b6f7c925da8e7159cf07a11dbba4d5ece8752e9fe4a44e3c4; skip-key strings read_bytes ev_66eaccf6a8858f6b62394163aa99d8cb7f52865be27f091ecdc712d5983b6805 (`dist`), ev_6d7de2167297027ad78407353731278770207df45c209541531595b8d122006a (`loot`).
+
 ### 5.3 Other target managers [O]
 
 **Checked at run time** (8.0): 1,628 HeroMonsterTargetManager scores (factors of 101 managers equal the defs), 141 peasant and 250 taxer GoSafety scores match.
@@ -1239,6 +1304,8 @@ Code: `allure::{HeroAllureFactors, HeroTargetManager, TargetWorld, order_reward,
 - Pay/CollectDuty: `T·taxes + st(D·dist·−1)`. T (0x4c4a80) is 10000 when the Home lists the collector, else the building treasury amount (0 without one).
 - GoSafety: `(D·dist)·−1`.
 - No shipped def configures one.
+
+REA evidence (§5.3): exe-decomp 0x4c4410.c, 0x4c3b70.c, 0x4c3a90.c, 0x4c38f0.c, 0x4c3f40.c, 0x4c4010.c, 0x4c4130.c, 0x4c0800.c, 0x4c0900.c, 0x4c0aa0.c, 0x56ba50.c, 0x4c4750.c, 0x4c03f0.c, 0x4c0560.c, 0x4c06c0.c, 0x4c4a80.c. MCP address_name ev_4d5cf61a355887529ccec809e0699042c93074ee41c61471c0c4460ee02f9109 (0x88e448), ev_82d0343f089d5afeca858fa810f4c59d123740d519dd6e6b0f0b131b8318fc18 (0x88e408), ev_6d2a49328f80dd76feef5d6f5b87920d081572971c940cea00b7a910c6234a0c (0x88e07c), ev_d9f60ad0cfcac32423ad31584374428ac17c2ce65262e3c32692863a12db9627 (0x88dfc4); read_bytes 0x882d9c ev_cd1c47226412e3b1d49527bbe1510c187d329f70039750dc16bd9ce0edc6d3d8 (1000.0). The run-time counts are oracle checks, not REA claims.
 
 ### 5.4 Bounty flags
 
@@ -1301,7 +1368,8 @@ SetFearFlagAction 0x595180 works the same way. ChangeOrderAction 0x5962b0 also g
   bounds test, not a centre distance [O call, U inclusion rule]; `economy::rewards::prize_recipients`;
 - whose diplomacy code to the target equals the code;
 - with Unit+0x18 == 0, i.e. not inside a building [I];
-- alive (UnitDeath+0x18 ≠ 0).
+- alive (UnitDeath+0x18 ≠ 0);
+- not the target itself, and carrying the class tag at 0xacb734 (the hero tag [I]).
 
 The order follows the spatial query [U].
 
@@ -1337,16 +1405,18 @@ The order follows the spatial query [U].
 
 **Guard radius** (0x502a90, ProtectQuest): `m2ProtectFlag_GuardRadius`, ×1.5 for buildings; 0x429710 uses the ring `[0.85 r, r]`.
 
-**FlagsObserver** (scene extender "FlagsObserver" @0xacc3e4, vt 0x89e5a4, handler 0x596a00):
+**FlagsObserver** (scene extender "FlagsObserver" @0xacc3e4, vt 0x89e5a4, handler 0x596a00). The handler uses this+0x18 / +0x30 / +0x48; the offsets below assume the handler's `this` is obj+8 [unconfirmed]:
 - fear list obj+0x20 (0x6ad151 add, 0x6ad152 remove);
 - order flags obj+0x38 (0x6ad154 / 0x6ad155);
 - explore list obj+0x50 (0x6ad157 / 0x6ad158).
 
 Code: `flags::{OrderInfo, Order, OrderFlag, FearFlag, ExploreFlag, FlagsObserver, Treasury, add_rule, can_place_order, can_place_flag, gold_taken, split, attack_payout, protect_day_tick, guard_radius}`.
 
+REA evidence (§5.4): exe-decomp 0x596cc0.c, 0x450180.c, 0x450350.c, 0x4504a0.c, 0x450260.c, 0x450890.c, 0x450970.c, 0x450660.c, 0x429370.c, 0x6572c0.c, 0x4d0db0.c, 0x4d09a0.c, 0x594a60.c, 0x4d0ab0.c, 0x595180.c, 0x5962b0.c, 0x598160.c, 0x599a20.c, 0x597af0.c, 0x595cd0.c, 0x5975e0.c, 0x4e3080.c, 0x597280.c, 0x598620.c, 0x5984e0.c, 0x572280.c, 0x597000.c, 0x5970f0.c, 0x4e30b0.c, 0x598480.c, 0x4d08a0.c, 0x597d10.c, 0x597730.c, 0x599e40.c, 0x599c80.c, 0x599e90.c, 0x599ba0.c, 0x504520.c, 0x59a670.c, 0x59a780.c, 0x59a540.c, 0x502a90.c, 0x429710.c, 0x596a00.c. MCP address_name ev_6e9bf8f158b6dae25bce28ab6ca11d97836ac710b870822fc68d931a07e73ca2 (0x886e94), ev_24ed55885af71a76c9e2cdf481ab3d4eb2b0464cd0a696ca9c29bbe0f0a9d999 (0x886edc), ev_3a098dee80c1aa6c510902617c77152951ddf7a3b2dbc8e89e051822eca820f4 (0x89e5a4); read_bytes 0x880a30 ev_f28407b2360c7848832b7a6df443923055a7d8f9e726c89a61cb31b8208fae49 (100.0), 0x881a90 ev_0caa70cd220db4a6a859e30eaaa80dd6d52f31679e993b598ca93741866521f2 (0.01); procedure_assembly 0x4e3080 ev_947f55c8aca48fc4c9cfbc35bd87d2a7e40240f278da3f004557b5f35d147603 (`fld [0xac4d24]`). The scene.dll `_IntersectMain` rule and the map/run-time counts are not REA-checked here.
+
 ### 5.5 Purchases [O]
 
-`Game::AI::Purchaser` (vt 0x892350, ctor 0x4fae70, loader 0x4fa780) sits in HeroBehaviour+0x90 and is returned by vt14. Its arrays have 21 slots; slot 20 means "none".
+`Game::AI::Purchaser` (vt 0x892350, ctor 0x4fae70, loader 0x4fa780) sits in HeroBehaviour+0x90 (ctor 0x4e6cd0). That HeroBehaviour vt14 returns it is [unconfirmed]. Its arrays have 21 slots; slot 20 means "none".
 
 | Offset | Array | Meaning |
 |---|---|---|
@@ -1395,6 +1465,8 @@ The loader's normalisation is assumed to be the same idiom [I].
 
 Code: `purchase::{Purchaser, Wealth, actual_shares, normalise, shop_category, pick_upgrade, TYPE_NAMES, LEVEL_NAMES, LEVEL_WEIGHTS}`.
 
+REA evidence (§5.5): exe-decomp 0x4fae70.c (21 levels of 4, zeros after), 0x4fa780.c, 0x4fb020.c, 0x4fb780.c (0xac518c), 0x4fb8d0.c, 0x4fbce0.c, 0x4ffb70.c, 0x4fe3e0.c, 0x4fbf00.c (categories, 0x4fcd80 / 0x4fad90 calls), 0x58bfe0.c, 0x5194f0.c, 0x5192f0.c, 0x4e6cd0.c (+0x90). MCP procedure_assembly 0x4fb8d0 ev_fc3b86086111d8c33abe6264006db7e3abeb36024cf10c1414d96f03bdf7907d (sum in the register, skip when ≤ 0 or NaN, unrounded `inv`, 21 stores); address_name 0x892350 ev_988147bc4d627b557c2a9f5a02bb46c43086584c102ce0741de347e7279b7996; read_bytes 0x9b6930 ev_3ea5a1795c831c203f3323f25972925da8ec5d8a192f43c07e686f523d20e86f (1, 0.75, 0.5, 0.25, 0).
+
 ### 5.6 Sensor (`m2sensor`) [O]
 
 `Game::AI::Sensor`: vt 0x8959cc, ctor 0x52a690 (0xb0 bytes), factory 0x52b7b0, load 0x52b860 → 0x52aba0.
@@ -1426,6 +1498,8 @@ Shipped `ViewRadius` values over 176 sensor defs: 10 ×42, 20 ×16, 25 ×46, 30 
 
 Code: `sensor::{Sensor, Visor, VisorKind, SensorLists, SensorWorld, collect, SENSOR_PERIOD}`.
 
+REA evidence (§5.6): exe-decomp 0x52a690.c (+0xa8 = 100, +0xac = 0.5), 0x52b7b0.c (new 0xb0), 0x52b860.c, 0x52aba0.c, 0x52a3d0.c, 0x52b730.c, 0x52a840.c, 0x52a750.c, 0x42a7d0.c, 0x42a6c0.c, 0x429f40.c, 0x42a040.c, 0x42a100.c, 0x42a330.c, 0x42b570.c, 0x42a650.c, 0x557310.c, 0x466320.c. MCP procedure_assembly 0x52a9b0 ev_78c82f8c871d2adc474dd928c3e016f27561a02fee822b826c195580cfc4dd25 (`fld [0x880130]`, notify 7, owner+0xb4 bit 8); read_bytes 0x880130 ev_4f1e00823c8ae7e926d67d8c676f153494d324a79724dce5627d3bdef423f484 (0.5); address_name 0x8959cc ev_7252184daa0a0a1c3e4b93c17fcf24053f81b23bcd0ff855b4e94d254d13f4da; `m2Sensor_ViewSosRadius` string 0x895a84 ev_438f1090b84194458698a383c6dde3ee2a6fdd11099615d5093648009536ba3a and its static init (`mov byte [0xacaab4], 0` at 0x86267f) read_bytes ev_13d9764bc074767d2116ac33dacac381641bf4deb584aaf55a879f98ce003aee. That 0xacaab4 has no other reader was not re-checked with xrefs [unconfirmed].
+
 ### 5.7 Safety field [O]
 
 `Game::AI::SafetyField` is a scene extender ("safety_field" @0xac51c4; vt 0x892a4c, factory 0x501e10, 0x3c bytes, ctor 0x500c40).
@@ -1437,12 +1511,12 @@ Code: `sensor::{Sensor, Visor, VisorKind, SensorLists, SensorWorld, collect, SEN
 | +0x20 | ny | 32.0 |
 | +0x24 | cw | 1.0 |
 | +0x28 | ch | 1.0 |
-| +0x2c | W | set at init |
-| +0x30 | H | set at init |
-| +0x34 | initialised | |
-| +0x38 | timer | |
+| +0x2c | W | ctor 1.0, set at init |
+| +0x30 | H | ctor 1.0, set at init |
+| +0x34 | initialised | 0 |
+| +0x38 | timer | 0 |
 
-- The .mi block `safety_field` (loader 0x4ffef0) has `widthresolution`, `heightresolution`, `widthcellspacing` and `heightcellspacing`. All 58 shipped maps use 32×32; the spacing values (e.g. 7.78625) are overwritten at init.
+- The .mi block `safety_field` (loader 0x4ffef0) has `widthresolution`, `heightresolution`, `widthcellspacing` and `heightcellspacing`; the loader also accepts and skips `timer` and `updateperiod` sub-blocks. All 58 shipped maps use 32×32; the spacing values (e.g. 7.78625) are overwritten at init.
 - A grid is a kingdom tag plus `trunc(nx)` rows of `trunc(ny)` cells, indexed `[ix][iy]`. Event 0x6ad079 adds a grid (0x500d60, appended) and 0x6ad07a removes one (0x500bf0).
 
 **Quant** 0x501160 runs on a Periodic timer of `m2SafetyField_UpdatePeriod` (doc 1.12). The first poll starts at a random phase, which is one synced draw, and fires. On each fire:
@@ -1476,11 +1550,13 @@ Code: `sensor::{Sensor, Visor, VisorKind, SensorLists, SensorWorld, collect, SEN
 
 The order in which emitters run follows the event router [U]. It matters only for rounding when powers are not integers.
 
-Code: `safety::{SafetyField, SafetyFieldDef, SafetyEmitter}`.
+Code: `safety::{SafetyField, SafetyFieldDef, SafetyEmitter}`. `SafetyField::new` now starts W and H at 1.0 like the ctor (test `safety::tests::ctor_defaults_before_init`).
+
+REA evidence (§5.7): exe-decomp 0x500c40.c (ctor: +0x1c/+0x20 = 32, +0x24..+0x30 = 1.0, +0x34 = +0x38 = 0), 0x501e10.c (new 0x3c), 0x4ffef0.c (keys and the skipped `timer` / `updateperiod`), 0x500d60.c, 0x500bf0.c, 0x501160.c, 0x501110.c, 0x5010b0.c, 0x500bb0.c, 0x500000.c, 0x500200.c, 0x500830.c, 0x502630.c (new 0x2c), 0x5020c0.c, 0x502140.c, 0x5023e0.c, 0x502320.c, 0x5022d0.c. MCP address_name 0x892a4c ev_f75166f8ca07554bf9ac8cd93ec76666bef004a765a252dc7bbee13fd54a5ef0, 0x892b20 ev_a0660066e5c2e7a56eb4fbcb089ec70e18c5534137733ec0b4da3c28a6a97325. The map counts are data checks, not REA claims.
 
 ### 5.8 Settings used here
 
-The value is at object+0x2c.
+The value is at object+0x2c; the addresses below are those value fields, and the code reads them directly. Each default is stored by the setting's static initialiser (a `fld [const]` / `fstp`, or a `mov` for ints and bools).
 
 | Setting | Address | Type | Exe default | m2gameconst.con |
 |---|---|---|---|---|
@@ -1500,6 +1576,16 @@ The value is at object+0x2c.
 | m2SafetyField_UpdatePeriod | 0xac51c0 | f32 | 2.0 | — |
 | m2Sensor_ViewSosRadius | 0xacaab4 | bool | 0 | — (unused) |
 | m2PurchaseMovement_BuyingTime | 0xabf17c | f32 | 2.0 | 7.0 (§4) |
+
+REA evidence (§5.8, exe defaults only; the .con column is shipped data): static initialisers read with MCP read_bytes.
+- Present-prize unit (init 0x85f79a, name xref ev_3d402064cbf786dbd3d07fdf9e5dab3dad0fb1f0462f6ec535f67d1583168029, string search ev_07c342dcd58cf8385ca0027d906a54f67f7f5f8c4820e0c9ed9651ffed226cdb, resolve ev_f988ee843060adb1fb08cc2da56dedcb63e35392a436c424e16598c2105e868c, inspect ev_de6198b1cc65d407d1e8ac86405604bb894ee771d87908643a8549b4942dbeaf, bytes ev_4560d727579eb1b66dbdda4c105fdca27aa78e38139160e7412eeb1ea61ed9fa, ev_a35a27c8119fdf7c87054804e3af586977cc85f472fb9b5abf766c49d6d4516c): 0xac4d24, 0xac4d84, 0xac4db4 ← [0x87ff78] = 10.0 (ev_36ebe72de0eefb9ae8796a069e53844f677ade09cfa3fd1692f14cefa00c9e68); 0xac4d54 ← [0x88d8a8] = 20.0 (ev_ef0d26b4cec27cbef3d39b7f3d13972105a61dd61aa75625075d32e313bd0acc).
+- Target-manager unit (init 0x85e0ea; search ev_6bde580b4fe328e9878eb1d8300e2780ddfd2cdb580e1118c10586c11314a2ac, xref ev_a909677bef6323a36601484a2502ebb857e1737bf816e68d326dce0232b4dac2, bytes ev_1b3345b8ad19e8e47b0fceb1f498e76b2fa5168a17ebb5d4532c0f136a95d8de): 0xabf098 ← [0x88db54] = 1.2 (ev_6f5a22a828f795d7000a7eaa3f0c495c85cb263bece81c6c6750f18c9fa5ab41); 0xabf0c8 ← [0x882b6c] = 50.0 (ev_ae659f18c258a03599fbe8545d4f39bf3fdc967e468fb79010bcd9b7c550b4b8); 0xabf13c ← `mov 0x14`.
+- 0xabf17c ← [0x87ff7c] = 2.0 (init bytes ev_7c9600f95aa3a1dffd53c92e182db1bcc5189aa85bd7b37d153063a7f77bdc41; constant ev_c1747a963cf59eb3f72ffe0fab540f2728196d2612db541910575d94b77054a6).
+- Flag periods (init 0x85ef4a; search ev_929f2953009181eefdc33e3db011a305fc5c7f0c348dd045f0a5820325126e94, xref ev_08cf2ace54ddb250562bd56bad87271ed1a7f3e2cad4f4d1291415427c5d131a, bytes ev_5fe7c15a1d71c7127297709514b8b84e22cec72453020fd3653e63a6ff3f8b4f): 0xac051c and 0xac054c ← `mov 2`.
+- Fear emission (init 0x86ad4a; search ev_fdad027d3886e817c5ce5332269b3ff2a31c6899eeee47d953390cae4c7fdfb7, xref ev_4d952e58232c332d5974eca3f5351ab44ca2a338a70b5f8e5df74bf63e2a9f80, bytes ev_33de9e8522f5b3f462878ff923874db84077a2d1c3c791264eb0d672ddb04ed9): 0xacc464 ← [0x880a34] = 0.2 (ev_7e67c76b3d8287df6826c2389341e783e2d7f9cc0974fb9b4d2f23b5fe0d4ee9); 0xacc494 ← [0x8829a8] = 12.0 (ev_0af7e561da75e56bd07678de25adfa6e23df47bc73229392c04743ce87ab073e).
+- Action cost and safety period (init 0x860f2a; search ev_671e21aadef0dd9e938887c4ead329c54c5a9318801decb4246e297e999f858f, xref ev_4dd5051460e9442617bdbe94acdfcee194a94d4c8133e7febaa0f204c17c03ae, bytes ev_4565ed7bbef6b99ebefee6f4237085ef7e5d9a7d86729eeb87c1774761f837bc): 0xac518c and 0xac51c0 ← [0x87ff7c] = 2.0.
+- 0xac521c ← [0x88d8a8] = 20.0 (bytes ev_cb3ffbc63c0d5020e2a9a89ada993b8c2dd00e7e84380128451ab8c209cf9a47).
+- 0xacaab4 ← `mov byte 0` (bytes ev_13d9764bc074767d2116ac33dacac381641bf4deb584aaf55a879f98ce003aee).
 
 Code: `consts::Settings::{DEFAULTS, SHIPPED, apply_con}`. The install test checks that applying the shipped .con to the defaults gives exactly `SHIPPED`.
 
@@ -1539,7 +1625,7 @@ Sections 6.10 to 6.12 summarise the guards, spawn and hire modules; their full n
 
 | setting | address | compiled | shipped .con | reader |
 |---|---|---|---|---|
-| m2Repair_Speed | 0xac8f2c | 1.0 | 45 | RepairBuildingTask 0x51bdf4 |
+| m2Repair_Speed | 0xac8f2c | 1.0 | 45 | RepairBuildingTask, `fmul` at 0x51bdf2 |
 | m2MagicRepair_Speed | 0xacb19c | 30.0 | 15 | Building quant 0x549af5 |
 | m2Repair_DeltaMood | 0xacb16c | 50.0 | 20 | 0x543c50, 0x543c89 |
 | m2Building_CanBeAttacked | 0xacb1cc | 30.0 | 12.0 | Building notify 9, 0x54b103 |
@@ -1547,15 +1633,26 @@ Sections 6.10 to 6.12 summarise the guards, spawn and hire modules; their full n
 | m2BuildingSOSTime | 0xacb0ac | 20.0 | 12 | 0x54b4db |
 | m2BuildingSOSCounter | 0xacb0dc | 2 | 2 | `idiv` at 0x54b147 |
 | m2BuildingsDistance | 0xabf310 | 1.5 | 0.8 | placement 0x4c9d30, 0x4ca090 |
-| m2SpecialBuildingZoneWidening | 0xabf370 | 1.0 | 1.4 | no reader found (init 0x85e703) |
+| m2SpecialBuildingZoneWidening | 0xabf370 | 1.0 | 1.4 | no reader (only xref is the init store at 0x85e701) |
 | m2UnitUpgradeDelay | 0xacba5c | 1.0 | 0.5 | 0x5817c0 (hire) |
 | m2Brownie_UnhappyTime | 0xabf2dc | 60.0 | - | Brownie quant 0x4c91b3 |
 | m2GrassRemoveAreaScale | 0xacb10c | 0.5 | - | 0x545980 |
 | m2GrassRemoveProb | 0xacb13c | 30.0 | - | 0x545980 |
-| m2DefaultUpgradedUnitTreasures | 0xacb5c4 | 100 | 600 | economy |
+| m2DefaultUpgradedUnitTreasures | 0xacb5c4 | 100 | 600 | DelayedUnitUpgrade 0x564720 (economy) |
 
 `BuildingSettings::default()` uses the shipped values; `compiled()` uses the exe defaults.
 The spawn finder has its own settings struct (`spawn::finder::FinderSettings`).
+The "compiled" column is [unconfirmed]: the static initialisers that store these values (for
+example 0x85e701 `fstp` into 0xabf370) are not inside any Ghidra procedure, so the loaded
+constant is not shown.
+
+REA evidence: exe-decomp 0x51bb70.c, 0x549820.c, 0x543c40.c, 0x543c70.c, 0x54b080.c, 0x4c9150.c,
+0x545980.c, 0x5817c0.c, 0x564720.c, 0x4c9d30.c, 0x4ca090.c (each names its setting);
+MCP inspect_native_instruction ev_9c44dbdcb2d63c93c2b9c05c13477ac44c5178335b24bc8a7cfca495e9851656
+(0x51bdf2 `fmul [0xac8f2c]`), ev_aff0f141eddf81cb608d37ab672b0ea682c7b5401cbe1ffda452b0acb49f7ce2
+(0x54b4db `fld [0xacb0ac]`), ev_726ba676cb7a37a8b88ce7f8eb53062d63e5551d41e2e77d3a7c24d2ad82e290
+(0x85e701); xrefs ev_af5be6988823e9561549448b9d04af6990bb379964fb48681ea44c8c7ebc38a4 (0xabf370: only
+0x85e701).
 
 ### 6.2 The Building extender (module `building`, loader in `defs`)
 
@@ -1585,6 +1682,12 @@ DDA_Handle 0x545f80 is only the debug inspector. Its predicates are the ones use
 built = !in_build; constructing 0x544290; upgrading 0x544400; damaged 0x5442b0; current
 upgrade 0x543a40 = Upgrades+0x208. [O]
 
+REA evidence: exe-decomp 0x546c90.c (vtable `Game::Building::vftable` at +0x20, +0x80 = 1, +0x81 = 0,
++0xc4 = -1.0, +0xf8 = 24.0, +0xfc, +0x134, +0x138, +0x13c), 0x413630.c (BuildingLogic part: +0x50 = 5,
++0x74 = 1 at Building offsets), 0x548100.c, 0x545f80.c, 0x544290.c, 0x544400.c, 0x5442b0.c, 0x543a40.c;
+MCP address_name ev_aae269cfbdd5f424485e1d952a257c907a8ab5a48bcfcc137f9d6a63f8b84bb7 (0x897750 =
+`Game::Building::vftable`).
+
 ### 6.3 How a placed building gets built
 
 1. **Purchase** (economy owns it): BuyBuildingOrderCallback 0x586580 raises event
@@ -1600,7 +1703,9 @@ upgrade 0x543a40 = Upgrades+0x208. [O]
    traced [U]; health comes from the RPG row named in `{"Health" {value_new {rpg_building}}}`.
 3. **Construction progress is health.** There is no separate progress value. Each
    repairing peasant adds `f32(delta * m2Repair_Speed)` per quant through Health.Add
-   (0x443070: f32(value + amount), then the clamped store 0x442f50), as long as
+   (0x443070 -> 0x443010: f32(value + amount) clamped by 0x442f50 on a copy of the bounds;
+   then SetValue 0x56d260 stores it, again through 0x442f50, unless Health +0x2d or +0x2e is
+   set, and raises event 0x6ad122 with the change), as long as
    `max > value` (RepairBuildingTask 0x51bb70, asm 0x51bdea..0x51bdfb; owned by "tasks").
    At 45/s with n peasants the time is about `(max - start) / (45 n)` seconds, quantised
    per quant (`building::quants_to_complete`). [O]
@@ -1617,14 +1722,26 @@ upgrade 0x543a40 = Upgrades+0x208. [O]
    finished; the jailer listens) is raised, bit 0x2 of an extender's +0x28 is cleared (index
    0x4f8b40), and Upgrades 0x53b720 applies the slot of the level just built (§6.7). [O]
 
+REA evidence: exe-decomp 0x586580.c (events 0x6ad1f2, 0x6ad10d), 0x547850.c (0x6ad106, 0x6ad107,
++0xb4), 0x546e00.c, 0x54e8b0.c, 0x51bb70.c, 0x443070.c, 0x443010.c, 0x56d260.c, 0x549820.c (0x571fe0
+tag test, `delta * [0xacb19c]`), 0x547a30.c, 0x544420.c (0x6ad110), 0x53b720.c; MCP
+inspect_native_instruction ev_9c44dbdcb2d63c93c2b9c05c13477ac44c5178335b24bc8a7cfca495e9851656
+(0x51bdf2 `fmul [0xac8f2c]`).
+
 ### 6.4 Building state (0x5448e0) and notify 0x5d
 
 The tests run in this order [O]: in_build and level > 0 -> 4 Upgrading; !in_build and
-hp >= 95 -> 0 Ready; in_build -> 1 Constructing; 5 <= hp < 95 -> 2 Damaged; hp < 5 -> 3
-Ruined; otherwise 5 (NaN health). The quant 0x549820 compares the new state with +0x50. On a
-change it sends notify 0x5d {old, new} to the owner and to the entities of two lists of
-another extender (index 0x429310, lists +0x24 / +0x3c), stores +0x50, and starts effects for
-states 1 and 4 (0x5431f0). `building::building_state`.
+hp >= 95 -> 0 Ready; in_build and level == 0 -> 1 Constructing; then, only for a building
+that is not in_build or has level > 0: 5 <= hp < 95 -> 2 Damaged; hp < 5 -> 3 Ruined;
+otherwise 5 (NaN health, no Health, or in_build with a negative level). The quant 0x549820
+compares the new state with +0x50. On a change it sends notify 0x5d {old, new} to the owner
+and to the entities of two lists of another extender (index 0x429310, lists +0x24 / +0x3c)
+and stores +0x50. The building's own notify handler 0x54b080 passes 0x5d to 0x5431f0, which
+starts or stops effects (0x71bb70) for states 1 and 4. `building::building_state`.
+
+REA evidence: exe-decomp 0x5448e0.c, 0x542f10.c, 0x544290.c, 0x5442b0.c, 0x544380.c, 0x543a40.c,
+0x549820.c, 0x54b080.c, 0x5431f0.c. Corrected on 2026-12-23: Constructing tests level == 0 (was
+"in_build -> 1"), and the effect start sits in the 0x5d handler, not in the quant.
 
 ### 6.5 Health-percent pipeline (0x549820 per quant; 0x548fc0 on a hit)
 
@@ -1667,6 +1784,12 @@ So every quant in which a building's health percent moves (construction, repair,
 construction, damage) uses three synced draws. Which entities run the per-quant part depends
 on a scene flag (entity +0xb4 bit 20) [U].
 
+REA evidence: exe-decomp 0x549820.c (gate `+0xb4 >> 0x14 & 1`; +0x80 -> 0x546400; `1e-06` change
+test; 0x547320, 0x542af0, then 0x542f80; `pct < [0x9b92c8] <= last` with +0x13c and +0x81; 0x547eb0 /
+0x547a30 / 0x5485c0 and the +0xc0 store), 0x542f80.c (three draws, `5 - %10`, `-5 - %10 %5`,
+threshold 0x9b92c4), 0x548fc0.c, 0x547320.c, 0x71bc50.c; MCP read_bytes
+ev_64e2d4a7a3a8aca3189b1a344e55c50a602a7f519c4210a125a89b7aa6ce9c8e (0x9b92c4 = 0x2edbe6fe, 1e-10 as f32).
+
 ### 6.6 Attackability, SOS, hits
 
 - Notify 9 (quant), 0x54b0f4 [O]: `can_attack` becomes true once health percent is strictly
@@ -1676,12 +1799,25 @@ on a scene flag (entity +0xb4 bit 20) [U].
   non-zero). If the hit had an attacker, `hits += 1`. When `hits % m2BuildingSOSCounter == 0`
   (C remainder; the game would divide by zero with 0) and health percent is below
   m2BuildingSOS (or NaN), the SOS runs over the units inside the building (list at extender
-  0x4d3550, +0x9c..+0xa0). Depending on each unit's relation to the building's guild, it
-  either gets the tag "test_fearless" and a perk (0x66dfc0, notify 0x54b9d0; console text
-  "Ferlesses unit in building") so it leaves and fights, or gets a ProtectEntityTask with
-  arguments (f32 bits 0x41233334 = 10.200001, 12.0, m2BuildingSOSTime) [O order, I meaning].
-  `building::SosCounter`, `sos_protect_task_args`.
+  0x4d3550, +0x9c..+0xa0). Only heroes (0x572060) with a Unit extender (0x415590) take part.
+  Three cases, by the Unit fields that point at a building (compared by entity id +0xa8):
+  if Unit +0x50 is this building, the hero gets the tag "test_fearless" and a perk (0x66dfc0,
+  notify 0x54b9d0; console text "Ferlesses unit in building") so it leaves and fights; else
+  if Unit +0x58 (owner building) is this building and its AI extender (0x48b090) has +0x64
+  set, it gets a ProtectEntityTask with arguments (f32 bits 0x41233334 = 10.200001, 12.0
+  from 0x8829a8, m2BuildingSOSTime) [O order, I meaning]; otherwise it is sent notify 0x48
+  with the building (0x54b9b0 / 0x54b980) [U meaning]. `building::SosCounter`,
+  `sos_protect_task_args` (the per-hero cases are not modelled).
 - Destruction: BuildingDeath (vt 0x8988d0) and 0x547eb0 [O names only; not traced further].
+
+REA evidence: exe-decomp 0x54b080.c (case 9: `[0xacb1cc] < pct` sets +0x75, then 0x549820; case
+0x47: 0x548fc0, +0xfc counter, `% [0xacb0dc]`, `pct < [0xacb07c]`, the three hero cases),
+0x54b9b0.c, 0x54b980.c; MCP inspect_native_instruction
+ev_aff0f141eddf81cb608d37ab672b0ea682c7b5401cbe1ffda452b0acb49f7ce2 (0x54b4db `fld [0xacb0ac]`), read_bytes
+ev_eaea5a2bb412ee4bc4f99078205ce61e1e6ea92420bd9e1b90c668a66fc60faa (0x54b4a8..: SOSTime, then
+`fld [0x8829a8]`), ev_0af7e561da75e56bd07678de25adfa6e23df47bc73229392c04743ce87ab073e (0x8829a8 =
+12.0); address_name ev_859d4ec73e50721085921a027343153da3d287072ae060823a5e45cbf0216c64 (0x8988d0 =
+`Game::BuildingDeath::vftable`).
 
 ### 6.7 Upgrades (module `upgrades`)
 
@@ -1695,9 +1831,10 @@ most 5 slots. In the install, 97 defs have an Upgrades node: 61 are empty, 17 ha
 - **Max level** 0x53bb40: `max_upgrade` if it is not -1 (capped at the slot count); else,
   if the scene's UpgradesLimitations extender (0xacadcc; 0x53ca40 / 0x53cad0) gives a limit
   L, `min(slots, L - 1)`; else the slot count. [O]
-- **Check** 0x53bc70 / 0x53b180 [O]: at max -> 1; not ready while the pay flag +0x20c is set
-  -> 5; owner without kingdom -> 2; cannot afford (0x4b1220) -> 3; event 0x6ad115 vetoed ->
-  4; else 0.
+- **Check** 0x53bc70 / 0x53b180 [O]: at max (max <= current, unsigned) -> 1; not ready while
+  the pay flag +0x20c is set -> 5. Then 0x53b180 gets the pay flag: only when it is set,
+  owner without kingdom (nationality +0x2c clear) -> 2 and cannot afford (0x4b1220) -> 3.
+  Event 0x6ad115 is always raised; a veto gives 4 only when the pay flag is set. Else 0.
 - **Start** GotoNextUpgrade 0x53bcf0 [O]: max health += slot[current].health (0x53b750 ->
   SetMax 0x56d5b0; the value stays, so the percent drops); announced (+0x204) = 0; subscribe
   to the 0.5 s infrequent quant (0x48f450); pay (0x53b270 -> 0x4b1280); current += 1. Then
@@ -1719,6 +1856,13 @@ most 5 slots. In the install, 97 defs have an Upgrades node: 61 are empty, 17 ha
   `Upgrades::building_value`. The city value 0x538690 adds these into an f32 over the
   BuildingObserver list (`spawn::prereq::city_value`).
 
+REA evidence: exe-decomp 0x53b800.c, 0x53afc0.c, 0x53bb40.c (+0x210, scene extender 0xacadcc,
+`L - 1`), 0x53bc70.c, 0x53b180.c (pay flag argument, 0x6ad115), 0x53bcf0.c (0x5467f0, 0x48f450),
+0x53b720.c, 0x53b2e0.c, 0x53af10.c (0x6ad114), 0x53b6d0.c, 0x543a90.c, 0x538690.c; MCP address_name
+ev_a3e2ec5b71d077306fbe02b9fc8900a9681d30cfec4e8b62a1a34e37fb13e1c7 (0x896d54 = `Game::Upgrades::vftable`).
+Corrected on 2026-12-23: the kingdom, cost and veto results apply only with the pay flag
+(`Upgrades::check`).
+
 ### 6.8 Grass removal at construction (0x545980): synced draws
 
 This is called on the spawn path (0x547850 -> 0x546e00 -> 0x54e8b0 -> 0x545980) when the
@@ -1733,6 +1877,13 @@ when that percent is below m2GrassRemoveProb (30) [O except the 0.5 factor].
 grid (cell size at grass manager +0x10), so a native port needs the grass map or must
 reproduce the cell count; the cell walk itself is not modelled.
 
+REA evidence: exe-decomp 0x545980.c ("Construct" zone via 0x42ffe0, `* [0xacb10c]`, cell size
++0x10, the inner/outer box tests, the inline draw, `_ftol` 0x7f3840, `< [0xacb13c]`; Ghidra keeps
+0.5 in an x87 register through the loop), 0x54e8b0.c, 0x546e00.c; MCP read_bytes
+ev_9cfdc72022945774b3ac112de592ac26f8235a7349ae3464364e46adf9012c4c (0x545cc4: LCG step, `shr 8`,
+divide by 200 through `mul 0x51eb851f` and `imul 0xc8`, `fimul` of the remainder into ST0, `_ftol`,
+`fcomp [0xacb13c]`).
+
 ### 6.9 Brownie (building mood, Game::Utils::Brownie at Building +0x28)
 
 Ctor 0x4c8f00 [O]: mood 80, lower bound 0, no upper bound, scale max 100, factor 1.0.
@@ -1745,6 +1896,11 @@ Ctor 0x4c8f00 [O]: mood 80, lower bound 0, no upper bound, scale max 100, factor
   m2Repair_DeltaMood) and factor = f32(factor x k); factor snaps to 1.0 when within 0.01
   (0x4c8df0). 0x543c40 (from 0x4e4cf0) only adds the delta. With no upper bound the mood can
   pass 100 while repairs continue. Who reads the mood is [U]. `building::Brownie`.
+
+REA evidence: exe-decomp 0x4c8f00.c (`Game::Utils::Brownie::vftable`, +8 = 80.0, +0xc = 0, +0x10 =
+100.0, lower-bound flag 1, upper-bound flag 0, +0x18 = 1.0), 0x4c9150.c (skip when +0x50 == 5,
+`|1 - hp/max| <= 1e-05` -> 100, else `mood - (+0x10 / [0xabf2dc]) * factor * delta * f`, store
+0x442f50), 0x549820.c, 0x543c70.c, 0x543c40.c, 0x4c8df0.c, 0x51ba60.c, 0x4e4cf0.c.
 
 ### 6.10 Guards, jailer, sewers, graves, parts builder, KingdomAI (module `guards`)
 
@@ -1759,6 +1915,8 @@ Full notes in §6.16. Highlights:
   spawn prerequisite `dead_heroes` (0x686d40: `min <= count < max`).
 - PartsBuilder is the tavern's party state.
 - KingdomAI (0x674a00) is an off-by-default debug bot that uses the non-synced `xRnd::std`.
+
+REA evidence: see §6.16.
 
 ### 6.11 Spawning (module `spawn`)
 
@@ -1777,6 +1935,8 @@ Full notes in §6.17. Highlights:
 - City value 0x538690 is `f32` accumulation of each owned building's value (§6.7)
   over the BuildingObserver list; the prerequisite passes when `Min <= v < Max`.
 - Owner killed (notify 0x50): one draw picks a postspawn unit program.
+
+REA evidence: see §6.17.
 
 ### 6.12 Hiring, production, residents, research (module `hire`)
 
@@ -1798,6 +1958,8 @@ Full notes in §6.18. Highlights:
   sequence), TemporaryActionHolder, and research (inventions graphml: 156 entries, 30
   edges; CanInvent 0x642170 requires level <= Upgrades+0x208 + 1).
 
+REA evidence: see §6.18.
+
 ### 6.13 Passage-cost areas of buildings (for m2_sim::cost)
 
 No building component gives a passage cost as a number. What the defs give [O data, I use]:
@@ -1818,6 +1980,9 @@ No building component gives a passage cost as a number. What the defs give [O da
 - The spawn place finder tests building OBBs against a disc (0x5387c0) and sewers within
   Remoutness (0x53cdd0); see §6.17.
 
+REA evidence: exe-decomp 0x4c9d30.c, 0x4ca090.c (both name 0xabf310), 0x53ade0.c, 0x546e00.c,
+0x5387c0.c, 0x53cdd0.c. The def contents above are shipped data, not RE claims.
+
 ### 6.14 Synced RNG draws in this area
 
 1. Building quant 0x549820, when the health percent moved: first the effect-variant draws
@@ -1835,6 +2000,15 @@ No building component gives a passage cost as a number. What the defs give [O da
    EntitySpawner spawn on its origin). No draws in the production queue, seller, KeepPopulation,
    PopulationManager, Home, DelayedUnitUpgrade, the action holder or research.
 
+REA evidence: inline LCG steps (`* 0x7ff8a3ed + 0x2aa01d31` on `randomizer_exref`) in exe-decomp
+0x542f80.c (3), 0x545980.c (1 per margin cell), 0x421ac0.c (2), 0x56e280.c, 0x527d50.c, 0x687d40.c,
+0x68fe30.c, 0x49e3c0.c, 0x68a8d0.c; 0x432390.c and 0x5862a0.c / 0x68ca70.c call 0x421ac0; 0x6859b0.c
+passes 0x685750 (queue A) or 0x685790 (queue B) to 0x685910. Those two helpers are not Ghidra
+procedures; MCP read_bytes ev_8bbe2dadfd4532fcc4e2b98408e5d3ed9c31cae1722ca52009a4e7a1f5df0322 shows
+0x685750 loading the synced randomizer pointer [0x87d0d0] and 0x685790 loading [0x87d07c]
+(`xRnd::std`), each returning `(s >> 8) % n` and making no draw when n = 0. MCP procedure_assembly
+ev_f1fb4ecfbda6112e207d70423b5f6000359389a1e2b5b3dbfe0a07e5b2703c8e (0x56e2cb draw in 0x56e280).
+
 ### 6.15 Not covered / open
 
 - BuildingConstructor, BuildingObserver (beyond the city-value list), BuildingCondition,
@@ -1847,6 +2021,9 @@ No building component gives a passage cost as a number. What the defs give [O da
 - The starting health of a bought building; the exact compare in the grass draw.
 - Building auto-respawn 0x54a2d0 (recreates a building keeping upgrades, spawners and the
   laboratory; debug/version path) is not modelled.
+
+REA evidence: exe-decomp 0x547eb0.c, 0x549820.c (block at 0x549d49), 0x54a2d0.c; MCP address_name
+ev_859d4ec73e50721085921a027343153da3d287072ae060823a5e45cbf0216c64 (0x8988d0 = BuildingDeath vtable).
 - Spawn: EntitySpawner and SmartSpawn runtimes, SC_SetSpawnProg / SC_SetRndSpawnProg /
   SC_UpdateSpawner, BuildingSpawnEffect(s), AISpawnExecutor, save/load I/O (see
   §6.17).
@@ -1998,6 +2175,34 @@ Tags: [O] observed in decompile/asm (address given),
   `y = trunc((u2-0.5)*trunc(H))`, centred on 0 (not on the clipper centre).
 - [O] Spell 0x6745c0: draw over the local kingdom's spells; unit target, or two more draws for an area
   spell. [U] the meaning of relation codes 1 and 3 beyond "3 = own" [I].
+- The KingdomAI setting defaults above are [unconfirmed]: they are set by static initialisers
+  outside any Ghidra procedure.
+
+REA evidence: exe-decomp 0x56e0f0.c (+0x18 = 144.0, +0x1c = 0, +0x20 = 5.0, +0x24 = 10.0, +0x34 = 0),
+0x56e650.c (`1.0 <= v`, `zone + 5.0 <= v`), 0x56e3e0.c, 0x56dcc0.c, 0x56dfd0.c, 0x56e070.c, 0x527d50.c,
+0x527120.c, 0x56b240.c (handlers 0x6ad11c, 0x6ad110), 0x56b3c0.c, 0x449ef0.c, 0x53d340.c, 0x53d960.c,
+0x53d190.c, 0x53cdd0.c (strict `<`, z of the entry not differenced), 0x53d420.c, 0x5a61e0.c,
+0x5a5950.c (8 kingdoms, 0x94-byte entries, `< 0x20`), 0x5a48b0.c, 0x686d40.c (`min <= n < max` in
+float), 0x5a5e40.c, 0x5a7650.c, 0x4f6e80.c, 0x4f7580.c, 0x674a00.c (gate +0x504 and [0xad07a0];
+`std_exref` draw `% 10`), 0x674970.c (100.0, `% 3`), 0x673700.c, 0x6725f0.c. MCP procedure_assembly
+ev_f1fb4ecfbda6112e207d70423b5f6000359389a1e2b5b3dbfe0a07e5b2703c8e (0x56e280: `fldcw` with 0xc00 chop
+before `fistp qword`, unsigned `div`, R stored as f32, angles kept on the x87 stack, unrounded
+`s >= 360` test then `s - 360`); read_bytes ev_f25894298e8b3bed939826d655bcf17ca3783ada68b024d0625b920a5d872d57
+(0x9bab0c = 0x3c8efa35); xrefs ev_3270065c80f5a5edb4c199d594289a032e5755a9082d66e149aec103b403a130 and
+ev_a6dd7befde93b1f2d4a64f9c5cc4758586cf445000869211f3171822b04db5e1 (0x53cd10 and 0x53ce70: no
+references). Vtables by MCP address_name: 0x89b4a4 GuardPoint
+ev_cc595b755034a81aac8c330f0d56e6312e2d7aeb80b3b2de3da91978c46587a9, 0x89b1dc Jailer
+ev_64992d1c707285307c15ad28fd9c454ba5fc2a6ba9cb0d604d4953e6e6895008, 0x896f50 / 0x896f04 Sewers
+ev_69028d978ebb07407c8af517b7f151ad967ad62a3a1640a4fd2304449efba2ac /
+ev_0f930566984173cb043df9459148e829c2d807f0c893594dd0cf43f8fc8b3445, 0x896ed4 Sewers::Level
+ev_426c80ee9f07b8539982e1daf75d3e7f4c0cf27e37dd770d9a63dd07b91ed2df, 0x89f57c GraveManager
+ev_a493d594d01a7296ef82ff4e76f9dcca7f49572a37350efce4d75241e82a96be, 0x89f504
+GraveManager::KingdomDeadUnits ev_c6db373ef05631c8cfef8d5f8ae58148f1e51de75d0e8f99d5d336ca6a3cbf23,
+0x89f674 GraveExtender ev_3f84146ab2d1f6072d169b444d9c30d1a7ff0ed7de99ffbae7296c1a7f8f0a61, 0x891de0
+AI::PartsBuilder ev_457a9d8b5ef9fee61e65cdcf9eefb3a2b893e285e29355b6f121793b5b3273fe, 0x8b0c64 KingdomAI
+ev_0a13f3bb57ac255fb5243c250a7e363cc30b8ed8a78e5c2ada4cb6f565c6168c, 0x8b2b08 DeadHeroesPrerequsity
+ev_2f7218c0a81ff18af1bb9255e4ff3b6b9b9562aaf555f601143690f2cee1e590; 0x674e18 is the switch table of
+0x674af1 ev_a1cbd749aa7a58c1a0981d1e252b22a33a7b530005cd8c87474bb9306c4a5080.
 
 ### 6.17 Spawning (`m2_game::buildings::spawn`)
 
@@ -2203,6 +2408,11 @@ Valid operators are ==, !=, >, << (less), >= and <<= (less or equal). Anything e
 | m2ShowDebugBSPF | 0xad0b60 | false |
 | m2BSPFRepitionCount | 0xad0b90 | 30.0 (unused) |
 
+The defaults in this table are [unconfirmed] (static initialisers outside any Ghidra
+procedure). The readers are confirmed: 0xad0bc0 and 0xad0b60 in 0x684e00, 0xad0bf0 and 0xad0b60
+in 0x6859b0; 0xad0b90 has one reference, its init store at 0x8707f5 (MCP xrefs
+ev_327f7d06db45fde2f804bfd3fc4ce551f6f77d1f2338f05f67a2016dd8363f2c).
+
 ##### Synced RNG draw sites (in flow order)
 1. Lair or city fire: the count draw (0x687d40), only when min ≠ max.
 2. Each queued building search (0x6859b0 → 0x685910): (segment length − 1) draws per segment, which is 1932 with the defaults. This happens in the tick, right after the count draw.
@@ -2230,6 +2440,36 @@ The unit and building spawns themselves (eSpawn, unit init, AI task) may draw in
   - SC_SetSpawnProg (0x8b7954, DDA 0x6b9360)
   - SC_SetRndSpawnProg (0x8b79a4, DDA 0x6b9370)
   - SC_UpdateSpawner (0x8b5188, 0x69f130)
+
+REA evidence (§6.17): exe-decomp 0x4a0420.c, 0x6879f0.c (+0x30 = 1.0, +0x34 = 16, +0x44 = 0),
+0x687e50.c, 0x687d40.c (no draw when min == max; `lo + 1 + (s >> 8) % |min - max|`), 0x681160.c,
+0x681220.c, 0x49d8a0.c, 0x49e660.c (+0x44 Remoutness = 8.0), 0x49e3c0.c (`r24 * t * 2^-23`, DEG2RAD),
+0x49edd0.c, 0x49ed70.c, 0x538690.c, 0x543a90.c, 0x538a80.c, 0x5a48b0.c, 0x5a61e0.c, 0x68a8d0.c,
+0x68a740.c, 0x689700.c, 0x68b5e0.c, 0x68bbf0.c (`t + delta` compared with +0x30), 0x68f840.c,
+0x68fe30.c, 0x685110.c, 0x6859b0.c (0x790 = 1936 cells, c1 0.017453292, c2 1/360, segment length
+`1936 / parts`, 0.45454544 = 5/11 half extent), 0x684e00.c (25 cells per quant, 1 with debug),
+0x685210.c (tables 0xad0bf8 and 0xad4880), 0x68d730.c, 0x68d540.c. MCP read_bytes
+ev_8bbe2dadfd4532fcc4e2b98408e5d3ed9c31cae1722ca52009a4e7a1f5df0322 (generators 0x685750 synced,
+0x685790 `xRnd::std`). Vtables by MCP address_name: 0x88bb24 GlobalSpawnProgramsDB
+ev_08a0ed4120334b90d37ef7cc4c1bca63f6a436759c34c4ce914f3dfea863960b, 0x8b253c SpawnerTypeUnit
+ev_7faffa169b6f483bd3a1e786436f54fb28e570c664ccbbf6bfcebfb0acb02e27, 0x88b938 SpawnerTypeCityBuilding
+ev_f3b2a8e754bd9efd14b59757a84dba8060c2d8e54e4ba66a5a51fb2889adfc16, 0x8b2b54
+CityValueSpawnProgramPrerequsity ev_325fa9907b368b9d41b594c0775ad6145a2c603be55a4908edeeff1f403d1467,
+0x8b2bc0 BuildingLevelSpawnProgramPrerequsity
+ev_ce58fb3db3d90ef732f32158331f62ed33ca75a663aa3e07cb5bbfcd4ef23901, 0x8b3028 SpawnerExtender
+ev_44d31aef64251d8a293ef35347916111952153216dbd351aeb122992b446ed1c, 0x8b310c LairSpawnProgramExecutor
+ev_94fee0815ff019cdac9e82e960d3ef6fdb117972f30ff2fb96cd26c7eb688632, 0x8b3624 CitySpawnProgramExecutor
+ev_a28e728482f967b23b40ddab888a99384489aadc4bd015383b8d1d7b90b98633, 0x8b27b4 BuildingSpawnPlaceFinder
+ev_fddca98eaceafd282b0d4be4d32320b8fbdc62bfd735f1f411a0c6926239530c, 0x8b3344 EntitySpawner
+ev_342c9a9bc26cfc9465d46df7a46418c0b0a0472785e8bbabdae1fca2e1792f9a, 0x88bc44 AISpawnExecutor
+ev_6f112d32784d00ba1800c2536e8c919393a41e61a32985c881b55573ee4bbe76, 0x896bb4 BuildingSpawnEffects
+ev_82dc241440955855c8ec8adbb92ea17b096fcd8436ca3219f0ab76b3457b1de3, 0x881640 BuildingCountPrerequisity
+ev_d4b2eb7b388d33b54a864d8ad712f605f272c5254b56fdb40044ee27ef2836bc, 0x8b7954 SC_SetSpawnProg
+ev_21dfda22ab8884b9fafe9ac069664b5b9641f2b4f42c3677f2d1552bff3d4333, 0x8b79a4 SC_SetRndSpawnProg
+ev_13b97039013e5409c9f474aca72804ee210647ff22a3937dd7fb75481d4c3b8c, 0x8b5188 SC_UpdateSpawner
+ev_4ca3d9854ff361321cc333f98e56d4aa6e238830a89672a832f947ff64e8a2e9; 0x8b2c38 is the `units` enum
+string table ev_e2c742c7cd6e14453a25f8c53406433fb679d13b11c267fe3201769b5d9c6f8a and 0x8b2ab0 the
+`city_value` kind table ev_8db7139afbecb1dfed43760e12c8c00b17a5c85ea3ca9b6c5e6fb36be1f0075d.
 
 ### 6.18 Hiring, production, residents, population, upgrades, research
 
@@ -2392,6 +2632,28 @@ Only placement 0x421ac0 draws: 0x421b93 is draw 1 (→ dir.y) and 0x421bb3 is dr
 - Whether a cancel re-fronts the next order.
 - The exe's reaction to a DB validation failure.
 
+REA evidence (§6.18): exe-decomp 0x57e370.c (queue size `< byte +0x1c`, 0x57db60 duplicate test only
+for type 3, 0x58a9f0), 0x57f180.c (+0x1c = 4), 0x57edd0.c (0x6ad183), 0x57cdf0.c, 0x57d390.c, 0x589400.c,
+0x589810.c (15 lists, 0x589910 gate, 0x6ad182), 0x44b000.c, 0x5890b0.c, 0x57df70.c (0x6ad184),
+0x57bd50.c, 0x57e5f0.c (0x6ad185), 0x57bdf0.c, 0x5862a0.c, 0x421ac0.c (`<= [0x9b0c88]`, `0.01 < len`,
+second draw -> x, first -> y, `* 2^-24 - 0.5`, z = 0), 0x421a40.c, 0x5479b0.c, 0x413840.c, 0x53d760.c,
+0x4135c0.c, 0x56c2f0.c, 0x56cd90.c (insertion sort up to 0x20 entries), 0x56ba80.c, 0x53ee60.c,
+0x53e940.c (15.0 start delay, + 2.0 per unit, 0x68c940, 0x68d010), 0x68d540.c, 0x4188b0.c (0x6ad110,
+0x6ad0c3), 0x418860.c (max - reserved - vector size), 0x40f9c0.c, 0x5817c0.c, 0x564720.c (`dt +
+elapsed < delay` returns, [0xacb5c4]), 0x565e30.c, 0x5658b0.c, 0x479e80.c, 0x479bc0.c, 0x444d40.c,
+0x644ec0.c, 0x642370.c, 0x642170.c (required level is a byte at invention +0x3c, compared with
+`(0x643600() & 0xff) + 1`, where 0x643600 reads Upgrades+0x208), 0x478300.c, 0x642b50.c. MCP read_bytes:
+0x883334 = 1.5 ev_78d06bc3c66835f7134b04793a65d257af12ba6260023cf023c1e20b53f3badf; 0x881a90 = 0.01
+ev_55799efd082f71e0b27fff10b36dbf1f505426408cdd0501eebf11f4de0571ba; 0x886360 = 1e-5
+ev_0b34519448e1ee1b9b9f4b7708168541c1886ef196efa06d6dcda831f76744fd; 0x882e2c = 1e-4
+ev_a92ecd2c12cf4b9c18c4f235fdf88146b65cdc7f1d8f2cb79fab26d32c21ab77; 0x8970ac / 0x8970b0 = 15.0 / 2.0
+ev_96a3a92ea6a0a5b5bc47578dfebfb11ae004c8cd8bc67db8491578c8413d12f3; 0x889534 = 1e-5
+ev_fe7c8f0351b41a10688fe52276973461ac97255487f399c158acafc395785324; 0x9b0c88 = 1e-10 (f32)
+ev_eaa00a4d22169e8fbed272e6c3344d15582406c677c5d56392b4051d93141099. Vtables by MCP address_name: 0x89b264
+Home ev_90e52d3d5ffab460e0e5b804faf40a625626d9f561d566a0c622210775e17bb0, 0x89710c KeepPopulation
+ev_cb3252cdf5b3866680953aaa4e0e73b922071f9fdee0629473644ae05d89cdbd, 0x897750 Building
+ev_aae269cfbdd5f424485e1d952a257c907a8ab5a48bcfcc137f9d6a63f8b84bb7.
+
 ## 7. Economy
 
 How gold moves in Majesty 2, traced from Majesty2.exe. Conventions as in docs/simulation.md: **[O]** observed in the disassembly or shipped data (with address), **[I]** inferred, **[U]** unknown. Amounts are `Game::TreasureKeeper` f32 values; every Set/Add rounds to f32 and intermediates of one expression stay in x87 registers. Code: `m2_game::economy`.
@@ -2423,6 +2685,8 @@ Every amount of gold in the game is a TreasureKeeper: the kingdom treasury, the 
 - [O] The `treasures` extender (`Game::TreasureKeeperExtender`, vtable 0x8bfe18, name "treasures" 0x7255d0) is used only by the 3 chest defs; units keep gold on cash cards (taxes section), not here.
 
 Rust: `treasure.rs` (`Treasure`, trait `Keeper` for the Set/Add override, `pay`, `add_all`, `take`, `rounded_to`, `load_values`, `load_dda_cost`).
+
+REA evidence: exe-decomp 0x4b1070.c, 0x4b1130.c, 0x4b1150.c, 0x4b1170.c, 0x4b1220.c, 0x4b1280.c, 0x4b1380.c, 0x4b13d0.c, 0x4b13f0.c, 0x4b1430.c (layout +4/+8, +0xc/+0x10, flags +0x14/+0x15, id +0x18 = DAT_009b4e70), 0x4b1860.c, 0x4b18c0.c, 0x4b1920.c, 0x4b1cf0.c, 0x4b1d50.c, 0x4b1db0.c, 0x4b1e20.c; RoundTo asm ev_771b116ca61590926f0b4f37dbaa90f18d896825395caae80a386b3b11b9af6b (`fld1; fdiv step`, 0.5 at 0x880130, `test ah,5; jp`, _ftol2, Set 0x4b1070); vtable 0x88ccc8 read_bytes ev_988a08a1e5484910b96addd2de0145874f79b23058c7428df7a1b53fefb7fcba (slots 1-4 = 0x4b1f60, 0x4b1700, 0x4b1130, 0x4b1150); Kingdom vtable 0x8ae834 ev_e43944048094dc598e9dca448e23e9ef814fa360b769d06220f0bdf7ffc572b3 (slots 3/4 = 0x656320/0x6563a0); Cost vtable 0x881b8c ev_107ab748e40e6ffac07f46adfd0b79f3219131dbff4843d4c25877a8edb63ad7 (slots 3/4 = 0x4b1130/0x4b1150); names 0x88cc48 ev_b22b1e80ee7a5829d20e1252b05e4d081bf1b2bb90441dfdcb9cea5cb291a08e ("money" ev_5994a38cc282fcde2f71dfa6061da9827b5da47ece0d49570305012e4573c1b1, "wood" ev_93f281ccce9d7c306865f9537d062d9af01014e634e7dd0ee455d2b2fc95c98b); 0x9b4e70 = -1 ev_dfceae39f3374f77cc215963270230349e8c6b7146893b6b953d5fb0a62729fb. The "NaN passes" remarks follow the x87 compare shapes and are not visible in the pseudocode.
 
 ### 7.2 Shops and commodities (`Game::Trading`)
 
@@ -2471,6 +2735,8 @@ Rust: `treasure.rs` (`Treasure`, trait `Keeper` for the Set/Add override, `pay`,
 
 Rust: `trading.rs` (`Shops::load`, `Shop`, `Commodity`, `CommodityKind`, `CommodityType`, `Version`, `Prerequisites`, `unit_cost`), `prices.rs` (`building_cost`, `level_scaled`, `unit_upgrade_cost`, `lord_cost`, `gather_party`, `pay_order`), `consts.rs` (`Settings::{defaults, shipped, load}`).
 
+REA evidence: exe-decomp 0x4ce130.c (count 0x538110(+0x190, kingdom), `Scale(1/coef)` then AddAll, RoundTo(10.0)), 0x4cd430.c (recruit cost 0x449670 of entity +0x188, unit +0x1ac, Level +0x1c), 0x444000.c (+0x190, +0x168, +0x138), 0x444bf0.c, 0x5b4300.c, 0x582b90.c (Pay 0x4b13d0; account via machine vt+0x18(0) and AddAll only when type != 0; 0x589400), 0x58c620.c, 0x44d470.c, 0x587940.c. Defaults (static initialisers, `fld; fstp [setting]`): ev_2c19fca86bdc3c156faad215762cfa8d165120b327f3ca1ab8451551b9fe6d0a / ev_140d445022a949fdb0ecbdac2de7aa1e19f778f36b9d531eb12c59f1dc91ba02 (0xac04c4, fld1 at 0x85eed1), ev_d1791ff17a481b3fb8876e0cc0f96bb8a27aa14b9cee21c699de8ec64a80587d, ev_d8e6e4d47e8af5d6967780cc508965461904df3bbc98b670ed32426c1917c913, ev_bb581f2b5f72859d1618284dbfb2dc51f73500c59ba95d4f26aa05f00137adb5, ev_d4d7b0a3c09838543db5f1579f3fb046b9967a1d2d75fcc72a38058a2caad914, ev_ac4543302192bbc33d1e3bcb525fec444ace21c560a0c96e074797a8860c317b, ev_6327f7aba440bd1be199d531ec8fa6364978d5bb34fab023c5636376d7695ddc (0.5 from 0x880130 ev_4f1e00823c8ae7e926d67d8c676f153494d324a79724dce5627d3bdef423f484), ev_0eacfa26e42a4ac24005de3d4bc3bf6cb0ddbfce480c01e69a1b92b4eca5ab33 (150.0 at 0x897ba0 ev_2763e53c7fef0a86d60d2e1b89d1dc523589be2248cf10cc7de6f85fe2f8704b), ev_40c008ed38d58960643809dc233062bbfeb4dc9b65661c8e9a5e5595e4147189 (15.0 at 0x87ff74), ev_972f67ee7cc255071c7337be7851b7c910c25d5b251d1e1a0c0bbcb9a0cd7bc8 and ev_8d8ad5b95ea218691f69f255ef9102d4d2364a72eb4fe29dc9816da412eb38fc (2.0 at 0x87ff7c), ev_ccc2e43f2d6ac761d4baeb21e98277a0ce65ab97ea34cc1acc83213c5b761cbc (100.0 at 0x880a30 ev_f28407b2360c7848832b7a6df443923055a7d8f9e726c89a61cb31b8208fae49). 0x87ff78 = 10.0 (ev_1408c5619ddd72d10546e856c1846447bb504fa3e84becbd67c26f95645c3e5d) is a shared constant with 51 users (xrefs ev_b7a39a2c705dd1ba0c56d15758162ba929eb0150995740131f4405b294db8161), one of them in 0x4ce130 (ev_10d7aeda1f128def9e456a2e208df90a7d46b73517b7cf0c28cea0f29d427587). Commodity vtable 0x89dbfc ev_277a1c0e2ada11bcd94053dde048cf2db742f0d4244b5321d7f5292939c90521 (slot 2 0x58cf10, 5 0x58c610, 6 0x58c620, 9 0x58c4c0). Type table 0x89db70 holds `{name, id}` pairs, not in id order; the ids give the order above (ev_7b951b3a844939a2d1c6eb54fe629698185e751184ce9d4667bf3640612202c6, ev_5c85fa5ff868272208a4d69d1004e4f66ed077d93271c0969ff3d23a44c71b54). Version table 0x89c2f8 ev_fe731becc1d019f51061e3c1266bd135628942c38e8123793188903d6613835e, ev_92965ae23598101750edd426248fa2cddf12fc426fa63ccdc0f15a0907179556. Party gather payer ESI at 0x5b43b7 ev_9d76417f3ff46eafc5a0c162ac105d36bf2cbccd062021bd2cd1f11bca576b17. In 0x582b90 the price credited to the seller is a second GetCost call made with a different kingdom argument than the paid one (0x40fdf0(owner, 0) vs (owner, arg 5)); whether both give the same price is [unconfirmed].
+
 ### 7.3 Taxes and unit purses
 
 Tags: **[O]** observed in the exe (address given), **[I]** inferred, **[U]** unknown.
@@ -2494,7 +2760,9 @@ Data shapes, counts and known values are checked by the install tests in each mo
    list, so no building qualifies. The hero's tax half accumulates and is only moved by other code
    (death, theft, upgrade). Their `SatietyBarrier` is still read (0x516620) but never leads anywhere.
 
-#### 7.3.2 Unit extender (`Game::Unit`, vtable 0x8bf1f8, 0x60 bytes, ctor 0x716590)
+#### 7.3.2 Unit extender (`Game::Unit`, 0x60 bytes, ctor 0x716590)
+
+The ctor writes four vtables: 0x8bf228 at +0, 0x8bf1f8 at +8 (the `eExtender` base), 0x8bf1d0 at +0xc and 0x8bf1c8 at +0x10 [O]. MakeInstance 0x718ac0 is slot 3 of 0x8bf1d0; the reader 0x717b40 and the store 0x7178d0 are not vtable slots but are called from small wrappers (0x718b4c, 0x718b81/0x718b93).
 
 | off | field | default | notes |
 |---|---|---|---|
@@ -2585,8 +2853,8 @@ lacks the kind [O]. All duty moves use `a = -1.0` (everything).
   `{cashmachine {base} {accounts {tax "money" 0} {personal "money" N}}}`) [O]. Reader 0x548100
   (`cashmachine`, `castlecashmachine`), store 0x543280; asserting getter 0x543cd0 [O].
 - Monster lairs and some monster/unique buildings ship a non-zero personal account and no
-  accepted classes [O data]. No reader of a building's personal account was found in my scope
-  [U: probably the lair-destroyed reward, rewards part].
+  accepted classes [O data]. The death prize reads it: the building part 0x5970f0 takes from
+  account(0) and then account(1) of the dead building's machine (7.4.5) [O].
 
 #### 7.3.6 PayDuty (unit pays its tax card)
 
@@ -2676,10 +2944,12 @@ Counter step and limits [U]. No console variable affects taxes (shipped .con che
 
 #### 7.3.12 Unknowns
 
-- [U] Who reads a building's personal account (lairs ship money there); likely rewards.
+- Answered: a building's personal account is read by the death prize 0x5970f0 (7.3.5).
 - [U] UI counter step/limits for the two caps.
 - [U] Whether any hero path other than PayDuty moves the tax half (death/grave code is the rewards part).
 - [I] Merging several `Unit` / `Building` blocks of one def in order.
+
+REA evidence (7.3): exe-decomp 0x718280.c (cards +0x44 then +0x48, `a*0.5` to both, keeper +0x20 vt+0x10), 0x716400.c, 0x716590.c (sos 0x3f400000 at +0x24, +0x20/+0x21, cards null) with asm ev_0284f682106005564e1b4a9d30bd65d733abff1a2dc1c2af9b22371a16a011cc (vtables), 0x564720.c, 0x431190.c, 0x431220.c / 0x431240.c (+0x24 + type*0x1c), 0x431610.c / 0x431620.c / 0x431630.c (0x4b17a0), 0x4310d0.c, 0x431100.c, 0x431990.c (+4 + type*0x10, card classes +0x14..+0x18), 0x4319f0.c (can_get +8, vt+0x20), 0x431a30.c (can_put +9, vt+0x24), 0x516620.c (barrier card +0xc, taxer 0x572080 → kingdom +0x4055c, empty list when the static-params cast fails), 0x5106b0.c (1.0, 0x717fa0, +0x40560), 0x4291d0.c, 0x428690.c, 0x428850.c, 0x4c06c0.c (TM +8 dist, +0xc taxes), 0x4c4a80.c (10000.0, machine vt+0x14(0)), 0x47f400.c, 0x47f2f0.c, 0x47f0b0.c (0xa135c4/0xa135c8), 0x480b00.c (`percent` clamp, +0xd8), 0x5970f0.c. Vtables read_bytes: cash machines ev_84bf319f2f1de3097f2635362539ccaa949f62617a2750028e0b4c367ce7f2e4, CashCard 0x88c2d0 ev_15c11ec7212cfbbfa5f0e07ed7cf2a923331b3ee479f7a966f8a237834a54903 (dtor, Load, Save), Unit ev_ee3dfbebc406f7f7c6706a9acd1b817cdedb43519ca980d5773e049327be0d71 / ev_ccaf41a3768f2a3d5e69f6a006cb55c1daebddc682023d65dcfc3ea1e36f6903, TaxerBehaviour 0x8906d4 ev_37745123b1abc0d93e751f3a4a1c7a77b925586852fe534295ad4610047bf75b (0x4e3b70 = slot 16), TaxerTargetManager ev_2b1f963c522807153e38d301ec19cf942bd39e950279357600d9f92153c9425c (Load slot 1, score slot 3), movements 0x883a00 / 0x883af0 ev_2b4242a6978db91dec75bfde7c2174990e3165971e6f17a92b465157f5244765, PayDutyStaticParams ev_9b7f1e8f43fd485f52e6e0bb5c19a5be7ef1f96b07adaffdaad18e2275e4a9ca, user actions ev_b8e525f678645b11e95180a9749710adcb1681b5560453510caa2d966932ba00; card type names 0x9b4bfc ev_31b0b35c70b2ee1ce74ca40ebadf2bb1bb592e2db4ca0425780dc165f122101d / ev_0711b3802a133ed3ff84d8b8aa4e9aed3d3ad77c1a1b77c4f865160d656d7778; constants 0x880130 ev_4f1e00823c8ae7e926d67d8c676f153494d324a79724dce5627d3bdef423f484, 0x882164 ev_54c61c43f723456e4931631cc6fd8e74c543f635ea329f00430eb989c0218578, 0x881a90 ev_0caa70cd220db4a6a859e30eaaa80dd6d52f31679e993b598ca93741866521f2, 0x882c74 ev_4576cf93e7009df70b42b110ed2379c2267a4f2d595b94a22a0d11bbc72a9266; `push 0` at 0x4e61b1 ev_c3e15c11fcf57be66098422b8292130ac92373ee8a49287e1d228383262c711a. The NaN outcomes stated for the start test and Get rest on the x87 flag tests and are not shown by the pseudocode [unconfirmed].
 
 ### 7.4 Treasury, income, death and rewards
 
@@ -2734,7 +3004,7 @@ store (`st()`); float to int truncates (`fistp` with chop, `_ftol2`).
   0x5587c0 → `SetKingdomTreasureUserAction` ctor 0x55a8e0 →
   Game::ApplyUserAction; execute 0x55bb00: kingdom by name 0x654bb0 else
   "Kingdom not found"; kind via 0x4b1e20, 2 = "Unknown treasure"; set present,
-  then the Kingdom's virtual Set). `m2SetKingdomGold` (vt 0x899728, 0x558840)
+  then the Kingdom's virtual Set). `m2SetKingdomGold` (vt 0x899728 slot 6 0x55cd20 → 0x558840)
   = same with "money". `m2GetKingdomTreasure` (vt 0x899798, 0x55cde0/0x558cb0).
 - [O] Errors: `EDublicateKingdom`, `EIndexOutOfRange`, `EKingdomNotFound`
   (0x556b20, thrown by the relation lookup 0x557310). Relations: triangular
@@ -2793,7 +3063,7 @@ store (`st()`); float to int truncates (`fistp` with chop, `_ftol2`).
   of it), then message 17 to the caravan via 0x679e30 [U].
 - Spawn cadence (tradepost .inc, keep_population): `count 1 1`,
   `secCrowdPeriod 135 135`, `crowdMembership "caravan"`: one caravan / 135 s.
-- [O] TradepostsObserver (vt 0x8b07a4, 0x670430): on 0x32e7 (entity deleted)
+- [O] TradepostsObserver (vt 0x8b07a4; handler 0x670430 is slot 0 of its second vtable 0x8b0798): on 0x32e7 (entity deleted)
   for a "tradepost" building spawns "place_tradepost" there with SmartSpawn
   timing 0x567080: +0x18 SpawnTime, +0x1c SpawnDelay, +0x28 = `now -
   trunc(delay * -1000)`. Defaults 5 / 10 (0xad060c / 0xad063c).
@@ -2855,7 +3125,7 @@ to it. FX "loot_coin" at "head_fx_point"; true. 0x7185b0 gives a keeper's money.
 
 #### 7.4.7 Resurrection
 
-- [O] GraveManager (vt 0x89f57c, handler 0x5a61e0 on 0x6ad130): phase 7
+- [O] GraveManager (vt 0x89f57c, handler 0x5a61e0 on 0x6ad130, slot 0 of its second vtable 0x89f56c): phase 7
   non-hero → deleted; hero → kingdom list (max 32, else deleted) and base
   price cached on first death (0x5a5950); phase 3 → removed from the list
   (0x5a4fd0), price kept.
@@ -2881,13 +3151,15 @@ caravan; Kingdom +0x40554/+0x40558; whether the 20% left on a dead hero
 is kept through resurrection (cards are not touched by 0x5a5e40); the
 exact shape of `_IntersectMain` (sphere vs entity bounds); 0x598480.
 
+REA evidence (7.4): exe-decomp 0x656320.c, 0x6563a0.c (event 0x6ad07f), 0x6560a0.c, 0x656080.c, 0x477bb0.c, 0x477be0.c, 0x477d80.c (tag +0xfc, 1e-05), 0x656860.c / 0x656820.c (+0x40564 deadline, +0x40568 percent; asm ev_36db8aaeb716196a81f94a22ea90f14c88b118fd5199c97c803736514614e51b: unsigned `jc`, clock pointer 0x87d090), 0x677940.c, 0x677a90.c (scene +0x504, +0x10 day, +0x14 deadline, event 0x6ad085), 0x677990.c, 0x724dd0.c (entity +0xb4 bit 0x100), 0x724c00.c, 0x724bd0.c, 0x724ab0.c (`v + b*v*0.01`), 0x4e8d70.c, 0x4e30b0.c, 0x597000.c, 0x5970f0.c, 0x597280.c, 0x5984e0.c (stride 0x38, _ftol2, tower_guard 0x572280), 0x414dc0.c (`%100`, `% m2ChestRandomGold` 0xa0ee28), 0x564720.c, 0x5a5380.c (map end +0x4b8, Level +0x1c or 1), 0x5a5e40.c, 0x55cc20.c, 0x55cd20.c, 0x55cde0.c. Defaults: m2LongDay ev_f64ae3bd1a2ecc97bd6a3f8778f781884b10ad12ec9ae452df0c24fc222f2757 (20.0 at 0x88d8a8 ev_ef0d26b4cec27cbef3d39b7f3d13972105a61dd61aa75625075d32e313bd0acc), PercentTreasuresForDie ev_fe7f21cf19f6f1af3b17bb5f63771eeea26e6c84fb2698144adfc3e0432eac91, Radius_PresentPrize ev_c9c69c3310a68d386074f3afc0e3ea7befbe588831fc363ed116c3b9e1e110e2, ChestRandomGold (int 0) ev_838eb09cacb87837608705bd549fc6a434e66a5cdab13331c94459097bad4388, observer timings ev_6e97dc7f064c60ea709c5f08069fe7eaaa25f7b6dfdc3f3265bd6c9a67e81410, ev_2024401865733e585c2f22d12f79c826aea86d4685cf5d1e4df0f7dcc49b0b56, ev_3a111405e422eaaf592710f051d944fe92cf7a8fb90fdad5ebf551c26997122d, ev_09f077adedb1f5109f9aeeb76cec708dcc33b0e0679211414bb7e44b2f3ba5d1, TempleZone 60 ev_ef912e693e7e8d0d25fb953dc1fec6a82b3f2ff573fb396298abcd61c30794a2 / ev_3e0841fd55463e3fffc6847bb5108ea66d2a37dc22cbf2d543d8ab38e132b101. Vtables: CaravanBehaviour slot 21 = 0x4e8d70 ev_1a17ef6b8fef2599bf9bf0303d863e0db40e865b00a24628ef7338a2146be9e5; TreasuresGenerator ev_c1c0e8f95d7b01385e75ffb3ccdbda2326de38a7b0ce9795e0c743726f743c26 (DDA 0x724e20 slot 2; reader 0x7249d0 called from 0x725090); TreasureKeeperExtender ev_62292d330944254d412360efb23a4608d02f9f5d9d0cb556f03df0de3b075267 (reader 0x7253a0 called from 0x725790); LootPickup ev_4ca8454f8765c83ac68d3c8f60cffe1981933d142c08d069fa0fe56e1d70e531; EntityPrimeCost ev_72f69484e9772777b4c19485abadfa28ef4aa183bba2928fd5f81c40a1151997 (DDA 0x56f150 slot 2; reader 0x56f0d0 called from 0x56f320); GraveManager ev_11d0810027e4d2262abcb8cc7f64403651faf623bcd54d1a49338bd04b66e7db, handler xrefs ev_d9a08c9b94a284b901889bb14c59dea22c1279d741d982f2b873940071ffc8c5; TradepostsObserver ev_516ed3227902b003360856b1abe4415989528982e3b160e0b09185c7bd1422af, handler xrefs ev_8db2b45558200885a31564bedf969a915854e4913b3b47cc26be3e418d0cbf31; console atoms ev_cf792c57a36aa6785529b9aa3b6593a4bd54632d792afc9be26e03325ed78ef8.
+
 ## 8. Runtime recordings
 
 This section says what to record, where, and what the Rust code predicts; 8.0 says what has been recorded and checked. Conventions for every item:
 
 - Addresses are Majesty2.exe VAs for image base 0x400000; a recorder rebases them with the module base. Hooks only read memory (Frida `Interceptor.attach`).
 - Floats are logged as raw u32 bits, so f32 results can be compared bit for bit.
-- The synced generator is `xRnd::randomizer` (pointer at IAT 0x87d0d0: +0 state, +4 counter); log state and counter at every hook so the draw order can be replayed. The game clock is `eQuantImpl::current` (pointer at 0x87d090).
+- The synced generator is `xRnd::randomizer` (pointer at IAT 0x87d0d0: +0 state, +4 counter); log state and counter at every hook so the draw order can be replayed. The game clock is `eQuantImpl::current` (pointer at 0x87d090). The exe-decomp pseudocode calls these two pointers `randomizer_exref` and `current_exref` (e.g. 0x414dc0.c, 0x656820.c with asm ev_36db8aaeb716196a81f94a22ea90f14c88b118fd5199c97c803736514614e51b reading [0x87d090]); the gembase symbol names behind them are not shown by REA [unconfirmed].
 - Output goes to `<tmp>/m2oracle-<pid>-<area>.jsonl`, like the other recorders in `tools/oracle`.
 - Recorders: `tools/oracle/record_behaviour.js` (8.1), `record_tasks.js` (8.2), `record_targets.js` (8.3), `record_areas.js` (section 2), `record_buildings.js` and `record_finder.js` (8.4), `record_economy.js` (8.5). The `tests/oracle_*.rs` of m2-game replay them (tools/oracle/README.md). Items without a recorder list hook points only.
 
@@ -2951,8 +3223,10 @@ Common reads:
 | H9 | 0x4b6290 | `mov eax, fs:[0]` (6) | ecx = Behaviour | enter safety: this, now, +0x34, +0x35, +0x64; on leave +0x34, +0x40 |
 
 H8 has no 5-byte instruction at the entry; Frida's Interceptor relocates
-the first instructions (no branch targets them [I]). Its caller 0x4f1470
-is an alternative.
+the first instructions. Ghidra has no function at 0x4f1320; its only
+incoming reference is the tail `jmp` at 0x4f14a9 in 0x4f1470 [O], so no
+branch targets the prologue and 0x4f1470's entry is an alternative hook
+(it does not get control back).
 
 #### Predictions
 
@@ -2998,6 +3272,8 @@ The draw counts per quant/update (§3.10), the exact first-deadline
 bits (§3.4.1), the speed factor source (§3.4.2), the ask jitter (§3.4.3), the
 crazy draw on every hero StartWork past PayDuty, the SOS draw rule and
 the motive counting with f32 rounding (§3.6).
+
+REA evidence (8.1 hooks): inspect_native_instruction / procedure_assembly ev_262ec83f6d57cdf809ae788684d40cc6e0b3db5fc3c22040f59b4a142d737366 (H1), ev_e2f35aebcf8027f42551f1cbc14de9c55b9087ccaba6da3e71627577370008f3 (H2), ev_12c7645405f626bbe8c87fbddba88238b063d205e208bbce56e9b0b50ab4a7d1 (H3, in 0x4b68a0; a `jz` target), ev_157ad35bcaf7eff321a59786c52489443c073e9b40461d7d6f95ed0355321bd7 (H4), ev_61cb4f6a7e4cb39b9e6571560a26dbd4c7127350c62643b68a54875216c07fe1 (H5, in 0x4b63f0), ev_78a6d80a8cbca4b9507f17eb97191da63513d3db1c6a6825f2e18f116f1dc50a / ev_881e48cea8aeb1f0ec9e080d03ff61c01791af7abaa52a45c887669e1f422410 (H6, in 0x4e64b0), ev_2ec210675c6b122fcda941e97d5a3a7fa3657230c48e304763cadf1a017493cd / ev_11ce5e5df3d46b20f1750c3bc027e261e524434203f269d273c8d3e0d6885d3e / ev_bbdc6aacb025751f6a3ae647b293b0853154496aedec02f8cd295f34417b64d6 (H7: a jump target; EDI set at 0x4b6d86, [edi+0x24] read at 0x4b6ea6/0x4b6eca), ev_2186203a707c7798fb3b9e1ad3fc25603d6d2ec52a2d6cf0faff2268d81f5dc0 / ev_33873f814fd1ab04868b3ae30f78200bffd8535d6752c7e846ff9ea8acf8b555 / ev_e191db771f93b579759244c47fed0eb8933fa31471d1569b3813526e1f040304 (H8 and the tail jump), ev_12c4bcb7964a8a9fb4d554660e7688546a671e5ef9e3d7671444630296eaf51a (H9); SafetyTimer 0xabeddc xrefs ev_07abf69033b610f4ee07ad1c14449e0515e7696e04a742c9fa31ad9671ec98e4 (0x4b63c6). H3 and H7 are branch targets; a trampoline there is fine because the hooked instruction itself is moved, not split.
 
 ### 8.2 Tasks
 
@@ -3073,6 +3349,8 @@ counter). Clock = `eQuantImpl::current` (pointer at 0x87d090).
 - AttackEntity's 2.0 s periodic (+0x184, 0x50c7e9): confirm it is never
   re-zeroed (only one draw per task object lifetime) and count its fires
   right after a restart (catch-up).
+
+REA evidence (8.2): 0x426f90 asm ev_43aefa33aa1d8d100734a58d75a665650cde7b544200397268066aee62d103c3 (0x4270ef `fldz` then `fcomp [esi+ebp*8]`, 0x4270f9 `jp`, 0x4270ce `call 0x427a70`); 0x411e59 fsincos ev_bee12d07778f106ad20dd98a31feca747483194b29d4680cd915f04a22fc9e8a; 0x51dcd9 ev_077f30290998b523b031962c4fcc4d227fc603a436d06a848b286a114a7f0436; 0x51db41 ev_a569b79ae20153bf35c8f72a1f453bb51190105f6b4fcb823b23e730257c20e6; 0x504afb (`mov edx,[0x87d0d0]`) ev_215899d6f7d8170b31c5ae00304dcf72b8147588296145717ffc7e52e39f8694; 0x5081e3 (`call 0x507fe0`; the StartWalk name is [unconfirmed]) ev_0b3f1570efa7a12063c889b9331f7a5339579bdc3447ad91903283465b6aca67; 0x51bdfb ev_1aaf6dcfd7997262a5d54e7716a14620035525a5355602b464446f2d9bc2b347; 0x50c7e9 (`call 0x48f760`) ev_062bf2f9d7d30fed2d97350339fff228960d1e471a84c842b3b6edd39dd1ae30; GoSafetyBuildingMovement +0x20 deadline at 0x5143f7/0x51440a ev_d6a0a160b6981a094add4392c08fd5b26bbd3e8ed8d72f6595c98d8d963e785e; exe-decomp 0x427a70.c, 0x427c40.c, 0x426bf0.c, 0x426a60.c, 0x56e280.c, 0x527d50.c, 0x514450.c, 0x4c52f0.c. Vec2::I at 0x87d1c0 and the Sleep item have no REA check [unconfirmed].
 
 ### 8.3 Targets, bounties, purchases and perception
 
@@ -3185,6 +3463,8 @@ Hook points:
 
 These are listed as open in §5.10.
 
+REA evidence (8.3): 0x427052/0x427056/0x4270e9 (`call eax`, 2 bytes)/0x4270ff in ev_43aefa33aa1d8d100734a58d75a665650cde7b544200397268066aee62d103c3; 0x4c1d94 ev_3079c10c304f96305dc604912f9eceb6d88b1198f115e8ff0917e44390895937, 0x4c1da8 ev_c5e36f990a434155a0e9f5756e2d87a73e71be6d3b306cd4387ac56747882167; 0x598556 ev_b2ead6c807b63fcbce8c9fc5da93315f1da6f16b752e257f3c52520d525046d4, 0x5985c3 ev_ce8a694b82327bb5033642bb8f4d5978fa39faf590c52fce40131d582eac243f; exe-decomp 0x5984e0.c, 0x597280.c, 0x597d10.c, 0x4fbce0.c (+0x58, +0xac, 21 floats), 0x4fb8d0.c, 0x4b1120.c, 0x4fb2b0.c, 0x500830.c (field +0x14), 0x501160.c, 0x52a750.c, 0x5957d0.c. The sensor list offsets (+0x54 ... +0xa8), the share weights and the safety-field constants are predictions, not checked against the code here [unconfirmed].
+
 ### 8.4 Buildings
 
 What to record in a running game to check the Rust
@@ -3242,9 +3522,10 @@ guards, spawn and hire items follow in 8.4.1 to 8.4.3.
      (100,200): bits 0x42e60000,0x43480000 / 0x42b90000,0x4354fd8a / 0x42b90000,0x433b0276; start 144).
 2. Guard direction draw 0x527dfc (GuardTask start): after 0x527e28 the state's bit 0x100 decides the
    reversed walk (`patrol_reversed`). One draw per GuardTask start, right after 1.
-3. Defence radius test 0x527172 (fsqrt) / 0x52717e: st0 = distance, [esp+8] = guard radius; branch
+3. Defence radius test 0x527172 (fsqrt): at 0x527174 st0 = distance, [esp+8] = guard radius (at
+   0x527172 st0 is still the squared distance; at 0x52717e st0 already holds the radius); branch
    taken (0x527181 jne) = no defence. Predicted `within_guard_radius` (inclusive).
-4. Sewers count 0x53cdd0 (args [esp+4] Vec2*, [esp+8] r): eax at 0x53ce2c / 0x53ce36 = count;
+4. Sewers count 0x53cdd0 (args [esp+4] Vec2*, [esp+8] r): esi at 0x53ce2c / 0x53ce36 = count (both are `mov eax, esi`);
    predicted `SewersRegistry::count_within` (strict, entry z squared). Entries: 0xacae34..0xacae38.
 5. Dead heroes: GraveManager 0x5a48b0 (ecx = manager, [esp+4] = KingdomDescriptor*): eax = count.
    Hook 0x686f20 (`test eax, eax` after the call in DeadHeroesPrerequsity 0x686d40) to log count with
@@ -3252,7 +3533,7 @@ guards, spawn and hire items follow in 8.4.1 to 8.4.3.
    at UnitDeath phase 7 minus those resurrected (phase 3), max 32; result `min <= count < max`.
 6. Grave events: handler 0x5a61e0, event data [eax]=unit, [eax+4]=phase after `eEvent::Data`; log the
    phase-7 non-hero deletes and the list count (manager +0x10 kingdoms, entry +0x10 units).
-7. Kingdom bot (only with console m2KingdomAI 1): 0x674ad2 eax = std r24 (`r24 % 10` = case);
+7. Kingdom bot (only with console m2KingdomAI 1): 0x674ad2 (`shr eax, 8`) eax = new std state, r24 = eax at 0x674ad5 (`r24 % 10` = case);
    0x6729c7 edx = deadline. The bot's draws use the std randomizer (*0x87d07c), so the synced counter
    (*0x87d0d0 [4]) must not move during 0x674a00 except through actions the bot triggers.
 
@@ -3310,6 +3591,8 @@ Breakpoint/hook sites a later recording session can use to check the port. Log g
 
 No recorder is drafted (a later `record_hire.js` would log the hooks above as JSON lines).
 
+REA evidence (8.4): GuardPoint 0x56e280 asm ev_f1fb4ecfbda6112e207d70423b5f6000359389a1e2b5b3dbfe0a07e5b2703c8e (0x56e2e3, 0x56e2e5, returns 0x56e3c8/0x56e3d6); 0x527dfc/0x527e28 ev_25f15212eb6d76e28fb9fd3fb8f136bb71e774183b23d5fe7d697bbccb0ab4db; radius test ev_d70a49aaf25b1059a567591c6826a6b4681926ae7367de0fbb1f398d4150676a; sewers ev_5246d7df29339f951a5bb011917ab5fa5249338a248987016d75f690f6e1b407; 0x686f20/0x686f55 ev_65bb036d8976d99bb255ea680390927fefb435851c40e800e6a5a8c338d671d7; 0x5a48b0 ev_3324e1b8ea07358c3c9172730e70f645953ca9861e8efb72c511923b77a49704; kingdom bot ev_1d31899befa96db726d257d4343487ab17438f05dc8a725d8c851f36c8055004 / ev_8670d2bba4491833bfeb32d2e26abd808dfc75d63a74909f4096b0b9bf5e0c5e (std randomizer 0x87d07c), 0x6729c7 ev_5caa41986855d05a06f24cf1f21303d43b61510a6a257f8388a474bfe6f8119d; spiral table end 0x685bf4 ev_aab17cb923ab18d46adb9b91b0df030013e0f6972351c7b0b6e8ca22875b7231; 0x68a982 ev_36681a0f8d4c609c14eef89918a3c24f2f1d21e0878eb539377e570a42bbfb0; 0x49e43f ev_fbc5e1b0cf00be96017ecbfefc55f8fb3b3d72f15ae913a3eea7cc7f2199bee8; 0x421b93/0x421c1d/0x421c73 ev_d5f3b07a49a526c1fa360e924a61bd4997cf994a8b2f7e0698a2826570012d74, ev_5e428318e56ff07352c7d63b5fabc4a570891e97a4c2e00b154e1d40554ab632; 0x53ec48 ev_44529bba48d6d2a02c5b03806c2e16d08686481dd307d38fed2cfd5dd11db065; 0x68e751 ev_8b1ee560402b6f294b52845ac57b4b1db0d7aa56bd00da18ca4538b5468936fb; 0x564742 ev_8358be746c468d9c3e487a2cd69980aa93cafaa88c024fa268e6818ac2b37c1d; 0x549b37 ev_3ca692a4658689293144312a023ba419ce28bc2ca02f6e609228de8c33f2ef8f; 0x54b110 ev_2bc22b235d4a5c5989fa06e9d2cda6b3cc2e446fad70e151501b3c23f24dc518; 0x54b18b (entry of the SOS block; the loop is 0x54b1be-0x54b57e) ev_74498b1038ab2f1af2233d55c08add5e66af9dca6883d0afe6836dc6c01811c5, ev_f35d44a725bb650376252ff18c0bbab5bd294a5645be5aab941b91864d3908a8; 0x589910 ev_c9a255c27000c84e131177f859286b028be993d85f33d4be9ea7619aa88b8116, ev_79f82cf8679523cd492e2386e9a5e6c9e46a5a955f847f2dfd19bb6a234fea9d; exe-decomp 0x542f80.c, 0x71bcc0.c, 0x547320.c, 0x5448e0.c, 0x549820.c, 0x544420.c, 0x53b2e0.c, 0x53af10.c, 0x432390.c, 0x543c70.c, 0x545980.c, 0x53bcf0.c, 0x6852a0.c, 0x6859b0.c, 0x68fe30.c, 0x687d40.c, 0x680ed0.c, 0x538690.c, 0x68bbf0.c, 0x68f840.c, 0x68ca70.c, 0x5658b0.c, 0x478300.c, 0x642b50.c, 0x418860.c, 0x5479b0.c, 0x44b000.c, 0x5890b0.c, 0x589810.c, 0x57df70.c. Not checked against the code [unconfirmed]: the upgrade slot "money 75" (0x53b2e0), the +1932 shuffle count, the 15 s + 2 s shared delay, max 32 graves.
+
 ### 8.5 Economy
 
 What must be confirmed in the running game, per part. Hooks read memory only (Frida `Interceptor.attach`); floats are logged as raw u32 bits; output `<tmp>/m2oracle-<pid>-economy.jsonl`. Settings in force are the shipped .con values unless stated. Function entries below start with `push -1; push imm32` (2 + 5 bytes, relocatable by Frida) unless noted.
@@ -3354,20 +3637,20 @@ Scenario: one warrior guild, one taxer. Buy a potion with a hero (price P) → g
 moves P to the taxer card. When the taxer card >= 100 → #3 true for the taxer, #2 pays into the
 castle (#8), treasury += card. A hero with tax card >= its barrier hits #3 and #4 but never pays.
 
-##### Hook points (checked with capstone on Majesty2.exe)
+##### Hook points (checked with REA on Majesty2.exe)
 
 At the entry `[esp+4]` is the first argument; at a later point add 4 per push executed before it.
 
 | function | entry instructions (bytes) | hook at | args there |
 |---|---|---|---|
 | 0x718280 AddMoney | mov eax, fs:[0] (6) | 0x718280 | ecx = Unit ext, [esp+4] f32 amount |
-| 0x4291d0 PayDuty transfer | push ecx (1), mov eax,[esp+8] (4), push esi, push edi | entry with relocation (no 5-byte instruction before 0x4291d8) | ecx = movement; [esp+4] arg 1 (which of unit/building it is: [U]) |
+| 0x4291d0 PayDuty transfer | push ecx (1), mov eax,[esp+8] (4), push esi, push edi | entry with relocation (no 5-byte instruction before 0x4291d8) | ecx = movement; [esp+4] arg 1 = the unit (0x429480 → card +0x44), [esp+8] arg 2 = the building (0x429590 → machine +0x7c) |
 | 0x428690 CollectDuty transfer | mov eax,[esp+4] (4), push esi, push edi, push eax | entry with relocation, or 0x428699 | ecx = movement; result byte at movement +0x14 after return |
 | 0x4310d0 Default Put | mov edx,[ecx] (2), push esi (1), mov esi,[esp+8] (4) | entry with relocation (linear prologue) | ecx = machine, [esp+4] card*, [esp+8] f32 |
 | 0x431100 Default Get | mov edx,[ecx] (2), push esi, push edi, mov edi,[esp+0xc] (4) | entry with relocation | same |
 | 0x431630 Castle Put | add ecx,0x24 (3), call 0x4b17a0 (5) | 0x431633 | ecx = machine+0x24 (account id), [esp+4] card*, [esp+8] f32 |
 | 0x516620 PayDuty start | push -1 (2), push imm32 (5) | 0x516622 | [esp+8] first arg |
-| 0x516d30 PayDuty target | push ebx (1), mov ebx,[esp+8] (4), ... | 0x516d3a | ebx = building |
+| 0x516d30 PayDuty target | push ebx (1), mov ebx,[esp+8] (4), ... | 0x516d3a (a 6-byte `jz rel32` on `test ebx,ebx`; the trampoline must relocate it) | ebx = building |
 | 0x5109b0 CollectDuty target | push -1 (2), push imm32 (5) | 0x5109b2 | [esp+8] building |
 | 0x657370 / 0x6573a0 Apply | push esi (1), push 0xacfeec (5) | 0x657371 / 0x6573a1 | ecx = action (+4 f32 value) |
 | 0x47f2f0 extortion | push -1 (2), push imm32 (5) | 0x47f2f2 | [esp+8] f32 fraction |
@@ -3390,7 +3673,7 @@ k2 0.5, DefaultUpgradedUnitTreasures 600, ChestRandomGold 100).
 | Kingdom::Set | 0x656320 | `sub esp,0x18` `push esi` `push edi` (5 bytes) | ECX, [esp+4] kind, [esp+8] f32 value | console `m2SetKingdomGold`; event delta = new - old |
 | event 0x6ad07f | (sent at end of the two above) | | {kingdom, kind, new, delta} | one per Set/Add, none when the result is negative |
 | DaysCounter quant | 0x677a90 | `mov eax,[0x87d794]` (5 bytes) | ECX counter: +0x10 day, +0x14 deadline | deadline = arm time + 45000; day +1 at the first quant ≥ deadline, re-armed next quant |
-| TreasuresGenerator::Pay | 0x724c00 | `push 0x846a54` at 0x724c02 (5 bytes); keeper Add call 0x724d03 | ECX generator: +0x20 money/day, +0x24 wood/day | castle 50 → kingdom treasury; market 250 → its cash machine keeper; nothing while under construction |
+| TreasuresGenerator::Pay | 0x724c00 | `push 0x846a54` at 0x724c02 (5 bytes); keeper Add call 0x724d03 (virtual: `call eax`, 2 bytes, vt+0x10, this = EDI, args kind ESI and f32) | ECX generator: +0x20 money/day, +0x24 wood/day | castle 50 → kingdom treasury; market 250 → its cash machine keeper; nothing while under construction |
 | Unit::GiveMoney | 0x718280 | `mov eax,fs:[0]` (6 bytes) | ECX Unit, [esp+4] f32 amount; Unit+0x44 tax card, +0x48 personal card (keeper money at card+0x20+4) | two cards → each +amount/2; caravan (tax card only) +full |
 | caravan money | 0x4e8d70 | `mov eax,[0x87d794]` (5 bytes); distance f32 store 0x4e8e8b, GiveMoney call 0x4e8ed9 | ECX behaviour (kept in EBX); at the call ECX = caravan Unit, [esp] = f32 money | money = 200 + 100*floor(d/25) for d < 500, else 0; d = 2D distance to the first own market (else castle) |
 | death keep % | 0x4e30b0 | `push esi` `mov esi,[esp+8]` (5 bytes), ST0 on return | [esp+4] dead entity (cdecl) | 20.0 for heroes/monsters with a grave, 0 for buildings |
@@ -3398,7 +3681,7 @@ k2 0.5, DefaultUpgradedUnitTreasures 600, ChestRandomGold 100).
 | prize split | 0x597280 | `fldz` `fld [esp+8]` (6 bytes) | [esp+4] recipient vector, [esp+8] f32 total | share = f32(total/n); heroes inside radius 17, at war with the dead |
 | death prize | 0x43a220 | `mov eax,fs:[0]` (6 bytes) | ECX Death extender | no take when no hero is in range; nothing for tower_guard or a flagged target |
 | chest roll | 0x414dc0 | `mov eax,fs:[0]` (6 bytes); Lcg state before/after | strategy, [esp+4] hero, [esp+8] chest | draw 1 `(u>>8)%100`: <10 armour, <20 weapon, <50 elixir, <93 potion, else artefact; gold 1..100 only when no item |
-| upgrade gold | 0x564720 | `push 0x82641c` at 0x564722 (5 bytes); the Set call 0x564aa8 | stack args: new and old entity [I] | personal card money == 600 exactly (set, not add) |
+| upgrade gold | 0x564720 | `push 0x82641c` at 0x564722 (5 bytes); present flag set by `call 0x4b0fe0` at 0x564aa3, then `fld [0xacb5c4]` at 0x564aa8 and the virtual Set (card keeper vt+0xc) right after | stack args: new and old entity [I] | personal card money == 600 exactly (set, not add) |
 | resurrect cost | 0x5a5380 | `push 0x82b14c` at 0x5a5382 (5 bytes); factor `fstp` 0x5a546f; out Treasure after return | [esp+4] out, [esp+8] hero | trading price P (frozen at first death) * (1 + 0.5 (L-1)); level 5 → 3P |
 | resurrect | 0x5a5e40 | `push 0x82b22e` at 0x5a5e42 (5 bytes) | [esp+4] hero, [esp+8] payer | payer money - cost; hero health = f32(max * 0.8) |
 
@@ -3410,3 +3693,6 @@ Checks worth one session each:
    17 to see nothing taken.
 3. Spawn caravans at known distances (0-500) and read their tax card.
 4. Resurrect a hero after changing its shop price; the old price stays.
+
+REA evidence (8.5): entry/hook bytes ev_cc51a391bb15705360e2f945ee122afd03d5ee8ab580cc8438e812f0a10290a0 (0x4b1280), ev_b524e72549e5ba4a4dcd9cce8ad638ee7dbc1aa32158bbaf4e022d983299dad9 (0x718280), ev_81703229616636267536baf9e1013538eeb7a89bbf7d474cc9ef90f8362f8594 (0x4b6980), ev_97159dd6026991e53a8a5c93e0f3ea4209be0753b0a7d03dafbf1f3d4f0101d4 (0x43a220), ev_4e42898356b8edac7c023b1a0d1a7b3b17cb3db101117b23cd674ab30d8603d8 (0x414dc0), ev_100a7a4a5e1869e0e420091e8c40d1bf31ab33ca3cf6162f6f36af273c2fca6c (0x4291d0), ev_13832cbcd14b8c35826585f41bebf14cf055f96cd46f86302f4da7130eae10a8 (0x428690), ev_84172dd3c5e6272c689b4c8eff5b435fa0163e75a11864f6170bb9ae70f6762b (0x4310d0), ev_3ff88c290ad51fb0fb86b0d2d72c3face322fd6c4187420939a0c447fb78bb3a (0x431100), ev_38334177e54f1710a95529f9d438f8b942528e6d46116eb64895dbe69561bbe3 (0x431630), ev_ea3d870f85eb33616d600409a6e2eb49049f7bf2883320ae9cf61d6c627d95b8 (0x516620), ev_915dc4ebcc6959b906ef01dffcf79a3d83ab9f4d2b6e70a6386acc97bcfc843c (0x5109b0), ev_8e9640de468b648ac8458cb5e65a31f3c07a9d4548a871508cddc1e30490860c (0x47f2f0), ev_f5667988c22d546e78f6ba853897fa9210ba484001bd5d07dd03697ef14965a1 (0x4c06c0), ev_4cc1e98c9776b3f6c7be8dc798a87f796cb78572fd4893475a9b1306167485be (0x564720), ev_64d17ed0d303dae75a4d063c5a79a88bccd39e66ea5e9998434045155b0c5666 (0x516d30), ev_d80410d9026ad4e383b1950931309f0aa2509e7403aa6feda4fc8ea5120197f2 / ev_3f4e3e0a26ca449483ec2751cc9ed05df7a0b9cf52a102e416e477c14c6c739b (0x657370/0x6573a0), ev_4796ac14efab50151cafe4c7103b1e1006f338d97d94e32f7b1c680c2a402970 (0x6563a0), ev_73dc600d5bb93134788f13721722c918bb48f5a025ae39a77faaa5b13d16d870 (0x656320), ev_ad03b354d409401f9ba383013230477cacd6a5336311f920ac580a0321e2fc53 (0x677a90), ev_f7c601ec09c2780e396f33ec7c67a59a7b938b80a6e28c731da1edcff5b8932a (0x724c02), ev_0d83f5da21cb0bf7189bba08b13bfba25678924f060d19df13297de7fd897962 / ev_8ae5d6d7c78502ca57d2f2631be81e6adc065ea2ada1c41996f578e8a8547987 (0x724d03), ev_8a83c7bcb8244f1481414b05a062a7614f3f3665801974ce5fa2a243c28fd657 / ev_5b2eaa19048118a64f8e408126e47ccd24026ecb4d3bf5b6c8d6f643bf2c389e / ev_09f1646fe9bb92ff0c86802169e1df61c465e825a9a4dec79d9f9387b1463c45 (0x4e8d70, 0x4e8e8b, 0x4e8ed9), ev_98ec4e4398bf6d0d4d6733718f978ef497f0fcbbc5498269b93c5b53a63688b7 (0x4e30b0), ev_979f1cb2cdfd4985da74b12ac59eb6f39e19c33f444a88661f122d3b057ca1d5 (0x597000), ev_fb2b961847a554ceab8a056f302478c7021c58828a8a95347d16d41973285ca7 (0x597280), ev_d112d8ffda88f0c418c22e9e6e1bdcf68a67ae6c0b04648e9de10892e7130207 / ev_431a13b3b47899fd91113b88a3780d4d113b078af1fc9f8ce63684bc0c3fd6fb (0x564aa3/0x564aa8), ev_1ab2af876294fecb09106392f4ec131b39eae12eb73079de8113d1b2da5ed39d / ev_66a2870b84f7f0b40065711a479ef53485211db0923341854bc8598f7de11b2b (0x5a5382, 0x5a546f), ev_b8e8a9b8c67b8d5b9f335d9d22720869fd2850ca047a082449b052273498093e (0x5a5e42), ev_3a11ca804b4df9ae767bb22a674afb7994fcc8a109d84a5362d0a2d3239d1d7f (0x47f51a), ev_9eb466488fc28d14aadbc84ff3e2cbe96289d6c3a5102f74a472f6d6253cd8c4 / ev_b39c6b160941a7b150359787c6d14eb5d4e4cebc9baa6ba44722439d888eab30 (0x47f4a0: `fcomp [esi+0xd8]` with the epsilon loaded at 0x47f474; a jump target), ev_04614d53194e08aa1193e09ff73ac024b508552898ae35e2c1332f1dd4dc3d8c (0x4ce180 `call 0x538110`); exe-decomp 0x4291d0.c, 0x564720.c, 0x4b0fe0.c. Predicted values in the tables are oracle targets, not RE claims.
+

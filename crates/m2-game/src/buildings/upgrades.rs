@@ -197,14 +197,18 @@ impl Upgrades {
         if !ctx.building_ready && self.pay {
             return UpgradeCheck::NotReady;
         }
-        if !ctx.has_kingdom {
-            return UpgradeCheck::NoKingdom;
-        }
-        if !ctx.can_afford {
-            return UpgradeCheck::CannotAfford;
-        }
-        if !ctx.allowed_by_listeners {
-            return UpgradeCheck::Vetoed;
+        // 0x53b180 gets the pay flag as its second argument: the kingdom and cost tests, and
+        // the veto of event 0x6ad115 (which is still raised), only count when it is set.
+        if self.pay {
+            if !ctx.has_kingdom {
+                return UpgradeCheck::NoKingdom;
+            }
+            if !ctx.can_afford {
+                return UpgradeCheck::CannotAfford;
+            }
+            if !ctx.allowed_by_listeners {
+                return UpgradeCheck::Vetoed;
+            }
         }
         UpgradeCheck::Ok
     }
@@ -298,6 +302,12 @@ mod tests {
         assert_eq!(u.check(&ctx), UpgradeCheck::Ok);
         assert_eq!(u.check(&UpgradeContext { building_ready: false, ..ctx }), UpgradeCheck::NotReady);
         assert_eq!(u.check(&UpgradeContext { can_afford: false, ..ctx }), UpgradeCheck::CannotAfford);
+        // Without the pay flag 0x53b180 skips the kingdom, cost and veto tests (REA exe-decomp 0x53b180.c).
+        let mut free = u.clone();
+        free.pay = false;
+        let poor = UpgradeContext { building_ready: false, has_kingdom: false, can_afford: false, allowed_by_listeners: false, ..ctx };
+        assert_eq!(free.check(&poor), UpgradeCheck::Ok);
+        assert_eq!(u.check(&UpgradeContext { allowed_by_listeners: false, ..ctx }), UpgradeCheck::Vetoed);
         let mut h = ValueBounds::bounded(2000.0, 0.0, 2000.0);
         let s = u.start_next(&mut h, true).expect("slot");
         assert_eq!((s.level, s.slot, s.new_max_health), (1, 0, 3000.0));

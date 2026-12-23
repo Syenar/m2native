@@ -304,12 +304,11 @@ impl Playlists {
     }
 
     /// The entry the game plays: `rand() % count` when `random`, else the
-    /// first (exe 0x496430).
+    /// first (exe 0x496430). The lookup goes on past a template of that name
+    /// with no descs, so the first template with the name and at least one
+    /// desc is used; `rand` is not called when there is none.
     pub fn choose(&self, name: &str, random: bool, rand: &mut CrtRand) -> Option<&SoundDesc> {
-        let t = self.get(name)?;
-        if t.descs.is_empty() {
-            return None;
-        }
+        let t = self.templates.iter().find(|t| t.name == name && !t.descs.is_empty())?;
         let i = if random { rand.next() as usize % t.descs.len() } else { 0 };
         t.descs.get(i)
     }
@@ -563,11 +562,13 @@ impl SoundConsole {
                     }
                 }
                 "m2soundduck" => {
+                    // The console atom (exe 0x49bc90) calls 0x49ab60, which
+                    // clamps both times to [0.1, 7].
                     if let Some(v) = args.first() {
-                        self.duck_in = v.max(0.0);
+                        self.duck_in = v.clamp(0.1, 7.0);
                     }
                     if let Some(v) = args.get(1) {
-                        self.duck_out = v.max(0.0);
+                        self.duck_out = v.clamp(0.1, 7.0);
                     }
                 }
                 _ => {}
@@ -754,6 +755,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn template_choice_skips_empty_same_name() {
+        let desc = |n: &str| SoundDesc { name: n.into(), posi: false, looped: false };
+        let p = Playlists {
+            templates: vec![
+                Template { name: "hit".into(), kind: "effects".into(), descs: vec![] },
+                Template { name: "hit".into(), kind: "effects".into(), descs: vec![desc("a"), desc("b")] },
+                Template { name: "none".into(), kind: "effects".into(), descs: vec![] },
+            ],
+        };
+        let mut r = CrtRand::new(1);
+        // First rand() with seed 1 is 41: 41 % 2 = 1.
+        assert_eq!(p.choose("hit", true, &mut r).unwrap().name, "b");
+        assert_eq!(p.choose("hit", false, &mut r).unwrap().name, "a");
+        let before = r;
+        assert!(p.choose("none", true, &mut r).is_none());
+        assert_eq!(r, before);
+    }
+
+    #[test]
     fn sound_set_lines() {
         let s = SoundSet::parse(
             b";{percent \"units\" 25 32}\n{percent \"sfx\" 63 32}\n{percent \"voice\" 9}\n\
@@ -810,6 +830,15 @@ mod tests {
         let mut c = SoundConsole::default();
         c.apply_con(b"snd_updatesPerSec 3\nm2LogSoundDelay 3\nm2SoundDuck 0.5 2.0 ;duck fadeIn fadeOut\n");
         assert_eq!(c, SoundConsole { updates_per_sec: 3, duck_in: 0.5, duck_out: 2.0 });
+    }
+
+    #[test]
+    fn duck_times_clamped_like_0x49ab60() {
+        let mut c = SoundConsole::default();
+        c.apply_con(b"m2SoundDuck 0 9\n");
+        assert_eq!((c.duck_in, c.duck_out), (0.1, 7.0));
+        c.apply_con(b"m2SoundDuck -1 0.05\n");
+        assert_eq!((c.duck_in, c.duck_out), (0.1, 0.1));
     }
 
     #[test]

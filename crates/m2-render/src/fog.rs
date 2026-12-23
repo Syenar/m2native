@@ -592,16 +592,22 @@ fn blur_pass(src: &[u8], dst: &mut [u8], horizontal: bool) {
     }
 }
 
+/// Angle the game's disc mesh spans: the f32 literal 2pi (scene.dll 0x100d04d0).
+const SECTOR_ANGLE: f32 = 6.283_185_5;
+
 /// Outer ring of the game's sector mesh for a full circle (scene.dll
 /// 0x100d20b0): `max(1, trunc(pi * r))` segments, the angle stepped in f32
 /// from -pi while below pi + 1e-5, vertices `(cos a * r, sin a * r)` in f32.
-/// The inner rings (r - 2, r - 4, ...) add no coverage.
+/// The inner rings (r - 2, r - 4, ...) add no coverage. The angle is the
+/// f32 2pi (6.2831855) that eAreaCircle::CreateMesh (scene.dll 0x100d04d0)
+/// passes to CreateSectorMesh; 0x100d1f00 returns its half unchanged for a
+/// circle, so the loop works with that f32 value, not the exact 2pi.
 fn ring(r: f32) -> Vec<[f32; 2]> {
     let mut out = Vec::new();
     if !(r > 0.0) {
         return out;
     }
-    let angle = std::f64::consts::TAU;
+    let angle = SECTOR_ANGLE as f64;
     let rr = r as f64;
     let nseg = ftol(0.5 * angle * rr).max(1);
     let step = (angle * rr / nseg as f64 / rr) as f32;
@@ -899,6 +905,16 @@ mod tests {
         assert!((last[0] + 10.0).abs() < 1e-4 && last[1].abs() < 1e-3);
         assert_eq!(ring(0.9).len(), 3); // 2 segments: no area, not drawn
         assert!(ring(0.0).is_empty() && ring(f32::NAN).is_empty());
+    }
+
+    #[test]
+    fn ring_uses_the_f32_two_pi() {
+        // The mesh angle is the f32 6.2831855 (scene.dll 0x100d04d0). At r 129
+        // its f32 step sum stops one vertex short of the closing one: 405
+        // segments, 405 vertices. The exact 2pi would give 406.
+        assert_eq!(SECTOR_ANGLE.to_bits(), 0x40c9_0fdb);
+        assert_eq!(ring(129.0).len(), 405);
+        assert_eq!(ring(50.0).len(), 158); // trunc(pi * 50) = 157, closed
     }
 
     #[test]

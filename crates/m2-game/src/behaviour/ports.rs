@@ -126,7 +126,8 @@ pub trait UnitPort {
     fn game_mode(&self) -> bool;
     /// Lock release test (0x44a180(owner) non-null with +0x18 == 0) [U meaning].
     fn lock_ready(&self) -> bool;
-    /// Unit 0x716950, called when the lock's bit 0 clears.
+    /// Unit 0x716950, called when the lock's bit 0 clears and the owner has
+    /// a Unit extender (0x415590); an owner without one does nothing here.
     fn unlocked(&mut self);
     /// Class tag "hero" (0x572060).
     fn is_hero(&self) -> bool;

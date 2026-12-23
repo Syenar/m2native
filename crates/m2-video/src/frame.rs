@@ -3,8 +3,8 @@
 //!
 //! rk_theora uploads the whole coded frame into an L8 luma texture and an
 //! A8L8 chroma texture (L = Cb, A = Cr), samples both bilinearly with clamped
-//! addressing and converts with the ps_2_0 shader stored at file offset
-//! 0x5e0f8 of rk_theora.dll (BT.601, studio range). The quad is placed so
+//! addressing and converts with the ps_2_0 shader stored at 0x1005e0f8
+//! (RVA 0x5e0f8) of rk_theora.dll (BT.601, studio range). The quad is placed so
 //! luma texels map 1:1 to pixels, which puts each chroma sample at the centre
 //! of its 2x2 luma block. [`YuvFrame::to_rgba`] reproduces that at native size.
 

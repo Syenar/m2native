@@ -922,6 +922,13 @@ fn frame_of(bm: &Bitmap, elapsed_ms: u32) -> usize {
 
 /// CalcTraceMatrix (render 0x10021740): x along the velocity, y across the
 /// view, no stretch.
+/// One colour byte scaled by the particle opacity byte (pf 0x10005b90 for
+/// ADD/MOD2X, the alpha byte of pf 0x1000d290 otherwise).
+pub(crate) fn opacity_scale(b: u8, opacity: u8) -> u8 {
+    let k = opacity as f32 * 0.003_921_569;
+    (b as f32 * k).round_ties_even().min(255.0) as u8
+}
+
 fn trace(vel: V3, view: &FxView) -> [V3; 3] {
     let x = normalize(vel).unwrap_or(view.right);
     let y = normalize(cross(x, view.forward)).unwrap_or(mul(view.up, -1.0));
@@ -958,7 +965,9 @@ fn pf_sprite(s: &SpriteShape, p: &Particle, paint: &sim::Paint, em: &Emitter, vi
     let blend = s.blend();
     let mut color = paint.color();
     if p.opacity != 255 {
-        let k = |b: u8| ((b as u32 * p.opacity as u32) / 255) as u8;
+        // pf 0x1000d290 / 0x10005b90: round(byte * (opacity * 0.003921569)),
+        // x87 round-to-nearest-even, capped at 255.
+        let k = |b: u8| opacity_scale(b, p.opacity);
         if matches!(blend, Blend::Add | Blend::Mod2x) {
             color = color.map(k);
         } else {
@@ -992,7 +1001,9 @@ fn pf_mesh(s: &SkeletonShape, p: &Particle, paint: &sim::Paint, em: &Emitter, vi
             m = Mat::rot_x(std::f32::consts::PI).then(&m);
             [view.right, view.up, view.forward]
         }
-        SkelOrientation::Speed => trace(p.vel, view),
+        // Paint 0x1000e1d0 handles only origin (1) and billboard (2); world
+        // (0) and speed (3) both keep the identity rows.
+        SkelOrientation::Speed => Mat::IDENTITY.r,
     };
     let world = m.then(&Mat { r: rows, t: p.pos });
     let color = paint.color();

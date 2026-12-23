@@ -30,9 +30,16 @@ pub struct Setting {
     pub default: Value,
 }
 
-/// Every setting registered through 0x87ccb8 in Majesty2.exe, sorted by name
-/// (case-insensitive). Settings the scripts name that are not here (vector,
-/// string and network settings registered elsewhere) are kept as raw text.
+/// Every float, int and bool setting registered through 0x87ccb8 in
+/// Majesty2.exe, sorted by name (case-insensitive). All 189 rows were checked
+/// against the initializers with REA (docs/gameplay.md section 1). The ten
+/// string settings registered through 0x87ccb8 (`type_info` 0x9af198) and the
+/// settings registered outside the exe are not here; script lines naming
+/// them are kept as raw text.
+///
+/// `cam_invertMouseWheel`'s default is not a constant: the initializer copies
+/// a byte from the imported global `invert_mouse_wheel`, whose start value
+/// was not read; false is assumed.
 pub const SETTINGS: &[Setting] = &[
     Setting { name: "AdviserMessageMinTime", addr: 0xa13404, init: 0x85cd44, default: Value::F32(8.0) },
     Setting { name: "AutoUpdateChecker", addr: 0xacf084, init: 0x86c3b4, default: Value::Bool(true) },
@@ -371,6 +378,17 @@ mod tests {
         assert_eq!(setting("m2behaviour_updateperiod").unwrap().addr, 0xabed1c);
         assert_eq!(setting("m2PursueTask_DumpInfo").unwrap().default, Value::I32(-1));
         assert_eq!(setting("m2AIFix1").unwrap().default, Value::Bool(true));
+        // Counts by type_info: float 0x9afc68, bool 0x9af180, int 0x9af18c.
+        let count = |f: fn(&Value) -> bool| SETTINGS.iter().filter(|s| f(&s.default)).count();
+        assert_eq!(count(|v| matches!(v, Value::F32(_))), 113);
+        assert_eq!(count(|v| matches!(v, Value::Bool(_))), 51);
+        assert_eq!(count(|v| matches!(v, Value::I32(_))), 25);
+        // The initializers lie in 0x855cd4..=0x872774, one per row.
+        let mut inits: Vec<u32> = SETTINGS.iter().map(|s| s.init).collect();
+        inits.sort();
+        inits.dedup();
+        assert_eq!(inits.len(), 189);
+        assert!(inits[0] == 0x855cd4 && inits[188] == 0x872774);
         // Sorted, unique.
         for w in SETTINGS.windows(2) {
             assert!(w[0].name.to_ascii_lowercase() < w[1].name.to_ascii_lowercase());

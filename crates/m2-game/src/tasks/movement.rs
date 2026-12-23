@@ -116,7 +116,7 @@ pub fn walk_wakes_behaviour(behaviour_waiting: bool, handle_status: u32) -> bool
     behaviour_waiting && handle_status & (bits::NOT_FOUND | bits::DONE | bits::FAILED) != 0
 }
 
-/// `Game::AI::RotateTask` (ctor 0x51c8f0; vtable 0x894854): turn to face a
+/// `Game::AI::RotateTask` (ctor 0x51c590; vtable 0x894854): turn to face a
 /// point. +0x40/+0x44 point, +0x60 handle.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RotateTask {

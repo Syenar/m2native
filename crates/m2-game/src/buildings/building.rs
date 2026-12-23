@@ -105,8 +105,13 @@ pub fn building_state(in_build: bool, upgrade: i32, hp_percent: f64) -> Building
     if !in_build && hp_percent >= 95.0 {
         return BuildingState::Ready;
     }
-    if in_build {
+    if in_build && upgrade == 0 {
         return BuildingState::Constructing;
+    }
+    // 0x5442b0 / 0x544380 only count a building that is built or upgrading, so an in_build
+    // building with a negative level falls through to 5.
+    if in_build {
+        return BuildingState::Other;
     }
     if (5.0..95.0).contains(&hp_percent) {
         return BuildingState::Damaged;
@@ -457,6 +462,9 @@ mod tests {
         assert_eq!(building_state(false, 0, 5.0), Damaged);
         assert_eq!(building_state(false, 0, 4.99), Ruined);
         assert_eq!(building_state(false, 0, f64::NAN), Other);
+        // 0x544290 tests level == 0, not <= 0 (REA exe-decomp 0x5448e0.c).
+        assert_eq!(building_state(true, -1, 50.0), Other);
+        assert_eq!(building_state(true, -1, 1.0), Other);
     }
 
     #[test]
