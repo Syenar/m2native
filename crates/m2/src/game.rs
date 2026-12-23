@@ -128,6 +128,9 @@ pub struct Game {
     pub hovered: Option<Id>,
     /// The end screen's statistics.
     pub stats: crate::stats::Stats,
+    /// The original save this game was loaded from: a save for the original
+    /// game starts from it (docs/saves.md §7.8).
+    pub orig_template: Option<crate::world::origsave::Template>,
     /// Cut-scenes and linked camera trajectories on screen.
     pub cinema: crate::cinema::Cinema,
     /// Script message boxes (GAME_MSG), oldest first.
@@ -275,13 +278,27 @@ impl Game {
         let key = orig_key(&vfs)?;
         let save = m2_origsave::OrigSave::open(dir, &key)?;
         let map = crate::world::origsave::map_dir(&vfs, &save)?;
-        let (mut notes, mut camera) = (Vec::new(), None);
+        let (mut notes, mut camera, mut yaw, mut stats, mut template) = (Vec::new(), None, None, Vec::new(), None);
         let mut g = Game::build(vfs, gui, &map, size, |vfs, water| {
             let l = World::from_original(vfs, &save, water, seed)?;
             notes = l.notes;
             camera = l.camera;
+            yaw = l.yaw;
+            stats = l.stats;
+            template = Some(l.template);
             Ok(l.world)
         })?;
+        g.orig_template = template;
+        if let Some(y) = yaw {
+            g.cam.cam.yaw = y;
+        }
+        let n = g.world.kingdoms.list.len();
+        g.stats.kingdoms.resize(n, crate::stats::KingdomStats { days: 1, ..Default::default() });
+        for (k, s) in stats {
+            if k < n {
+                g.stats.kingdoms[k] = s;
+            }
+        }
         for n in &notes {
             eprintln!("original save {}: {n}", dir.display());
         }
@@ -369,6 +386,7 @@ impl Game {
             marker: Default::default(),
             hovered: None,
             stats: Default::default(),
+            orig_template: None,
             cinema: Default::default(),
             boxes,
             lords: None,
