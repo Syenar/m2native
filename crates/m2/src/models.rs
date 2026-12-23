@@ -83,6 +83,9 @@ pub struct Models {
     /// Piece fades (BuildingPiece quant 0x540f60) by (building, piece):
     /// when the piece came up and when it went.
     piece_fades: HashMap<(Id, u32), PieceFade>,
+    /// Where broken pieces came to rest and raise dust
+    /// (`building_broken_parts`); the visuals spawn and clear them.
+    pub debris: Vec<[f32; 3]>,
     /// Buildings whose pieces have been drawn once (their first pieces
     /// show at once).
     piece_seen: std::collections::HashSet<Id>,
@@ -156,6 +159,25 @@ pub fn blend_times(vfs: &Vfs, dir: &str) -> HashMap<String, f32> {
 struct PieceFade {
     since: i64,
     gone: Option<i64>,
+    /// A piece broken off a damaged building falls `drop` metres first
+    /// (the original's rigid body, see [`DEBRIS_FADE_S`]).
+    drop: f32,
+    dusted: bool,
+}
+
+/// Gravity of the scripted fall [I: the original's piece is an
+/// eRigidBody of the physics engine, not traced].
+pub const DEBRIS_G: f32 = 9.81;
+/// A broken piece that came to rest fades by delta/6 a second and is
+/// deleted at 0 (0x540f60, flag +0x3a after the rest test on its velocity
+/// and angular velocity, 0x540100 × 6); at rest it spawns
+/// `building_broken_parts` with a chance of one half (bit 8 of the synced
+/// randomizer) [O].
+pub const DEBRIS_FADE_S: f32 = 6.0;
+
+/// Seconds a piece takes to fall `drop` metres.
+fn fall_time(drop: f32) -> f32 {
+    (2.0 * drop.max(0.0) / DEBRIS_G).sqrt()
 }
 
 /// A piece coming up fades in by delta·0.25 a second, set solid once past
@@ -171,6 +193,11 @@ fn piece_opacity(f: &PieceFade, now: i64) -> Option<f32> {
     let up = ((now - f.since) as f32 / 1000.0 / PIECE_FADE_IN_S).clamp(0.0, 1.0);
     match f.gone {
         None => Some(up),
+        Some(g) if f.drop > 0.0 => {
+            let t = (now - g) as f32 / 1000.0 - fall_time(f.drop);
+            let o = 1.0 - t.max(0.0) / DEBRIS_FADE_S;
+            (o > 0.0).then_some(o.min(up.max(0.0)))
+        }
         Some(g) => {
             let o = 1.0 - (now - g) as f32 / 1000.0 / PIECE_FADE_OUT_S;
             (o > 0.0).then_some(o.min(up.max(0.0)).max(0.0))
@@ -210,6 +237,11 @@ pub fn fade_draws(d: &mut Dynamic, first: usize, opacity: f32) {
 
 /// The fog fade step (0x59d000): towards 1 while in sight, towards 0
 /// out of it, `dt` seconds a unit.
+/// A ruin's opacity with `left_ms` of its 6 s to go (SoftDeleter 0x744ca0).
+pub fn ruin_opacity(left_ms: i64) -> f32 {
+    (left_ms as f32 / crate::world::RUIN_MS as f32).clamp(0.01, 1.0)
+}
+
 pub fn fog_step(o: f32, shown: bool, dt: f32) -> f32 {
     (if shown { o + dt } else { o - dt }).clamp(0.0, 1.0)
 }
@@ -289,7 +321,12 @@ impl Models {
                     // The ruin: at 0 % every breakable piece has broken
                     // off (0x53fdb0); what stays stands until the
                     // SoftDeleter takes the building away.
+                    let first = d.draws.len();
                     self.site_at(vfs, r, &e.def.name, &e.def.dir, e.upgrade.unwrap_or(0) as i32, Some((100.0, 0.0, false)), e.pos, e.z, e.fwd, d);
+                    // SoftDeleter (0x745080 → quant 0x744ca0): the opacity
+                    // is the time left over the 6 s, at least 0.01.
+                    let left = crate::world::RUIN_MS - (w.now() - e.ruined.unwrap_or(0));
+                    fade_draws(d, first, ruin_opacity(left));
                 }
                 return;
             }
@@ -575,6 +612,7 @@ impl Models {
         let at = Vec3::new(pos.x, pos.y, z);
         self.site_nati.clear();
         let now = self.last_ms.unwrap_or(0);
+        let damaged = site.is_some_and(|(from, pct, in_build)| !in_build && pct < from);
         let owner = self.piece_owner;
         let first_sight = owner.is_some_and(|o| self.piece_seen.insert(o));
         for (i, (p, part)) in s.pieces.iter().zip(&parts).enumerate() {
@@ -585,16 +623,21 @@ impl Models {
                 match (on, self.piece_fades.get_mut(&k)) {
                     (true, Some(f)) => {
                         if f.gone.is_some() {
-                            *f = PieceFade { since: now, gone: None };
+                            *f = PieceFade { since: now, gone: None, drop: 0.0, dusted: false };
                         }
                     }
                     (true, None) => {
                         let since = if first_sight { now - (PIECE_FADE_IN_S * 1000.0) as i64 } else { now };
-                        self.piece_fades.insert(k, PieceFade { since, gone: None });
+                        self.piece_fades.insert(k, PieceFade { since, gone: None, drop: 0.0, dusted: false });
                     }
                     (false, Some(f)) => {
                         if f.gone.is_none() {
                             f.gone = Some(now);
+                            // Broken off by damage (not taken down by
+                            // building work): it falls to the ground.
+                            if damaged {
+                                f.drop = (p.bone.pos[2] * scale).max(0.0);
+                            }
                         }
                     }
                     (false, None) => {}
@@ -618,6 +661,24 @@ impl Models {
             let mir = |v: [f32; 3]| [v[0], -v[1], v[2]];
             let xf = |v: [f32; 3]| mir(b.transform(mir(v)));
             let xd = |v: [f32; 3]| mir(b.rotate(mir(v)));
+            // The fall: straight down, then dust once at rest.
+            let mut at = at;
+            if let Some(f) = owner.and_then(|o| self.piece_fades.get_mut(&(o, i as u32))) {
+                if let (Some(g), true) = (f.gone, f.drop > 0.0) {
+                    let t = (now - g) as f32 / 1000.0;
+                    at.z -= (0.5 * DEBRIS_G * t * t).min(f.drop);
+                    if t >= fall_time(f.drop) && !f.dusted {
+                        f.dusted = true;
+                        let c = rot * Vec3::new(p.bone.pos[0], -p.bone.pos[1], 0.0) + at;
+                        // One half (the original's synced randomizer bit 8;
+                        // here a hash of the piece and time) [I].
+                        let h = (owner.unwrap_or(0) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (i as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ g as u64;
+                        if (h >> 8) & 1 == 1 {
+                            self.debris.push(c.into());
+                        }
+                    }
+                }
+            }
             let first = d.draws.len();
             place_with(m, &m.scene.vertices, rot, at, &xf, &xd, d);
             fade_draws(d, first, opacity);
@@ -825,6 +886,13 @@ mod tests {
 
     /// 0x59d000: a second from hidden to shown and back, clamped.
     #[test]
+    fn ruin_fades_over_six_seconds() {
+        assert_eq!(ruin_opacity(6000), 1.0);
+        assert!((ruin_opacity(3000) - 0.5).abs() < 1e-6);
+        assert_eq!(ruin_opacity(0), 0.01);
+    }
+
+    #[test]
     fn fog_fade_takes_a_second() {
         let mut o = 0.0;
         for _ in 0..10 {
@@ -867,12 +935,17 @@ mod tests {
     /// Piece fades: up over 4 s, down over 3 s from the break.
     #[test]
     fn piece_fades_in_and_out() {
-        let f = PieceFade { since: 0, gone: None };
+        let f = PieceFade { since: 0, gone: None, drop: 0.0, dusted: false };
         assert_eq!(piece_opacity(&f, 2000), Some(0.5));
         assert_eq!(piece_opacity(&f, 9000), Some(1.0));
-        let g = PieceFade { since: 0, gone: Some(10_000) };
+        let g = PieceFade { since: 0, gone: Some(10_000), drop: 0.0, dusted: false };
         assert!((piece_opacity(&g, 11_500).unwrap() - 0.5).abs() < 1e-6);
         assert_eq!(piece_opacity(&g, 13_000), None);
+        // A broken piece falls 4.905 m in 1 s, then fades over 6 s.
+        let b = PieceFade { since: 0, gone: Some(10_000), drop: 4.905, dusted: false };
+        assert_eq!(piece_opacity(&b, 10_900), Some(1.0));
+        assert!((piece_opacity(&b, 14_000).unwrap() - 0.5).abs() < 1e-4);
+        assert_eq!(piece_opacity(&b, 17_100), None);
     }
 
     /// eScene::Paint below opacity 1: L_ALPHAZWRITE, blended, alpha

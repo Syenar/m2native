@@ -198,6 +198,20 @@ in the original's LAN mode) orders them:
 | DESYNC `09` | to all | `tick:u32 n:u8 slot*` |
 | LEAVE `0a` | both ways | `reason` (from the host: you were removed, or the game ended) |
 | CUSTOM `0b` | both ways | `from_slot:u8 len:u32 data` (relayed by the host) |
+| SYNCWAIT `0c` | to all | `tick:u32` (the host holds the game for a sync restore) |
+| RESTORE `0d` | to all | `tick:u32 total:u32 offset:u32 len:u32 data` (the host's state, 256 KB parts) |
+| RESTORED `0e` | to host | `tick:u32` (the restored state is loaded) |
+
+6. **Sync restore** (after the original's GameStateConfirmSyncRestore, below).
+   On a desync the host may hold the game (`hold_for_restore`): it seals no
+   more ticks and sends SYNCWAIT with the last sealed tick `S`. It runs to
+   `S`, sends its state (`send_restore`: RESTORE parts; hashes forgotten); each
+   player drops its frames after `S`, loads the state and answers RESTORED
+   (`restored`); when every active player has, the host seals `S+1` on at the
+   normal pace, inputs for `S+1..=S+delay` that never came counting as empty
+   (SessionEvent::Resumed). `m2` sends the world save (`World::state`,
+   zlib-compressed, ~1.8 MB raw on mp_01) and every machine, the host too,
+   loads those same bytes.
 
 The defaults are a 50 ms tick and an input delay of 4 ticks (200 ms, which
 covers the round trip to the host); the host's choice reaches every player.
@@ -270,6 +284,46 @@ ticks; a DESYNC shows `#uiOutOfSync` (0x726c70) once. MENU_INGAME in MP: Save
 and Load off, Restart hidden, "back to server select" shown (0x61eb70);
 the aftermath has no Replay (0x62e980). Leaving goes back to the room.
 
+**After a drop, a desync, or the host leaving: what the original does.**
+[O, REA static on Majesty2.exe and Multiplayer.dll]
+* The network state tree (built in 0x40afe0, the only caller of the
+  ConfirmSyncRestore state ctor 0x726c30, ev_090bc323…) is SyncRandom_Net →
+  LoadLevel_Net → WaitClients_Net → Level_Net; Level_Net and WaitClients
+  go to UnloadLevel on `evRestoreSync` (0x6ad068), UnloadLevel to
+  ConfirmSyncRestore, and that back to SyncRandom_Net on
+  `evStartMultiplayerGame`. No state lets a player join a running game: **no
+  hot-join and no reconnect** — a player who drops is gone (chat line
+  `#uiMultDisconected`, 0x46ab90/0x5c1550) and the game goes on.
+* **Desync.** Clients send message 0x16 with their tick and a state CRC every
+  30 ticks (Multiplayer.dll 0x10007bb0); the server compares (0x10009730) and
+  on a mismatch (0x10009220) raises the restore everywhere, itself included
+  (client case 0x16 in 0x10008840 → event 0x6c56b6 with isHost = client id 0;
+  exe 0x403160 maps it to `evRestoreSync`). UnloadLevel calls
+  Game::Multiplayer::ResetBeforeRestoreSync. The dialog 0x7276f0 (called only
+  from the state's handler 0x727600, ev_f3c167d7…; texts ev_f6fc0e4e…) is
+  SYSTEM_MSG titled `#sg01_GenericName`: the host reads
+  `#uiSyncContinueMessage` with Yes/No and Yes counting down `#uiStdYes (N)`
+  from 15 s, chosen at 0 ("Autoselection: Yes"); a client reads
+  `#uiSyncWaitingMessage` with `#uiStdCancel (N)` from 60 s, usable while more
+  than 15 s remain, and leaves at 0 (ConfirmSyncRestoreClientCancel, 0x726e20).
+  The answer goes to the server (ReplyToServer 0x26, 1/0: 0x726710/0x726720);
+  its MT_SYNCREQUIRED (0x1000ee80 → 0x6c568f, 0x727460) restarts the game from
+  the host's data (StartMultiplayerGame, SyncRestoreSceneLoad) or, on No,
+  sends clients to the main menu with `#uiServerDisconnect` and the host back.
+* **The host leaving: no migration.** The waiting window 0x5f3f10 gives up
+  after 30 s of silence from the server (event 0x6c569b,
+  `#uiServerDisconnect`, main menu); the lobby (0x5e8a60 on 0x6c56bb) says the
+  same.
+
+`m2` matches this: no hot-join, reconnect or host migration; the host gets the
+sync-restore question on the first desync (src/syncdlg.rs, same window, texts,
+countdowns and autoselection) while the game waits; Yes restores every machine
+in place from the host's state (the scene stays loaded, the world is replaced
+[I: the original reloads the level]); No ends the game (clients get
+`#uiServerDisconnect` and the main menu, the host goes back to the room); a
+client whose wait runs out leaves. When the host leaves, clients see
+`#uiServerDisconnect` and go to the main menu once it is closed.
+
 **Saves.** The original has no multiplayer save (0x61eb70 disables both
 buttons) and neither has `m2`'s menu; the world state does carry the MP
 state (STATE_VERSION 13), and a saved MP world loaded again runs on with the
@@ -277,7 +331,7 @@ same hashes (tests).
 
 **Headless players.** `m2 --headless --mp host|join [--map mp_02]
 [--players N] [--seconds S] [--leave-at T | --crash-at T] [--save-at T]
-[--desync-at T] [--room R --name N --brokers A,B --stun A,B --relay H:P
+[--desync-at T] [--sync-restore yes|no] [--room R --name N --brokers A,B --stun A,B --relay H:P
 --bind ADDR --net-fast --tick-ms MS --stall-secs S]` goes through the same
 lobby and plays with a small bot (recruit, buy buildings around the castle,
 upgrade, explore flags), printing `tick N hash H` every 200 ticks.
@@ -336,14 +390,18 @@ Nothing leaves 127.0.0.1: the tests start a local MQTT broker
 * `tests/lockstep_mem.rs`: four players run 300 ticks of random commands to the
   same state; a desync is reported to everyone; leaves and stalls are applied
   at the same tick everywhere; admission rules; lobby chat, kick and
-  disconnects; the host leaving; no catch-up burst after a slow start.
+  disconnects; the host leaving; no catch-up burst after a slow start; a
+  desync mended by a sync restore, everyone in step 100+ ticks later.
 * `tests/cli.rs`: `m2relay`, `m2net stun` and two `m2net room` chatting.
 * `crates/m2/tests/mp_local.rs` (install): three `m2 --headless --mp`
   processes on mp_02 over a local broker and STUN for three game minutes
   (3600 ticks); one drops out without a word at tick 1200, the other two go on
   with identical hashes at every 200 ticks; one saves and loads the world at
   tick 1600 and the loaded copy runs to the same final hash. A second test
-  changes one machine's state and sees DESYNC on both.
+  changes one machine's state and sees DESYNC on both; two more do the same
+  with `--sync-restore yes` (the host holds, both reload the host's state,
+  then run to tick 800 with identical hashes) and `no` (the game ends for the
+  client).
 * `mpmenu` test (install): two players click through MPLAYER_LOBBY_NEW,
   SERVER_NAME_POPUP and MULT_FRACTION_NEW (create, join from the list, chat,
   Ready, Start), load mp_01 and play 300 ticks to the same hash.
@@ -352,15 +410,16 @@ Nothing leaves 127.0.0.1: the tests start a local MQTT broker
 
 ## Not done yet
 
-* **Hot-join and reconnect.** Players join in the lobby only; one who drops
-  out is removed. Joining a running game needs a state snapshot from the host.
-* **Host migration.** When the host leaves, the game ends for everyone.
+* **Hot-join, reconnect, host migration**: not in the original either (above);
+  the sync restore could carry a joining player's state if ever wanted.
 * **Traffic is tagged, not encrypted** (as in m2online): anyone who knows the
   room code can read and forge packets. Sealing frames with the room key, or a
   key agreed per link, would fix that.
 * **No rate limits** on what a player or a relay client may send.
 * IPv4 only (as m2online).
-* From the game: races (SelectRaceMonster) and teams (BUTTON_sendTEAM, 2 vs. 2
-  alliances) are carried in the lobby but not applied; no kick button
-  (the row's `but_kick_player` has no action); the flag counter is shown, not
-  edited; MP statistics in the aftermath are not filled; no in-game chat line.
+* From the game: races (SelectRaceMonster, Monster Kingdom edition only) are
+  carried in the lobby but not applied; BUTTON_sendTEAM is team chat, and no
+  alliance setting was found; the flag counter is shown, not edited. The
+  in-game chat panel, the waiting window with the host's kick, the lobby
+  kick and the end-screen statistics are in (docs/hud.md "Multiplayer in
+  the game").

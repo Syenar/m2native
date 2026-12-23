@@ -356,3 +356,89 @@ mod tests {
         assert_eq!(t.decompressed().mips[0].len(), 5 * 3 * 4);
     }
 }
+
+/// `/texture/quality.set` presets (xBitmap::eQualityPresets::GM_Create,
+/// render.dll 0x1000d220): per preset a `default` count of top mip levels
+/// to drop and path prefixes with their own count (first match wins,
+/// compared case-insensitively over the prefix's length, 0x1000d060).
+/// `memory` (the video memory a preset needs, RequirenmentsOk 0x1000d020)
+/// is not used: the options offer only detail_low, _medium and _high.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextureQuality {
+    pub default: u32,
+    pub prefixes: Vec<(String, u32)>,
+}
+
+impl TextureQuality {
+    /// The preset `name` (SetQuality 0x1000d100: an unknown name takes the
+    /// last preset, the top quality).
+    pub fn load(vfs: &m2_vfs::Vfs, name: &str) -> Option<TextureQuality> {
+        let doc = m2_sdl::parse(&vfs.read("texture/quality.set").ok()?).ok()?;
+        let presets: Vec<&m2_sdl::Node> = doc.nodes().collect();
+        let n = presets.iter().find(|n| n.name.eq_ignore_ascii_case(name)).or(presets.last())?;
+        let mut q = TextureQuality::default();
+        for c in n.children() {
+            let v = c.value(0).and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as u32;
+            if c.name.eq_ignore_ascii_case("default") {
+                q.default = v;
+            } else if c.name.eq_ignore_ascii_case("memory") {
+            } else {
+                q.prefixes.push((c.name.clone(), v));
+            }
+        }
+        Some(q)
+    }
+
+    /// Mip levels to drop from the texture at vfs path `path`.
+    pub fn skip(&self, path: &str) -> u32 {
+        let p = format!("/{}", path.trim_start_matches('/'));
+        let pb = p.as_bytes();
+        for (pre, v) in &self.prefixes {
+            let b = pre.as_bytes();
+            if pb.len() >= b.len() && pb[..b.len()].eq_ignore_ascii_case(b) {
+                return *v;
+            }
+        }
+        self.default
+    }
+}
+
+static QUALITY: std::sync::RwLock<Option<TextureQuality>> = std::sync::RwLock::new(None);
+
+/// Set the texture quality for textures uploaded from now on (the original
+/// reloads every bitmap; here it applies from the next map load).
+pub fn set_quality(q: Option<TextureQuality>) {
+    *QUALITY.write().unwrap_or_else(|e| e.into_inner()) = q;
+}
+
+/// Drop `n` top levels (eSurface::ApplyQuality 0x10031850: at most
+/// levels − 1, only 2D textures at least 4 << n texels each way).
+pub fn apply_quality(t: &TextureData) -> Option<TextureData> {
+    let q = QUALITY.read().unwrap_or_else(|e| e.into_inner());
+    let n = q.as_ref()?.skip(&t.name).min(t.levels.saturating_sub(1));
+    if n == 0 || t.kind != TexKind::D2 || t.width < 4 << n || t.height < 4 << n || t.mips.len() < t.levels as usize {
+        return None;
+    }
+    Some(TextureData {
+        name: t.name.clone(),
+        kind: t.kind,
+        width: t.width >> n,
+        height: t.height >> n,
+        format: t.format,
+        mips: t.mips[n as usize..].to_vec(),
+        levels: t.levels - n,
+    })
+}
+
+#[cfg(test)]
+mod quality_tests {
+    use super::*;
+
+    #[test]
+    fn prefixes_win_over_default() {
+        let q = TextureQuality { default: 2, prefixes: vec![("/texture/land".into(), 1), ("/interface".into(), 0)] };
+        assert_eq!(q.skip("texture/land/grass.dds"), 1);
+        assert_eq!(q.skip("Interface/x.dds"), 0);
+        assert_eq!(q.skip("entity/a/b.dds"), 2);
+    }
+}

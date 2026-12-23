@@ -8,7 +8,7 @@
 use anyhow::Result;
 use m2_game::targets::flags::FlagKind;
 use m2_ui::dynamic::{ControlDef, Menus};
-use m2_ui::{DrawCmd, DrawList, Gui, Image, Input, Rect, UiEvent, Value, Window};
+use m2_ui::{DrawCmd, DrawList, Gui, Image, Input, ListItem, Rect, UiEvent, Value, Window};
 use m2_vfs::Vfs;
 
 use crate::panels::{Panels, Tab};
@@ -30,7 +30,7 @@ fn aftermath_movie(vfs: &Vfs, victory: bool) -> Option<m2_video::Player> {
     let list = vfs.read(if victory { "video/winmission.playlist" } else { "video/losemission.playlist" }).ok()?;
     let first = m2_video::playlist::parse(&list).into_iter().next()?;
     let path = m2_vfs::normalize(first.path().trim_start_matches('/'));
-    let mut p = m2_video::Player::open(vfs.read(&path).ok()?, m2_video::PlayerOptions { looping: true, pacing: m2_video::Pacing::Game, mute: true }).ok()?;
+    let mut p = m2_video::Player::open(vfs.read(&path).ok()?, m2_video::PlayerOptions { looping: true, pacing: m2_video::Pacing::Game, mute: false }).ok()?;
     p.play();
     Some(p)
 }
@@ -110,6 +110,10 @@ impl HintSrc {
 
 pub struct Hud {
     pub win: Window,
+    /// The multiplayer chat panel.
+    pub chat: crate::chat::Chat,
+    /// The multiplayer "waiting for players" window.
+    pub waiting: crate::waiting::Waiting,
     /// The world entity under the cursor (for the hint panel).
     pub hovered: Option<Id>,
     hint_pending: Option<(HintSrc, std::time::Instant)>,
@@ -232,6 +236,66 @@ fn set_panel_visible(win: &mut Window, name: &str, on: bool) {
     }
 }
 
+/// `min_height` and `margin_bottom` of `/set/ui_hint_panel.set` [O].
+const HINT_MIN_HEIGHT: i32 = 50;
+const HINT_MARGIN_BOTTOM: i32 = 10;
+
+/// The hint panel's sections stacked by their text (HintPanel 0x5c37b0 and
+/// 0x5c32e0) [O]: each label's text height at the panel's width (header
+/// the taller of name and hot key; the defence lists their skin height
+/// when filled, which the port never does), the panel `max(min_height,
+/// sum + margin_bottom)` tall. Shipped `active_resize_show 0` makes the
+/// height jump to the target, so the `speed_up`/`speed_down` reveal of
+/// 0x5c5a40 never runs. Each section is put at the running top; one that
+/// does not fit gets height 0; the text sections stay visible when they
+/// have text, the lists only with room left.
+fn layout_hint_panel(win: &mut Window, gui: &Gui) {
+    let top_hint = |c: &&m2_ui::Component| c.name.eq_ignore_ascii_case("PANEL_hint");
+    let Some(panel) = win.root.children.iter().find(top_hint) else { return };
+    if !panel.visible() {
+        return;
+    }
+    let width = panel.client.w;
+    let text_h = |name: &str| -> i32 {
+        let Some(c) = panel.find(name) else { return 0 };
+        let mut c = c.clone();
+        c.client.w = width;
+        gui.text_height(&c)
+    };
+    let header = text_h("panel_hint_header_name").max(text_h("panel_hint_header_hotkey_text"));
+    let primary = text_h("panel_hint_primary_about_text");
+    let secondary = text_h("panel_hint_secomdary_text");
+    let footer = text_h("panel_hint_footer_text");
+    let (defence, defence_ex) = (0, 0);
+    let h = HINT_MIN_HEIGHT.max(header + primary + defence + defence_ex + secondary + footer + HINT_MARGIN_BOTTOM);
+    let Some(panel) = win.root.children.iter_mut().find(|c| c.name.eq_ignore_ascii_case("PANEL_hint")) else { return };
+    panel.props.set("height", Value::Int(h));
+    // (name, section height, top, visible), in 0x5c32e0's order.
+    let mut left = h;
+    let mut rows = Vec::new();
+    let mut top = 0;
+    for (name, sh, list) in [
+        ("panel_hint_header", header, false),
+        ("panel_hint_primary", primary, false),
+        ("defence_LIST", defence, true),
+        ("defenceEx_LIST", defence_ex, true),
+        ("panel_hint_secondary", secondary, false),
+        ("panel_hint_footer", footer, false),
+    ] {
+        left -= sh;
+        let vis = if list { left >= 1 && sh >= 1 } else { sh > 0 };
+        rows.push((name, if left < 0 { 0 } else { sh }, top, vis));
+        top += sh;
+    }
+    for (name, sh, top, vis) in rows {
+        if let Some(c) = panel.find_mut(name) {
+            c.props.set("height", Value::Int(sh));
+            c.props.set("top", Value::Int(top));
+            c.props.set("visible", Value::Bool(vis));
+        }
+    }
+}
+
 /// `hero_hunter` → `Hero hunter`.
 pub fn pretty(def: &str) -> String {
     let s = def.replace('_', " ");
@@ -252,7 +316,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, hovered: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
+        Ok(Hud { win, chat: Default::default(), waiting: Default::default(), hovered: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -299,15 +363,33 @@ impl Hud {
     /// Show the end of the mission: the `AFTERMATH` window as the game's
     /// 0x62e980 fills it (title `#uiPlayerVictoryTitle` /
     /// `#uiPlayerDefeatTitle`, banner `aftermath_win` / `aftermath_lose`).
-    pub fn finish(&mut self, gui: &Gui, vfs: &Vfs, victory: bool, multiplayer: bool) -> Result<()> {
+    pub fn finish(&mut self, gui: &Gui, vfs: &Vfs, victory: bool, cols: &[(String, u32, crate::stats::KingdomStats)], multiplayer: bool) -> Result<()> {
         let mut win = gui.window(vfs, "AFTERMATH")?;
         let (title, banner) = if victory { ("#uiPlayerVictoryTitle", "aftermath_win") } else { ("#uiPlayerDefeatTitle", "aftermath_lose") };
         set_caption(&mut win, "win_title_text", gui.loc.resolve(title));
         if let Some(c) = win.root.find_mut("win_title_fr") {
             c.props.set("texture", Value::Str(banner.to_owned()));
         }
-        // The statistics table is filled from systems this build does not keep.
-        set_visible(&mut win, "panel_list_stats", false);
+        // The statistics (0x62e980, 0x62d910): the row names in
+        // `param_LIST`, a column per player, the others hidden.
+        let rows: Vec<ListItem> = crate::stats::ROWS
+            .iter()
+            .map(|k| ListItem { vars: vec![("item_text".into(), Value::Str(gui.loc.resolve(k).to_owned()))], ..Default::default() })
+            .collect();
+        win.fill_list(gui, vfs, "param_LIST", &rows, None, 0);
+        for i in 1..=4 {
+            let Some(c) = win.root.find_mut(&format!("TMP_LIST_STATISTIC{i}")) else { continue };
+            let Some((name, color, s)) = cols.get(i - 1) else {
+                c.props.set("visible", Value::Bool(false));
+                continue;
+            };
+            c.props.set("visible", Value::Bool(true));
+            c.set_var("statistic_text", Value::Str(name.clone()));
+            c.set_var("player_color", Value::Str(format!("0x{color:08X}")));
+            for (j, v) in s.row().iter().enumerate() {
+                c.set_var(&format!("statistic_caption_pos{}", j + 1), Value::Str(v.clone()));
+            }
+        }
         // 0x62e980: no Replay in a multiplayer game.
         if multiplayer {
             set_visible(&mut win, "but_replay", false);
@@ -632,6 +714,18 @@ impl Hud {
                     ev.push(UiEvent::Message { action: Some("ListRow".into()), message: msg.into(), component: format!("{l}#{i}") });
                 }
             }
+            // A party member (`party_member_<n>` of a party_LIST row,
+            // EntityListPanel_EntityItemSelect like a hero row).
+            if let Some((i, n)) = self.party_member_at(x, y) {
+                let msg = if right { "MT_MOUSERCLICK" } else { "MT_MOUSELCLICK" };
+                ev.push(UiEvent::Message { action: Some("ListRow".into()), message: msg.into(), component: format!("party_LIST:{n}#{i}") });
+            }
+        }
+        // The waiting window's kick (KickWaitPlayer, bound in code).
+        if let Input::Down { x, y, .. } = input {
+            if let Some(i) = self.waiting.kick_at(&self.win, x, y) {
+                ev.push(UiEvent::Message { action: Some("KickWaitPlayer".into()), message: "MT_MOUSELCLICK".into(), component: format!("#{i}") });
+            }
         }
         // LIST_magic rows: a press is MT_ITEM_SELECTED, BeginSpellCastAction.
         if let Input::Down { x, y, .. } = input {
@@ -698,14 +792,30 @@ impl Hud {
                 self.toggle_card();
                 HudAction::None
             }
-            "EntityListPanel_ShowAllHero" | "EntityListPanel_ShowParty" => {
-                self.panels.index_mode = u8::from(a == "EntityListPanel_ShowParty");
+            "KickWaitPlayer" => {
+                if let Some(i) = component.strip_prefix('#').and_then(|i| i.parse().ok()) {
+                    self.waiting.kick(i);
+                }
                 HudAction::None
             }
+            "IngameChat_SendMessage" => {
+                self.chat.send();
+                HudAction::None
+            }
+            "IngameChat_Close" => {
+                self.chat.close();
+                HudAction::None
+            }
+            // 0x5d1340 / 0x5d1370: the mode, and the list slides in.
+            "EntityListPanel_ShowAllHero" | "EntityListPanel_ShowParty" => {
+                self.panels.index_mode = u8::from(a == "EntityListPanel_ShowParty");
+                self.slide_index(true);
+                HudAction::None
+            }
+            // 0x5d1300: slide in, or out (0x5d0c10).
             "EntityListPanel_Show" => {
-                self.panels.index_open = !self.panels.index_open;
-                set_visible(&mut self.win, "PANEL_entity_index", self.panels.index_open);
-                self.win.layout(self.size.0, self.size.1);
+                let open = !self.panels.index_open;
+                self.slide_index(open);
                 HudAction::None
             }
             a if a.starts_with("EntityCardPanel_Show") => {
@@ -742,10 +852,62 @@ impl Hud {
         self.card_default = true;
     }
 
+    /// Start the hero list's slide (EntityListPanel 0x5d1300 / 0x5d0c10):
+    /// `ENTITY_INDEX`'s `right` heads for 0 (in) or minus its width (out);
+    /// going out hides `entity_index_container` at once, going in shows it
+    /// at once [O].
+    fn slide_index(&mut self, open: bool) {
+        self.panels.index_open = open;
+        let Some(c) = self.win.root.find("ENTITY_INDEX") else { return };
+        let width = c.props.int("width");
+        let from = self.panels.index_slide.map_or(c.props.int("right") as f32, |(cur, _)| cur);
+        self.panels.index_slide = Some((from, if open { 0 } else { -width }));
+        set_visible(&mut self.win, "entity_index_container", open);
+        self.win.layout(self.size.0, self.size.1);
+    }
+
+    /// The hero list's slide (0x5d1be0): `right` moves `speed_up` px/s
+    /// towards a larger target, `speed_down` towards a smaller one (both
+    /// 800 in `/set/ui_entity_list_panel.set`), truncated to whole pixels.
+    pub fn tick_index(&mut self, dt: f32) {
+        let Some((cur, target)) = self.panels.index_slide else { return };
+        let diff = target as f32 - cur;
+        let speed = if diff <= 0.0 { crate::panels::INDEX_SPEED_DOWN } else { crate::panels::INDEX_SPEED_UP };
+        let step = speed * dt;
+        let (cur, done) = if step <= diff.abs() { (cur + step * diff.signum(), false) } else { (target as f32, true) };
+        self.panels.index_slide = if done { None } else { Some((cur, target)) };
+        if let Some(c) = self.win.root.find_mut("ENTITY_INDEX") {
+            c.props.set("right", Value::Int(if done { target } else { cur as i32 }));
+        }
+        self.win.layout(self.size.0, self.size.1);
+    }
+
+    /// The party row and member slot under the cursor, on the parties page.
+    fn party_member_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
+        if self.panels.index_mode != 1 || !self.panels.index_open {
+            return None;
+        }
+        let i = self.win.list_item_at("party_LIST", x, y)?;
+        let list = self.win.root.find("party_LIST")?;
+        let row = list.children.iter().filter(|c| c.name.starts_with("item") && c.name[4..].chars().all(|ch| ch.is_ascii_digit())).nth(i)?;
+        let inside = |r: &m2_ui::Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+        (0..4).find(|n| row.find(&format!("party_member_{n}")).is_some_and(|c| c.visible() && inside(&c.frame))).map(|n| (i, n))
+    }
+
     /// A click on a list row.
     fn row_click(&mut self, component: &str, right: bool) -> HudAction {
         let Some((list, i)) = component.split_once('#') else { return HudAction::None };
         let Ok(i) = i.parse::<usize>() else { return HudAction::None };
+        if let Some(n) = list.strip_prefix("party_LIST:").and_then(|n| n.parse::<usize>().ok()) {
+            return match self.panels.party_members.get(i).and_then(|m| m.get(n)).copied() {
+                Some(id) if right => {
+                    self.panels.card = Some((id, Tab::Stats));
+                    HudAction::Select { id, focus: false }
+                }
+                Some(id) => HudAction::Select { id, focus: true },
+                None => HudAction::None,
+            };
+        }
         match list {
             // EntityListPanel_EntityItemSelect: left selects and centres
             // (0x5d09a0), right opens the card (0x5dd930).
@@ -799,6 +961,9 @@ impl Hud {
         }
         self.bp.update(&mut self.win, gui, vfs, w, self.sel);
         self.fill_hint_panel(gui, w);
+        layout_hint_panel(&mut self.win, gui);
+        self.chat.fill(&mut self.win);
+        self.waiting.fill(&mut self.win);
         self.win.layout(self.size.0, self.size.1);
         if self.aftermath.is_none() {
             self.panels.fill_hint(&self.win, gui, vfs, self.size);
@@ -1207,13 +1372,74 @@ mod tests {
         let w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
         for victory in [true, false] {
             let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
-            hud.finish(&gui, &vfs, victory, false).unwrap();
+            hud.finish(&gui, &vfs, victory, &[], false).unwrap();
             assert!(hud.aftermath_movie.is_some(), "victory {victory}");
             let img = hud.advance_movie(0.04).expect("a first picture");
             assert_eq!((img.width, img.height), (1024, 576));
             let list = hud.draw(&mut gui, &vfs, &w, None);
             assert!(list.cmds.iter().any(|c| matches!(c, DrawCmd::Image { key, .. } if key == AFTERMATH_MOVIE)));
         }
+    }
+
+    /// but_entity_index_open slides the hero list's `right` out by its
+    /// width at 800 px/s and back, the rows hidden while out (0x5d1300,
+    /// 0x5d0c10, 0x5d1be0).
+    #[test]
+    fn install_hero_list_slides() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 1024, 768).unwrap();
+        let x0 = hud.win.root.find("ENTITY_INDEX").unwrap().frame.x;
+        let width = hud.win.root.find("ENTITY_INDEX").unwrap().props.int("width");
+        let show = UiEvent::Message { action: Some("EntityListPanel_Show".into()), message: "MT_MOUSELCLICK".into(), component: "but_entity_index_open".into() };
+        hud.action(&show);
+        assert!(!hud.panels.index_open);
+        assert!(!hud.win.root.find("entity_index_container").unwrap().visible(), "the rows go at once");
+        hud.tick_index(0.1);
+        let x1 = hud.win.root.find("ENTITY_INDEX").unwrap().frame.x;
+        // ENTITY_INDEX has can_be_outside false, so UpdateRect (0x7bd220)
+        // keeps it inside the screen: only `right` moves.
+        assert_eq!(x1, x0);
+        assert!(hud.win.root.find("ENTITY_INDEX").unwrap().props.int("right") < -5);
+        hud.tick_index(1.0);
+        assert!(hud.panels.index_slide.is_none());
+        assert_eq!(hud.win.root.find("ENTITY_INDEX").unwrap().props.int("right"), -width);
+        hud.action(&show);
+        hud.tick_index(1.0);
+        assert_eq!(hud.win.root.find("ENTITY_INDEX").unwrap().props.int("right"), 0);
+        assert!(hud.win.root.find("entity_index_container").unwrap().visible());
+    }
+
+    /// The hint panel stacks its sections by their text and sizes itself
+    /// `max(min_height, sum + margin_bottom)` (0x5c37b0, 0x5c32e0).
+    #[test]
+    fn install_hint_panel_sizes_to_its_text() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 1024, 768).unwrap();
+        hud.win.set_var("hint_header_name", Value::Str("Guard tower".into()));
+        hud.win.set_var("hint_header_hotkey_text", Value::Str(String::new()));
+        hud.win.set_var("hint_primary_about_text", Value::Str("A tower.".into()));
+        hud.win.set_var("hint_secondary_text", Value::Str(String::new()));
+        hud.win.set_var("hint_footer_text", Value::Str(String::new()));
+        set_panel_visible(&mut hud.win, "PANEL_hint", true);
+        hud.win.layout(1024, 768);
+        let c = hud.win.root.children.iter().find(|c| c.name == "PANEL_hint").and_then(|p| p.find("panel_hint_header_name")).unwrap().clone();
+        assert_eq!(c.props.str("caption"), "Guard tower");
+        let line = gui.caption_height(&vfs, &c);
+        assert!(line > 0);
+        layout_hint_panel(&mut hud.win, &gui);
+        hud.win.layout(1024, 768);
+        let p = hud.win.root.children.iter().find(|c| c.name == "PANEL_hint").unwrap();
+        let h = p.props.int("height");
+        let head = p.find("panel_hint_header").unwrap();
+        let prim = p.find("panel_hint_primary").unwrap();
+        assert_eq!(head.props.int("height"), line);
+        assert_eq!(prim.props.int("top"), line);
+        assert_eq!(h, HINT_MIN_HEIGHT.max(line + prim.props.int("height") + HINT_MARGIN_BOTTOM));
+        assert!(!p.find("panel_hint_footer").unwrap().visible());
+        assert!(!p.find("defence_LIST").unwrap().visible());
+        assert_eq!(p.client.y + p.client.h, 768 - 280, "anchored at the bottom");
     }
 
     /// The castle's action panel: the build categories, a category's

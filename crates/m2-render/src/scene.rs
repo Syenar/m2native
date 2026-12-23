@@ -220,11 +220,64 @@ pub struct DrawMaterial {
     pub period: f32,
     /// luminosity_glow: also drawn into the glow pass.
     pub glow: bool,
+    /// Drawn into the glow pass only (fx sprites with `target glow`).
+    pub glow_only: bool,
     /// The entity's opacity (xEntity::xOpacity, eScene::Paint scene.dll
     /// 0x1009faf0): scales the output alpha; 1 for everything else.
     pub opacity: f32,
     /// A UV animation of the entity's def (`{animation {uv ..}}`).
     pub uv_anim: Option<UvAnim>,
+}
+
+/// The `.def` view overrides of the material (render.dll 0x1001b060):
+/// `materials/luminosity/color C` and `materials/luminosity/glow`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LumOverride {
+    pub color: Option<u32>,
+    pub glow: bool,
+}
+
+impl LumOverride {
+    pub fn parse(n: &m2_sdl::Node, out: &mut LumOverride) {
+        if n.name.eq_ignore_ascii_case("materials/luminosity/color") {
+            if let Some(c) = n.value(0).and_then(|v| match v {
+                Value::Int(i) => Some(*i as u32),
+                _ => v.as_f64().map(|f| f as u32),
+            }) {
+                out.color = Some(c);
+            }
+        }
+        if n.name.eq_ignore_ascii_case("materials/luminosity/glow") {
+            out.glow = n.value(0).and_then(|v| v.as_f64()).is_none_or(|v| v != 0.0);
+        }
+        for c in n.children() {
+            LumOverride::parse(c, out);
+        }
+    }
+
+    /// The overrides of the def beside model folder `dir`.
+    pub fn of_dir(vfs: &Vfs, dir: &str) -> LumOverride {
+        let mut o = LumOverride::default();
+        let Some(last) = dir.trim_end_matches('/').rsplit('/').next() else { return o };
+        if let Some(doc) = vfs.read(&format!("{}/{last}.def", dir.trim_end_matches('/'))).ok().and_then(|d| m2_sdl::parse(&d).ok()) {
+            for n in doc.nodes() {
+                LumOverride::parse(n, &mut o);
+            }
+        }
+        o
+    }
+
+    /// Apply to the draws from `first`.
+    pub fn apply(&self, s: &mut Scene, first: usize) {
+        for d in &mut s.draws[first..] {
+            if let Some(c) = self.color {
+                d.material.luminosity = crate::material::rgba(c);
+            }
+            if self.glow {
+                d.material.glow = true;
+            }
+        }
+    }
 }
 
 /// One `shiftU` / `shiftV` of a UV animation (scene.dll bone_ani_uv.cpp:
@@ -277,6 +330,26 @@ impl UvAnim {
     /// The (u, v) texture offsets at `t` seconds.
     pub fn offset(&self, t: f32) -> [f32; 2] {
         [self.u.map_or(0.0, |s| s.at(t, self.phase)), self.v.map_or(0.0, |s| s.at(t, self.phase))]
+    }
+
+    /// The first moving `{uv ..}` animation under a def node and the view
+    /// (mesh) it moves.
+    pub fn parse_view(n: &m2_sdl::Node) -> Option<(String, UvAnim)> {
+        if n.name.eq_ignore_ascii_case("uv") {
+            let a = UvAnim::parse(n)?;
+            let view = n.children().find(|c| c.name.eq_ignore_ascii_case("view")).and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            return Some((view, a));
+        }
+        n.children().find_map(UvAnim::parse_view)
+    }
+
+    /// The UV animation of the def beside model folder `dir`
+    /// (`<dir>/<last part>.def`).
+    pub fn of_dir(vfs: &Vfs, dir: &str) -> Option<(String, UvAnim)> {
+        let last = dir.trim_end_matches('/').rsplit('/').next()?;
+        let doc = vfs.read(&format!("{}/{last}.def", dir.trim_end_matches('/'))).ok().and_then(|d| m2_sdl::parse(&d).ok())?;
+        let r = doc.nodes().find_map(UvAnim::parse_view);
+        r
     }
 
     /// The first `{uv ..}` animation under a def node that moves.
@@ -332,6 +405,7 @@ impl DrawMaterial {
             uv: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]],
             period: 0.0,
             glow: false,
+            glow_only: false,
             opacity: 1.0,
             uv_anim: None,
         }
@@ -424,6 +498,16 @@ pub struct Scene {
     /// Every placed map entity with an id and its range of `draws` (models
     /// only), so the game can stop drawing one (a destroyed building).
     pub entity_draws: Vec<(i64, std::ops::Range<usize>)>,
+    /// Building pieces not drawn at health 5·k % (k = 0..=20): the fall
+    /// order of crate::buildings (0x5485c0) run from the map's health down
+    /// to that percent. A damaged building leaves its static mode, so its
+    /// static model goes and its single pieces show (BuildingState).
+    pub health_hidden: Vec<HashSet<i64>>,
+    /// Pieces drawn into the scene only for damage: hidden until their
+    /// building's health falls (Renderer::new starts them hidden).
+    pub damage_pieces: HashSet<i64>,
+    /// The building of each piece entity.
+    pub piece_owner: HashMap<i64, i64>,
     /// The draws of `*nati_*` building pieces with the id of the building
     /// they hang on: the game colours them with the owner kingdom's `color`
     /// (Majesty2.exe 0x65c8a0 / 0x65c7f0 / 0x65c730: Kingdom+0xf4 into the
@@ -509,6 +593,9 @@ impl Scene {
             fog: None,
             fog_entities: Vec::new(),
             entity_draws: Vec::new(),
+            health_hidden: Vec::new(),
+            damage_pieces: HashSet::new(),
+            piece_owner: HashMap::new(),
             nati_draws: Vec::new(),
             texture_names: HashMap::new(),
         }
@@ -873,6 +960,8 @@ pub fn load(vfs: &Vfs, name: &str, anim: Option<&str>, opts: &LoadOptions) -> Re
     let m = file.meshes.first().context("empty mesh file")?;
     let mats = Library::load(vfs, &dir);
     add_mesh(vfs, &mut s, m, &mats, &dir, &Matrix34::IDENTITY, None, flags::SHADOW, opts);
+    set_uv(&mut s, 0, &m.name, UvAnim::of_dir(vfs, &dir).as_ref());
+    LumOverride::of_dir(vfs, &dir).apply(&mut s, 0);
     Ok(s)
 }
 
@@ -966,7 +1055,17 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
         let has_bone = |k: &str, b: &str| models.get(k).and_then(|m| m.as_ref()).is_some_and(|m| m.skeleton.find(b).is_some());
         let rpg_max = |k: &str| rpg.as_ref().and_then(|t| t.get(k)).map(|r| r.max_health).filter(|&h| h > 0.0);
         let lookup = Lookup { all: &all, by_id: &by_id, world: &world, building: &building, piece: &piece, has_bone: &has_bone, rpg_max_health: &rpg_max, copies: &copies };
-        hidden_pieces(&lookup, opts.pieces)
+        let at_load = hidden_pieces(&lookup, opts.pieces);
+        if matches!(opts.pieces, PieceView::AtLoad) {
+            s.health_hidden = (0..=20).map(|k| hidden_pieces(&lookup, PieceView::Health(k as f32 * 5.0))).collect();
+            s.piece_owner = piece_owner.clone();
+            // Hidden at load and at every health: never drawn.
+            let never: HashSet<i64> = at_load.iter().copied().filter(|p| s.health_hidden.iter().all(|h| h.contains(p))).collect();
+            s.damage_pieces = at_load.difference(&never).copied().collect();
+            never
+        } else {
+            at_load
+        }
     };
     // Fog of war at mission start, as the first human kingdom sees it.
     let fow = if opts.fog && !opts.fog_dynamic { mission_fog(vfs, dir, &s, &all, &defs) } else { None };
@@ -1028,15 +1127,17 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
             let door = model.skeleton.find("door_p").map(|b| Vec3::from(model.skeleton.world()[b].then(&w).pos));
             s.castle = Some((Vec3::from(w.pos), door));
         }
-        placed += add_model(vfs, &mut s, model, &w, extra, opts) as usize;
-        // The def's UV animation on the entity's draws [I: every view, not
-        // only the one it names]; the start phase from the placement.
-        if let Some(mut a) = info.and_then(|i| i.uv_anim) {
+        // The def's UV animation on the view it names; the start phase
+        // from the placement.
+        let uv = info.and_then(|i| i.uv_anim.clone()).map(|(v, mut a)| {
             let h = (w.pos[0].to_bits() ^ w.pos[1].to_bits().rotate_left(16)).wrapping_mul(0x9e37_79b9);
             a.phase = (h >> 8) as f32 / (1u32 << 24) as f32;
-            for d in &mut s.draws[first_draw..] {
-                d.material.uv_anim = Some(a);
-            }
+            (v, a)
+        });
+        let before = s.draws.len();
+        placed += add_model(vfs, &mut s, model, &w, extra, uv.as_ref(), opts) as usize;
+        if let Some(i) = info {
+            i.lum.apply(&mut s, before);
         }
         if let (Some(id), true) = (e.id, s.draws.len() > first_draw) {
             s.entity_draws.push((id, first_draw..s.draws.len()));
@@ -1301,7 +1402,7 @@ fn add_heightmap_grid(s: &mut Scene, h: &m2_terrain::Heightmap) {
 /// Add a placed model; `extra` flags go on every draw (FOGMAP for entities
 /// shaded by the fog of war, CAST and RECEIVE for the sun shadow; CAST is
 /// dropped on layers that cannot cast).
-fn add_model(vfs: &Vfs, s: &mut Scene, model: &Model, w: &Matrix34, extra: u32, opts: &LoadOptions) -> bool {
+fn add_model(vfs: &Vfs, s: &mut Scene, model: &Model, w: &Matrix34, extra: u32, uv: Option<&(String, UvAnim)>, opts: &LoadOptions) -> bool {
     let bw = model.skeleton.world();
     let mut drew = false;
     for (b, bone) in model.skeleton.bones.iter().enumerate() {
@@ -1311,12 +1412,25 @@ fn add_model(vfs: &Vfs, s: &mut Scene, model: &Model, w: &Matrix34, extra: u32, 
             }
             if let Some(m) = model.file.meshes.iter().find(|m| m.name.eq_ignore_ascii_case(mesh)) {
                 let layer = model.layers.get(&mesh.to_ascii_lowercase()).copied();
+                let first = s.draws.len();
                 add_mesh(vfs, s, m, &model.mats, &model.dir, &bw[b].then(w), layer, extra, opts);
+                set_uv(s, first, mesh, uv);
                 drew = true;
             }
         }
     }
     drew
+}
+
+/// The UV animation on the draws from `first` when they are its view.
+fn set_uv(s: &mut Scene, first: usize, mesh: &str, uv: Option<&(String, UvAnim)>) {
+    if let Some((view, a)) = uv {
+        if view.is_empty() || view.eq_ignore_ascii_case(mesh) {
+            for d in &mut s.draws[first..] {
+                d.material.uv_anim = Some(*a);
+            }
+        }
+    }
 }
 
 /// Add a model mesh, one draw per submesh; submeshes sharing a vertex range
@@ -1425,12 +1539,17 @@ fn load_unit(vfs: &Vfs, model: Model, anim: Option<&str>, opts: &LoadOptions) ->
     let sk = &model.skeleton;
     let bind = sk.world();
     let mut verts = Vec::new();
+    // The def's UV animation (undead_ghost's ghost_skin, the liches) [I:
+    // started with the model, as autostart is read but not traced further].
+    let uv = UvAnim::of_dir(vfs, &model.dir);
     for (b, bone) in sk.bones.iter().enumerate() {
         for (mesh, lod) in &bone.views {
             let Some(m) = model.file.meshes.iter().find(|m| m.name.eq_ignore_ascii_case(mesh)).filter(|_| *lod == 0) else { continue };
             let start = s.vertices.len();
             let layer = model.layers.get(&mesh.to_ascii_lowercase()).copied();
+            let first = s.draws.len();
             add_mesh(vfs, &mut s, m, &model.mats, &model.dir, &bind[b], layer, flags::SHADOW, opts);
+            set_uv(&mut s, first, mesh, uv.as_ref());
             let inf = influences(m, sk, b);
             for (v, (bones, weights)) in s.vertices[start..].iter().zip(inf) {
                 verts.push(SkinVert { pos: v.pos, normal: v.normal, tangent: [v.tangent[0], v.tangent[1], v.tangent[2]], bones, weights });
@@ -1440,6 +1559,7 @@ fn load_unit(vfs: &Vfs, model: Model, anim: Option<&str>, opts: &LoadOptions) ->
     if verts.len() != s.vertices.len() {
         bail!("skin vertex count mismatch");
     }
+    LumOverride::of_dir(vfs, &model.dir).apply(&mut s, 0);
     let (clip, fps) = match anim {
         Some(a) => {
             let path = format!("{}/{a}.anm", model.dir);
@@ -1569,8 +1689,11 @@ pub struct DefInfo {
     /// one (eEntity::LoadIt, scene.dll 0x10002730, stores it at +0x60). The
     /// castle's is 0.6, heroes' 1.0 to 1.45.
     pub scale: Option<f32>,
-    /// A moving UV animation of the def (lava patches, fx meshes).
-    pub uv_anim: Option<UvAnim>,
+    /// A moving UV animation of the def (lava patches, water, fx meshes)
+    /// and the view it moves.
+    pub uv_anim: Option<(String, UvAnim)>,
+    /// `materials/luminosity/*` overrides of the def.
+    pub lum: LumOverride,
 }
 
 impl DefInfo {
@@ -1592,8 +1715,9 @@ impl DefInfo {
                 info.scale = Some(k);
             }
             if info.uv_anim.is_none() {
-                info.uv_anim = UvAnim::parse(root);
+                info.uv_anim = UvAnim::parse_view(root);
             }
+            LumOverride::parse(root, &mut info.lum);
         }
         info.building = BuildingDef::parse(&doc);
         info.piece = PieceDef::parse(&doc);

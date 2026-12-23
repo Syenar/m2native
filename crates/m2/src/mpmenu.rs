@@ -364,7 +364,9 @@ impl MpMenu {
                         c.set_var("fraction_number_text", Value::Str(n.to_string()));
                         c.set_var("player_name", Value::Str(seat.map_or_else(|| loc.resolve(if free { "#uiFractionPlc" } else { "#uiFractionFree" }).to_owned(), |s| s.name.clone())));
                         c.set_var("team_name", Value::Str(mission.as_ref().map(|m| m.players.clone()).unwrap_or_default()));
-                        c.set_var("but_kick_player_visible", Value::Bool(false));
+                        // 0x5ecbc0: the host's kick on the other players'
+                        // rows (KickPlayer, bound in code 0x5ee5d0).
+                        c.set_var("but_kick_player_visible", Value::Bool(host && seat.is_some_and(|s| s.slot != 0) && setup.launch.is_none()));
                         c.set_var("progress_vis", Value::Bool(seat.is_some()));
                         c.set_var("progress_value", Value::Float(if seat.is_some_and(|s| s.loaded) { 1.0 } else { 0.0 }));
                         c.set_var("progress_text", Value::Str(seat.map_or(String::new(), |s| loc.resolve(ready_key(s)).to_owned())));
@@ -692,6 +694,27 @@ impl MpMenu {
                 self.field = Field::Chat;
             }
         }
+        // KickPlayer (0x5ee5d0 binds it to the rows' `but_kick_player`):
+        // the host sends the player away.
+        if let (Input::Down { x, y, .. }, Which::Fraction) = (input, self.which) {
+            let hit = (1..=4u8).find(|n| {
+                self.win
+                    .root
+                    .find(&format!("TMP_LIST_FRACTION{n}"))
+                    .and_then(|t| t.find("but_kick_player"))
+                    .is_some_and(|b| b.visible() && b.client.contains(x, y))
+            });
+            if let (Some(n), Some(net)) = (hit, &mut self.net) {
+                let slot = net.setup.taken(n - 1).map(|s| s.slot);
+                if let (Some(slot), true) = (slot, net.is_host()) {
+                    if let Some(sess) = &mut net.session {
+                        sess.kick(slot, "kicked");
+                    }
+                }
+                self.refresh(gui, vfs);
+                return (evs, MpAct::None);
+            }
+        }
         let mut act = MpAct::None;
         for e in &evs {
             let UiEvent::Message { action: Some(a), message, component } = e else { continue };
@@ -873,6 +896,12 @@ mod tests {
         // Places: Alice took 1 on creating; Bob was given the next one.
         let setup = a.net.as_ref().unwrap().setup.clone();
         assert_eq!(setup.assignment(), [(0u8, 0u8), (1, 1)].into_iter().collect());
+        // The host sees a kick button on Bob's row, Bob none (0x5ecbc0).
+        let kick = |m: &MpMenu, n: u32| m.win.root.find(&format!("TMP_LIST_FRACTION{n}")).and_then(|t| t.find("but_kick_player")).is_some_and(|c| c.visible());
+        a.refresh(&mut gui, &vfs);
+        b.refresh(&mut gui, &vfs);
+        assert!(!kick(&a, 1) && kick(&a, 2));
+        assert!(!kick(&b, 1) && !kick(&b, 2));
         // Start waits for Bob's Ready.
         assert!(a.win.root.find("but_start").is_some_and(|c| !c.active()));
         click(&mut b, &mut gui, &vfs, "but_ready");

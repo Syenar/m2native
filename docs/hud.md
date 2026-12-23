@@ -81,6 +81,24 @@ blended and unlit; under a building it draws the `selection_building` mesh
 (an outline, material `{blend blend}`) with the relation's
 `select_building*.dds`, scaled to twice the def's radius [I: the game
 sizes it by the `selection_area` zone, which the port does not read].
+0x476800 is this marker, not a hover highlight: its only callers are the
+select handler 0x622fb0 (`FUN_00476800(this + 0xe4, entity)`) and 0x476d70;
+the raw is the global string at 0xa12f7c, built from `selection_building`
+(0x889444, REA read_bytes ev_558af0f1...; xrefs ev_a156e91d...) and the
+zone tag `selection_area` [O]. The game has no separate hover marker.
+
+### Quest banners
+
+QuestBannerManager (`/set/BannerManager.set`, loader 0x668100) names the
+banner fx: `{PrimaryQuestEntity "fire"}` [O]. EntityQuestBanner (ctor
+0x489720, part of SC_AnnihilationCondition 0x6fd590) spawns that raw at
+each target's position plus a height (0x488ea0) when shown and deletes the
+spawned entities when hidden (0x4897f0); a failed spawn logs `Can't spawn
+quest banner FX! FX name:` and stops [O]. The shipped install has no entity
+raw `fire` (no `entity/**/fire.def`; the `banner01..03` raws of the preload
+list 0x4a0fc0 are decoration building pieces), so in the shipped game the
+spawn fails and no banner shows [O+I: not checked against a recording].
+The port shows none either.
 
 ## Hero list (EntityListPanel)
 
@@ -90,16 +108,23 @@ the player's living heroes by RawId, rows `TMP_LIST_INDEX` with
 `unit_state_RIP_vis`, `unit_marker_task` (`IMG_InBuilding` inside,
 `img_state_homeless` without a home), tag = entity id [R]. Left click
 selects and centres (0x5d09a0), right click opens the card (0x5dd930) [R].
-`but_entity_index_open` slides the list away; the port hides
-`PANEL_entity_index` instead [I]. `BUTTON_allheroes` /
+`but_entity_index_open` slides the list (toggle 0x5d1300, close 0x5d0c10,
+tick 0x5d1be0): `ENTITY_INDEX`'s `right` moves to 0 or minus its width at
+`speed_up` / `speed_down` px/s (ctor default 500, the skin's 800) and
+`entity_index_container` shows or hides at once; ShowAllHero / ShowParty
+slide it in [O]. `ENTITY_INDEX` has `can_be_outside` false, so the layout
+keeps it inside its parent and only `right` changes on screen [O: 0x7bd220]. `BUTTON_allheroes` /
 `BUTTON_party` (EntityListPanel_ShowAllHero / _ShowParty, 0x5d1340 /
 0x5d1370) set the mode 0/1 and 0x5d0f80 shows only that list [O]. Mode 1
 (0x5d0640) fills `party_LIST` with a `TMP_PARTY_INDEX` row per party of the
 player's kingdom, tag `"<party id> name{}"`, its `party_member_<n>` panels
-filled like hero rows and the unused ones hidden (0x46dc80) [O]. Not done:
-the slide animation (`speed_up`/`speed_down`), clicks on a party member
-(EntityListPanel_EntityItemSelect on `party_member_<n>`), the
-`BUTTON_inhouse` / `BUTTON_local_goods` filters (hidden in the skin).
+filled like hero rows and the unused ones hidden (0x46dc80) [O]. A click on a
+`party_member_<n>` panel takes that member like a hero row (left selects
+and centres, right opens the card) [O: EntityListPanel_EntityItemSelect].
+The `BUTTON_inhouse` / `BUTTON_local_goods` buttons do nothing in the
+original: their actions (ShowInHouse / ShowLocalGoods) are not registered
+in the exe, which has only EntityItemSelect, EntityMouseEnter / Exit,
+PartyItemSelect, Show, ShowAllHero and ShowParty [O, by search].
 
 ## Event log (EventLogPanel)
 
@@ -124,9 +149,14 @@ every `attack_day` days; on a new day past `treasure_day` days since the
 last such row, a treasury at or under `min_catle_money` gives
 `#ui_Log_treasure` (the game adds an advisor line #MoreTaxes_Adviser_ask /
 #TreasuryEmplty_Adviser_ask drawn from xRnd::std; the port leaves it out
-so the world's draws stay untouched [I]). Not done: lords
-(`#ui_Log_lord<block>%s</block>`), `#ui_Log_buildingjoin`. The port fades
-by game time [I].
+so the world's draws stay untouched [I]). A summoned lord
+(0x61a3f0 raises 0x6ad13f) gives `#ui_Log_lord<block>%s</block>` with the
+lord's name; a script `change fraction` (0x6988b0 raises 0x6ad0c3) of a
+building to the player gives `#ui_Log_buildingjoin` and of a hero
+`#ui_Log_herojoin` (handler 0x5ccca0, jump table 0x5cf4b8; tags "building"
+0xacb730 / "hero" 0xacb734) [O, `ev_5be45c85…`, `ev_145fe837…`]. The
+game's `#LordCame_Adviser_ask` line is left out [I]. The port fades by game
+time [I].
 
 ## Entity card (EntityCardPanel)
 
@@ -277,9 +307,22 @@ button the port shows `PANEL_hint` with `hint_header_name`
 after the cursor leaves (`pretime_interface 0`, `holdtime_interface 0.1`);
 over a world entity the panel shows its name and `#<RawId>_desc` after
 0.1 s and holds 0.2 s (`pretime_entity`, `holdtime_entity`; the text is the
-port's reading of 0x5c4dd0 [I]). Not done: the slide (`speed_up` 400,
-`speed_down` 200), `holdtime_message`, the panel's background in the
-shots, perk and zone hints; the tool tip's width is the layout's.
+port's reading of 0x5c4dd0 [I]). The "slide" is a height reveal (0x5c5a40:
+the shown height +0x124 moves to the target +0x120 at `speed_up` px/s when
+growing and `speed_down` when shrinking; 0x5c32e0 sets `height` and shows
+each section as the height allows) [O]. The port sizes
+the panel to its text like HintPanel 0x5c37b0 / 0x5c32e0: each section's
+text height at the panel's width (header: the larger of the name and the
+hot key; `defence_LIST` / `defenceEx_LIST` 0), the panel `max(50, sum +
+10)` high, sections stacked header, primary, the two lists, secondary,
+footer, a section hidden when it does not fit [O]. The shipped skin has
+`active_resize_show` 0 (+0x150), so the height jumps to the target and the
+speed reveal never runs [O]; +0x188 is `update_time` (the hint refreshes
+every 1 s). `holdtime_message` (+0x14c) is used only by 0x5c5250, the
+control-leave path for a message hint (texts cleared, shown after
+`pretime_message`, hidden after `holdtime_message`); the port has no
+message hints, so it is not used [O]. Not done: the panel's background in
+the shots, perk and zone hints; the tool tip's width is the layout's.
 
 ## Quest log (QuestlogWindow, `questlog.rs`)
 
@@ -335,8 +378,16 @@ blocking load, then over the loaded (paused) game until Start. Shot:
 `--menu LOADING_SCR --map single_01`. Compared with the real frames
 `m2oracle-17112-s2` / `m2oracle-53728-b0`: the same picture set, the
 description box top right, the logo, a tip and Start at the bottom [R].
-Not done: the caching progress (`#uiLoadCaching`, 0x407e20), the
-multiplayer `#uiWaiting` state, the legal text panel.
+A multiplayer launch shows `#uiWaiting` at 100 % without Start until the
+session runs (0x4081a0 MP branch) [O]. `info_panel_vis` and
+`panel_background_vis` show when the playlist's `@background` is off
+(0x4083e0: playlist +0x11 background, +0x15 logo, +0x14 legal) [O,
+`ev_9316b32c…`]; `CONTENT_MSG` shows `#uiContentVerificationFailed`
+(0x880a04) only after a failed content check, which the port has not [O].
+Not done: the caching progress (`#uiLoadCaching`, raised by
+eDefaultSceneIODetector 0x407e20 on resource-cache events; the port has no
+cache step); the legal panel's text is not localized in the shipped data
+(`#UILEGALPARADOX …`).
 
 ## Menus
 
@@ -344,7 +395,15 @@ The in-game menu opens with its first button (`wants_focus`, in tree order)
 focused and drawn highlighted (the real menu shows `Return` lit) [R]. The
 main menu's `but_credits` opens `CREDITS` (0x62abe0) and its Close
 (CreditsWindow_Cancel) goes back; a ScrollText's text is clipped to its
-rectangle [I]. Not done: credits scrolling by themselves. The profiles
+rectangle [I]. The credits scroll by themselves (CreditsWindow 0x62ae10):
+the caption becomes `<block topMargin="H"/>#credits<block topMargin="H"/>`
+with H the box's height, and each GUI tick (event 0x3309, 0x62aaf0) moves
+the slider by 1 / (text height - H) of its range (the 1.0 stored at
+0x86c4f9 into 0xacf9f0; xrefs ev_9db772c8...), back to the start at the
+end [O]; `/music/credits` plays. The port moves the text one pixel a frame
+from below the box until it has left at the top, then again [I: a frame
+for the tick; the margin as an offset, the port's text engine has no
+`topMargin`]. The profiles
 window (0x60be70..0x60c970: `profiles.list` with up to four `{profile n
 "name"}` and `{active n}`, Create with #uiProfileExist / #uiProfileCap,
 Delete with the #uiProfDelHeader confirmation) is not wired: the main
@@ -354,6 +413,102 @@ the window only appears in the game's first-run flow.
 `<green>`/`<red>` in captions: the game's text engine (0x7da1a0) knows
 only `font` and `block`, so these tags are dropped there as in the port
 [O, by reading; not checked against a frame].
+
+## Multiplayer in the game (`chat.rs`, `waiting.rs`, `stats.rs`)
+
+**Chat** (`panel_player_chat` in GAME_WINDOW; IngameChatPanel ctor
+0x5c0b80) [O]: three modes (+8): 0 hidden, 1 the last line alone
+(`panel_message`, `message_text`) for 10 s (+0x30 = 10.0f, ticked down by
+0x5c12b0), 2 the history and the edit box (`chat_vis`, `edit_vis`; 0x5c0ef0
+sets `visible` and the three flags). A network line (0x5c1550: event
+0x6c5681 chat, 0x6c567e a player gone) is `<colour>name: text </>|`, a
+`<bot>` line without the name, a leaver `<colour>name
+#uiMultDisconected</>|`; it opens mode 1 if hidden and is added to a
+history kept under 2000 characters (the oldest lines cut up to a `|` past
+the 500th, 0x5c13f0). IngameChat_SendMessage (Enter in `new_message_text`
+or `but_send_mess`, 0x5c10c0) sends the edit text with
+Game::Multiplayer::ChatMessage, clears it and hides the panel;
+IngameChat_Close hides it; 0x61f760 toggles mode 2 [O]. The port opens the
+edit box with Enter, types into it while open, Escape closes it [I: the
+key]; the frame and close button follow mode 2 [I]; `|` is drawn as a line
+break [I].
+
+**Waiting for players** (`INTERNET_WAITING`; WaitingPlayersWindow
+0x5e4640/0x5e3d10/0x5e48a0) [O]: shown or hidden at most every 3 s (3.0 at
+0x897ba8); a row per player waited for (name, place colour, no number, the
+race panel hidden unless races are on, 0x5eadd0); the bar and countdown
+only on the host. The host's bar fills by `seconds * 1e6 / 150000` (100
+in 15 s; 0x8a3cf8, 0x8a3cfc), its text `(int)(15 - p * 0.15 + 0.5)` ("%i",
+0.15 at 0x8a3ce0), and at 99.99 (0x8a3ce4) the text goes and
+`but_kick_player` shows; KickWaitPlayer (bound in code) calls
+DisconnectClient (0x5e4c40) [O; REA procedure_assembly ev_5a04a14a...,
+read_bytes ev_6c002285..., ev_c346286c..., ev_35e9979c...]. The port asks
+for the window after a second without a tick [I], lists on the host the
+slots `Session::waiting_for` names and on a client the other players [I],
+and the kick is `Session::kick`. The bar's fill is the skin's
+`bar_color` FUCHSIA [I: not compared].
+
+**Sync restore** (`syncdlg.rs`; ConfirmSyncRestoreDialog 0x7276f0 [O]):
+SYSTEM_MSG titled `#sg01_GenericName`. Host: `#uiSyncContinueMessage`,
+Yes reads `#uiStdYes (N)` from 15 down, No; Yes at 0. Client:
+`#uiSyncWaitingMessage`, the OK button reads `#uiStdCancel (N)` from 60,
+inactive in the last 15 s, leaving at 0. The game waits under it [I: the
+original has unloaded the level]. Details and the network side:
+docs/net.md "After a drop, a desync, or the host leaving".
+
+**Lobby kick**: MULT_FRACTION_NEW shows the host a kick button on the
+other players' rows (0x5ecbc0: MySessionClientID() == 0 and the row's
+client != 0); KickPlayer is bound in code (0x5ee5d0) [O]. The port kicks
+with `Session::kick`.
+
+**End screen statistics** (AFTERMATH; GameStatistic 0x676340, records
+0x6759f0, events 0x676090, dump 0x675e00) [O]: per kingdom days (from 1,
++1 a new day 0x6ad085 while it lives), money (each positive gold change
+0x6ad07f of its entities, raised by the gold setters 0x656320/0x6563a0),
+own heroes killed, enemy heroes killed, monsters killed (0x6ad00b), own
+and enemy buildings destroyed (0x6ad00c). AftermathWindow (0x62e980) names
+the `param_LIST` rows `#ui_After_time` … `#ui_After_killed_enemy_buildings`
+and fills `TMP_LIST_STATISTIC1..4` (0x62d910) for the player kingdoms
+(0x62d540: the player's alone in a single game): `statistic_text` the
+player's name (0x62d380: the profile name, 0x4aba10, or the session
+name), `player_color` the kingdom colour, `statistic_caption_pos1..7` the
+numbers; the rest are hidden. The port counts from `Event::Killed`,
+`Event::NewDay` and each entity's gold gained per quant [I: the original
+counts every gold change], names the single player from `m2native.ini` /
+the system user [I: no profiles], and keeps the counts in the world so its saves carry them, as the original
+saves them in the `game_statistic` section (0x86e340, string 0x8b13a0,
+`ev_75533c17…`) [O].
+
+**Races and teams**: SelectRaceHuman/Monster exist only with the Monster
+Kingdom edition (0x5eb290 tests FUN_00729b00() > 2 and hands the race
+string to Game::Multiplayer::SelectRace; the rows show
+`img_kingdom_human/monster`) [O]; the race changes nothing
+in the loaded game: the choice goes to the lobby's client map (0x5ee170
+"OnChangePlayerRace", event 0x6c5683 from Multiplayer.dll
+LanSessionClientService::ProcessSelectRace), which only the lobby code
+reads (0x5ebd20, 0x5ebea0, 0x5ec2e0, 0x5ec470, 0x5ec6a0, 0x5ece50 for the
+row image and name and the two buttons) [O, callers `ev_03062d8b…`];
+Multiplayer.dll exports `ClientRace` (0x1000b510) but no shipped module
+imports it [O, by search]. So the port shows the race and does not apply
+it, like the original. BUTTON_sendTEAM is team
+chat; no alliance setting was found in the lobby code [O, by search].
+
+## Edition chooser (`launcher.rs`)
+
+The original's Launcher (Launcher/Launcher.cpp) [O]: GameStateInitEngine
+(0x4d41f0) tests the folders `resource.expansion_1..3` (0x74c930); when one
+exists it hides the splash and runs `M2_LauncherWindow` (0x40e4f0, built by
+0x40e000): `launcher_bg<n>.bmp` (n = 1 + the expansions shown) with
+`m2_closebutton` at (405, 68) 32×32, `but_m2` at (100, 100) 300×80 and
+`but_mp1..3` for the installed expansions from y 190 in steps of 90, each
+`localization\launcher\<name>_n.bmp` / `_h.bmp` under the mouse
+(0x40e7c0). A left release (0x40dbd0) picks 0 (`but_m2`) or N
+(`but_mpN`), stored as the edition (0x729b00 +0; `> 2` is the Monster
+Kingdom test); close quits. The port opens its window on the same
+images, centred, when no `--expansion` / `--map` is given, then mounts the
+pick, reloads the interface, options and sound and opens the main menu
+(the original's is a separate desktop window [I]). Shot: `--menu
+LAUNCHER [--cursor X,Y]`.
 
 ## Options (`options.rs`, `optionswin.rs`)
 

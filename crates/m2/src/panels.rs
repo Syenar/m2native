@@ -29,6 +29,11 @@ pub const LOG_MAX: usize = 5;
 pub const LOG_MIN_CASTLE_MONEY: f32 = 400.0;
 pub const LOG_TREASURE_DAYS: i32 = 5;
 pub const LOG_ATTACK_DAYS: i32 = 1;
+/// EntityListPanel `speed_up` / `speed_down` in px/s
+/// (`/set/ui_entity_list_panel.set`; ctor default 500.0, 0x5d15c0) [O].
+pub const INDEX_SPEED_UP: f32 = 800.0;
+pub const INDEX_SPEED_DOWN: f32 = 800.0;
+
 /// EntityListPanel `update_time` (`/set/ui_entity_list_panel.set`).
 pub const HEROES_EVERY_MS: i64 = 1_000;
 
@@ -97,10 +102,14 @@ pub struct Panels {
     heroes_shown: Vec<ListItem>,
     /// The hero list is slid in (but_entity_index_open toggles it).
     pub index_open: bool,
+    /// Its slide under way: `ENTITY_INDEX` `right` now and the target.
+    pub index_slide: Option<(f32, i32)>,
     /// The list shown: 0 every hero (`allheroes_LIST`), 1 the parties
     /// (`party_LIST`); EntityListPanel_ShowAllHero / _ShowParty, 0x5d0f80.
     pub index_mode: u8,
     parties_shown: Vec<(u32, Vec<ListItem>)>,
+    /// The parties page's members by row, as shown.
+    pub party_members: Vec<Vec<Id>>,
     pub log: Vec<LogEntry>,
     /// The day of the last low-treasury row and of the last castle-attacked
     /// row (EventLogPanel +0x4c / +0x54).
@@ -213,6 +222,32 @@ impl Panels {
                     return;
                 }
                 entry(format!("hero{id}"), block("#ui_Log_herojoin", &entity_name(gui, &x.def.name)), image_of(gui, &x.def.name), Some(*id), None)
+            }
+            // 0x5ccca0 on 0x6ad0c3 (the script's change fraction): an
+            // entity that came over to the player, a hero as
+            // `#ui_Log_herojoin` and else one tagged "building" as
+            // `#ui_Log_buildingjoin` (0x572060 / 0x572160) [O].
+            Event::KingdomChanged { id, kingdom } => {
+                let Some(x) = w.ents.get(id) else { return };
+                if !mine(Some(*kingdom)) {
+                    return;
+                }
+                let name = entity_name(gui, &x.def.name);
+                if x.def.hero || x.fighter.rpg.as_ref().is_some_and(|r| r.hero) {
+                    entry(format!("hero{id}"), block("#ui_Log_herojoin", &name), image_of(gui, &x.def.name), Some(*id), None)
+                } else if x.has_class("building") || x.kind == Kind::Building {
+                    entry(format!("join{id}"), block("#ui_Log_buildingjoin", &name), image_of(gui, &x.def.name), Some(*id), None)
+                } else {
+                    return;
+                }
+            }
+            // 0x5ccca0 on 0x6ad13f (0x61a3f0 spawned a lord): the lord's
+            // row `#ui_Log_lord<block>%s</block>` for any kingdom, as the
+            // game does not check it; it replaces the hero's join row. The
+            // game's advisor line #LordCame_Adviser_ask is left out [I].
+            Event::LordCame(id) => {
+                let Some(x) = w.ents.get(id) else { return };
+                entry(format!("hero{id}"), block("#ui_Log_lord", &entity_name(gui, &x.def.name)), image_of(gui, &x.def.name), Some(*id), None)
             }
             Event::Quest { name, title, state } => {
                 let (key, icon) = match state {
@@ -337,13 +372,9 @@ impl Panels {
     /// `party_member_<n>` panels filled like hero rows and the unused ones
     /// hidden [O].
     pub fn fill_parties(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, w: &World) {
-        let rows: Vec<(u32, Vec<ListItem>)> = w
-            .heroes
-            .parties
-            .iter()
-            .filter(|p| Some(p.kingdom) == w.player && p.members().next().is_some())
-            .map(|p| (p.id, p.members().filter(|m| w.ents.contains_key(m)).map(|m| Panels::hero_row(gui, w, m)).collect()))
-            .collect();
+        let parties: Vec<_> = w.heroes.parties.iter().filter(|p| Some(p.kingdom) == w.player && p.members().next().is_some()).collect();
+        self.party_members = parties.iter().map(|p| p.members().filter(|m| w.ents.contains_key(m)).collect()).collect();
+        let rows: Vec<(u32, Vec<ListItem>)> = parties.iter().map(|p| (p.id, p.members().filter(|m| w.ents.contains_key(m)).map(|m| Panels::hero_row(gui, w, m)).collect())).collect();
         if rows == self.parties_shown {
             return;
         }
@@ -788,6 +819,18 @@ mod tests {
         let k = w.player.unwrap();
         let at = w.ents[&castle].pos;
         let hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
+        // Change fraction (0x6ad0c3): a hero joins, a building joins; the
+        // lord's row (0x6ad13f) replaces the hero's.
+        for key in ["#ui_Log_herojoin", "#ui_Log_buildingjoin", "#ui_Log_lord"] {
+            assert!(gui.loc.get(key).is_some(), "{key}");
+        }
+        p.log_event(&gui, &w, &Event::KingdomChanged { id: hero, kingdom: k });
+        assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_herojoin")));
+        p.log_event(&gui, &w, &Event::KingdomChanged { id: castle, kingdom: k });
+        assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_buildingjoin")), "{:?}", p.log.last());
+        p.log_event(&gui, &w, &Event::LordCame(hero));
+        assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_lord")));
+        assert_eq!(p.log.iter().filter(|e| e.key == format!("hero{hero}")).count(), 1);
         let pack = Panels::backpack_rows(&gui, &w, hero);
         assert!(!pack.is_empty());
         for r in &pack {
@@ -808,6 +851,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(rows[0].find("party_member_0").unwrap().visible());
         assert!(!rows[0].find("party_member_1").unwrap().visible());
+        assert_eq!(p.party_members, vec![vec![hero]], "the members behind the party_member_<n> clicks");
         p.index_mode = 0;
         p.card = Some((hero, Tab::Backpack));
         p.fill_card(&mut win, &gui, &vfs, &w);

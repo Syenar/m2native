@@ -52,12 +52,14 @@ pub struct Menu {
     /// The multiplayer windows, over the menu while the player is in the
     /// room or a game's lobby.
     pub mp: Option<crate::mpmenu::MpMenu>,
+    /// The credits' scroll: (offset, viewport height, text height).
+    credits: Option<(i32, i32, i32)>,
 }
 
 /// A movie of `video/`, playing.
 fn open_video(vfs: &Vfs, file: &str, looping: bool) -> Result<Player> {
     let path = format!("video/{}", m2_vfs::normalize(file));
-    let mut p = Player::open(vfs.read(&path)?, PlayerOptions { looping, pacing: Pacing::Game, mute: true }).with_context(|| format!("opening {path}"))?;
+    let mut p = Player::open(vfs.read(&path)?, PlayerOptions { looping, pacing: Pacing::Game, mute: false }).with_context(|| format!("opening {path}"))?;
     p.play();
     Ok(p)
 }
@@ -67,7 +69,7 @@ fn open_movie(vfs: &Vfs) -> Result<Player> {
     let list = String::from_utf8_lossy(&vfs.read("video/mainmenu.playlist")?).into_owned();
     let first = list.lines().map(str::trim).find(|l| !l.is_empty()).context("empty playlist")?;
     let path = format!("video/{}", m2_vfs::normalize(first));
-    let mut p = Player::open(vfs.read(&path)?, PlayerOptions { looping: true, pacing: Pacing::Game, mute: true }).with_context(|| format!("opening {path}"))?;
+    let mut p = Player::open(vfs.read(&path)?, PlayerOptions { looping: true, pacing: Pacing::Game, mute: false }).with_context(|| format!("opening {path}"))?;
     p.play();
     Ok(p)
 }
@@ -82,7 +84,7 @@ impl Menu {
                 None
             }
         };
-        let mut m = Menu { dlg, size: (w, h), movie, frame: None, store, campaigns: None, movie_file: String::new(), after: None, queue: Vec::new(), modes: Vec::new(), mp: None };
+        let mut m = Menu { dlg, size: (w, h), movie, frame: None, store, campaigns: None, movie_file: String::new(), after: None, queue: Vec::new(), modes: Vec::new(), mp: None, credits: None };
         m.open(gui, vfs, name)?;
         Ok(m)
     }
@@ -139,6 +141,19 @@ impl Menu {
             _ => {}
         }
         d.refresh(gui, vfs);
+        // CreditsWindow (0x62ae10): the text runs up through its box, one
+        // line of pixels a GUI tick (0x62aaf0 adds 1 / (text height - box
+        // height) of the range per event 0x3309; the 1.0 stored at
+        // 0x86c4f9), from below the box (a top margin of the box's height)
+        // until it has left at the top (the same margin after), then again.
+        self.credits = None;
+        if name.eq_ignore_ascii_case("CREDITS") {
+            if let Some(c) = d.win.root.find("credits_text") {
+                let view = c.client.h;
+                let text = gui.caption_height(vfs, c);
+                self.credits = Some((-view, view, text));
+            }
+        }
         self.dlg = d;
         Ok(())
     }
@@ -291,6 +306,15 @@ impl Menu {
 
     /// Advance the movie by `dt` seconds; true when its picture changed.
     pub fn advance(&mut self, dt: f64) -> bool {
+        if let Some((off, view, text)) = &mut self.credits {
+            *off += 1;
+            if *off > *text {
+                *off = -*view;
+            }
+            if let Some(c) = self.dlg.win.root.find_mut("credits_text") {
+                c.props.set("current_slider_pos", m2_ui::Value::Int(*off));
+            }
+        }
         let Some(p) = &mut self.movie else { return false };
         let u = p.update(dt);
         if u.new_picture || self.frame.is_none() {
@@ -301,6 +325,11 @@ impl Menu {
             }
         }
         false
+    }
+
+    /// The playing movie, for its sound.
+    pub fn player_mut(&mut self) -> Option<&mut Player> {
+        self.movie.as_mut()
     }
 
     /// The movie's current picture.
@@ -641,6 +670,12 @@ mod tests {
         assert!(m.dlg.name().eq_ignore_ascii_case("MENU_MAIN"));
         click(&mut m, &mut gui, &vfs, "but_credits");
         assert!(m.dlg.name().eq_ignore_ascii_case("CREDITS"), "{}", m.dlg.name());
+        // The credits start below the box and run up a pixel a tick.
+        let (_, view, text) = m.credits.unwrap();
+        assert!(text > view * 3, "{text} {view}");
+        m.advance(0.016);
+        m.advance(0.016);
+        assert_eq!(m.dlg.win.root.find("credits_text").unwrap().props.int("current_slider_pos"), 2 - view);
         click(&mut m, &mut gui, &vfs, "but_close");
         assert!(m.dlg.name().eq_ignore_ascii_case("MENU_MAIN"));
         let (_, acts) = click(&mut m, &mut gui, &vfs, "but_exit");

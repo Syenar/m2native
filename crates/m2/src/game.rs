@@ -139,6 +139,15 @@ pub struct Game {
     pub mp: Option<crate::mpnet::MpNet>,
     /// The last lockstep tick run.
     mp_last: Option<u32>,
+    /// The sync-restore question on screen (syncdlg.rs).
+    pub sync: Option<crate::syncdlg::SyncDlg>,
+    /// Host: the tick held for a sync restore, and whether Yes was given.
+    sync_held: Option<(u32, bool)>,
+    /// Leave the multiplayer game: Some(true) back to the room, Some(false)
+    /// to the main menu (main.rs takes it).
+    pub mp_exit: Option<bool>,
+    /// The game ended under us: leave when the message box closes.
+    mp_over: bool,
     /// `#uiOutOfSync` was shown.
     mp_desync_shown: bool,
 }
@@ -187,24 +196,97 @@ impl Game {
         self.mp = Some(net);
     }
 
+    /// The end screen's columns (0x62e980 → 0x62d910): the players'
+    /// kingdoms, by place in a multiplayer game, else the player's alone;
+    /// (name, kingdom colour, statistics).
+    pub fn aftermath_columns(&self) -> Vec<(String, u32, crate::stats::KingdomStats)> {
+        let w = &self.world;
+        let col = |k: usize, name: String| {
+            let c = w.kingdoms.list.get(k).map_or(0xffff_ffff, |k| k.color | 0xff00_0000);
+            (name, c, self.world.stats.kingdoms.get(k).cloned().unwrap_or(crate::stats::KingdomStats { days: 1, ..Default::default() }))
+        };
+        match (&w.mp, &self.mp) {
+            (Some(st), Some(net)) => st
+                .places
+                .iter()
+                .take(4)
+                .map(|(slot, &k)| col(k, net.setup.seat(*slot).map_or_else(|| format!("#{slot}"), |s| s.name.clone())))
+                .collect(),
+            // The profile's name in a single game (0x4aba10); the port's
+            // player name (m2native.ini, else the system user).
+            _ => w.player.map(|k| vec![col(k, m2_launch::config::Config::load_default().name())]).unwrap_or_default(),
+        }
+    }
+
     /// What the network said, for the player: chat, players leaving, the
     /// state out of step (`#uiOutOfSync`, 0x726c70), the game ending.
     pub fn mp_notes(&mut self, gui: &Gui) {
         let Some(net) = &mut self.mp else { return };
+        // Lines typed in the chat panel (IngameChat_SendMessage →
+        // Game::Multiplayer::ChatMessage).
+        for t in std::mem::take(&mut self.hud.chat.outbox) {
+            net.say(&t, false);
+        }
         let notes = std::mem::take(&mut net.notes);
         let now = self.world.now();
         for n in notes {
             let text = match n {
-                crate::mpnet::Note::Chat { name, text } => format!("{name}: {text}"),
-                crate::mpnet::Note::Left(name) => format!("{name} {}", gui.loc.resolve("#uiMultDisconected")),
+                // 0x5c1550: chat lines and players leaving go to the chat
+                // panel.
+                crate::mpnet::Note::Chat { name, text } => {
+                    self.hud.chat.add(&name, &text);
+                    continue;
+                }
+                crate::mpnet::Note::Left(name) => {
+                    self.hud.chat.left(&name, gui.loc.resolve("#uiMultDisconected"));
+                    continue;
+                }
                 crate::mpnet::Note::Desync { tick, slots } => {
                     eprintln!("multiplayer: state out of step at tick {tick} (slots {slots:?})");
+                    // The host is asked whether to restore everyone from its
+                    // state (GameStateConfirmSyncRestore).
+                    if self.sync_held.is_none() && self.sync.is_none() {
+                        if let Some(net) = self.mp.as_mut().filter(|n| n.is_host()) {
+                            if let Some(t) = net.hold_for_restore() {
+                                self.sync_held = Some((t, false));
+                                self.sync = crate::syncdlg::SyncDlg::new(gui, &self.vfs, true, self.hud.size());
+                            }
+                        }
+                    }
                     if std::mem::replace(&mut self.mp_desync_shown, true) {
                         continue;
                     }
                     gui.loc.resolve("#uiOutOfSync").to_owned()
                 }
-                crate::mpnet::Note::Ended(why) => format!("{} ({why})", gui.loc.resolve("#uiServerDisconnect")),
+                crate::mpnet::Note::SyncWait { .. } => {
+                    if self.sync.is_none() {
+                        self.sync = crate::syncdlg::SyncDlg::new(gui, &self.vfs, false, self.hud.size());
+                    }
+                    continue;
+                }
+                crate::mpnet::Note::Restore { tick, state } => {
+                    self.sync = None;
+                    if let Err(e) = self.restore_mp(&state, tick) {
+                        eprintln!("sync restore: {e:#}");
+                        self.mp_exit = Some(false);
+                        continue;
+                    }
+                    if let Some(net) = &mut self.mp {
+                        net.restored(tick);
+                    }
+                    self.mp_desync_shown = false;
+                    continue;
+                }
+                crate::mpnet::Note::Resumed { .. } => continue,
+                crate::mpnet::Note::Ended(why) => {
+                    // 0x727460 / 0x5f3f10: `#uiServerDisconnect`, then the
+                    // main menu.
+                    self.sync = None;
+                    self.mp_over = true;
+                    self.boxes.push(crate::msgbox::Message { title: String::new(), text: "#uiServerDisconnect".into(), picture: String::new(), waits: false });
+                    eprintln!("multiplayer: {why}");
+                    continue;
+                }
                 _ => continue,
             };
             self.hud.advise(gui, &text, now);
@@ -213,6 +295,37 @@ impl Game {
             // The start: the waiting message goes.
             self.hud.advise(gui, "", -20_000);
         }
+    }
+
+    /// An answer to the sync-restore question.
+    pub fn sync_answer(&mut self, act: crate::syncdlg::SyncAct) {
+        use crate::syncdlg::SyncAct;
+        match act {
+            SyncAct::None => return,
+            SyncAct::Yes => {
+                if let Some(h) = &mut self.sync_held {
+                    h.1 = true;
+                }
+            }
+            // The host ends the game and goes back (0x453f50); a player
+            // who stops waiting leaves for the main menu.
+            SyncAct::No => self.mp_exit = Some(true),
+            SyncAct::Cancel => self.mp_exit = Some(false),
+        }
+        self.sync = None;
+    }
+
+    /// The world from the host's state after `tick` (a sync restore); the
+    /// map's scene stays.
+    fn restore_mp(&mut self, state: &[u8], tick: u32) -> Result<()> {
+        let me = self.mp.as_ref().and_then(|n| n.my_slot());
+        self.world = crate::mprun::restore_world(self.vfs.clone(), self.world.water, me, state)?;
+        self.mp_last = Some(tick);
+        self.visuals = crate::visuals::Visuals::new(&self.vfs);
+        self.models = Models::default();
+        self.sel = None;
+        self.mp_desync_shown = false;
+        Ok(())
     }
 
     /// A saved mission: the map of the save, then its world state, the
@@ -337,6 +450,10 @@ impl Game {
             lords_done: false,
             mp: None,
             mp_last: None,
+            sync: None,
+            sync_held: None,
+            mp_exit: None,
+            mp_over: false,
             mp_desync_shown: false,
         })
     }
@@ -344,6 +461,47 @@ impl Game {
     /// One rendered frame of `ms` real milliseconds: one world quant (the
     /// game's QuantControl clamps the frame), the camera and the effects.
     pub fn frame(&mut self, ms: u32) {
+        self.hud.chat.tick(ms as f32 / 1000.0);
+        self.hud.tick_index(ms as f32 / 1000.0);
+        if self.mp_over && !self.boxes.open() {
+            self.mp_exit = Some(false);
+        }
+        if let Some(d) = &mut self.sync {
+            // The sync-restore question counts down.
+            let act = d.tick(ms as f32 / 1000.0);
+            self.sync_answer(act);
+        }
+        if let Some((t, true)) = self.sync_held {
+            // Host: run to the held tick, then everyone (the host too) loads
+            // the host's state.
+            if let Some(net) = &mut self.mp {
+                net.poll(std::time::Instant::now());
+                crate::mprun::step(net, &mut self.world, &mut self.mp_last, Some(t));
+                net.hashes.clear();
+            }
+            if self.mp_last == Some(t) {
+                self.sync_held = None;
+                match self.world.state() {
+                    Ok(st) => {
+                        if let Some(net) = &mut self.mp {
+                            net.send_restore(&st);
+                        }
+                        if let Err(e) = self.restore_mp(&st, t) {
+                            eprintln!("sync restore: {e:#}");
+                        }
+                    }
+                    Err(e) => eprintln!("sync restore: {e:#}"),
+                }
+            }
+            return;
+        }
+        if self.sync_held.is_some() {
+            // The host has not answered yet: the game waits.
+            if let Some(net) = &mut self.mp {
+                net.poll(std::time::Instant::now());
+            }
+            return;
+        }
         if let Some(net) = &mut self.mp {
             // The lockstep game: commands go to the session, the world runs
             // the ticks every player sealed; no pause, speed or modal
@@ -362,6 +520,31 @@ impl Game {
                 self.after_quant();
                 if let Some(fx) = &mut self.fx {
                     self.visuals.update(&self.world, &self.events[from..], &mut self.models, fx, &self.vfs);
+                }
+            }
+            // The waiting window (0x5e48a0): the host lists the players
+            // whose input holds the tick up, a client the other players
+            // [I]; the host's kicks go out.
+            let Some(net) = &mut self.mp else { return };
+            let host = net.is_host();
+            let me = net.my_slot();
+            let places = self.world.mp.as_ref().map(|m| (m.places.clone(), m.gone.clone())).unwrap_or_default();
+            let slots: Vec<u8> = match (&net.session, host) {
+                (Some(s), true) => s.waiting_for(),
+                _ => places.0.keys().copied().filter(|s| Some(*s) != me && !places.1.contains(s)).collect(),
+            };
+            let waited = slots
+                .into_iter()
+                .map(|s| {
+                    let name = net.setup.seat(s).map_or_else(|| format!("#{s}"), |x| x.name.clone());
+                    let color = places.0.get(&s).and_then(|&k| self.world.kingdoms.list.get(k)).map_or(0xffff_ffff, |k| k.color | 0xff00_0000);
+                    (s, name, color)
+                })
+                .collect();
+            self.hud.waiting.update(ms as f32 / 1000.0, !frames.is_empty(), waited, host);
+            for s in std::mem::take(&mut self.hud.waiting.kicks) {
+                if let Some(sess) = &mut net.session {
+                    sess.kick(s, "kicked");
                 }
             }
             let flags = self.world.player.and_then(|k| self.world.mp.as_ref().map(|m| (self.world.flags_of(k) as u32, m.flag_limit)));
@@ -428,6 +611,9 @@ impl Game {
                 self.hud.ping(&self.world, *target);
             }
         }
+        let mut stats = std::mem::take(&mut self.world.stats);
+        stats.observe(&self.world, &self.world.events);
+        self.world.stats = stats;
         self.events.append(&mut self.world.events);
         if self.sel.is_some_and(|s| !self.world.ents.contains_key(&s) && !self.world.flags.iter().any(|f| f.id == s)) {
             self.sel = None;
@@ -469,7 +655,9 @@ impl Game {
         map.frame();
         r.set_fog(Some((map.texture(), map.uv_transform())));
         let seen = fog.map(player).map(|m| m.count());
-        let gone = self.world.ents.values().filter(|e| e.ruined.is_some() && !e.spawned).count();
+        // Ruins and damaged map buildings leave the static scene (their
+        // pieces are drawn with the units); the hash notices a change.
+        let gone = self.world.ents.iter().filter(|(_, e)| !e.spawned && (e.ruined.is_some() || damaged_static(e))).fold(0usize, |h, (id, e)| h.wrapping_mul(31).wrapping_add(*id as usize + 1).wrapping_mul(31).wrapping_add(health_step(e)));
         if seen != self.fog_seen || gone != self.ruins_hidden {
             self.fog_seen = seen;
             self.ruins_hidden = gone;
@@ -780,6 +968,10 @@ impl Game {
         if self.boxes.open() {
             list.cmds.extend(self.boxes.draw(gui, &vfs, size).cmds);
         }
+        if let Some(d) = &mut self.sync {
+            d.resize(size.0, size.1);
+            list.cmds.extend(d.draw(gui, &vfs, size).cmds);
+        }
         if let Some(o) = &self.overlay {
             list.cmds.extend(o.draw(gui, &self.vfs).cmds);
         }
@@ -819,13 +1011,37 @@ impl Game {
 /// drawn with the units (`Models::build`) until it is deleted.
 pub fn hide_ruins(scene: &Scene, world: &crate::world::World, hidden: &mut [bool]) {
     for (id, draws) in &scene.entity_draws {
-        let id = *id as crate::world::Id;
-        if world.ents.get(&id).is_some_and(|e| e.ruined.is_some() && !e.spawned) {
+        let wid = *id as crate::world::Id;
+        let ruined = world.ents.get(&wid).is_some_and(|e| !e.spawned && e.ruined.is_some());
+        // A piece of a map building: at full health as loaded, damaged as
+        // its health step shows it.
+        let broken = || {
+            let owner = scene.piece_owner.get(id)?;
+            match world.ents.get(&(*owner as crate::world::Id)).filter(|e| !e.spawned && damaged_static(e)) {
+                Some(e) => scene.health_hidden.get(health_step(e)).map(|set| set.contains(id)),
+                None => Some(scene.damage_pieces.contains(id)),
+            }
+        };
+        if ruined || broken().unwrap_or(false) {
             for h in &mut hidden[draws.clone()] {
                 *h = true;
             }
         }
     }
+}
+
+/// The 5 % step of a building's health the broken pieces are looked up at.
+fn health_step(e: &crate::world::Ent) -> usize {
+    if e.max_hp <= 0.0 {
+        return 20;
+    }
+    ((e.hp / e.max_hp * 20.0).ceil().clamp(0.0, 20.0)) as usize
+}
+
+/// A map building below full health: its broken pieces leave the static
+/// scene (Scene::health_hidden).
+pub fn damaged_static(e: &crate::world::Ent) -> bool {
+    !e.is_unit() && e.alive && e.ruined.is_none() && e.max_hp > 0.0 && e.hp < e.max_hp && e.site.is_none()
 }
 
 pub fn fog_hidden(scene: &Scene, fogged: impl Fn(f32, f32) -> bool) -> Vec<bool> {

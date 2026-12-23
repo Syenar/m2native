@@ -555,17 +555,28 @@ impl Gui {
     /// docs/hud.md): `value` 0..100 (clamped, 0x7e9c80) of the client width
     /// less `bar_hspace` on each side, `bar_vspace` off the top and bottom,
     /// from the right with `inversed_progress`; `texture_bar` tinted
-    /// `bar_color`, then `texture_frame` over the whole frame.
+    /// `color & bar_color`, then `texture_frame` tinted `color` over the
+    /// whole frame. GUI::ProgressBar 0x7e9da0 gives its "bar" child the
+    /// bitwise AND of the two parsed colours (`and eax, edi` at 0x7e9f5d)
+    /// and its "bar_frame" child the plain `color`, so FUCHSIA is no
+    /// colour key: it only drops the green channel.
     fn draw_progress(&mut self, vfs: &Vfs, c: &Component, clip: Rect, list: &mut DrawList) {
         let r = progress_rect(c);
+        let base = match c.props.str("color").trim() {
+            "" => 0xFFFF_FFFF,
+            s => self.color(s),
+        };
         let bar = c.props.str("texture_bar");
         if r.w > 0 && r.h > 0 && !bar.trim().is_empty() {
-            let color = self.color(&c.props.str("bar_color"));
-            self.draw_texture(vfs, bar.trim(), r, color, clip, list);
+            let tint = match c.props.str("bar_color").trim() {
+                "" => 0xFFFF_FFFF,
+                s => self.color(s),
+            };
+            self.draw_texture(vfs, bar.trim(), r, base & tint, clip, list);
         }
         let frame = c.props.str("texture_frame");
         if !frame.trim().is_empty() {
-            self.draw_texture(vfs, frame.trim(), c.frame, 0xFFFF_FFFF, clip, list);
+            self.draw_texture(vfs, frame.trim(), c.frame, base, clip, list);
         }
     }
 
@@ -707,6 +718,65 @@ impl Gui {
             }
             y += h;
         }
+    }
+
+    /// Height of a label's caption laid out in its own width (the
+    /// ScrollText "height" the credits window reads, 0x62ae10).
+    pub fn caption_height(&mut self, vfs: &Vfs, c: &Component) -> i32 {
+        let font = c.props.str("font");
+        let shown = self.loc.resolve(&c.props.str("caption")).to_owned();
+        if shown.is_empty() || font.is_empty() {
+            return 0;
+        }
+        for p in text::parse_tagged(&shown, &font, 0xffff_ffff, &self.skin) {
+            if let text::Piece::Run(run) = p {
+                self.font(vfs, &run.font);
+            }
+        }
+        self.text_height(c)
+    }
+
+    /// [`Gui::caption_height`] with the fonts loaded so far only (a font
+    /// not drawn yet counts as missing).
+    pub fn text_height(&self, c: &Component) -> i32 {
+        let font = c.props.str("font");
+        let shown = self.loc.resolve(&c.props.str("caption")).to_owned();
+        if shown.is_empty() || font.is_empty() {
+            return 0;
+        }
+        let formatted = c.props.bool("formatted_mode");
+        let o = text::Options {
+            align: match TextAlign::parse(&c.props.str("text_align")) {
+                TextAlign::Left if formatted => TextAlign::Width,
+                a => a,
+            },
+            formatted,
+            dx: c.props.int("text_dx"),
+            dy: c.props.int("text_dy"),
+            kerning: c.props.int("kerning"),
+            spacing: c.props.int("spacing"),
+            wrap: c.props.bool("word_wrap"),
+            underline: false,
+        };
+        let runs = text::parse_tagged(&shown, &font, 0xffff_ffff, &self.skin);
+        let mut fonts: HashMap<String, Font> = HashMap::new();
+        for p in &runs {
+            if let text::Piece::Run(run) = p {
+                let key = run.font.trim().to_ascii_uppercase();
+                if let Some(Some(f)) = self.fonts.get(&key) {
+                    fonts.insert(run.font.to_ascii_uppercase(), f.clone());
+                }
+            }
+        }
+        let lines = text::layout(&runs, &fonts, &o, c.client.w as f32);
+        let line_h = |l: &text::Line| {
+            l.runs
+                .iter()
+                .filter_map(|run| fonts.get(&run.font.to_ascii_uppercase()).map(|f| (run, f)))
+                .map(|(run, f)| if formatted { run.text.chars().filter_map(|ch| f.glyph(ch)).map(|g| g[3] - g[1]).fold(f.line_height(), f32::max) } else { f.line_height() })
+                .fold(0.0f32, f32::max)
+        };
+        lines.iter().map(|l| line_h(l) + o.spacing as f32 + l.after).sum::<f32>().ceil() as i32
     }
 
     /// Draw text with a bitmap font inside a rectangle.

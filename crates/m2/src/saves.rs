@@ -596,11 +596,15 @@ mod tests {
         let mut b = crate::game::Game::load_save(vfs.clone(), &gui, &st, &e.info, (1280, 720)).unwrap();
         assert_eq!(a.world.hash(), b.world.hash());
         assert_eq!(b.cam.cam.distance, a.cam.cam.distance);
+        // The end screen's statistics come back (game_statistic, 0x86e340).
+        assert!(!a.world.stats.kingdoms.is_empty());
+        assert_eq!(a.world.stats, b.world.stats);
         for t in 0..300 {
             a.frame(crate::world::TICK_MS);
             b.frame(crate::world::TICK_MS);
             assert_eq!(a.world.hash(), b.world.hash(), "tick {t} after load");
         }
+        assert_eq!(a.world.stats, b.world.stats);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

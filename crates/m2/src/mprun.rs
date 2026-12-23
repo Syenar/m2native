@@ -141,6 +141,21 @@ pub struct HeadlessMp {
     /// Tests: change this machine's state outside the lockstep at this
     /// tick (a gold coin), to see the desync found.
     pub desync_at: Option<u32>,
+    /// Host: on a desync hold the game and answer the sync-restore question
+    /// (true: Yes, restore everyone from the host's state; false: No, end the
+    /// game). None: carry on out of step.
+    pub sync_restore: Option<bool>,
+}
+
+/// How long a player waits for the host's state before giving up
+/// (ConfirmSyncRestore 0x7276f0: 60 s for a client).
+pub const SYNC_WAIT_CLIENT: Duration = Duration::from_secs(60);
+
+/// A multiplayer world from a restored state, shown for `local`.
+pub fn restore_world(vfs: Arc<Vfs>, water: f32, local: Option<u8>, state: &[u8]) -> Result<World> {
+    let mut w = World::restore(vfs, water, state)?;
+    w.set_local_slot(local);
+    Ok(w)
 }
 
 fn log(s: &str) {
@@ -237,11 +252,38 @@ pub fn headless(vfs: Arc<Vfs>, mut net: MpNet, o: &HeadlessMp) -> Result<()> {
     let mut copy: Option<World> = None;
     let mut sent = 0usize;
     let end = deadline(o.seconds.map_or(24 * 3600, |s| s as u64 * 4 + 600));
+    // A sync restore: the tick the host holds at; a player's wait since.
+    let mut held: Option<u32> = None;
+    let mut sync_wait: Option<Instant> = None;
+    let mut restores = 0usize;
     loop {
         net.poll(Instant::now());
         for n in std::mem::take(&mut net.notes) {
             match n {
-                Note::Desync { tick, slots } => log(&format!("DESYNC at tick {tick}: slots {slots:?}")),
+                Note::Desync { tick, slots } => {
+                    log(&format!("DESYNC at tick {tick}: slots {slots:?}"));
+                    if net.is_host() && o.sync_restore.is_some() && held.is_none() {
+                        held = net.hold_for_restore();
+                        if let Some(h) = held {
+                            log(&format!("holding at tick {h} for a sync restore"));
+                        }
+                    }
+                }
+                Note::SyncWait { tick } => {
+                    log(&format!("waiting for the host's state (tick {tick})"));
+                    sync_wait = Some(Instant::now());
+                }
+                Note::Restore { tick, state } => {
+                    w = restore_world(vfs.clone(), water, me, &state).context("restore")?;
+                    w.script.auto_close = true;
+                    last = Some(tick);
+                    copy = None;
+                    sync_wait = None;
+                    restores += 1;
+                    net.restored(tick);
+                    log(&format!("restored the host's state at tick {tick}: {} bytes, hash {:016x}", state.len(), w.state_hash()));
+                }
+                Note::Resumed { tick } => log(&format!("everyone restored at tick {tick}; going on")),
                 Note::Ended(why) => log(&format!("ended: {why}")),
                 Note::Left(n) => log(&format!("{n} left")),
                 Note::Chat { name, text } => log(&format!("chat {name}: {text}")),
@@ -250,6 +292,36 @@ pub fn headless(vfs: Arc<Vfs>, mut net: MpNet, o: &HeadlessMp) -> Result<()> {
         }
         if let Phase::Over(_) = net.phase {
             break;
+        }
+        if sync_wait.is_some_and(|t| t.elapsed() > SYNC_WAIT_CLIENT) {
+            // ConfirmSyncRestoreClientCancel: give up waiting.
+            log("no state from the host: leaving");
+            net.close();
+            return Ok(());
+        }
+        if let (Some(h), Some(yes)) = (held, o.sync_restore) {
+            // Run to the held tick, then answer.
+            step(&mut net, &mut w, &mut last, Some(h));
+            w.events.clear();
+            if last == Some(h) {
+                held = None;
+                if !yes {
+                    log(&format!("sync restore refused at tick {h}: ending the game"));
+                    net.close();
+                    return Ok(());
+                }
+                let st = w.state().context("save")?;
+                net.send_restore(&st);
+                // Everyone loads the same bytes, the host too (the original
+                // reloads every machine).
+                w = restore_world(vfs.clone(), water, me, &st).context("restore")?;
+                w.script.auto_close = true;
+                copy = None;
+                restores += 1;
+                log(&format!("restored the host's state at tick {h}: {} bytes, hash {:016x}", st.len(), w.state_hash()));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
         }
         let before = last;
         // Stop at the ticks something is to happen at.
@@ -315,7 +387,7 @@ pub fn headless(vfs: Arc<Vfs>, mut net: MpNet, o: &HeadlessMp) -> Result<()> {
     let t = last.unwrap_or(0);
     let units = w.ents.values().filter(|e| e.is_unit() && e.alive).count();
     let buildings = w.ents.values().filter(|e| e.kind == world::Kind::Building && e.alive && e.kingdom.is_some_and(|k| w.kingdoms.list[k].human)).count();
-    log(&format!("final tick {t} hash {:016x} units {units} player-buildings {buildings} commands-sent {sent} desyncs {} in {:.1} s", w.state_hash(), net.desyncs.len(), t0.elapsed().as_secs_f32()));
+    log(&format!("final tick {t} hash {:016x} units {units} player-buildings {buildings} commands-sent {sent} desyncs {} restores {restores} in {:.1} s", w.state_hash(), net.desyncs.len(), t0.elapsed().as_secs_f32()));
     if let Some(c) = copy {
         let same = c.state_hash() == w.state_hash();
         log(&format!("loaded copy at tick {t}: hash {:016x} ({})", c.state_hash(), if same { "same" } else { "DIFFERS" }));
