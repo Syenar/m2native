@@ -409,8 +409,8 @@ impl Hud {
                 under.cmds[0] = DrawCmd::Image { key: "minimap_fog".into(), dst: [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32], clip };
             }
             // Sign sizes 0x9be4d8: 12 x 12, a unit's 5 x 5 (0x9be4e0).
-            let mut sign = |gui: &mut Gui, tex: &str, x: f32, y: f32, color: u32| {
-                let (sw, sh) = if tex == "SIGN_MINIMAP_HERO" { (5, 5) } else { (12, 12) };
+            let mut sign = |gui: &mut Gui, tex: &str, x: f32, y: f32, color: u32, small: bool| {
+                let (sw, sh) = if small { (5, 5) } else { (12, 12) };
                 let (sx, sy) = to(x, y);
                 let at = Rect { x: sx as i32 - sw / 2, y: sy as i32 - sh / 2, w: sw, h: sh };
                 let mut one = DrawList::default();
@@ -425,16 +425,33 @@ impl Hud {
                     }
                 }
             };
+            // 0x5e17b0 from 0x5e1db0: a zone whose name has `@` gets a grey
+            // (0xff808080) SIGN_MINIMAP_HERO sign at its centre, 12 x 12
+            // (that texture's first instance takes 0x9be4d8) [O]. Drawn
+            // first, under the entities.
+            // Under fog they stay hidden: the real frame shows none in the
+            // black of single_01's three `N@tradepost` sites [R].
+            let fogged = |x: f32, y: f32| matches!((&w.fog, w.player), (Some(f), Some(p)) if f.fogged(p, x, y));
+            let mut zs: Vec<(&String, &crate::world::Zone)> = w.zones.iter().filter(|(n, z)| n.contains('@') && !fogged(z.center.x, z.center.y)).collect();
+            zs.sort_by(|a, b| a.0.cmp(b.0));
+            for (_, z) in zs {
+                sign(gui, "SIGN_MINIMAP_HERO", z.center.x, z.center.y, 0xff80_8080, false);
+            }
+            // 0x5e1940: buildings, units and flags in their kingdom's
+            // colour (the colorizer 0x465de0 filled from the kingdom's +0xf4
+            // by 0x5e2b60), 0xff00ffff without one [O]; the real frame's
+            // blue houses and red lair and rats are the player's 0xff6cabff
+            // and the monsters' 0xffff635e [R].
             let nation = |k: Option<usize>| k.and_then(|k| w.kingdoms.list.get(k)).map_or(0xff00_ffff, |k| k.color | 0xff00_0000);
             for e in w.ents.values().filter(|e| e.visible() && w.seen(e) && e.kingdom.is_some()) {
                 if e.is_unit() && !e.alive {
                     continue;
                 }
                 let tex = if e.is_unit() { "SIGN_MINIMAP_HERO" } else { "SIGN_MINIMAP_BUILD" };
-                sign(gui, tex, e.pos.x, e.pos.y, nation(e.kingdom));
+                sign(gui, tex, e.pos.x, e.pos.y, nation(e.kingdom), e.is_unit());
             }
             for f in &w.flags {
-                sign(gui, "SIGN_MINIMAP_FLAG", f.pos.x, f.pos.y, nation(Some(f.kingdom)));
+                sign(gui, "SIGN_MINIMAP_FLAG", f.pos.x, f.pos.y, nation(Some(f.kingdom)), false);
             }
             if let Some(v) = view {
                 let p: Vec<(f32, f32)> = v.iter().map(|&(x, y)| to(x, y)).collect();
@@ -1020,3 +1037,4 @@ mod tests {
         assert_eq!(hud.placing, None);
     }
 }
+
