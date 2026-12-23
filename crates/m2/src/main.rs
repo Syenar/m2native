@@ -56,6 +56,7 @@ mod saves;
 mod visuals;
 mod sound;
 mod stats;
+mod syncdlg;
 mod launcher;
 mod waiting;
 mod world;
@@ -1582,6 +1583,11 @@ impl App {
                     }
                 }
             }
+            // The sync-restore question takes every mouse event.
+            Screen::Game(g, _) if g.sync.is_some() => {
+                let act = g.sync.as_mut().map_or(syncdlg::SyncAct::None, |d| d.input(input));
+                g.sync_answer(act);
+            }
             // A message box takes every mouse event.
             Screen::Game(g, _) if g.boxes.open() => {
                 if g.boxes.input(&self.gui, &self.vfs, input).is_some_and(|m| m.waits) {
@@ -1862,6 +1868,11 @@ impl App {
             }
             Screen::Game(gm, r) => {
                 gm.frame(ms.max(1));
+                if let Some(room) = gm.mp_exit.take() {
+                    // The multiplayer game is over for us (sync restore
+                    // refused or given up, the host gone).
+                    return self.leave_mp(room);
+                }
                 let events = std::mem::take(&mut gm.events);
                 let started = std::mem::take(&mut gm.visuals.started);
                 if let Some(a) = &self.audio {

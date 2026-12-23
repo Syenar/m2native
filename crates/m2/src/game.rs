@@ -139,6 +139,15 @@ pub struct Game {
     pub mp: Option<crate::mpnet::MpNet>,
     /// The last lockstep tick run.
     mp_last: Option<u32>,
+    /// The sync-restore question on screen (syncdlg.rs).
+    pub sync: Option<crate::syncdlg::SyncDlg>,
+    /// Host: the tick held for a sync restore, and whether Yes was given.
+    sync_held: Option<(u32, bool)>,
+    /// Leave the multiplayer game: Some(true) back to the room, Some(false)
+    /// to the main menu (main.rs takes it).
+    pub mp_exit: Option<bool>,
+    /// The game ended under us: leave when the message box closes.
+    mp_over: bool,
     /// `#uiOutOfSync` was shown.
     mp_desync_shown: bool,
 }
@@ -234,12 +243,50 @@ impl Game {
                 }
                 crate::mpnet::Note::Desync { tick, slots } => {
                     eprintln!("multiplayer: state out of step at tick {tick} (slots {slots:?})");
+                    // The host is asked whether to restore everyone from its
+                    // state (GameStateConfirmSyncRestore).
+                    if self.sync_held.is_none() && self.sync.is_none() {
+                        if let Some(net) = self.mp.as_mut().filter(|n| n.is_host()) {
+                            if let Some(t) = net.hold_for_restore() {
+                                self.sync_held = Some((t, false));
+                                self.sync = crate::syncdlg::SyncDlg::new(gui, &self.vfs, true, self.hud.size());
+                            }
+                        }
+                    }
                     if std::mem::replace(&mut self.mp_desync_shown, true) {
                         continue;
                     }
                     gui.loc.resolve("#uiOutOfSync").to_owned()
                 }
-                crate::mpnet::Note::Ended(why) => format!("{} ({why})", gui.loc.resolve("#uiServerDisconnect")),
+                crate::mpnet::Note::SyncWait { .. } => {
+                    if self.sync.is_none() {
+                        self.sync = crate::syncdlg::SyncDlg::new(gui, &self.vfs, false, self.hud.size());
+                    }
+                    continue;
+                }
+                crate::mpnet::Note::Restore { tick, state } => {
+                    self.sync = None;
+                    if let Err(e) = self.restore_mp(&state, tick) {
+                        eprintln!("sync restore: {e:#}");
+                        self.mp_exit = Some(false);
+                        continue;
+                    }
+                    if let Some(net) = &mut self.mp {
+                        net.restored(tick);
+                    }
+                    self.mp_desync_shown = false;
+                    continue;
+                }
+                crate::mpnet::Note::Resumed { .. } => continue,
+                crate::mpnet::Note::Ended(why) => {
+                    // 0x727460 / 0x5f3f10: `#uiServerDisconnect`, then the
+                    // main menu.
+                    self.sync = None;
+                    self.mp_over = true;
+                    self.boxes.push(crate::msgbox::Message { title: String::new(), text: "#uiServerDisconnect".into(), picture: String::new(), waits: false });
+                    eprintln!("multiplayer: {why}");
+                    continue;
+                }
                 _ => continue,
             };
             self.hud.advise(gui, &text, now);
@@ -248,6 +295,37 @@ impl Game {
             // The start: the waiting message goes.
             self.hud.advise(gui, "", -20_000);
         }
+    }
+
+    /// An answer to the sync-restore question.
+    pub fn sync_answer(&mut self, act: crate::syncdlg::SyncAct) {
+        use crate::syncdlg::SyncAct;
+        match act {
+            SyncAct::None => return,
+            SyncAct::Yes => {
+                if let Some(h) = &mut self.sync_held {
+                    h.1 = true;
+                }
+            }
+            // The host ends the game and goes back (0x453f50); a player
+            // who stops waiting leaves for the main menu.
+            SyncAct::No => self.mp_exit = Some(true),
+            SyncAct::Cancel => self.mp_exit = Some(false),
+        }
+        self.sync = None;
+    }
+
+    /// The world from the host's state after `tick` (a sync restore); the
+    /// map's scene stays.
+    fn restore_mp(&mut self, state: &[u8], tick: u32) -> Result<()> {
+        let me = self.mp.as_ref().and_then(|n| n.my_slot());
+        self.world = crate::mprun::restore_world(self.vfs.clone(), self.world.water, me, state)?;
+        self.mp_last = Some(tick);
+        self.visuals = crate::visuals::Visuals::new(&self.vfs);
+        self.models = Models::default();
+        self.sel = None;
+        self.mp_desync_shown = false;
+        Ok(())
     }
 
     /// A saved mission: the map of the save, then its world state, the
@@ -372,6 +450,10 @@ impl Game {
             lords_done: false,
             mp: None,
             mp_last: None,
+            sync: None,
+            sync_held: None,
+            mp_exit: None,
+            mp_over: false,
             mp_desync_shown: false,
         })
     }
@@ -381,6 +463,45 @@ impl Game {
     pub fn frame(&mut self, ms: u32) {
         self.hud.chat.tick(ms as f32 / 1000.0);
         self.hud.tick_index(ms as f32 / 1000.0);
+        if self.mp_over && !self.boxes.open() {
+            self.mp_exit = Some(false);
+        }
+        if let Some(d) = &mut self.sync {
+            // The sync-restore question counts down.
+            let act = d.tick(ms as f32 / 1000.0);
+            self.sync_answer(act);
+        }
+        if let Some((t, true)) = self.sync_held {
+            // Host: run to the held tick, then everyone (the host too) loads
+            // the host's state.
+            if let Some(net) = &mut self.mp {
+                net.poll(std::time::Instant::now());
+                crate::mprun::step(net, &mut self.world, &mut self.mp_last, Some(t));
+                net.hashes.clear();
+            }
+            if self.mp_last == Some(t) {
+                self.sync_held = None;
+                match self.world.state() {
+                    Ok(st) => {
+                        if let Some(net) = &mut self.mp {
+                            net.send_restore(&st);
+                        }
+                        if let Err(e) = self.restore_mp(&st, t) {
+                            eprintln!("sync restore: {e:#}");
+                        }
+                    }
+                    Err(e) => eprintln!("sync restore: {e:#}"),
+                }
+            }
+            return;
+        }
+        if self.sync_held.is_some() {
+            // The host has not answered yet: the game waits.
+            if let Some(net) = &mut self.mp {
+                net.poll(std::time::Instant::now());
+            }
+            return;
+        }
         if let Some(net) = &mut self.mp {
             // The lockstep game: commands go to the session, the world runs
             // the ticks every player sealed; no pause, speed or modal
@@ -846,6 +967,10 @@ impl Game {
         }
         if self.boxes.open() {
             list.cmds.extend(self.boxes.draw(gui, &vfs, size).cmds);
+        }
+        if let Some(d) = &mut self.sync {
+            d.resize(size.0, size.1);
+            list.cmds.extend(d.draw(gui, &vfs, size).cmds);
         }
         if let Some(o) = &self.overlay {
             list.cmds.extend(o.draw(gui, &self.vfs).cmds);

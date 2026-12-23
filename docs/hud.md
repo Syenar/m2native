@@ -448,6 +448,14 @@ slots `Session::waiting_for` names and on a client the other players [I],
 and the kick is `Session::kick`. The bar's fill is the skin's
 `bar_color` FUCHSIA [I: not compared].
 
+**Sync restore** (`syncdlg.rs`; ConfirmSyncRestoreDialog 0x7276f0 [O]):
+SYSTEM_MSG titled `#sg01_GenericName`. Host: `#uiSyncContinueMessage`,
+Yes reads `#uiStdYes (N)` from 15 down, No; Yes at 0. Client:
+`#uiSyncWaitingMessage`, the OK button reads `#uiStdCancel (N)` from 60,
+inactive in the last 15 s, leaving at 0. The game waits under it [I: the
+original has unloaded the level]. Details and the network side:
+docs/net.md "After a drop, a desync, or the host leaving".
+
 **Lobby kick**: MULT_FRACTION_NEW shows the host a kick button on the
 other players' rows (0x5ecbc0: MySessionClientID() == 0 and the row's
 client != 0); KickPlayer is bound in code (0x5ee5d0) [O]. The port kicks
