@@ -76,7 +76,7 @@ pub struct RpgParams {
 }
 
 impl RpgParams {
-    fn from_node(n: &m2_txml::Node) -> Self {
+    pub fn from_node(n: &m2_txml::Node) -> Self {
         let f = |name: &str| n.value(name).and_then(Value::as_f32).unwrap_or(0.0);
         let reach = |name: &str| {
             n.child(name)
