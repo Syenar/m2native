@@ -279,7 +279,7 @@ pub fn react(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run, at
     if let Run::AttackZone { center, external, .. } = run {
         let near = w.ents.get(&a).is_some_and(|e| dist(e.pos, *center) < *external);
         if near && !fight.as_ref().is_some_and(|f| ai::attack_keeps(w, id, f.target, a)) {
-            *fight = Some(fight_on(w, a, false));
+            *fight = Some(fight_on(w, a, true));
         }
         return true;
     }
@@ -359,9 +359,9 @@ pub fn process(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run) 
             *fight = Some(fight_on(w, *target, true));
             Status::Working
         }
-        Run::AttackZone { center, internal, .. } => match enemy_near(w, id, *center, *internal) {
+        Run::AttackZone { center, internal, .. } => match super::ability::zone_target(w, id, *center, *internal) {
             Some(e) => {
-                *fight = Some(fight_on(w, e, false));
+                *fight = Some(fight_on(w, e, true));
                 Status::Working
             }
             None => Status::Done,
@@ -397,7 +397,7 @@ pub fn process(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run) 
             // A zone fight goes on while the zone holds enemies (0x50aa30).
             if *zone_fight {
                 let c = zone_center(w, id, cur, *mode);
-                if let Some(e) = c.and_then(|c| enemy_near(w, id, c, internal)) {
+                if let Some(e) = c.and_then(|c| super::ability::zone_target(w, id, c, internal)) {
                     *fight = Some(fight_on(w, e, false));
                     return Status::Working;
                 }
@@ -407,7 +407,7 @@ pub fn process(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run) 
                 if bold && now >= *next_check {
                     *next_check = now + (upd * 1000.0) as i64;
                     let c = zone_center(w, id, cur, *mode);
-                    if let Some(e) = c.and_then(|c| enemy_near(w, id, c, internal)) {
+                    if let Some(e) = c.and_then(|c| super::ability::zone_target(w, id, c, internal)) {
                         ai::stop_walk(w, id, wk);
                         *walk = None;
                         *zone_fight = true;

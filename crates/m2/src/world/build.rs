@@ -376,6 +376,39 @@ impl World {
         self.ents.get_mut(&id).unwrap().obstacles = new;
     }
 
+    /// The health-percent check of a building (`building::HpTracker`): the
+    /// per-quant one of 0x549820 (`hit` zero) or the hit handler's 0x548fc0
+    /// (`hit` from the attacker). When the percent moved, 0x542f80 builds
+    /// the flying pieces' direction, which takes three synced draws unless
+    /// the hit vector is non-zero (docs/gameplay.md §6.5; the game's
+    /// single_03 makes 2,078 such triples in 221 s, rng-single_03-54328).
+    /// The fire-threshold effect draws (0x71bcc0, one per effect node with
+    /// variants at 25/50/75 %) are not made: the effect data is not modelled.
+    pub(super) fn building_hp_update(&mut self, id: Id, hit: [f32; 3]) {
+        let Some(e) = self.ents.get_mut(&id) else { return };
+        if e.kind != Kind::Building || !e.alive || e.ruined.is_some() || !(e.max_hp > 0.0) {
+            return;
+        }
+        let hp = m2_game::buildings::building::ValueBounds::bounded(e.hp, 0.0, e.max_hp);
+        if e.hp_last.is_nan() {
+            // [I] +0xc0 starts at the spawn percent: the game's load quant
+            // makes no piece draws for the map's buildings.
+            e.hp_last = m2_sim::num::st(hp.percent());
+            return;
+        }
+        let mut t = m2_game::buildings::building::HpTracker { last: e.hp_last };
+        t.update(&hp, e.in_build, hit, false, &mut |_, _, _| {}, &mut self.rng);
+        e.hp_last = t.last;
+    }
+
+    /// The per-quant health check of every building (0x549820), in id order.
+    pub(super) fn building_pieces(&mut self) {
+        let ids: Vec<Id> = self.ents.values().filter(|e| e.kind == Kind::Building && e.alive && e.ruined.is_none()).map(|e| e.id).collect();
+        for id in ids {
+            self.building_hp_update(id, [0.0; 3]);
+        }
+    }
+
     /// Buildings under construction reaching full health are complete.
     pub(super) fn construction(&mut self) {
         let done: Vec<Id> = self.ents.values().filter(|e| e.in_build && e.alive && e.hp >= e.max_hp).map(|e| e.id).collect();

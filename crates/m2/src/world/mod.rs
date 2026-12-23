@@ -181,6 +181,9 @@ pub struct Ent {
     pub ruined: Option<i64>,
     /// A guard tower's StationaryAttack / Waiting state (`ability`).
     pub tower: ability::Tower,
+    /// Building +0xc0, the health percent the last health update stored
+    /// (`building::HpTracker`); NaN until the first building quant.
+    pub hp_last: f32,
 }
 
 impl Ent {
@@ -815,6 +818,7 @@ impl World {
             obstacles: Vec::new(),
             ruined: None,
             tower: Default::default(),
+            hp_last: f32::NAN,
             };
             if ent.is_unit() {
                 ent.unit = Some(Box::new(new_unit(&d, None)));
@@ -1055,6 +1059,7 @@ impl World {
             obstacles: Vec::new(),
             ruined: None,
             tower: Default::default(),
+            hp_last: f32::NAN,
         };
         let mut e = e;
         roll_spawn_stats(&mut e, &mut self.rng);
@@ -1181,6 +1186,7 @@ impl World {
         self.heroes_quant(now);
         self.units(now, delta);
         self.towers();
+        self.building_pieces();
         self.construction();
         self.reap(now);
         self.update_fog();
