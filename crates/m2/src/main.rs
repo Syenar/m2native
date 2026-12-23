@@ -14,6 +14,8 @@
 //!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo]] [--menu NAME] [--size WxH]
 //! m2 --map NAME --ticks N --headless      (the world tick alone; prints its state hash and explored share)
 //! m2 --headless --mp host|join [--map MP] ...  (a multiplayer player without a screen; docs/net.md)
+//! m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F]  (a bot plays one mission; docs/playthrough.md)
+//! m2 --playthrough [--jobs N] [--minutes N] [--assist] [--out DIR] [--only S]  (every mission, in parallel)
 //! ```
 //!
 //! Window: borderless fullscreen by default, Alt+Enter toggles windowed.
@@ -73,6 +75,8 @@ use world::{Command, Event};
 const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]\n       \
                      m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo]] [--menu NAME] [--size WxH]\n       \
                      m2 --map NAME --ticks N --headless\n       \
+                     m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F] [--stall-minutes N] [--no-desync] [--no-save-check]\n       \
+                     m2 --playthrough [--jobs N] [--minutes N] [--assist] [--out DIR] [--only S] [--wall S]\n       \
                      m2 --headless --mp host|join [--map MP] [--players N] [--seconds S] [--leave-at T | --crash-at T] [--save-at T]\n       \
                         [--room CODE] [--name N] [--brokers A,B] [--stun A,B] [--relay H:P] [--net-fast] [--tick-ms MS] [--stall-secs S]";
 

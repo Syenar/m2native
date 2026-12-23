@@ -49,8 +49,9 @@ impl PlaceWorld for SpawnAdapter<'_> {
         let r = probe as f32 / 100.0;
         let p = V2::new(pos[0], pos[1]);
         // Land under a map object that permits a building body
-        // (place_tradepost: `body {permit body}`) takes the building; its
-        // marker goes when the building is put up (0x430b90).
+        // (place_tradepost: `body {permit body}`) takes the building [I]:
+        // the tradepost stands on its marker - TradepostsObserver (0x670430)
+        // spawns a place_tradepost at a dead tradepost's position [O].
         let permitted = |q: V2| self.w.permits.iter().any(|(c, pr)| nav::dist(*c, q) <= *pr + 0.5);
         for k in 0..8 {
             let a = k as f32 * std::f32::consts::FRAC_PI_4;
