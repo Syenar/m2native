@@ -287,6 +287,7 @@ impl World {
         self.cast_effects(k, &s, at, &targets);
         let _ = self.kingdoms.list[k].add(Treasure::Money, -price);
         self.events.push(Event::SpellCast { kingdom: k, spell: s.name.clone() });
+        self.events.push(Event::SpellFx { spell: s.name.clone(), at, targets: targets.clone() });
         Ok(())
     }
 

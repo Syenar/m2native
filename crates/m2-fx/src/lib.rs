@@ -573,6 +573,13 @@ impl FxInstance {
         inst
     }
 
+    /// End the entity part now, as deleting the fx entity does (an endless
+    /// fx whose owner went away): views stop drawing and emitting, live
+    /// particles finish their own lives.
+    pub fn stop(&mut self) {
+        self.finished = true;
+    }
+
     /// Move the emitter (an fx on a moving bone).
     pub fn set_emitter(&mut self, emitter: [[f32; 3]; 4]) {
         self.bone = Mat::from_rows(emitter);

@@ -31,6 +31,7 @@ mod missions;
 mod models;
 mod painter;
 mod saves;
+mod visuals;
 mod world;
 
 use std::path::PathBuf;
@@ -72,6 +73,9 @@ struct Opts {
     select: Option<String>,
     distance: Option<f32>,
     headless: bool,
+    /// `--fxdemo`: a shot of the game's effects (heroes with gear, a fight
+    /// with missiles, a damaged castle).
+    fxdemo: bool,
     /// Shots: buy this building at the castle before the ticks run.
     build: Option<String>,
     /// Shots: place a flag (attack, protect, fear, explore) before the ticks.
@@ -97,6 +101,7 @@ fn parse() -> Result<Opts> {
         select: None,
         distance: None,
         headless: false,
+        fxdemo: false,
         build: None,
         flag: None,
         open: None,
@@ -127,6 +132,7 @@ fn parse() -> Result<Opts> {
             "--windowed" => o.fullscreen = false,
             "--mute" => o.mute = true,
             "--headless" => o.headless = true,
+            "--fxdemo" => o.fxdemo = true,
             "--help" | "-h" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -254,6 +260,48 @@ fn readback(device: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture, w: 
 }
 
 /// `--shot`: the menu, or a mission after `--ticks` quants, to a PNG.
+/// `--fxdemo`: next to the castle a level 15 death knight in the best
+/// armour and sword, a hunter and a mage with a pack of rats to shoot at,
+/// and the castle at 40 % health. Returns the knight.
+fn visuals_demo(game: &mut Game) -> Option<world::Id> {
+    use m2_game::items::Item;
+    let c = game.castle()?;
+    let cp = game.world.ents[&c].pos;
+    let p = game.world.player;
+    let at = |dx: f32, dy: f32| m2_sim::loco::V2::new(cp.x + dx, cp.y + dy);
+    println!("fx demo: {} actions with effects, {} unit looks", game.visuals.looks.actions.len(), game.visuals.looks.units.len());
+    let mut knight = None;
+    for (raw, dx, dy, lvl) in [("hero_death_knight", 16.0, 8.0, 15u32), ("hero_warrior", 17.0, 5.0, 12), ("hero_hunter", 18.0, 1.0, 8), ("hero_mage", 18.0, -2.0, 8)] {
+        let Some(id) = game.world.spawn_unit_at(raw, at(dx, dy), p, None) else {
+            println!("fx demo: no {raw}");
+            continue;
+        };
+        let e = game.world.ents.get_mut(&id)?;
+        e.fighter.level.level = lvl;
+        let class = e.def.name.clone();
+        if let Some(u) = game.visuals.looks.units.get(&class) {
+            let best = u.armour.keys().max().copied().unwrap_or(0);
+            game.world.give_item(id, Item::Armour { class: class.clone(), grade: best });
+        }
+        if raw == "hero_death_knight" {
+            game.world.give_item(id, Item::Weapon("hero_death_knight_sword05".into()));
+            knight = Some(id);
+        }
+        knight.get_or_insert(id);
+    }
+    let foe = (0..game.world.kingdoms.list.len()).find(|&k| Some(k) != p && p.is_some_and(|p| game.world.war.get(p).and_then(|w| w.get(k)).copied().unwrap_or(false)));
+    for k in 0..5 {
+        game.world.spawn_unit_at("beast_rat", at(28.0 + k as f32, 2.0 + k as f32), foe, None);
+    }
+    let e = game.world.ents.get_mut(&c)?;
+    e.hp = e.max_hp * 0.4;
+    // The knight's level up effect (the Level extender's notify 0x35).
+    if let Some(k) = knight {
+        game.world.events.push(world::Event::LevelUp(k, 15));
+    }
+    knight
+}
+
 fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
     let (w, h) = o.size;
     let g = gpu::Gpu::headless()?;
@@ -317,8 +365,13 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                 }
             }
         }
+        let demo = o.fxdemo.then(|| visuals_demo(&mut game)).flatten();
         for _ in 0..o.ticks {
             game.frame(world::TICK_MS);
+            if o.fxdemo {
+                // Pose the units every frame: effects ride on their bones.
+                game.upload(&mut r);
+            }
             for ev in std::mem::take(&mut game.events) {
                 match ev {
                     Event::Message(m) => {
@@ -371,6 +424,15 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                 game.hud.placing = Some((c, raw.clone()));
                 game.hud.menu.group = "castle_build_in_progress".into();
             }
+        }
+        if let Some(id) = demo.filter(|_| o.select.is_none()) {
+            game.focus(Some(id));
+            if let Some(fx) = &game.fx {
+                for (p, e) in fx.failed.iter().take(10) {
+                    println!("fx failed {p}: {e}");
+                }
+            }
+            println!("fx: {} running, {} particles, {} missiles in flight", game.fx.as_ref().map_or(0, |f| f.len()), game.fx.as_ref().map_or(0, |f| f.particle_count()), game.visuals.flights.len());
         }
         if let Some(d) = o.distance {
             let c = &mut game.cam.cam;

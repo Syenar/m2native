@@ -354,6 +354,9 @@ pub enum Event {
     Invented { name: String, building: Id },
     /// A kingdom cast a spell (event 0x6ddd29).
     SpellCast { kingdom: usize, spell: String },
+    /// Presentation only: where a spell went off and what it touched (its
+    /// `player_spell_gfx` and `target_gfx` are shown there).
+    SpellFx { spell: String, at: V2, targets: Vec<Id> },
 }
 
 /// A circle zone of the mission (`helper/zones`).

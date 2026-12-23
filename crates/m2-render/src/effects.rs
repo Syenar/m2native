@@ -37,9 +37,20 @@ impl FxWorld for SceneWorld<'_> {
     }
 }
 
-/// Every running effect of a scene.
+/// A handle on an effect started with [`Effects::spawn`].
+pub type FxKey = u64;
+
+/// Every running effect of a scene: the map's placed `{fx}` entities and
+/// the ones the game starts while it runs (hits, missiles, fires, level
+/// ups), which carry a key to move or stop them.
 pub struct Effects {
     instances: Vec<FxInstance>,
+    /// Key of each instance (0: a map placement).
+    keys: Vec<FxKey>,
+    next_key: FxKey,
+    lib: FxLibrary,
+    /// Def path of an fx entity name, found once.
+    paths: HashMap<String, Option<String>>,
     textures: HashMap<String, Option<usize>>,
     out: FxOutput,
     /// Defs that failed to load, with the error.
@@ -62,7 +73,53 @@ impl Effects {
                 Err(e) => failed.push((p.def_path.clone(), format!("{e:#}"))),
             }
         }
-        Effects { instances, textures: HashMap::new(), out: FxOutput::default(), failed }
+        let keys = vec![0; instances.len()];
+        Effects { instances, keys, next_key: 1, lib, paths: HashMap::new(), textures: HashMap::new(), out: FxOutput::default(), failed }
+    }
+
+    /// Start the fx entity `name` (an `entity/**/<name>.def` whose root is
+    /// `{fx}`) at an emitter matrix (rows x, y, z, translation). None when
+    /// there is no such fx or it fails to load (reported once).
+    pub fn spawn(&mut self, vfs: &Vfs, name: &str, emitter: [[f32; 3]; 4], seed: u32) -> Option<FxKey> {
+        let key = name.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        let path = self.paths.entry(key.clone()).or_insert_with(|| FxLibrary::find(vfs, &key)).clone()?;
+        match self.lib.get(vfs, &path) {
+            Ok(def) => {
+                let k = self.next_key;
+                self.next_key += 1;
+                self.instances.push(FxInstance::new(def, emitter, seed));
+                self.keys.push(k);
+                Some(k)
+            }
+            Err(e) => {
+                self.failed.push((path, format!("{e:#}")));
+                self.paths.insert(key, None);
+                None
+            }
+        }
+    }
+
+    /// Move a spawned effect's emitter.
+    pub fn set_emitter(&mut self, key: FxKey, emitter: [[f32; 3]; 4]) {
+        if let Some(i) = self.keys.iter().position(|&k| k == key) {
+            self.instances[i].set_emitter(emitter);
+        }
+    }
+
+    /// End a spawned effect (its entity is deleted; particles in the air
+    /// finish their lives).
+    pub fn stop(&mut self, key: FxKey) {
+        if let Some(i) = self.keys.iter().position(|&k| k == key) {
+            self.instances[i].stop();
+        }
+    }
+
+    /// Whether a spawned effect still runs (its entity part is not over).
+    pub fn running(&self, key: FxKey) -> bool {
+        self.keys.iter().position(|&k| k == key).is_some_and(|i| !self.instances[i].finished())
     }
 
     pub fn len(&self) -> usize {
@@ -83,6 +140,12 @@ impl Effects {
         for i in &mut self.instances {
             i.tick(dt_ms, world);
         }
+        let mut k = 0;
+        self.keys.retain(|_| {
+            let keep = self.instances[k].alive();
+            k += 1;
+            keep
+        });
         self.instances.retain(FxInstance::alive);
     }
 

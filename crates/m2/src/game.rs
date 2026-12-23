@@ -86,6 +86,9 @@ pub struct Game {
     pub cam: Cam,
     pub fx: Option<Effects>,
     pub world: World,
+    /// Missiles, hits, fires, level ups, spells and hero looks shown over
+    /// the world (read-only on it).
+    pub visuals: crate::visuals::Visuals,
     pub models: Models,
     pub hud: Hud,
     pub sel: Option<Id>,
@@ -205,7 +208,9 @@ impl Game {
         let scene = m2_render::load(&vfs, &dir, None, &opts).with_context(|| format!("loading {dir}"))?;
         let world = world(vfs.clone(), scene.water_altitude)?;
         let cam = Cam::new(&scene, CameraConfig::load(&vfs));
-        let fx = (!scene.fx.is_empty()).then(|| Effects::new(&vfs, &scene.fx));
+        // Always there: the game starts effects of its own as it runs.
+        let fx = Some(Effects::new(&vfs, &scene.fx));
+        let visuals = crate::visuals::Visuals::new(&vfs);
         let mut hud = Hud::new(gui, &vfs, size.0 as i32, size.1 as i32)?;
         if let Some(h) = &scene.heightmap {
             let cell = h.cell_size_cm as f32 / 100.0;
@@ -222,6 +227,7 @@ impl Game {
             cam,
             fx,
             world,
+            visuals,
             models: Models::default(),
             hud,
             sel: None,
@@ -247,7 +253,11 @@ impl Game {
                 }
             }
             self.world.quant(ms);
+            let from = self.events.len();
             self.after_quant();
+            if let Some(fx) = &mut self.fx {
+                self.visuals.update(&self.world, &self.events[from..], &mut self.models, fx, &self.vfs);
+            }
         }
         self.cam.update(&self.scene, (ms as f32 * 0.1).min(50.0));
         self.time += ms as f32 / 1000.0;
@@ -275,7 +285,7 @@ impl Game {
             Some(fx) => fx.build(&self.vfs, r, self.cam.cam.eye(), self.cam.cam.target),
             None => Dynamic::default(),
         };
-        self.models.build(&self.vfs, r, &self.world, &mut d);
+        self.models.build(&self.vfs, r, &self.world, &self.visuals, &mut d);
         // The building being placed, finished, where it would stand.
         if let (Some((_, raw)), Some(p)) = (self.hud.placing.clone(), self.pointer) {
             let vfs = self.vfs.clone();
