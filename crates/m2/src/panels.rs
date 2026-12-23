@@ -521,6 +521,14 @@ impl Panels {
                     let icon = Panels::first_texture(gui, &[format!("IMG_SELL_{c}_{g}"), format!("BUT_{c}0"), "BUT_ARMOR0".into()]).unwrap_or_default();
                     rows.push(Panels::icon_row(icon, String::new(), format!("name{{#{class}_name}}")));
                 }
+                // Artefacts, elixirs and enchants: the shop's icon by
+                // name (`IMG_SELL_<NAME>`) [I].
+                Item::Artefact { name, .. } | Item::Elixir { name, .. } | Item::Enchant { name, .. } => {
+                    let up = name.to_ascii_uppercase();
+                    if let Some(icon) = Panels::first_texture(gui, &[format!("IMG_SELL_{up}"), format!("IMG_PERK_{up}")]) {
+                        rows.push(Panels::icon_row(icon, String::new(), format!("name{{#{name}_name}}")));
+                    }
+                }
                 Item::Bottle { kind, .. } => {
                     let icon = if *kind == BottleKind::HealthPotion { "IMG_SELL_POTION_HEALTH" } else { "IMG_SELL_POTION_MANA" };
                     match bottles.iter_mut().find(|b| b.0 == icon) {
