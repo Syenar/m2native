@@ -40,6 +40,9 @@ pub struct Hud {
     /// The map's `minimap.dds` and the world rectangle it covers
     /// (x0, y0, x1, y1): the terrain, centred in the square image.
     pub minimap: Option<(Image, [f32; 4])>,
+    /// The render fog map as an RGBA overlay (black, alpha 255 - fog) and
+    /// the world rectangle it covers; `None` without a fog of war.
+    pub minimap_fog: Option<(Image, [f32; 4])>,
     /// The `AFTERMATH` window once the mission is over (victory or defeat),
     /// over everything and taking every click.
     pub aftermath: Option<Window>,
@@ -162,7 +165,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, size: (w, h), message: None, minimap: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
+        Ok(Hud { win, size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -382,31 +385,55 @@ impl Hud {
         }
     }
 
-    /// The draw list: the minimap (with a dot for every unit and building
-    /// and the camera's spot) under the interface, and the tool tip.
-    pub fn draw(&mut self, gui: &mut Gui, vfs: &Vfs, w: &World, camera: (f32, f32)) -> DrawList {
+    /// The draw list: the minimap under the interface, and the tool tip.
+    ///
+    /// MinimapPanel draw 0x5e1db0: the map's `minimap.dds` over the panel,
+    /// then, with the fog on, the render fog map (VideoMemoryFogmap, the
+    /// texture the ground samples, black where unexplored and blurred at
+    /// the edge) over the same rectangle (0x5e1380); the signs of 0x5e1940
+    /// (a building `SIGN_MINIMAP_BUILD`, a unit `SIGN_MINIMAP_HERO`, a flag
+    /// `SIGN_MINIMAP_FLAG`, tinted with the entity's nation colour, default
+    /// 0xff00ffff, 0x465ea0), each hidden while fogged; last the camera's
+    /// ground footprint (the screen corners (-1, 1) ... picked by 0x434de0)
+    /// as a 0x2affff00 quad with its four edges. `view` is that footprint
+    /// in world coordinates.
+    pub fn draw(&mut self, gui: &mut Gui, vfs: &Vfs, w: &World, view: Option<[(f32, f32); 4]>) -> DrawList {
         let mut list = gui.draw(vfs, &self.win, self.size);
         let after = self.aftermath.as_ref().map(|a| gui.draw(vfs, a, self.size));
         if let (Some(r), Some((_, m))) = (self.minimap_rect(), self.minimap.as_ref()) {
+            let m = *m;
             let clip = r;
             let to = |x: f32, y: f32| (r.x as f32 + (x - m[0]) / (m[2] - m[0]) * r.w as f32, r.y as f32 + (y - m[1]) / (m[3] - m[1]) * r.h as f32);
-            let mut under = vec![DrawCmd::Image { key: "minimap".into(), dst: [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32], clip }];
-            for e in w.ents.values().filter(|e| e.visible() && w.seen(e)) {
-                let (sx, sy) = to(e.pos.x, e.pos.y);
-                let mine = e.kingdom.is_some() && e.kingdom == w.player;
-                let enemy = match (e.kingdom, w.player) {
-                    (Some(a), Some(b)) => w.war.get(a).and_then(|r| r.get(b)).copied().unwrap_or(false),
-                    _ => false,
-                };
-                let color = if mine { 0xff30_60ff } else if enemy { 0xffe0_2020 } else { 0xffe0_c040 };
-                let s = if e.is_unit() { 1.5 } else { 3.0 };
-                under.push(DrawCmd::Fill { dst: [sx - s, sy - s, sx + s, sy + s], color, clip });
+            let mut under = DrawList { cmds: vec![DrawCmd::Image { key: "minimap".into(), dst: [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32], clip }] };
+            if let Some((_, fr)) = &self.minimap_fog {
+                let (x0, y0) = to(fr[0], fr[1]);
+                let (x1, y1) = to(fr[2], fr[3]);
+                under.cmds.push(DrawCmd::Image { key: "minimap_fog".into(), dst: [x0, y0, x1, y1], clip });
             }
-            let (cx, cy) = to(camera.0, camera.1);
-            for d in [[cx - 6.0, cy - 6.0, cx + 6.0, cy - 5.0], [cx - 6.0, cy + 5.0, cx + 6.0, cy + 6.0], [cx - 6.0, cy - 6.0, cx - 5.0, cy + 6.0], [cx + 5.0, cy - 6.0, cx + 6.0, cy + 6.0]] {
-                under.push(DrawCmd::Fill { dst: d, color: 0xffff_ffff, clip });
+            let mut sign = |gui: &mut Gui, tex: &str, x: f32, y: f32, color: u32| {
+                let (sw, sh) = gui.unit_size(vfs, tex).unwrap_or((8, 8));
+                let (sx, sy) = to(x, y);
+                gui.draw_texture(vfs, tex, Rect { x: sx as i32 - sw / 2, y: sy as i32 - sh / 2, w: sw, h: sh }, color, clip, &mut under);
+            };
+            let nation = |k: Option<usize>| k.and_then(|k| w.kingdoms.list.get(k)).map_or(0xff00_ffff, |k| k.color | 0xff00_0000);
+            for e in w.ents.values().filter(|e| e.visible() && w.seen(e) && e.kingdom.is_some()) {
+                if e.is_unit() && !e.alive {
+                    continue;
+                }
+                let tex = if e.is_unit() { "SIGN_MINIMAP_HERO" } else { "SIGN_MINIMAP_BUILD" };
+                sign(gui, tex, e.pos.x, e.pos.y, nation(e.kingdom));
             }
-            list.cmds.splice(0..0, under);
+            for f in &w.flags {
+                sign(gui, "SIGN_MINIMAP_FLAG", f.pos.x, f.pos.y, nation(Some(f.kingdom)));
+            }
+            if let Some(v) = view {
+                let p: Vec<(f32, f32)> = v.iter().map(|&(x, y)| to(x, y)).collect();
+                under.cmds.extend(quad_fill(&p, 0x2aff_ff00, clip));
+                for i in 0..4 {
+                    under.cmds.extend(line(p[i], p[(i + 1) % 4], 0xffff_ff00, clip));
+                }
+            }
+            list.cmds.splice(0..0, under.cmds);
         }
         if let Some((h, _)) = &self.panels.hint {
             list.cmds.extend(gui.draw(vfs, h, self.size).cmds);
@@ -707,7 +734,18 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
     // (the real game's castle reads the treasury, 6900 when the top bar
     // did).
     let held = if e.has_class("castle") && e.kingdom.is_some() { w.treasury(e.kingdom) } else { e.gold };
-    let gold = if e.kind == Kind::Building && !e.has_class("castle") && held > 0.0 { format!("<green>+{}</green>", held as i64) } else { format!("{}", held as i64) };
+    // 0x5d7c30: the money held, then `<green>+N</green>` with the
+    // building's daily income (TreasuresGenerator 0x724bd0(0): per_day
+    // with the kingdom's bonus, 0x724ab0) when above zero (the real
+    // castle: "6900" and "+50").
+    let income = match (e.generator, e.kingdom.and_then(|k| w.kingdoms.list.get(k))) {
+        (Some(g), Some(k)) if e.alive && !e.in_build => m2_game::economy::income::income_with_bonus(g.per_day[0], k.clone().income_bonus(w.now())),
+        _ => 0.0,
+    };
+    let mut gold = format!("{}", held as i64);
+    if income > 0.0 {
+        gold.push_str(&format!("<green>+{}</green>", income as i64));
+    }
     v(win, "select_obj_gold_text", Value::Str(gold));
     v(win, "select_obj_gold_panel_visible", Value::Bool(true));
     let task = if !e.alive {
@@ -818,6 +856,42 @@ pub fn flag_name(k: FlagKind) -> &'static str {
         FlagKind::Fear => "Fear flag",
         FlagKind::Explore => "Explore flag",
     }
+}
+
+
+/// A convex quad filled row by row (the painter draws rectangles only).
+fn quad_fill(p: &[(f32, f32)], color: u32, clip: Rect) -> Vec<DrawCmd> {
+    let (y0, y1) = p.iter().fold((f32::MAX, f32::MIN), |a, q| (a.0.min(q.1), a.1.max(q.1)));
+    let mut out = Vec::new();
+    let mut y = y0.max(clip.y as f32).floor();
+    while y < y1.min((clip.y + clip.h) as f32) {
+        let yc = y + 0.5;
+        let mut xs = Vec::new();
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            if (a.1 <= yc && b.1 > yc) || (b.1 <= yc && a.1 > yc) {
+                xs.push(a.0 + (yc - a.1) / (b.1 - a.1) * (b.0 - a.0));
+            }
+        }
+        if xs.len() >= 2 {
+            let (l, r) = xs.iter().fold((f32::MAX, f32::MIN), |a, &x| (a.0.min(x), a.1.max(x)));
+            out.push(DrawCmd::Fill { dst: [l, y, r, y + 1.0], color, clip });
+        }
+        y += 1.0;
+    }
+    out
+}
+
+/// A one-pixel line as small rectangles.
+fn line(a: (f32, f32), b: (f32, f32), color: u32, clip: Rect) -> Vec<DrawCmd> {
+    let n = ((b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil() as usize).clamp(1, 2048);
+    (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            DrawCmd::Fill { dst: [x.floor(), y.floor(), x.floor() + 1.0, y.floor() + 1.0], color, clip }
+        })
+        .collect()
 }
 
 #[cfg(test)]

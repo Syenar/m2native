@@ -385,8 +385,38 @@ impl Panels {
         }
         set(card, "card_tab_title", Value::Str(gui.loc.resolve(tab.title()).to_owned()));
         let _ = card;
+        // The merchandise button only for a building that sells goods.
+        let merch = Panels::merchandise(gui, w, id);
+        if let Some(card) = win.root.children.iter_mut().find(|c| c.name.eq_ignore_ascii_case("ENTITY_CARD")) {
+            if let Some(c) = card.find_mut("BUT_merchandise") {
+                c.props.set("visible", Value::Bool(!merch.is_empty()));
+            }
+        }
+        // perk_LIST beside the portrait (0x5da300: a unit's perks, those
+        // not hidden).
+        let perks = if building { Vec::new() } else { Panels::perk_rows(gui, w, id) };
+        if let Some(card) = win.root.children.iter_mut().find(|c| c.name.eq_ignore_ascii_case("ENTITY_CARD")) {
+            if let Some(c) = card.find_mut("PANEL_perks") {
+                c.props.set("visible", Value::Bool(!perks.is_empty()));
+            }
+        }
+        win.fill_list(gui, vfs, "perk_LIST", &perks, None, 0);
         match tab {
             Tab::Stats => Panels::fill_stats(win, gui, vfs, w, id),
+            Tab::Backpack => {
+                let items = Panels::backpack_rows(gui, w, id);
+                win.fill_list(gui, vfs, "backpack_bg_LIST", &vec![ListItem::default(); 8], None, 0);
+                win.fill_list(gui, vfs, "backpack_LIST", &items, None, 0);
+            }
+            Tab::Actions => {
+                let items = Panels::action_rows(gui, w, id);
+                win.fill_list(gui, vfs, "action_bg_LIST", &vec![ListItem::default(); 8], None, 0);
+                win.fill_list(gui, vfs, "action_LIST", &items, None, 0);
+            }
+            Tab::Merchandise => {
+                win.fill_list(gui, vfs, "merchandise_bg_LIST", &vec![ListItem::default(); 8], None, 0);
+                win.fill_list(gui, vfs, "merchandise_LIST", &merch, None, 0);
+            }
             Tab::Visitors | Tab::Tenants => {
                 let list = if tab == Tab::Visitors { "visitors_LIST" } else { "tenants_LIST" };
                 let ids: Vec<Id> = w.ents.values().filter(|u| u.alive && if tab == Tab::Visitors { u.inside == Some(id) } else { u.home == Some(id) }).map(|u| u.id).collect();
@@ -431,7 +461,7 @@ impl Panels {
         };
         let (mut ttx, mut atk, mut def) = (Vec::new(), Vec::new(), Vec::new());
         if let Some(r) = &e.fighter.rpg {
-            for (i, (icon, name)) in [("IMG_TTX_str", "Strength"), ("IMG_TTX_agi", "Agility"), ("IMG_TTX_int", "Intelligence"), ("IMG_TTX_sta", "Stamina")].iter().enumerate() {
+            for (i, (icon, name)) in [("IMG_TTX_str", "Strength"), ("IMG_TTX_agi", "Agility"), ("IMG_TTX_int", "Intellect"), ("IMG_TTX_sta", "Stamina")].iter().enumerate() {
                 let base = r.base.stat[i] + r.rnd.stat[i];
                 ttx.push(row(icon, colored(base + r.cache.stat[i], base), name));
             }
@@ -443,7 +473,7 @@ impl Panels {
                 }
             }
             atk.push(row("IMG_TTX_speed", format!("{:.1}", r.base.movement * r.cache.movement), "Movement"));
-            for (ch, icon, name) in [(Channel::Melee, "IMG_TTX_deffence_melee", "MeleeDefence"), (Channel::Missile, "IMG_TTX_deffence_ranged", "RangedDefence"), (Channel::Magic, "IMG_TTX_deffence_magic", "MagicDefence")] {
+            for (ch, icon, name) in [(Channel::Melee, "IMG_TTX_deffence_melee", "DefenceH2H"), (Channel::Missile, "IMG_TTX_deffence_ranged", "DefenceDistance"), (Channel::Magic, "IMG_TTX_deffence_magic", "DefenceMagic")] {
                 let v = r.defence(ch);
                 def.push(row(icon, colored(v, r.base.defence[ch as usize]), name));
             }
@@ -451,8 +481,101 @@ impl Panels {
         win.fill_list(gui, vfs, "rpg_ttx_LIST", &ttx, None, 0);
         win.fill_list(gui, vfs, "rpg_atack_LIST", &atk, None, 0);
         win.fill_list(gui, vfs, "rpg_defence_LIST", &def, None, 0);
-        win.fill_list(gui, vfs, "owngold_LIST", &[row("ICON_COUNTER_GOLD", format!("{}", e.gold as i64), "Gold")], None, 0);
+        win.fill_list(gui, vfs, "owngold_LIST", &[row("ICON_COUNTER_GOLD", format!("{}", e.gold as i64), "PersonalMoney")], None, 0);
         win.fill_list(gui, vfs, "taxgold_LIST", &[], None, 0);
+    }
+
+    /// A TMP_LIST_ICON48 / ICON32 row: `obj_icon`, `obj_text`, `tag`.
+    fn icon_row(icon: String, text: String, tag: String) -> ListItem {
+        ListItem { captions: Vec::new(), textures: Vec::new(), vars: vec![("obj_icon".into(), Value::Str(icon)), ("obj_text".into(), Value::Str(text)), ("tag".into(), Value::Str(tag))] }
+    }
+
+    /// The first of `cands` the skin has.
+    fn first_texture(gui: &Gui, cands: &[String]) -> Option<String> {
+        cands.iter().find(|t| has_texture(gui, t)).cloned()
+    }
+
+    /// The backpack page (`backpack_LIST`, 0x5da300 → 0x46e260 per
+    /// inventory item): the worn weapon and armour and the bottles, with
+    /// the shop's `IMG_SELL_*` icons [I: the icon names are matched by the
+    /// port: the weapon's group and level, the armour's class and grade,
+    /// `IMG_SELL_POTION_*`]. Bottles of a kind are one row with a count.
+    pub fn backpack_rows(gui: &Gui, w: &World, id: Id) -> Vec<ListItem> {
+        use m2_game::items::{BottleKind, Item};
+        let Some(e) = w.ents.get(&id) else { return Vec::new() };
+        let mut rows = Vec::new();
+        let mut bottles: Vec<(String, usize)> = Vec::new();
+        for it in &e.fighter.items {
+            match it {
+                Item::Weapon(n) => {
+                    let group = w.defs.decour.weapon(n).map(|d| d.group.to_ascii_uppercase()).unwrap_or_default();
+                    let lvl: String = n.chars().rev().take_while(|c| c.is_ascii_digit()).collect::<Vec<_>>().into_iter().rev().collect();
+                    let lvl = lvl.parse::<u32>().unwrap_or(1).clamp(1, 4);
+                    let one = group.trim_end_matches('S');
+                    let icon = Panels::first_texture(gui, &[format!("IMG_SELL_{one}S_{lvl}"), format!("IMG_SELL_{one}_{lvl}"), format!("BUT_{one}0")]).unwrap_or_else(|| "BUT_SWORD0".into());
+                    rows.push(Panels::icon_row(icon, String::new(), format!("name{{#{n}_name}}")));
+                }
+                Item::Armour { class, grade } => {
+                    let g = (*grade).clamp(1, 4);
+                    let c = class.to_ascii_uppercase();
+                    let icon = Panels::first_texture(gui, &[format!("IMG_SELL_{c}_{g}"), format!("BUT_{c}0"), "BUT_ARMOR0".into()]).unwrap_or_default();
+                    rows.push(Panels::icon_row(icon, String::new(), format!("name{{#{class}_name}}")));
+                }
+                Item::Bottle { kind, .. } => {
+                    let icon = if *kind == BottleKind::HealthPotion { "IMG_SELL_POTION_HEALTH" } else { "IMG_SELL_POTION_MANA" };
+                    match bottles.iter_mut().find(|b| b.0 == icon) {
+                        Some(b) => b.1 += 1,
+                        None => bottles.push((icon.to_owned(), 1)),
+                    }
+                }
+            }
+        }
+        for (icon, n) in bottles {
+            rows.push(Panels::icon_row(icon, n.to_string(), String::new()));
+        }
+        rows
+    }
+
+    /// The actions page (`action_LIST`): the unit's actions in its
+    /// ActionManager that are not hidden (static data +0x5c), each
+    /// `BUT_<action>` with the tag `action{<name>}` (0x5da300). The port
+    /// lists the actions that have a button texture [I].
+    pub fn action_rows(gui: &Gui, w: &World, id: Id) -> Vec<ListItem> {
+        let Some(e) = w.ents.get(&id) else { return Vec::new() };
+        e.def
+            .actions
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| e.fighter.active.get(*i).copied().unwrap_or(true))
+            .filter_map(|(_, a)| Panels::first_texture(gui, &[format!("BUT_{}", a.name)]).map(|t| Panels::icon_row(t, String::new(), format!("action{{{}}}", a.name))))
+            .collect()
+    }
+
+    /// The perks beside the portrait (`perk_LIST`, `perk{<name>}` tags,
+    /// 0x5da300): `IMG_PERK_<name>` when the skin has it.
+    pub fn perk_rows(gui: &Gui, w: &World, id: Id) -> Vec<ListItem> {
+        let Some(e) = w.ents.get(&id) else { return Vec::new() };
+        e.fighter.perks.list.iter().filter_map(|p| Panels::first_texture(gui, &[format!("IMG_PERK_{}", p.name)]).map(|t| Panels::icon_row(t, String::new(), format!("perk{{{}}}", p.name)))).collect()
+    }
+
+    /// The merchandise page (`merchandise_LIST`, 0x645a40 → 0x46dab0):
+    /// the goods the building's shop sells (potions, weapons, armour,
+    /// elixirs, artefacts, enchants), the icon, `name{..} about{..}` and the
+    /// price.
+    pub fn merchandise(gui: &Gui, w: &World, id: Id) -> Vec<ListItem> {
+        use m2_game::economy::trading::CommodityType as T;
+        let Some(e) = w.ents.get(&id).filter(|e| e.kind == Kind::Building) else { return Vec::new() };
+        let Some(shop) = w.shops.by_entity(&e.def.name) else { return Vec::new() };
+        let mut rows = Vec::new();
+        for t in [T::Potions, T::Weapon, T::Armour, T::Elixir, T::Artefact, T::Enchant] {
+            for c in shop.list(t) {
+                let n = c.marked_name.as_deref().unwrap_or(&c.name);
+                let up = n.to_ascii_uppercase();
+                let Some(icon) = Panels::first_texture(gui, &[format!("IMG_SELL_{up}"), format!("BUT_{up}"), format!("IMG_{up}")]) else { continue };
+                rows.push(Panels::icon_row(icon, format!("{}", c.money() as i64), format!("name{{#{n}_name}} about{{#{n}_desc}}")));
+            }
+        }
+        rows
     }
 
     /// The tool tip under the cursor (HintWindow): the `HINT` window with
@@ -540,6 +663,20 @@ mod tests {
         p.fill_log(&mut win, &gui, &vfs, w.now());
         let list = win.root.find("EVENT_LOG_LIST").unwrap();
         assert_eq!(list.children.iter().filter(|c| c.name.starts_with("item")).count(), 1);
+        // A hero's backpack and actions pages have the shop's icons.
+        let k = w.player.unwrap();
+        let at = w.ents[&castle].pos;
+        let hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
+        let pack = Panels::backpack_rows(&gui, &w, hero);
+        assert!(!pack.is_empty());
+        for r in &pack {
+            let Some((_, Value::Str(icon))) = r.vars.iter().find(|v| v.0 == "obj_icon") else { panic!("{r:?}") };
+            assert!(has_texture(&gui, icon), "{icon} {:?}", w.ents[&hero].fighter.items);
+        }
+        p.card = Some((hero, Tab::Backpack));
+        p.fill_card(&mut win, &gui, &vfs, &w);
+        let list = win.root.find("backpack_LIST").unwrap();
+        assert_eq!(list.children.len(), pack.len());
         for t in ["IMG_TTX_STR", "ICON_QUEST_STATUS_ACTIVE", "ICON_COUNTER_GOLD"] {
             assert!(has_texture(&gui, t), "{t}");
         }

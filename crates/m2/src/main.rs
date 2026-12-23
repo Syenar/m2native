@@ -651,6 +651,9 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             painter.update_image("minimap", img);
         }
         let list = game.hud_list(&mut gui);
+        if let Some((img, _)) = &game.hud.minimap_fog {
+            painter.update_image("minimap_fog", img);
+        }
         painter.paint(&list, &gui.store);
         let mut enc = device.create_command_encoder(&Default::default());
         painter.render(&mut enc, &view, fmt, None);
@@ -1512,6 +1515,9 @@ impl App {
                 gm.upload(r);
                 r.render(&view, g.config.format, w, h, &gm.view(w, h));
                 let list = gm.hud_list(&mut self.gui);
+                if let Some((img, _)) = &gm.hud.minimap_fog {
+                    g.painter.update_image("minimap_fog", img);
+                }
                 g.painter.paint(&list, &self.gui.store);
                 let mut enc = g.device.create_command_encoder(&Default::default());
                 g.painter.render(&mut enc, &view, g.config.format, None);
