@@ -122,3 +122,55 @@ fn desync_is_found() {
         assert!(l.iter().any(|x| x.contains("DESYNC at tick 100") || x.contains("DESYNC at tick 120")), "{l:?}");
     }
 }
+
+/// The `final tick T hash H` line's (T, H).
+fn final_hash(lines: &[String]) -> Option<(u32, String)> {
+    let l = lines.iter().find(|l| l.contains("final tick"))?;
+    let w: Vec<&str> = l.split_whitespace().collect();
+    let i = w.iter().position(|x| *x == "tick")?;
+    Some((w[i + 1].parse().ok()?, w[i + 3].to_owned()))
+}
+
+/// The sync restore (GameStateConfirmSyncRestore): a machine out of step is
+/// found, the host holds the game and sends its state, both reload it and play
+/// on in step to the end.
+#[test]
+fn a_desync_is_mended_by_a_sync_restore() {
+    let Some(game) = install() else { return };
+    let net = Net::start("TESTMPR");
+    let host = net.player(&game, "Host", &["--mp", "host", "--map", "mp_01", "--players", "2", "--seconds", "40", "--sync-restore", "yes"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let bob = net.player(&game, "Bob", &["--mp", "join", "--desync-at", "100", "--seconds", "40"]);
+    let limit = Duration::from_secs(400);
+    let bob = finish("Bob", bob, limit);
+    let host = finish("Host", host, limit);
+    assert!(host.iter().any(|x| x.contains("holding at tick")), "{host:?}");
+    assert!(bob.iter().any(|x| x.contains("waiting for the host's state")), "{bob:?}");
+    for l in [&host, &bob] {
+        assert!(l.iter().any(|x| x.contains("restored the host's state at tick")), "{l:?}");
+        assert!(l.iter().any(|x| x.contains("restores 1")), "{l:?}");
+    }
+    assert!(host.iter().any(|x| x.contains("everyone restored")), "{host:?}");
+    let (h, b) = (final_hash(&host).expect("host final"), final_hash(&bob).expect("bob final"));
+    assert_eq!(h, b, "back in step to the end");
+    assert_eq!(h.0, 800, "40 s of 50 ms ticks");
+    // In step after the restore: the hashes logged after it agree.
+    let r = |l: &[String]| l.iter().position(|x| x.contains("restored the host's state")).unwrap();
+    let after = |l: &[String]| hashes(&l[r(l)..]);
+    assert_eq!(after(&host), after(&bob));
+}
+
+/// The host says No to the sync restore: the game ends for everyone.
+#[test]
+fn a_refused_sync_restore_ends_the_game() {
+    let Some(game) = install() else { return };
+    let net = Net::start("TESTMPN");
+    let host = net.player(&game, "Host", &["--mp", "host", "--map", "mp_01", "--players", "2", "--seconds", "40", "--sync-restore", "no"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let bob = net.player(&game, "Bob", &["--mp", "join", "--desync-at", "100", "--seconds", "40"]);
+    let limit = Duration::from_secs(300);
+    let bob = finish("Bob", bob, limit);
+    let host = finish("Host", host, limit);
+    assert!(host.iter().any(|x| x.contains("sync restore refused")), "{host:?}");
+    assert!(bob.iter().any(|x| x.contains("ended: the host ended the game")), "{bob:?}");
+}

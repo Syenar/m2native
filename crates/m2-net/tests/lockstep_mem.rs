@@ -307,3 +307,83 @@ fn a_slow_start_does_not_race_to_catch_up() {
     // Only the first ticks (no input needed yet) could be sealed in the burst.
     assert!(sims[0].ticks <= 4, "{}", sims[0].ticks);
 }
+
+fn toy_bytes(t: &Toy) -> Vec<u8> {
+    let mut v = t.state.to_be_bytes().to_vec();
+    v.extend_from_slice(&t.ticks.to_be_bytes());
+    v.extend(t.players.iter().copied());
+    v
+}
+
+fn toy_load(t: &mut Toy, b: &[u8]) {
+    t.state = u64::from_be_bytes(b[0..8].try_into().unwrap());
+    t.ticks = u32::from_be_bytes(b[8..12].try_into().unwrap());
+    t.players = b[12..].iter().copied().collect();
+    t.corrupt_at = None;
+}
+
+/// The sync restore (GameStateConfirmSyncRestore): after a desync the host holds
+/// the game, sends its state, every player loads it and the game goes on in step.
+#[test]
+fn a_desync_is_mended_by_restoring_the_hosts_state() {
+    let (mut net, mut sessions, mut now) = lobby(2, cfg());
+    sessions[0].start(3, Vec::new(), now);
+    let mut sims: Vec<Toy> = (0..3).map(|_| Toy::new(&[0, 1, 2])).collect();
+    sims[2].corrupt_at = Some(95);
+    let mut rng = Rng(11);
+    let mut held: Option<u32> = None;
+    let mut sent = false;
+    let mut waits = [false; 3];
+    let mut restores = [0u32; 3];
+    let mut resumed = None;
+    let end = now + Duration::from_secs(20);
+    while now < end {
+        now += Duration::from_millis(10);
+        net.run(&mut sessions, now);
+        for (i, s) in sessions.iter_mut().enumerate() {
+            if s.state() == &State::Running && rng.next().is_multiple_of(3) {
+                s.submit(vec![rng.next() as u8; 5]);
+            }
+            for e in s.events() {
+                match e {
+                    SessionEvent::Desync { .. } if i == 0 && held.is_none() => held = s.hold_for_restore(),
+                    SessionEvent::SyncWait { .. } => waits[i] = true,
+                    SessionEvent::Restore { tick, state } => {
+                        toy_load(&mut sims[i], &state);
+                        assert_eq!(sims[i].ticks, tick + 1);
+                        restores[i] += 1;
+                        s.restored(tick);
+                    }
+                    SessionEvent::Resumed { tick } => resumed = Some(tick),
+                    _ => {}
+                }
+            }
+            if let (0, Some(t), false) = (i, held, sent) {
+                // Run to the held tick, then send the state.
+                run_ready(s, &mut sims[0], 10);
+                if sims[0].ticks == t + 1 {
+                    s.send_restore(&toy_bytes(&sims[0]));
+                    sent = true;
+                }
+                continue;
+            }
+            run_ready(s, &mut sims[i], 10);
+        }
+    }
+    net.run(&mut sessions, now);
+    for (i, s) in sessions.iter_mut().enumerate() {
+        run_ready(s, &mut sims[i], 10);
+    }
+    let t = held.expect("the host held the game");
+    assert!(t >= 100, "held after the desync at 100: {t}");
+    assert_eq!(resumed, Some(t), "the game went on after the restore");
+    assert_eq!(&waits[1..], &[true, true], "the players were told to wait");
+    assert_eq!(&restores[1..], &[1, 1]);
+    assert!(sims[0].ticks > t + 100, "ticks after the restore: {}", sims[0].ticks);
+    for (i, sim) in sims.iter().enumerate() {
+        assert_eq!((sim.ticks, sim.state), (sims[0].ticks, sims[0].state), "player {i} is back in step");
+    }
+    for s in &sessions {
+        assert_eq!(s.state(), &State::Running);
+    }
+}

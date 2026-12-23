@@ -86,7 +86,7 @@ const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--wind
                      m2 --map NAME --ticks N --headless\n       \
                      m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F] [--stall-minutes N] [--no-desync] [--no-save-check]\n       \
                      m2 --playthrough [--jobs N] [--minutes N] [--assist] [--out DIR] [--only S] [--wall S]\n       \
-                     m2 --headless --mp host|join [--map MP] [--players N] [--seconds S] [--leave-at T | --crash-at T] [--save-at T]\n       \
+                     m2 --headless --mp host|join [--map MP] [--players N] [--seconds S] [--leave-at T | --crash-at T] [--save-at T] [--sync-restore yes|no]\n       \
                         [--room CODE] [--name N] [--brokers A,B] [--stun A,B] [--relay H:P] [--net-fast] [--tick-ms MS] [--stall-secs S]";
 
 struct Opts {
@@ -148,6 +148,7 @@ struct Opts {
     mp_save_at: Option<u32>,
     mp_bot_every: u32,
     mp_desync_at: Option<u32>,
+    mp_sync_restore: Option<bool>,
     /// The network: `--room`, `--name`, `--brokers A,B`, `--stun A,B`,
     /// `--relay H:P`, `--bind`, `--net-fast`, `--tick-ms`, `--stall-secs`
     /// (else m2native.ini).
@@ -212,6 +213,7 @@ fn parse() -> Result<Opts> {
         mp_save_at: None,
         mp_bot_every: 20,
         mp_desync_at: None,
+        mp_sync_restore: None,
         net: mpnet::NetOpts::from_config(),
         ap: AutoArgs::default(),
     };
@@ -285,6 +287,7 @@ fn parse() -> Result<Opts> {
             }
             "--save-at" => o.mp_save_at = Some(args.next().context("--save-at TICK")?.parse()?),
             "--desync-at" => o.mp_desync_at = Some(args.next().context("--desync-at TICK")?.parse()?),
+            "--sync-restore" => o.mp_sync_restore = Some(args.next().context("--sync-restore yes|no")? == "yes"),
             "--bot-every" => o.mp_bot_every = args.next().context("--bot-every TICKS")?.parse()?,
             "--room" => o.net.room = args.next().context("--room CODE")?,
             "--name" => o.net.name = args.next().context("--name NAME")?,
@@ -378,6 +381,7 @@ fn main() -> Result<()> {
             bot_every: o.mp_bot_every,
             seed: o.seed as u64,
             desync_at: o.mp_desync_at,
+            sync_restore: o.mp_sync_restore,
         };
         return mprun::headless(vfs, net, &h);
     }
