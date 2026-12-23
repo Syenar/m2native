@@ -1325,6 +1325,10 @@ impl World {
             _ => {}
         }
         self.party_member_gone(id);
+        // Event 0x6ad11c (Guild::UnitsList 0x4135c0): a guild member died.
+        if let Some(h) = self.ents.get(&id).filter(|e| e.has_class("hero")).and_then(|e| e.home) {
+            self.jailer_member_deleted(h);
+        }
     }
 
     /// The player's commands of this module.

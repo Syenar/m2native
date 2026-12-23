@@ -1881,3 +1881,29 @@ fn install_chests_give_elixirs_artefacts_and_weapons() {
     }
     assert!(el > 0 && ar > 0 && wp > 0, "elixirs {el}, artefacts {ar}, weapons {wp}");
 }
+
+/// The castle's jailer (0x56b3c0): a homeless hero waiting inside the
+/// castle gets a guild that sells its type as home when a building is
+/// finished (event 0x6ad110), and leaves.
+#[test]
+fn install_jailer_rehomes_heroes_in_the_castle() {
+    let Some(mut w) = single_01(2) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let Some(guild) = w.ents.values().find(|e| e.kingdom == Some(k) && e.def.name == "guild_warrior" && !e.in_build).map(|e| e.id) else {
+        eprintln!("no warriors guild at the start: skipping");
+        return;
+    };
+    let pos = w.ents[&castle].pos;
+    let hero = w.spawn_unit_at("hero_warrior", pos, Some(k), None).expect("a warrior");
+    w.ents.get_mut(&hero).unwrap().home = None;
+    w.ents.get_mut(&hero).unwrap().inside = Some(castle);
+    assert_eq!(w.jailer_built(), 1);
+    assert_eq!(w.ents[&hero].home, Some(guild));
+    // A hero that cannot be housed stays.
+    let rat = w.spawn_unit_at("hero_warrior", pos, None, None).expect("a kingdomless warrior");
+    w.ents.get_mut(&rat).unwrap().inside = Some(castle);
+    w.ents.get_mut(&hero).unwrap().inside = None;
+    assert_eq!(w.jailer_built(), 0);
+}

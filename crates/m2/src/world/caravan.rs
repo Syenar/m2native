@@ -86,8 +86,9 @@ impl World {
         let (k, pos) = (e.kingdom, e.pos);
         let first = |tag: &str| self.ents.values().find(|b| b.alive && b.kind == super::Kind::Building && b.kingdom.is_some() && b.kingdom == k && b.has_class(tag)).map(|b| b.pos);
         let Some(to) = first("market").or_else(|| first("castle")) else { return 0.0 };
-        let (dx, dy) = (to.x - pos.x, to.y - pos.y);
-        let d = ((dx as f64 * dx as f64 + dy as f64 * dy as f64).sqrt()) as f32;
+        // x87: the differences and squares stay in the register.
+        let (dx, dy) = (to.x as f64 - pos.x as f64, to.y as f64 - pos.y as f64);
+        let d = (dx * dx + dy * dy).sqrt() as f32;
         let money = m2_game::behaviour::data::caravan_income(&self.heroes.c.caravans, d);
         if let Some(e) = self.ents.get_mut(&id) {
             e.gold += money;

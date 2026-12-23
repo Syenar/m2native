@@ -285,10 +285,29 @@ pub fn quant(w: &mut World, now: i64) {
     remove(w, &done);
     let Some(mut field) = w.safety.take() else { return };
     let period = w.target_set.safety_field_update_period;
+    w.safety_updated = false;
     if field.poll(now, period, &mut w.rng) {
         field.rebuild(|f| emit_all(w, f));
+        // Event 0x6ad096 follows the rebuild: the SafetyReflexes read it.
+        w.safety_updated = true;
     }
     w.safety = Some(field);
+}
+
+impl World {
+    /// SafetyReflex's query 0x4ee060: safe unless the unit has a kingdom
+    /// and `field + own < 0` (or NaN), `field` its kingdom's safety field
+    /// at its position (0x5000d0), `own` its SafetyEmitter strength plus its
+    /// level for heroes (0x5022d0; 0 without an emitter).
+    pub fn is_safe(&self, id: Id) -> bool {
+        let Some(e) = self.ents.get(&id) else { return true };
+        let (Some(k), Some(f)) = (e.kingdom, self.safety.as_ref()) else { return true };
+        let level = e.has_class("hero").then_some(e.fighter.level.level as i32);
+        let own = e.def.safety_emitter.map_or(0.0, |em| em.emit_power(level));
+        let v = f.value_at(k, [e.pos.x, e.pos.y]);
+        let sum = m2_sim::num::st(v as f64 + own as f64);
+        !(sum < 0.0 || sum.is_nan())
+    }
 }
 
 /// Event 0x6ad095: every active emitter (entities in id order [I]) adds its

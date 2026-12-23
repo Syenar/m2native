@@ -340,6 +340,8 @@ impl World {
             e.spawner_on = true;
             self.upgrade_built(id);
             self.events.push(Event::Built(id));
+            // Event 0x6ad110: the castles' jailers.
+            self.jailer_built();
         }
     }
 
