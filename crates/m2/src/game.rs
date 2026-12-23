@@ -403,6 +403,31 @@ impl Game {
                     self.visuals.update(&self.world, &self.events[from..], &mut self.models, fx, &self.vfs);
                 }
             }
+            // The waiting window (0x5e48a0): the host lists the players
+            // whose input holds the tick up, a client the other players
+            // [I]; the host's kicks go out.
+            let Some(net) = &mut self.mp else { return };
+            let host = net.is_host();
+            let me = net.my_slot();
+            let places = self.world.mp.as_ref().map(|m| (m.places.clone(), m.gone.clone())).unwrap_or_default();
+            let slots: Vec<u8> = match (&net.session, host) {
+                (Some(s), true) => s.waiting_for(),
+                _ => places.0.keys().copied().filter(|s| Some(*s) != me && !places.1.contains(s)).collect(),
+            };
+            let waited = slots
+                .into_iter()
+                .map(|s| {
+                    let name = net.setup.seat(s).map_or_else(|| format!("#{s}"), |x| x.name.clone());
+                    let color = places.0.get(&s).and_then(|&k| self.world.kingdoms.list.get(k)).map_or(0xffff_ffff, |k| k.color | 0xff00_0000);
+                    (s, name, color)
+                })
+                .collect();
+            self.hud.waiting.update(ms as f32 / 1000.0, !frames.is_empty(), waited, host);
+            for s in std::mem::take(&mut self.hud.waiting.kicks) {
+                if let Some(sess) = &mut net.session {
+                    sess.kick(s, "kicked");
+                }
+            }
             let flags = self.world.player.and_then(|k| self.world.mp.as_ref().map(|m| (self.world.flags_of(k) as u32, m.flag_limit)));
             self.hud.multiplayer(flags);
         } else if self.overlay.is_none() {

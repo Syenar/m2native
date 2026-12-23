@@ -97,6 +97,8 @@ pub struct Hud {
     pub win: Window,
     /// The multiplayer chat panel.
     pub chat: crate::chat::Chat,
+    /// The multiplayer "waiting for players" window.
+    pub waiting: crate::waiting::Waiting,
     /// The world entity under the cursor (for the hint panel).
     pub hovered: Option<Id>,
     hint_pending: Option<(HintSrc, std::time::Instant)>,
@@ -234,7 +236,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, chat: Default::default(), hovered: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
+        Ok(Hud { win, chat: Default::default(), waiting: Default::default(), hovered: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -605,6 +607,12 @@ impl Hud {
                 }
             }
         }
+        // The waiting window's kick (KickWaitPlayer, bound in code).
+        if let Input::Down { x, y, .. } = input {
+            if let Some(i) = self.waiting.kick_at(&self.win, x, y) {
+                ev.push(UiEvent::Message { action: Some("KickWaitPlayer".into()), message: "MT_MOUSELCLICK".into(), component: format!("#{i}") });
+            }
+        }
         // LIST_magic rows: a press is MT_ITEM_SELECTED, BeginSpellCastAction.
         if let Input::Down { x, y, .. } = input {
             if let Some(i) = self.win.list_item_at("LIST_magic", x, y) {
@@ -668,6 +676,12 @@ impl Hud {
             // BUT_hero_info: the card of the selection, or closed again.
             "EntityCardPanel_Open" => {
                 self.toggle_card();
+                HudAction::None
+            }
+            "KickWaitPlayer" => {
+                if let Some(i) = component.strip_prefix('#').and_then(|i| i.parse().ok()) {
+                    self.waiting.kick(i);
+                }
                 HudAction::None
             }
             "IngameChat_SendMessage" => {
@@ -780,6 +794,7 @@ impl Hud {
         self.bp.update(&mut self.win, gui, vfs, w, self.sel);
         self.fill_hint_panel(gui, w);
         self.chat.fill(&mut self.win);
+        self.waiting.fill(&mut self.win);
         self.win.layout(self.size.0, self.size.1);
         if self.aftermath.is_none() {
             self.panels.fill_hint(&self.win, gui, vfs, self.size);

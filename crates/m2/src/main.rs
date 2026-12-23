@@ -53,6 +53,7 @@ mod saves;
 mod visuals;
 mod sound;
 mod stats;
+mod waiting;
 mod world;
 
 use std::path::PathBuf;
@@ -113,6 +114,8 @@ struct Opts {
     chat: Option<String>,
     /// Shots: the end screen (`win` or `lose`) after the ticks.
     aftermath: Option<bool>,
+    /// Shots: the waiting window, as the host, `name:seconds` per player.
+    waiting: Option<String>,
     /// Shots: be placing this building, the cursor at the screen's centre.
     place: Option<String>,
     /// Shots: every health bar (the `all` mode).
@@ -180,6 +183,7 @@ fn parse() -> Result<Opts> {
         open: None,
         chat: None,
         aftermath: None,
+        waiting: None,
         place: None,
         bars: false,
         card: false,
@@ -212,6 +216,7 @@ fn parse() -> Result<Opts> {
             "--flag" => o.flag = Some(args.next().context("--flag KIND")?),
             "--open" => o.open = Some(args.next().context("--open GROUP")?),
             "--chat" => o.chat = Some(args.next().context("--chat LINES")?),
+            "--waiting" => o.waiting = Some(args.next().context("--waiting NAME:SECS,..")?),
             "--aftermath" => o.aftermath = Some(args.next().context("--aftermath win|lose")? == "win"),
             "--close-boxes" => o.close_boxes = true,
             "--place" => o.place = Some(args.next().context("--place RAW")?),
@@ -715,6 +720,25 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         if let Some(v) = o.aftermath {
             let cols = game.aftermath_columns();
             game.hud.finish(&gui, &vfs, v, &cols, false)?;
+            while game.boxes.open() {
+                game.close_box();
+            }
+        }
+        if let Some(wt) = &o.waiting {
+            // Each player has been waited for its seconds (longest first).
+            let mut rows: Vec<(u8, String, f32)> = wt.split(',').enumerate().map(|(i, p)| {
+                let (n, t) = p.split_once(':').unwrap_or((p, "0"));
+                (i as u8 + 1, n.to_owned(), t.parse().unwrap_or(0.0))
+            }).collect();
+            rows.sort_by(|a, b| b.2.total_cmp(&a.2));
+            let end = rows.first().map_or(0.0, |r| r.2);
+            let mut t = 0.0f32;
+            game.hud.waiting.update(waiting::STALL_SECS, false, rows.iter().take(1).map(|(s, n, _)| (*s, n.clone(), 0xff6c_abff)).collect(), true);
+            while t < end {
+                let w = rows.iter().filter(|r| end - r.2 <= t).map(|(s, n, _)| (*s, n.clone(), 0xff6c_abffu32)).collect();
+                game.hud.waiting.update(0.05, false, w, true);
+                t += 0.05;
+            }
             while game.boxes.open() {
                 game.close_box();
             }
