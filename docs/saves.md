@@ -149,7 +149,7 @@ queues with their progress, spell cooldowns,
 summons and when they go) and every unit's mana. What the install gives
 (defs, globals, terrain, navigation, zones, shops, the mission script) is
 loaded again from the map folder; defs are found by name. A load checks the
-version (now 6), the folder and the seed. A `Counter days` term's start
+version (now 11), the folder and the seed. A `Counter days` term's start
 day is kept by the term's number in the script (`Term::uid`, given in parse
 order), so copies of an action list (an `If` body run again each pass of a
 loop, a nested `If`, a trigger fired again) and a script parsed again for a
