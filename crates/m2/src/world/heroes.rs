@@ -378,6 +378,7 @@ impl World {
         }
         l.opened = true;
         l.vanish = now + (VANISH_TIME as f64 * 1000.0).round() as i64;
+        self.events.push(Event::LootOpened(loot));
         true
     }
 
@@ -668,6 +669,12 @@ impl World {
         true
     }
 
+    /// Bury a hero at once (panel tests).
+    #[cfg(test)]
+    pub fn bury_for_test(&mut self, id: Id) -> bool {
+        self.bury(id)
+    }
+
     /// RessurectHeroUserAction (0x5c98f0) → GraveExtender 0x5a7650 →
     /// GraveManager::Resurrect 0x5a5e40.
     pub fn resurrect(&mut self, graveyard: Id, hero: Id, payer: usize) -> bool {
@@ -708,6 +715,7 @@ impl World {
     /// The graveyard button's state (CheckGraveyardResurrectAction 0x620380:
     /// active when the player has a dead hero) and the cheapest dead hero,
     /// the panel's default sort (by cost, 0x5c8ea0).
+    #[allow(dead_code)]
     pub fn cheapest_dead(&self, k: usize) -> Option<(Id, f32)> {
         let mut v: Vec<(Id, f32)> = self.dead_heroes(k).iter().map(|e| (e.id, self.resurrect_price(e))).collect();
         v.sort_by(|a, b| a.1.total_cmp(&b.1));

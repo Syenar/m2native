@@ -160,6 +160,10 @@ struct MatKey {
     clamp: bool,
 }
 
+/// How far (m) outside the view frustum a dynamic caster's centre may be
+/// and still cast: a unit just off screen throws its shadow into view [I].
+const DYNAMIC_CASTER_MARGIN: f32 = 4.0;
+
 /// A shadow caster pipeline: the draw's cull mode, and whether the caster
 /// is alpha tested (`shadow::caster_opaque` false).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -867,7 +871,7 @@ impl Renderer {
     /// off, nothing casts or the fit gives no usable matrix (a camera
     /// looking above the horizon).
     fn shadow_frame(&self, v: &View) -> Option<ShadowFrame> {
-        if self.shadow_settings.kind == shadow::ShadowType::None || !self.stat.draws.iter().any(|d| d.draw.material.flags & flags::CAST != 0) {
+        if self.shadow_settings.kind == shadow::ShadowType::None || !self.stat.draws.iter().chain(&self.dynamic.draws).any(|d| d.draw.material.flags & flags::CAST != 0) {
             return None;
         }
         let view = ShadowView { view: v.view, proj: v.proj, eye: v.eye, target: v.target, min_height: v.heights[0], max_height: v.heights[1] };
@@ -886,7 +890,14 @@ impl Renderer {
     /// with haze, the sphere of 0.75 haze end around the eye; the ground
     /// layer (the land) always. Opaque casters skip the alpha test
     /// (`shadow::caster_opaque`).
-    fn casters(&self, v: &View) -> Vec<(usize, CasterKey)> {
+    ///
+    /// Dynamic draws (units, missiles, buildings raised in play) cast too:
+    /// ePyramid::FindShadow walks every entity of the spatial index
+    /// (0x1009fdf0), so a unit whose primitives keep the caster flag casts
+    /// like a map entity. Their boxes are not kept; the centre must be
+    /// inside the view frustum grown by `DYNAMIC_CASTER_MARGIN` and within
+    /// the haze radius.
+    fn casters(&self, v: &View) -> Vec<(bool, usize, CasterKey)> {
         let vp = v.proj * v.view;
         let r = [vp.row(0), vp.row(1), vp.row(2), vp.row(3)];
         // D3D clip planes, depth 0..1.
@@ -914,7 +925,26 @@ impl Renderer {
                 m.textures[0].is_some(),
                 matches!(m.blend, Blend::None | Blend::Invalid),
             );
-            out.push((i, CasterKey { cull: d.cull, alpha: !opaque }));
+            out.push((false, i, CasterKey { cull: d.cull, alpha: !opaque }));
+        }
+        for (i, gd) in self.dynamic.draws.iter().enumerate() {
+            let d = &gd.draw;
+            if d.material.flags & flags::CAST == 0 || d.index_count == 0 {
+                continue;
+            }
+            let c = Vec3::from(d.center);
+            if planes.iter().any(|p| p.x * c.x + p.y * c.y + p.z * c.z + p.w < -DYNAMIC_CASTER_MARGIN * p.truncate().length())
+                || radius.is_some_and(|r| v.eye.distance_squared(c) > r * r)
+            {
+                continue;
+            }
+            let m = &d.material;
+            let opaque = shadow::caster_opaque(
+                matches!(d.layer, Layer::Ground | Layer::EntityOpaqueBiased),
+                m.textures[0].is_some(),
+                matches!(m.blend, Blend::None | Blend::Invalid),
+            );
+            out.push((true, i, CasterKey { cull: d.cull, alpha: !opaque }));
         }
         out
     }
@@ -1059,7 +1089,7 @@ impl Renderer {
             self.pipeline(sky_key(false, format));
         }
         let casters = if shadow.is_some() { self.casters(v) } else { Vec::new() };
-        for &(_, k) in &casters {
+        for &(_, _, k) in &casters {
             self.caster_pipeline(k);
         }
 
@@ -1083,13 +1113,20 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.bind_caster, &[]);
-            pass.set_vertex_buffer(0, self.stat.vbuf.slice(..));
-            pass.set_index_buffer(self.stat.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-            for &(i, key) in &casters {
-                let gd = &self.stat.draws[i];
+            let ns = self.stat.draws.len();
+            let mut bound = None;
+            for &(dynamic, i, key) in &casters {
+                let g = if dynamic { &self.dynamic } else { &self.stat };
+                if bound != Some(dynamic) {
+                    pass.set_vertex_buffer(0, g.vbuf.slice(..));
+                    pass.set_index_buffer(g.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    bound = Some(dynamic);
+                }
+                let gd = &g.draws[i];
+                let slot = if dynamic { ns + i } else { i } as u64;
                 pass.set_pipeline(&self.caster_pipelines[&key]);
                 pass.set_bind_group(1, &self.materials[&gd.bind], &[]);
-                pass.set_bind_group(2, &self.draw_bind, &[(i as u64 * DRAW_STRIDE) as u32]);
+                pass.set_bind_group(2, &self.draw_bind, &[(slot * DRAW_STRIDE) as u32]);
                 pass.draw_indexed(gd.draw.first_index..gd.draw.first_index + gd.draw.index_count, 0, 0..1);
             }
         }

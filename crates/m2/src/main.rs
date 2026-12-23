@@ -25,6 +25,7 @@
 
 mod audio;
 mod bars;
+mod bpanels;
 mod cinema;
 mod dialogs;
 mod game;
@@ -649,7 +650,13 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         if let Some((img, _)) = &game.hud.minimap {
             painter.update_image("minimap", img);
         }
+        if let Some(img) = game.boxes.advance(0.04) {
+            painter.update_image(msgbox::VIDEO_KEY, img);
+        }
         let list = game.hud_list(&mut gui);
+        if let Some((img, _)) = &game.hud.minimap_fog {
+            painter.update_image("minimap_fog", img);
+        }
         painter.paint(&list, &gui.store);
         let mut enc = device.create_command_encoder(&Default::default());
         painter.render(&mut enc, &view, fmt, None);
@@ -724,6 +731,27 @@ struct Gfx {
     device: wgpu::Device,
     queue: wgpu::Queue,
     painter: UiPainter,
+    /// The display gamma ramp of the video options (m2_render::gamma),
+    /// when the surface can be copied from.
+    gamma: Option<m2_render::gamma::GammaPass>,
+    caps: wgpu::SurfaceCapabilities,
+}
+
+/// The options' display ramp: `video/gamma` (1 + 0.1 × the slider);
+/// brightness and contrast are console variables only (defaults 1).
+fn display_gamma(s: &options::Settings) -> m2_render::gamma::Gamma {
+    m2_render::gamma::Gamma::new(s.float("video/gamma", 1.0), 1.0, 1.0)
+}
+
+/// Present mode for `video/screen/vertical_sync`. The options window only
+/// lets the box be changed in full screen (exe 0x60f3c0 enables
+/// `ToggleVsinc_CHECKBOX` when `ToggleWindowed_CHECKBOX` is off); a window
+/// stays synchronised by the desktop compositor [I].
+fn present_mode(s: &options::Settings, fullscreen: bool, caps: &wgpu::SurfaceCapabilities) -> wgpu::PresentMode {
+    if !fullscreen || s.bool("video/screen/vertical_sync") {
+        return wgpu::PresentMode::Fifo;
+    }
+    [wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox].into_iter().find(|m| caps.present_modes.contains(m)).unwrap_or(wgpu::PresentMode::Fifo)
 }
 
 enum Screen {
@@ -1086,13 +1114,13 @@ impl App {
                         }
                     }
                     B::Graveyard => {
-                        // [I] no graveyard window: raise the cheapest dead
-                        // hero at the player's first graveyard.
+                        // G: the graveyard window of the player's first
+                        // graveyard, or closed again.
                         let gy = g.world.ents.values().find(|e| e.alive && e.def.grave && e.kingdom.is_some() && e.kingdom == g.world.player).map(|e| e.id);
-                        if let Some(gy) = gy {
-                            for c in crate::game::building_commands(&g.world, "GraveyardResurrectAction", gy) {
-                                g.command(c);
-                            }
+                        match gy {
+                            Some(_) if g.hud.bp.graveyard.is_some() => g.hud.bp.graveyard = None,
+                            Some(gy) => g.hud.bp.open_graveyard(gy),
+                            None => {}
                         }
                     }
                     _ => {}
@@ -1123,9 +1151,14 @@ impl App {
             a.apply_options(&s.audio());
         }
         let full = s.fullscreen();
-        if let Some(g) = &self.gfx {
+        if let Some(g) = &mut self.gfx {
             if full != self.fullscreen {
                 g.window.set_fullscreen(display_mode(full));
+            }
+            let mode = present_mode(&s, full, &g.caps);
+            if mode != g.config.present_mode {
+                g.config.present_mode = mode;
+                g.surface.configure(&g.device, &g.config);
             }
             if !full {
                 if let Some((w, h)) = s.resolution() {
@@ -1292,7 +1325,7 @@ impl App {
                             g.sel = c;
                             g.focus(c);
                         }
-                        HudAction::Build { .. } | HudAction::CancelBuild | HudAction::CreateFlag(_) | HudAction::Command(_) | HudAction::Building { .. } | HudAction::BeginSpell(_) => g.hud_action(&a),
+                        HudAction::Build { .. } | HudAction::CancelBuild | HudAction::CreateFlag(_) | HudAction::Command(_) | HudAction::Building { .. } | HudAction::Panel { .. } | HudAction::BeginSpell(_) => g.hud_action(&a),
                         HudAction::Select { id, focus } => {
                             g.sel = Some(id);
                             if focus {
@@ -1510,7 +1543,13 @@ impl App {
                 gm.hud.update(&gm.world, gm.sel);
                 gm.upload(r);
                 r.render(&view, g.config.format, w, h, &gm.view(w, h));
+                if let Some(img) = gm.boxes.advance(ms as f64 / 1000.0) {
+                    g.painter.update_image(msgbox::VIDEO_KEY, img);
+                }
                 let list = gm.hud_list(&mut self.gui);
+                if let Some((img, _)) = &gm.hud.minimap_fog {
+                    g.painter.update_image("minimap_fog", img);
+                }
                 g.painter.paint(&list, &self.gui.store);
                 let mut enc = g.device.create_command_encoder(&Default::default());
                 g.painter.render(&mut enc, &view, g.config.format, None);
@@ -1520,6 +1559,11 @@ impl App {
         }
         if let Some(a) = &self.audio {
             a.update(ms as f32 / 1000.0);
+        }
+        if let Some(pass) = g.gamma.as_mut() {
+            let mut enc = g.device.create_command_encoder(&Default::default());
+            pass.apply(&g.device, &g.queue, &mut enc, &frame.texture, &display_gamma(&self.settings));
+            g.queue.submit([enc.finish()]);
         }
         g.queue.present(frame);
     }
@@ -1553,9 +1597,14 @@ impl ApplicationHandler for App {
         if let Some(f) = caps.formats.iter().find(|f| f.remove_srgb_suffix() == **f) {
             config.format = *f;
         }
+        config.present_mode = present_mode(&self.settings, self.fullscreen, &caps);
+        let gamma = caps.usages.contains(wgpu::TextureUsages::COPY_SRC).then(|| {
+            config.usage |= wgpu::TextureUsages::COPY_SRC;
+            m2_render::gamma::GammaPass::new(&g.device, config.format)
+        });
         surface.configure(&g.device, &config);
         let painter = UiPainter::new(g.device.clone(), g.queue.clone());
-        self.gfx = Some(Gfx { window, surface, config, device: g.device, queue: g.queue, painter });
+        self.gfx = Some(Gfx { window, surface, config, device: g.device, queue: g.queue, painter, gamma, caps });
         let next = match self.opts.map.clone() {
             // `--map` goes straight into the mission.
             Some(map) => self.load_game(&Launch::Map { map, campaign: None }),
@@ -1732,6 +1781,12 @@ impl ApplicationHandler for App {
                 match (&mut self.screen, &event.logical_key) {
                     // Escape closes the window over the game, else opens MENU_INGAME.
                     (Screen::Game(..), Key::Named(NamedKey::Escape)) if in_overlay => self.overlay_act(Act::Close),
+                    // A building window (graveyard, party, lords) closes first.
+                    (Screen::Game(g, _), Key::Named(NamedKey::Escape)) if g.hud.bp.any_open() => {
+                        if let crate::bpanels::PanelAction::Command(c) = g.hud.bp.close_top() {
+                            g.command(c);
+                        }
+                    }
                     (Screen::Game(..), Key::Named(NamedKey::Escape)) => self.overlay("MENU_INGAME"),
                     (Screen::Menu(m), Key::Named(NamedKey::Escape)) => {
                         if m.back(&mut self.gui, &self.vfs) {

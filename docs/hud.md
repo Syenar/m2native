@@ -130,6 +130,99 @@ tenants list the units inside / living there. Not done: backpack, actions,
 merchandise, perks, tax collector page, lord/leader marks; personal hero
 names (the card shows the class name).
 
+Pages added this round (`panels.rs`) [O, exe-decomp 0x5da300]: the stat
+tags are the game's (`name{#Strength_name}about{#Strength_desc}`, Agility,
+Intellect, Stamina, DefenceH2H, DefenceDistance, DefenceMagic, Movement,
+PersonalMoney, TaxMoney). `backpack_LIST` (TMP_LIST_ICON48) lists the worn
+weapon, the armour and the bottles (one row per kind with its count);
+`action_LIST` the unit's active actions as `BUT_<action>` with
+`action{<name>}`; `perk_LIST` (TMP_LIST_ICON32, `PANEL_perks` shown when
+any) `IMG_PERK_<name>` with `perk{<name>}`; `merchandise_LIST` the goods
+of the building's shop (potions, weapons, armour, elixirs, artefacts,
+enchants; `name{..} about{..}`, the price), and `BUT_merchandise` only
+shows for a shop. The icons are matched by name to the skin's `IMG_SELL_*`
+textures [I]. Not done: the tax collector's `taxgold_LIST`, lord/leader
+marks.
+
+The castle's `LIST_sitizens` (TMP_LIST_ICON40, filled by 0x5d6520 from the
+def's `.citizen_options`: icon, `name{..}` localised, the count of the
+kingdom's living units of the listed raws; for an enemy no count and
+`hide_for_enemies` rows skipped) [O] and the money line 0x5d7c30: the
+money held, then `<green>+N</green>` with the building's daily income
+(TreasuresGenerator 0x724bd0(0): `per_day` with the kingdom's bonus) [O];
+the real castle showed "+50" [R], the port "5000+50" (the green markup is
+not coloured in that caption yet).
+
+## Building windows (`bpanels.rs`)
+
+The building buttons open the game's windows instead of the old one-click
+actions; all pages are filled every frame from the world [O, exe-decomp
+ev_9aafb6b411f7bd09c1e4f4b31e51c855a5c83c6e4214b91b5f92cf9f66ac2f97;
+GraveyardPanel vftable 0x8a18bc
+ev_b69a7022b48449c0e53a1b670ccd90a2a01ef087a3682afa36757d872198114c,
+ev_e756e26005e970df39a90bce4b6289fc3f1f3c00597f97649d90f2acf20fefc1].
+
+* **Graveyard** (GraveyardPanel ctor 0x5c9320, refresh 0x5c95c0): the
+  player's dead heroes in `greveyard_LIST` (TMP_LIST_UNIT48, selection
+  TMP_SELECT_QUEST); sort 1 (by price, 0x5cace0) by default, 0 by raw id
+  (`GraveyardSortByRawId/Cost`); the selection is kept within the rows and
+  is -1 when empty. Row 0x46d330: `obj_name`, `obj_icon`, `obj_level`,
+  `obj_money` green when affordable else red, `obj_text`
+  `#uiGaveUserAction` / `#uiGaveUserActionGold`. `BUT_holy_res` is active
+  iff the treasury covers the price (0x5c8fb0); it sends
+  RessurectHeroUserAction (0x5c9400) as Command::Resurrect. G and the
+  graveyard's button open it; Escape and `GraveyardClose` close it.
+* **Party** (PartyControl 0x4619e0, open 0x5b5ad0, refresh 0x5b5180): the
+  tavern's candidates (0x5b4da0, raw-id order) in the TMP_LIST_INDEX pool;
+  the chosen in `comander_party_selected_LIST` (the first, the leader) and
+  `party_selected_LIST2`. Ok is active iff casting, more than one slot
+  filled and the treasury covers the party cost; Rnd iff casting with a free
+  slot and candidates; Clear iff members. The hint (0x5b3e40):
+  `#uiPartyAddLeader`, `#uiPartyOpen`, `#uiPartyAddHero`, then
+  `#uiGatherPartyCost`. Buttons map to Commands 40-48 (AddPartyMember,
+  RandomFillParty, ApproveParty ok/cancel, ...).
+* **Hall of Lords** (0x5bfc10): `select_lord_LIST` rows 0x46cf60 from the
+  lord offers (0x4da110), `BUT_select_lord` reset on refill;
+  `SummonSelectedLord` sends Command::SummonLord.
+* **Flag list** (FlagListPanel ctor 0x728330, open 0x728760, fill
+  0x728440): for the selected flag (fear and kind 4 skipped) the title
+  `#uiFlag*_hint` (table 0xa0ba7c: attack, protect, fear, explore) and icon
+  `m2_but_flag_*_h` (0xa0ba8c)
+  [ev_75531952df9559ed0c722c9b59f08835efc3702dd2aee84567bfdc1dd3eeafbf,
+  ev_0b6d092ebb96c7b7f17f9441bf74e8a1ce3c53b18aa951cc0a0a43f69415a4c2];
+  `FLAG_LIST_heroes` the heroes following the flag (row 0x46da40 without
+  money); a row selects the hero.
+* **Production** (rows 0x5af5a0): `img_product` and
+  `bar_production_value` for the order in progress, `LIST_production`
+  (TMP_LIST_SMALL_ICON) the queued ones (`obj_icon`, `tag`). A double click
+  sends DeleteProductionRequestUserAction (ctor 0x636060: refund request
+  +0x54 via 0x656080, erase 0x5b0a30) as the new Command 60
+  `CancelProduction { building, index }` (MP: the building's owner only).
+  The refund is the shop's current price of the hire or research [I: the
+  game refunds the stored price; the port keeps no price per order so the
+  save layout stays at STATE_VERSION 13].
+
+Not done: the party window's drag and drop, the graveyard's 3-D portrait,
+the lords' descriptions page.
+
+## Minimap (MinimapPanel, `hud.rs`)
+
+Draw 0x5e1db0 [O]: `minimap.dds` over `PANEL_minimap`, then, with the fog
+on, the render fog map stretched over it with the blend `2 * src * dst`
+(0x5e1380). The recording shows unexplored ground black and explored ground
+bright yellow with the terrain's grain [R, real single_01 grab b11], which
+fits a fog texel of colour (f, f, 0) [I]; the port composes that on the CPU
+every frame (`fog_minimap`). Signs (0x5e1940): a building
+`SIGN_MINIMAP_BUILD`, a unit `SIGN_MINIMAP_HERO`, a flag
+`SIGN_MINIMAP_FLAG`, 12 x 12 px and a unit's 5 x 5 (0x9be4d8 / 0x9be4e0,
+ev_f7e5d354d7856b31d670fe55ebb7d423017f6061af9e1b9b20437ebdbece7cc1),
+tinted with the nation colour (0x465ea0, default 0xff00ffff), hidden while
+fogged. The camera's ground footprint (screen corners (-1, 1), (1, 1),
+(1, -1), (-1, -1) picked by 0x434de0) is a 0x2affff00 quad with four edge
+lines (0x766840; edge colour not traced, 0x80ffff00 [I]). Not done:
+signals and pings (MinimapCircleSignal 0x4d9040), zone signs (0x5e17b0,
+grey 0xff808080), unit dot colours (the real heroes' dots were orange [R]).
+
 ## Tool tips and the hint panel
 
 GUI::HintWindow (ctor 0x7ed780): the `HINT` layout with `hint_text`, for a
@@ -158,9 +251,16 @@ rest in `LIST_quest`; active first [R]. Rows: `quest_name`,
 `quest_name_color` `GUI_QUEST_STATUS_ACTIVE/COMPLETE/FAILED`,
 `quest_status_icon` `ICON_QUEST_STATUS_*`, hint `#uiQuestStatus*` [R]. The
 picked quest: `quest_name`, `quest_status_text`, `quest_status_color`,
-`quest_text` (description), `quest_counter_text` [R]. Not done: the
-counter's remaining value (`quest_counter_remain`, its tags/days/raws
-counter), the focus button.
+`quest_text` (description), `quest_counter_text` [R]. The counter
+(0x609b60): `quest_counter_visible` while the quest has a ScriptCounter
+(quest +0xf0, made from `Counter_type` by 0x6694f0,
+ev_f653dfa41abaa41b398876b08604052c3d98a5309ea270e8d6bc594acc79e773,
+ev_f65f90676893baa0cf01c52a273b6277d7144445dd0809eb7e9bd1d7cd185976),
+`quest_counter_remain` its remaining value: TagsScriptCounter vtable
+0x8be868 slot 0x1c = 0x706270, `count - current` within `[0, count]`, the
+current (0x705e00) the entities with the tag, units only while alive
+[O, ev_adf650cdce745d74ac9c9d1e85cc6c83a10033837099ec1fa7287e221300626d].
+Not done: days and raw counters, the focus button.
 
 ## Options (`options.rs`, `optionswin.rs`)
 

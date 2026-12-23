@@ -138,6 +138,7 @@ impl World {
             | Command::RandomFillParty { tavern }
             | Command::ApproveParty { tavern, .. } => owns(self, tavern),
             Command::SummonLord { hall, .. } => owns(self, hall),
+            Command::CancelProduction { building, .. } => owns(self, building),
         };
         if !ok {
             return;
