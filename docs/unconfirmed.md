@@ -34,7 +34,7 @@ output. Rebuild the open list with a grep for `[unconfirmed]` and `[I]` over `do
 | docs/gameplay.md:1376 | confirmed [O] | ev_cc1e539028dc0f6a562efb5a3080c69381f5e18660e7645f6ac248aaee1552df | tag "hero" |
 | docs/simulation.md:1100 | corrected (wording) | exe-decomp 0x50d520 | +0x21 is can_interact, not in_building (untagged wording fix) |
 | docs/missions.md:118 | confirmed [O] | ev_3f09fcbab6c3e660f57011fd9b1de98f653e078bf1333ec23ec66379fb8da6e7 | << = less than; port compare() matches |
-| docs/gameplay.md:2903 | still open [U] | ev_83ddaa40ab4cc014e51e8ad8df9a0eac4ceed489baa931fab74a51ad6b0447db | hire not via 0x582b90 in recordings; RecruitHeroUserAction path untraced |
+| docs/gameplay.md:2903 | settled [R] | oracle_shop (shop-shoprun-7244) | 52 recorded hires via RecruitHeroUserAction → 0x57d390: treasury paid, guild not credited |
 | docs/gameplay.md:2281 | confirmed [O] | ev_89853dee + base-decomp 0x1000cbc0 | atoi (hex prefix) |
 | docs/gameplay.md:2328 | confirmed [O] | ev_90bd72018baa429972c80cd78ca5e348bcdf540615181940278a17de088e73eb | 0x6ad106 unconditional |
 | docs/gameplay.md:2649 | confirmed [O] | ev_a289a48a5f265927dbe43030e14c98110e094e4d090770f4265ce771e009732b | no string |
@@ -108,7 +108,7 @@ Why the items are still open, by area:
 | docs/gameplay.md:2834 | Hero mana (Game::Mana, vt 0x89af5c) | I | skipped (other agent: 6.19/7.5/7.4.2) | ([I] the HealthPotion rule 0x6506e0 on the Mana bounds; the ManaPotion |
 | docs/gameplay.md:2878 | 7.2.1 Loading `set/trading/shops.set` [O] | I | open | - `LoadGlobalTradingSettings` 0x587940 (wrapper 0x588070, path 0x57b390) clears the `ShopsVector` and runs the generic DDA vector loader (`xDda::xService::Lo... |
 | docs/gameplay.md:2900 | 7.2.3 Purchase transaction (`EntitySeller` order making 0x58 | I | open | 2. The payer pays with the throwing Pay (0x4b13d0) [O]; the payer keeper is lost in the decompile (ECX): heroes pay from their personal card (taxes section, ... |
-| docs/gameplay.md:2903 | 7.2.3 Purchase transaction (`EntitySeller` order making 0x58 | I | open | - [I] Hero hiring therefore costs the kingdom without crediting the guild. Checked against the hire recordings (pid 35784, 46 Kingdom Bot hires): none of the... |
+| docs/gameplay.md:2903 | 7.2.3 Purchase transaction (`EntitySeller` order making 0x58 | R | settled | - [I] Hero hiring therefore costs the kingdom without crediting the guild. Checked against the hire recordings (pid 35784, 46 Kingdom Bot hires): none of the... |
 | docs/gameplay.md:2922 | 7.2.4 Constants | unconfirmed | open | REA evidence: exe-decomp 0x4ce130.c (count 0x538110(+0x190, kingdom), `Scale(1/coef)` then AddAll, RoundTo(10.0)), 0x4cd430.c (recruit cost 0x449670 of entit... |
 | docs/gameplay.md:3134 | 7.3.12 Unknowns | I | open | - [I] Merging several `Unit` / `Building` blocks of one def in order. |
 | docs/gameplay.md:3136 | 7.3.12 Unknowns | unconfirmed | open | REA evidence (7.3): exe-decomp 0x718280.c (cards +0x44 then +0x48, `a*0.5` to both, keeper +0x20 vt+0x10), 0x716400.c, 0x716590.c (sos 0x3f400000 at +0x24, +... |

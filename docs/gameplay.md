@@ -2895,12 +2895,13 @@ REA evidence: exe-decomp 0x4b1070.c, 0x4b1130.c, 0x4b1150.c, 0x4b1170.c, 0x4b122
 - **Inventions** (0x444bf0): the invention definition's cost (lookup 0x4793c0), zero keeper if none.
 - **Party gathering** (0x5b4300, UI 0x5b5180): allowed when `money >= m2PartyGatherCost`, then `Add(money, -cost)`.
 
-#### 7.2.3 Purchase transaction (`EntitySeller` order making 0x582b90 and its template copies 0x4fe980..0x4ff8e0) [O]
+#### 7.2.3 Purchase transaction (`EntitySeller` order making 0x582b90, its copies 0x57d390 / 0x57d620 / 0x57d8b0 and the Purchaser's 0x4fe980..0x4ff8e0) [O, R]
+The function exists in several identical copies: 0x582b90 (rest and other direct orders), 0x57d390 / 0x57d620 / 0x57d8b0 (called from the queued order action's ctor 0x57cdf0, which the user actions and the Kingdom Bot go through: hero hires and research), and the seven Purchaser copies 0x4fe980 (armour), 0x4fec10 (weapon), 0x4feea0 (action), 0x4ff130 (artefact), 0x4ff3c0 (enchant), 0x4ff650 (potion), 0x4ff8e0 (elixir) that 0x4fb9a0 picks by commodity type. Arguments: commodity tag, type, payer keeper, ?, buying entity.
 1. Find the commodity (0x58a8f0) and take its price `GetCost(kingdom)`.
-2. The payer pays with the throwing Pay (0x4b13d0) [O]; the payer keeper is lost in the decompile (ECX): heroes pay from their personal card (taxes section, [O] there), the kingdom from its treasury [I].
-3. For every commodity type except `units` (hero hiring), the seller building's cash machine account 0 (Building +0x7c, vtable +0x18(0)) receives the same price (AddAll 0x4b1380); the tax collector later carries it to the treasury.
+2. The payer pays with the throwing Pay (0x4b13d0): the kingdom treasury for hires and research, the hero's personal cash card (0x718080, card +0x20) for purchases [R].
+3. When the order has a **buying entity** (the fifth argument, a hero; `cmp [esp+0x68], 0` at 0x582c65 / 0x57d6f5, asm ev_83ddaa40ab4cc014e51e8ad8df9a0eac4ceed489baa931fab74a51ad6b0447db and ev_cab2e80ff56520ae8319d11796d7da4efb1fd8e4dc6ee931d7762b99907d1759; the decompiler shows it as a test of the type), the seller building's cash machine account 0 (Building +0x7c, vtable +0x18(0)) receives the same price (AddAll 0x4b1380); the tax collector later carries it to the treasury. The kingdom's own orders pass no buyer and credit nothing. (Earlier text here said "every type except units"; the recording disproved it: research orders, type 3, credit nothing either. `prices::pay_order` now takes the buyer flag.)
 4. A `TradeOrderWithCallback` is created (0x589400) with the payer keeper id (+0x20) and an order id, and queued in the seller's per-type queue (EntitySeller + type*0xc + 0x24); the first order of a queue starts at once. Production and delivery belong to the buildings part.
-- [I] Hero hiring therefore costs the kingdom without crediting the guild. Checked against the hire recordings (pid 35784, 46 Kingdom Bot hires): none of them went through 0x582b90 (all 90 recorded 0x582b90 orders are type 8, rest). The bot (0x673c10) and the UI hire through `Game::Ui::RecruitHeroUserAction` (ctor 0x636300) and `ApplyUserAction`; that action's payment path is not traced [U] (MCP procedure_assembly 0x582b90 ev_83ddaa40ab4cc014e51e8ad8df9a0eac4ceed489baa931fab74a51ad6b0447db). [U] For a castle seller, account 0 is the kingdom treasury itself (castle cash machine), which would refund a building bought there; whether building purchases go through this path (or through the separate UI path 0x464510 "Not enough treasure to buy this building") needs a recording.
+- [R] Hero hiring therefore costs the kingdom without crediting the guild; so does research. Path: RecruitHeroUserAction (vt 0x8abc9c ev_a3897e901429062a65156e61da5f7a84d797e3a4663c4dfdb8f3abafb0cc8583, ctor 0x636300, execute slot 3 0x636560) checks with 0x58a9f0 (CanPay of the price) and queues 0x57eec0 -> 0x57edd0 -> order action 0x57cdf0 -> 0x57d390, which pays (stack of the treasury Pay in a Frida probe: 0x57d688 / 0x57d3f8 -> 0x57cfa2 / 0x57cf4b -> 0x57ee2c). [U] For a castle seller, account 0 is the kingdom treasury itself (castle cash machine), which would refund a building bought there; whether building purchases go through this path (or through the separate UI path 0x464510 "Not enough treasure to buy this building") needs a recording.
 - [O] UI pre-check (0x461470, "Can't buy hero ... Not enogh treasure."): `kingdom.CanPay(GetCost(kingdom))`, then a user action (0x5aee20 → `Game::ApplyUserAction`) carries the purchase, so it runs in the synced turn.
 - [U] Cancel/fail refunds (`TradeOrderCallback` and the Buy*OrderCallback classes) were not traced.
 
@@ -3227,7 +3228,7 @@ store (`st()`); float to int truncates (`fistp` with chop, `_ftol2`).
   mks_gnomes_house1/2 50, mill 50, mks_mill 50, peasant_house1 50,
   peasant_house2 30, statue_1 0, mks_statue 0. Map instances may override
   (tutorial castle 20).
-- The world (`World::new_day`) pays per_day money with the owner kingdom's bonus (`income_with_bonus`, rounded once) and skips buildings under construction; `World::set_income_bonus` sets +0x40564 / +0x40568 for the bonus spell or the `moneypercent` atom (0x7250b0, which looks up the kingdom by name and calls 0x656860) [O static; the bonus path is not oracle-checked: no recorded income had a bonus].
+- The world (`World::new_day`) pays per_day money with the owner kingdom's bonus (`income_with_bonus`, rounded once) and skips buildings under construction; `World::set_income_bonus` sets +0x40564 / +0x40568 for the bonus spell or the `moneypercent` atom (0x7250b0, which looks up the kingdom by name and calls 0x656860) [O static; R: `oracle_shop` replays one SetIncomeBonus from the console atom `m2CheatMoneyGenaratorMulti "player" 50 100000` (vt slot ev_576b19126baaadc0eb983549f05c36026b02ae3a1e998edb6e253a4033ca20d6; deadline `now + 100,000,000`) and 796 daily incomes 0x724c00 that ran with the bonus (70 without), the GetIncomeBonus fields before and after and the keeper Adds bit for bit: `income_with_bonus` then one f32 store].
 - [O] No other per-day money: temples and markets earn only through this
   generator and their cash machines. KingdomStatistic 0x676090 counts days and
   positive money deltas (statistics only [I]).
@@ -3441,8 +3442,16 @@ call on Majesty2.exe (sha256 76655838…).
 - HealthPotion use 0x6506e0 [O ev_efbf4435f155e02c561268277c7f551afe1821fae31e6700920e213dd457c01a]:
   plays `use_health_potion` at `head_fx_point`, leaves the inventory (0x648640) and calls
   Health::SetValue 0x56d260 with `((cur / max) * 100 + effect) * max * 0.01` (x87 until the
-  f32 argument). `items::potion_health`. A ManaPotion is drunk by the mana reflex with the same
-  rule on the Mana bounds ([I], `World::drink_mana_potion`, see §6.19).
+  f32 argument). Both constants are f32 in memory: `fmul [0x880a30]` (100.0) and
+  `fmul [0x881a90]` = f32(0.01) = 0.0099999998 (asm
+  ev_16942860b21ae3ec7dd384b289d98e9c949ee59d7ecdf2c4538898c4074130d9); the port used the
+  double 0.01 and is fixed (`items::potion_health`). The effect is read from the bottle at
+  +0x114. ManaPotion use 0x64f900 is the same code on the Mana extender, calling 0x5694d0
+  (`World::drink_mana_potion`). [R: 29 drinks (24 health, 5 mana) match the
+  SetValue argument and the value after bit for bit; with the double 0.01, 2 of the first 15
+  are one ulp off.] Potions bought in a shop carry the bottles.set effect (50 health, 25 mana);
+  every potion that reached an inventory outside a purchase (a newly hired hero, after a rest
+  order) had effect 0 at +0x114 and drinking it changed nothing [R; their source is not traced].
 
 #### 7.5.5 Upgrade bonuses
 - Built 0x53b720 [O ev_41b237b9f37cd8b96897bcf62375b901fd7f27a8e01aa9d5d046be1894896e33]
@@ -3456,18 +3465,40 @@ call on Majesty2.exe (sha256 76655838…).
   `tower_guard_attack`. The port appends upgrade-only actions to the def's action list
   switched off (`DefData::actions_on`) and flips `Fighter::active` when the level is built
   (`World::upgrade_built`, called from construction). [O; world test
-  `install_upgrades_add_actions_and_income`]
+  `install_upgrades_add_actions_and_income`; R: 4 per-day adds 0x724880(kind 0, f32 money)
+  recorded after the Kingdom Bot's upgrades (castle 50 + 75 = 125, 125 + 150 = 275; market 250 + 125 = 375, 375 + 225 = 600)
+  match `f32(per_day + money)`, each amount an upgrade slot's `money` in the defs]
 
 #### 7.5.6 Checked against the real game
 `crates/m2-game/tests/oracle_items.rs` (`M2_COMBAT_RECORDING`) replays the five combat
 recordings with every unit wearing its def items: **1873 hits match raw damage and damage
 bit for bit** (before: 1277), including all 382 guard, guard_veteran and tower_guard hits and
 all 236 hits on armoured heroes. The other 22 hits lack the attacker's random stat block in
-the record. Purchases, potions and upgrade bonuses are REA static only: no recording of a
-purchase exists yet (driving research in a hidden game copy needs the UI action path).
+the record.
+
+`crates/m2-game/tests/oracle_shop.rs` (`M2_SHOP_RECORDING`, recorder
+`tools/oracle/record_shop.js`) replays a hidden single_01 game with the Kingdom Bot building,
+hiring and researching (`m2SetPlayerGold`, `m2KingdomAI 1`, `m2SetGameSpeed 4`) and rats
+spawned for the heroes to earn gold. Everything matched bit for bit once the two fixes above
+were in (seller credit by buyer, f32 0.01 in potions); the counts are in 8.0. Every hero order
+logs the hero, the commodity tag, the payer card and the shop account before and after: the
+price is the shops.set cost (potions 20, actions 5, artefacts 300, enchants 100) or the
+decour weapon / armour cost, the purse loses it and the shop's account 0 gains it. The Purchaser's needs order (0x4fbce0) is re-sorted
+with `Purchaser::sort_needs` and the hero's PurchaseManager from the defs and matches every
+call. Not checked: which weapon / armour / offer the hero picks (0x4fad90 and the 0x4fbf00
+cases; the recorder logs the choice but the test does not re-run it) and the delivery
+callbacks; they remain [O] only.
 
 #### 7.5.7 Open questions
 - [U] Elixirs, artefacts and enchants in the world (perks from items; spells/research work).
+  What the game buys for them [O ev_b5873e90961d3e1389720479268512501ac48e52205e5535e9ae434e7867cafd,
+  the 0x4fbf00 cases]: action (category 0xb) = the first affordable offer that 0x70c7b0 accepts
+  for the hero's ActionManager; artefact (0xd) = the first affordable one the hero does not
+  already carry (Artefact +0x114 against the offer +0x18c); enchants (all four types share
+  category 0xe) = the first affordable one not already carried; elixirs (0xc) = the first
+  affordable offer whose perk resolves to the needed elixir type. Recorded [R]: heroes bought
+  94 actions, 37 artefacts and 15 enchants (prices and payment checked); the port's
+  `purchase_offer` still skips these four needs.
 - [U] HeroBehaviour's buy cadence and which shop it walks to first (the port takes the nearest
   own shop with an offer).
 - [I] Weapons merged by name across decour copies (no conflicting weapon in the install).
@@ -3501,7 +3532,8 @@ Recorded on single_01 in one hidden game (Majesty2.exe at its image base, scene.
 | Duty, taxes, days, income (7.3.5-7.3.7, 8.5.2, 8.5.3) | `oracle_duty` (`M2_DUTY_RECORDING`) | 537 duty payments through BuildingLogic 0x4319f0 (238 into the castle treasury, 206 into building accounts, 93 refused); 777 tax collections 0x431a30 (283 collected, 494 refused); 46 day-counter steps 0x677a90; 256 daily incomes 0x724c00 with the keeper Adds (233 building accounts, 23 the kingdom) | income with a kingdom bonus (all 256 had none) |
 | Protect and explore bounties (5.4.3, 7.4.4) | `oracle_flags` (`M2_FLAGS_RECORDING`) | 11 protect day ticks 0x597d10 (per-day share, split 0x597280 among 1 to 9 heroes, prize left, days), 3 of them the last day; 7 explore rewards 0x59a670 and 4 repeated completions | a protect day with no hero on guard after the split fix (one earlier run had one; it kept the prize) |
 | Repairs, fires, upgrades (6.5, 6.7, 8.4) | `oracle_repair` (`M2_REPAIR_RECORDING`) | 14,441 Health Adds 0x443070 (6,849 peasant repair amounts, 117 locked); 35,989 magic-construction stores; 30,797 fire-threshold calls 0x547320 (92 starts, 40 stops, 9,303 clears); 11 upgrade starts 0x53bcf0 | 12 Adds where a hero drank a potion inside the damage event (skipped); the draws inside a fire start (none of the 92 drew) |
-| Hiring (6.18, 7.2.3, 8.4.3) | `oracle_hire` (`M2_HIRE_RECORDING`) | 9 hero hires 0x5862a0 against shops.set (cost, time); 1,248 trade progress steps 0x44b000; 324 placements 0x421ac0 (facing, draws, 76 pushed out, whole placement) | the hero price payment (the 31 orders through 0x582b90 were all free; not re-run for the flags work); progress steps of commodities with another time getter (8,006, vt+0x14 = 0x444bd0) |
+| Hiring (6.18, 7.2.3, 8.4.3) | `oracle_hire` (`M2_HIRE_RECORDING`) | 9 hero hires 0x5862a0 against shops.set (cost, time); 1,248 trade progress steps 0x44b000; 324 placements 0x421ac0 (facing, draws, 76 pushed out, whole placement) | (the hero price payment: see oracle_shop below; hires go through 0x57d390, not 0x582b90); progress steps of commodities with another time getter (8,006, vt+0x14 = 0x444bd0) |
+| Shop, potions, hire fee, upgrade income, income bonus (7.2.3, 7.4.1, 7.5.4-7.5.6) | `oracle_shop` (`M2_SHOP_RECORDING`) | 52 paid hero hires (Kingdom Bot, 0x57d390: 100-700 = shops.set cost, treasury paid, guild not credited); 38 research orders (0x57d620, invention price, nothing credited); 87 rest orders; hero purchases with the purse and shop account bit for bit: 289 potions, 94 actions, 43 armour, 41 weapons, 37 artefacts, 15 enchants; 12,433 Purchaser needs orders (`sort_needs`); 29 potion drinks (24 health, 5 mana); 1 income bonus set and 796 daily incomes with the 50 % bonus (70 without); 4 upgrade per-day adds | which offer a hero picks; delivery callbacks; 57 early incomes and 82 early orders lack fields added later |
 | Walker area cost (2) | `record_areas.js` walker mode | none: no walker call in a running mission (docs/simulation.md 3.6) | all of it |
 | Network edits (docs/simulation.md 3.5) | `oracle_netedit` in m2-sim (`M2_NETEDIT_RECORDING`, `;`) | 1,442 obstacle inserts, 992 removals, 68 queue applies, 37 terrain changes, 176 block rebuilds (whole network); walker probes: 0 of 1,746 area costs with a walker | the cached box of actor polygons (14 ranges taken from the record); what re-inserts map zones in play |
 

@@ -71,6 +71,7 @@ other windows.
     | `record_flags.js` | protect bounty day ticks (share, split, prize left), explore bounty completion | `oracle_flags` (`M2_FLAGS_RECORDING`) |
     | `record_repair.js` | health adds (peasant repair, damage), magic construction regrowth, fire thresholds, upgrade start | `oracle_repair` (`M2_REPAIR_RECORDING`) |
     | `record_hire.js` | seller order payment, trade progress, hero hire completion, spawn placement and push-out | `oracle_hire` (`M2_HIRE_RECORDING`) |
+    | `record_shop.js` | every order copy (0x582b90, the queued 0x57d390 / 0x57d620 / 0x57d8b0, the Purchaser's 0x4fe980..0x4ff8e0) with tag, price, buyer, payer and seller account before and after; Purchaser needs order and choice; inventory adds and removes; health and mana potion drinks; income bonus set and daily income with the bonus; upgrade per-day adds | `oracle_shop` (`M2_SHOP_RECORDING`, `;`) |
     | `record_netedit.js` | path network edits: obstacle inserts and removals, the rebuild queue and its applies, block rebuilds, terrain changes, disables; every 5 s, walker probes (eHandle(entity) by caller, PassageCost with a walker, the walker IsPassable/Try paths) | `oracle_netedit` in m2-sim (`M2_NETEDIT_RECORDING`, `;`) |
 
     `record_areas.js` has a walker mode: create the empty file
@@ -93,7 +94,9 @@ other windows.
     example `m2SpawnCrowd "hero_warrior" "player" 3` adds heroes, and
     `m2SetPlayerGold 20000` then `m2KingdomAI 1` start the Kingdom Bot, which
     builds, hires and places flags (that drives the place finder, prices,
-    payments and flag payouts).
+    payments and flag payouts). A line `wait N` waits N frames before the next
+    command; `m2SetGameSpeed 4` speeds the hidden game up, and
+    `m2CheatMoneyGenaratorMulti "player" 50 100000` sets a 50 % income bonus.
 
 Scripts log to files in the temp folder (`m2oracle-*.log`, `*.jsonl`).
 Calls into the game run from the main thread's message loop (`GetMessageA`

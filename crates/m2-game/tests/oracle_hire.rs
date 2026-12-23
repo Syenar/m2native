@@ -54,7 +54,9 @@ fn hire_matches_recording() {
                 let mut payer = tr(&v["payer"]);
                 let price = tr(&v["price"]);
                 let mut acc = v.get("acc").map(tr);
-                pay_order(&mut payer, &price, ty, acc.as_mut().map(|a| a as &mut dyn Keeper)).expect("recorded orders were paid");
+                // record_hire.js does not log the buyer argument; its orders were all
+                // hero rest orders, which have one, so a non-unit order has a buyer.
+                pay_order(&mut payer, &price, ty != CommodityType::Units, acc.as_mut().map(|a| a as &mut dyn Keeper)).expect("recorded orders were paid");
                 assert_eq!(bits(&payer), want(&v["payer1"]), "line {line}: payer after ({v})");
                 if let Some(a) = &acc {
                     assert_eq!(bits(a), want(&v["acc1"]), "line {line}: seller account after ({v})");
