@@ -55,6 +55,7 @@ mod saves;
 mod visuals;
 mod sound;
 mod stats;
+mod launcher;
 mod waiting;
 mod world;
 
@@ -90,6 +91,9 @@ const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--wind
 struct Opts {
     game: Option<PathBuf>,
     edition: Edition,
+    /// `--expansion` was given (else the launcher asks when an expansion
+    /// is installed).
+    edition_set: bool,
     map: Option<String>,
     shot: Option<String>,
     ticks: u32,
@@ -170,6 +174,7 @@ fn parse() -> Result<Opts> {
     let mut o = Opts {
         game: None,
         edition: Edition::Base,
+        edition_set: false,
         map: None,
         shot: None,
         ticks: 0,
@@ -209,7 +214,10 @@ fn parse() -> Result<Opts> {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--game" => o.game = Some(args.next().context("--game DIR")?.into()),
-            "--expansion" => o.edition = Edition::Expansion(args.next().context("--expansion N")?.parse()?),
+            "--expansion" => {
+                o.edition = Edition::Expansion(args.next().context("--expansion N")?.parse()?);
+                o.edition_set = true;
+            }
             "--map" => o.map = Some(args.next().context("--map NAME")?),
             "--shot" => o.shot = Some(args.next().context("--shot OUT.png")?),
             "--ticks" => o.ticks = args.next().context("--ticks N")?.parse()?,
@@ -387,8 +395,13 @@ fn main() -> Result<()> {
             o.size = r;
         }
     }
+    // The original's launcher (0x40e4f0) asks for the edition when an
+    // expansion is installed; `--expansion` or `--map` skip it.
+    let launcher = (!o.edition_set && o.map.is_none()).then(|| launcher::Launcher::new(&game)).flatten();
     let el = EventLoop::new()?;
     let mut app = App {
+        game: game.clone(),
+        launcher: launcher.map(Box::new),
         instance: Some(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())),
         gfx: None,
         screen: Screen::Start,
@@ -837,6 +850,21 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             game.world.treasury(game.world.player),
             game.world.hash()
         );
+    } else if o.menu.eq_ignore_ascii_case("LAUNCHER") {
+        // `--menu LAUNCHER [--cursor X,Y]`: the edition chooser.
+        let game = o.game.clone().or_else(default_install).context("install")?;
+        let mut l = launcher::Launcher::new(&game).context("no expansion installed: no launcher")?;
+        for (k, img) in l.images() {
+            gui.store.images.insert(k.clone(), img.clone());
+        }
+        if let Some((x, y)) = o.cursor {
+            l.input((w as i32, h as i32), Input::Move { x, y });
+        }
+        let list = l.draw((w as i32, h as i32));
+        painter.paint(&list, &gui.store);
+        let mut enc = device.create_command_encoder(&Default::default());
+        painter.render(&mut enc, &view, fmt, Some(wgpu::Color::BLACK));
+        queue.submit([enc.finish()]);
     } else if o.menu.eq_ignore_ascii_case("LOADING_SCR") {
         // `--menu LOADING_SCR [--map M]`: the loading screen of a mission,
         // loaded (Start shown) after `--ticks` frames of 40 ms.
@@ -947,9 +975,15 @@ enum Screen {
     /// Load this on the next frame (the menu stays on screen meanwhile).
     Loading(Menu, Launch),
     Game(Box<Game>, Box<Renderer>),
+    /// The edition chooser before the main menu (launcher.rs).
+    Launcher(Box<launcher::Launcher>),
 }
 
 struct App {
+    /// The install, for mounting the edition the launcher picks.
+    game: PathBuf,
+    /// The launcher until the window opens.
+    launcher: Option<Box<launcher::Launcher>>,
     instance: Option<wgpu::Instance>,
     gfx: Option<Gfx>,
     screen: Screen,
@@ -1467,6 +1501,14 @@ impl App {
                 return;
             }
         }
+        if let Screen::Launcher(l) = &mut self.screen {
+            match l.input((w as i32, h as i32), input) {
+                Some(launcher::Pick::Edition(e)) => self.start_edition(e),
+                Some(launcher::Pick::Quit) => self.screen = Screen::Start,
+                None => {}
+            }
+            return;
+        }
         match &mut self.screen {
             Screen::Menu(m) => {
                 let (evs, act) = m.input(&mut self.gui, &self.vfs, input);
@@ -1606,7 +1648,7 @@ impl App {
                     n.close();
                 }
             }
-            Screen::Start => {}
+            Screen::Start | Screen::Launcher(_) => {}
         }
         self.screen = Screen::Start;
     }
@@ -1647,6 +1689,40 @@ impl App {
             Some(m) => Screen::Menu(m),
             None => Screen::Start,
         };
+    }
+
+    /// The launcher's pick: mount that edition, load its interface and
+    /// options, and open the main menu.
+    fn start_edition(&mut self, e: Edition) {
+        let vfs = match Vfs::mount_install(&self.game, e) {
+            Ok(v) => Arc::new(v),
+            Err(err) => {
+                eprintln!("mounting {e:?}: {err:#}");
+                self.screen = Screen::Start;
+                return;
+            }
+        };
+        let gui = match Gui::load(&vfs) {
+            Ok(g) => g,
+            Err(err) => {
+                eprintln!("loading the interface: {err:#}");
+                self.screen = Screen::Start;
+                return;
+            }
+        };
+        self.opts.edition = e;
+        self.vfs = vfs;
+        self.gui = gui;
+        self.settings = options::Settings::load(&self.vfs, &self.store.profile);
+        if self.audio.is_some() {
+            self.audio = audio::Audio::new(self.vfs.clone());
+            if let Some(a) = &self.audio {
+                a.apply_options(&self.settings.audio());
+            }
+        }
+        let name = self.opts.menu.clone();
+        self.screen = self.open_menu(&name).map(Screen::Menu).unwrap_or(Screen::Start);
+        self.frame_at = std::time::Instant::now();
     }
 
     fn redraw(&mut self) {
@@ -1824,6 +1900,13 @@ impl App {
                 g.painter.render(&mut enc, &view, g.config.format, None);
                 g.queue.submit([enc.finish()]);
             }
+            Screen::Launcher(l) => {
+                let list = l.draw((w as i32, h as i32));
+                g.painter.paint(&list, &self.gui.store);
+                let mut enc = g.device.create_command_encoder(&Default::default());
+                g.painter.render(&mut enc, &view, g.config.format, Some(wgpu::Color::BLACK));
+                g.queue.submit([enc.finish()]);
+            }
             Screen::Start => {}
         }
         if let Some(a) = &self.audio {
@@ -1874,6 +1957,14 @@ impl ApplicationHandler for App {
         surface.configure(&g.device, &config);
         let painter = UiPainter::new(g.device.clone(), g.queue.clone());
         self.gfx = Some(Gfx { window, surface, config, device: g.device, queue: g.queue, painter, gamma, caps });
+        if let Some(l) = self.launcher.take() {
+            for (k, img) in l.images() {
+                self.gui.store.images.insert(k.clone(), img.clone());
+            }
+            self.screen = Screen::Launcher(l);
+            self.frame_at = std::time::Instant::now();
+            return;
+        }
         let next = match self.opts.map.clone() {
             // `--map` goes straight into the mission.
             Some(map) => self.load_game(&Launch::Map { map, campaign: None }),
@@ -1916,7 +2007,7 @@ impl ApplicationHandler for App {
                             d.resize(w, h);
                         }
                     }
-                    Screen::Start => {}
+                    Screen::Start | Screen::Launcher(_) => {}
                 }
                 g.window.request_redraw();
             }
