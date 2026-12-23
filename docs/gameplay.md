@@ -3040,8 +3040,10 @@ Traced with REA (decompile-all output and live `procedure_pseudo_code` /
   minus Potion (43) → potion 0x413d50, else artefact 0x414880. When the
   item function gives nothing: `(s >> 8) % m2ChestRandomGold + 1` gold
   (GiveMoney 0x718280) and the `m2RandomChestGoldFX` effect [O].
-  [R] the first draw picks the item function in every recorded pickup
-  (counts in §8.0 / the test output).
+  [R] 2 of 2 recorded pickups: the first draw picked the item function
+  (potion both times), the potion made exactly one draw and gave the
+  bottle. After the item the game makes 4 more draws (the pickup effect
+  spawn) that the port does not make [I].
   Armour 0x414b00: a grade g by Armour1/2 (50/30), the armour offered is
   g + 1, given only above the worn grade [O]. Potion 0x413d50: health or
   mana by a draw, only when the Purchaser's limit for that type is ≥ 1 and
@@ -3097,6 +3099,12 @@ CastingTask vtable ev_500065ce204e72f5250f11d21643065263607bfe6008ab8efebe1d0413
   out of buildings; per party a Periodic m2Party_UpdatePeriod (0.8 s, the
   first poll draws its phase): followers ≥ 15 m from the leader speed ×1.5,
   ≤ 10 m back to normal (0x4eaf00 / 0x4eaf30) [O].
+  [R] one Kingdom-Bot party on single_01 (record_heroes.js, 4 members):
+  the first poll 13 ms after the approve, the second 447 ms later, then
+  every 800 ms (±10 ms of quant rounding) for 51 calls; the game calls
+  0x4eaf00/0x4eaf30 for every follower at every poll and the flag at +4
+  makes repeats no-ops, which the port's `fast` flag reproduces. The
+  synced shuffle 0x5b6fe0 matched 2 of 2 recorded shuffles bit-exact.
 * The leader enters a building: followers go in too; it leaves: they
   follow again. Reactions are relayed to the others (notify 0x5b/0x5c)
   [O]; the port relays them next quant [I]. Death: out of the slot, new
