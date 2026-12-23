@@ -130,6 +130,10 @@ pub struct Game {
     pub cinema: crate::cinema::Cinema,
     /// Script message boxes (GAME_MSG), oldest first.
     pub boxes: crate::msgbox::MsgBoxes,
+    /// LORD_TRANSFER after a won campaign level; `lords_done` once it was
+    /// committed.
+    pub lords: Option<crate::lords::LordsTransfer>,
+    pub lords_done: bool,
 }
 
 /// The `.sav` key seed of the install's Majesty2.exe, found once.
@@ -274,6 +278,8 @@ impl Game {
             hovered: None,
             cinema: Default::default(),
             boxes,
+            lords: None,
+            lords_done: false,
         })
     }
 
@@ -447,6 +453,11 @@ impl Game {
                 self.hud.placing = None;
             }
             HudAction::Command(c) => self.command(c.clone()),
+            HudAction::Building { action, owner } => {
+                for c in building_commands(&self.world, action, *owner) {
+                    self.command(c);
+                }
+            }
             HudAction::BeginSpell(name) => {
                 // Instant spells go at once (no target point).
                 let instant = self.world.spells.get(name).is_some_and(|s| s.instant);
@@ -612,6 +623,14 @@ impl Game {
             // m2GUIVisible 0, the shutter, the fader.
             return self.cinema.draw(size.0, size.1);
         }
+        if let Some(l) = &self.lords {
+            // The lords window covers the screen (AL_CLIENT); boxes over it.
+            let mut list = gui.draw(&vfs, &l.win, size);
+            if self.boxes.open() {
+                list.cmds.extend(self.boxes.draw(gui, &vfs, size).cmds);
+            }
+            return list;
+        }
         self.hud.fill_magic(gui, &vfs, &self.world);
         self.hud.fill_panels(gui, &vfs, &self.world);
         let t = self.cam.cam.target;
@@ -735,5 +754,29 @@ mod tests {
             material: m2_render::scene::DrawMaterial::simple(None),
             center: [0.0; 3],
         }
+    }
+}
+
+/// The commands of a building button whose window the port does not draw
+/// [I]: the tavern's GatherParty (first click: start the casting; then fill
+/// the party at random and approve it), the graveyard (raise the cheapest
+/// dead hero, the panel's default sort) and the Hall of Lords (summon the
+/// first lord the treasury can pay).
+pub fn building_commands(w: &World, action: &str, owner: Id) -> Vec<Command> {
+    let Some(k) = w.player else { return Vec::new() };
+    match action {
+        "GatherPartyAction" => {
+            if w.builder(owner).is_some_and(|b| b.casting) {
+                vec![Command::RandomFillParty { tavern: owner }, Command::ApproveParty { tavern: owner, ok: true }]
+            } else {
+                vec![Command::GatherParty { tavern: owner }]
+            }
+        }
+        "GraveyardResurrectAction" => w.cheapest_dead(k).into_iter().map(|(hero, _)| Command::Resurrect { graveyard: owner, hero, kingdom: k as u8 }).collect(),
+        "HallOfLordsOpenLordListAction" => {
+            let gold = w.treasury(Some(k));
+            w.lord_offers(k).into_iter().find(|(_, p)| *p <= gold).map(|(mission, _)| Command::SummonLord { hall: owner, mission }).into_iter().collect()
+        }
+        _ => Vec::new(),
     }
 }

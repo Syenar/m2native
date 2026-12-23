@@ -712,6 +712,10 @@ impl App {
         let loaded = match launch {
             Launch::Map { map, campaign } => Game::load(self.vfs.clone(), &self.gui, map, self.opts.seed, (w, h)).map(|mut g| {
                 g.campaign = campaign.clone();
+                // The campaign's lords can be summoned in the level.
+                if let Some((c, _)) = campaign {
+                    g.world.set_lords(self.store.lords(c));
+                }
                 g
             }),
             Launch::Save(e) if e.orig => Game::load_orig(self.vfs.clone(), &self.gui, &e.dir, self.opts.seed, (w, h)),
@@ -937,7 +941,16 @@ impl App {
                             g.command(cmd);
                         }
                     }
-                    // The graveyard window is not carried out.
+                    B::Graveyard => {
+                        // [I] no graveyard window: raise the cheapest dead
+                        // hero at the player's first graveyard.
+                        let gy = g.world.ents.values().find(|e| e.alive && e.def.grave && e.kingdom.is_some() && e.kingdom == g.world.player).map(|e| e.id);
+                        if let Some(gy) = gy {
+                            for c in crate::game::building_commands(&g.world, "GraveyardResurrectAction", gy) {
+                                g.command(c);
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1015,13 +1028,29 @@ impl App {
     /// and the campaign map shows what opened; a single mission goes back
     /// to the menu.
     fn proceed(&mut self) {
-        let Screen::Game(g, _) = &self.screen else { return };
+        let size = self.size();
+        let Screen::Game(g, _) = &mut self.screen else { return };
         let won = g.world.outcome == Some(true);
         let campaign = g.campaign.clone();
         let Some((cname, level)) = campaign else {
             self.leave_mission();
             return;
         };
+        // A won level first shows the lords window (LordsTransferWindow);
+        // its Proceed comes back here.
+        if won && !g.lords_done {
+            if g.lords.is_none() {
+                match lords::LordsTransfer::open(&self.gui, &self.vfs, &g.world, self.store.lords(&cname), (size.0 as i32, size.1 as i32)) {
+                    Ok(l) => {
+                        g.lords = Some(l);
+                        return;
+                    }
+                    Err(e) => eprintln!("lords window: {e:#}"),
+                }
+            } else {
+                return;
+            }
+        }
         let all = m2_game::campaign::Campaign::all(&self.vfs);
         if let (true, Some(c)) = (won, all.iter().find(|c| c.name == cname)) {
             if let Some(i) = c.level(&level) {
@@ -1069,6 +1098,27 @@ impl App {
             }
             // A cinematic locks the player's input (m2LockGuiInput 1).
             Screen::Game(g, _) if g.cinema.locked() => {}
+            Screen::Game(g, _) if g.lords.is_some() && !g.boxes.open() => {
+                let Some(mut l) = g.lords.take() else { return };
+                match l.input(&self.gui, &self.vfs, &mut g.world, input) {
+                    lords::Act::None => g.lords = Some(l),
+                    lords::Act::ConfirmBack => {
+                        g.boxes.push(msgbox::Message { title: "#uiLordErrorHeader".into(), text: "#uiLordError".into(), picture: String::new(), waits: false });
+                        g.lords = Some(l);
+                    }
+                    lords::Act::Back => self.overlay_act(Act::Restart),
+                    lords::Act::Proceed => {
+                        let roster = l.commit(&g.world);
+                        if let Some((c, _)) = &g.campaign {
+                            if let Err(e) = self.store.set_lords(c, &roster) {
+                                eprintln!("lords: {e:#}");
+                            }
+                        }
+                        g.lords_done = true;
+                        self.proceed();
+                    }
+                }
+            }
             // A message box takes every mouse event.
             Screen::Game(g, _) if g.boxes.open() => {
                 if g.boxes.input(&self.gui, &self.vfs, input).is_some_and(|m| m.waits) {
@@ -1103,7 +1153,7 @@ impl App {
                             g.sel = c;
                             g.focus(c);
                         }
-                        HudAction::Build { .. } | HudAction::CancelBuild | HudAction::CreateFlag(_) | HudAction::Command(_) | HudAction::BeginSpell(_) => g.hud_action(&a),
+                        HudAction::Build { .. } | HudAction::CancelBuild | HudAction::CreateFlag(_) | HudAction::Command(_) | HudAction::Building { .. } | HudAction::BeginSpell(_) => g.hud_action(&a),
                         HudAction::Select { id, focus } => {
                             g.sel = Some(id);
                             if focus {

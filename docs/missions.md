@@ -340,12 +340,34 @@ of single_01 (recordings in `target/oracle-recordings`, not committed):
   (day 3; the port: 135.1 s, the test asserts 134-137 s); `visit_mage`
   launches at 151.7 s (`ogre_near_castle`: the ogre reached `ogre_appear`
   16.4 s after its order); the trigger's next box at 162.9 s.
-* The port's ogre reaches `ogre_appear` later (visit_mage at 212.5 s): it
-  starts from inside its lair at (-18, -98) where `Go safety building` put
-  it, and on the way the sensor's enemy-in-sight reaction makes it fight the
-  player's mill near waypoint 11 for about 50 s (0x524db0 fights an
-  attacker within 20 of the waypoint; whether the game's sensor reports
-  buildings is [U]). Where the game's ogre is at 135 s was not recorded.
+* The ogre's own run (`tools/oracle/record_ogre.js` with record_quests.js,
+  pid 47992): spawned at 0.13 s at (15.4, -86.2) with a `Go safety
+  building` order (0x4c7c30: GoSafetyBuildingTask, static params {to_castle
+  0, stay 1}); it walks into its den (logovo_ogre 0x26f, inside from 7.5 s
+  at (32.26, -91.10)) and stays there [R]. The Waypoint order at 135.363 s
+  sends notify 0x57 (ExecuteOrder 0x4b4e40 → 0x4b8c30); GoSafetyBuilding's
+  OnNotify 0x511d00 clears the stay flag (+0x117) and, as the task cannot
+  stop (vt+0x30), the order waits at behaviour +0x28 until the golem update
+  0x4b5950 sees the task end [O, xrefs
+  ev_fed06b4b..., vtable ev_76bc6cf8...]; the task switch to WaypointBold
+  comes 1.11 s later (136.476 s), the walk from 137.0 s, north along
+  x 32-39 at ~3.9 m/s; `visit_mage` at 151.697 s, a zone fight
+  (AttackEntityInZone) from 152.1 s near (33.4, -35.8) [R]. The ogre never
+  stops at the player's mill and gets no notify 0x4a: in the game 0x4a has
+  one sender, Death's hit handler 0x43a420 (to an OrderFlag's protectors),
+  not the sensor [O]; the WaypointBold zone check (0x525040) runs only while
+  the sub-task is a WalkTask, and the reaction 0x524db0 fights an attacker
+  at `<=` the external radius of the waypoint [O, ev_df7f36f8...].
+* The port now matches: `Go safety building` gives a `GoSafety` order
+  (walk to the den's door, enter, stay); a new order clears the stay and
+  waits until the ogre has left; a golem unit (on an order) no longer
+  fights whatever enemy its sensor sees. `install_single_01_ogre_replay`
+  (`M2_OGRE_RECORDING`): the ogre leaves at 135.10 s (game order 135.36 s),
+  reaches the mage at 152.75 s (game 151.70 s); 216 path samples between
+  order+3 s and the mage: mean 2.33 m, worst 3.33 m from the game's ogre
+  [R]. It waits at the den's door bone (29.25, -93.27), 3.7 m from the
+  game's inside point [I: where UseBuilding parks a unit inside is not
+  traced].
 
 Three more missions, hidden copies started with `startmission.js` (which
 now takes a location file, so campaign levels start too, as single
@@ -383,5 +405,5 @@ range.
   buildings in the port, so the rogue houses stand. The world test removes
   them directly.
 * single_01's ogre walks its waypoints and `ogre_near_castle` fires
-  (`install_single_01_ogre_walks_its_waypoints`), later than in the game
-  (above).
+  (`install_single_01_ogre_walks_its_waypoints`), about 1 s later than in
+  the game (`install_single_01_ogre_replay`, above).

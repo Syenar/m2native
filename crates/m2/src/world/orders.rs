@@ -125,6 +125,9 @@ pub enum Order {
     Protect { target: Id, radius: f32 },
     Attack { target: Id },
     AttackZone { center: V2, internal: f32, external: f32 },
+    /// `Go safety building` (0x4c7c30): GoSafetyBuildingTask with static
+    /// params {b4 0, b5 1}: walk into `building` and stay there.
+    GoSafety { building: Id },
 }
 
 impl Order {
@@ -135,6 +138,7 @@ impl Order {
             Order::Protect { .. } => TaskKind::ProtectEntity,
             Order::Attack { .. } => TaskKind::AttackEntity,
             Order::AttackZone { .. } => TaskKind::AttackEntityInZone,
+            Order::GoSafety { .. } => TaskKind::GoSafetyBuilding,
         }
     }
 }
@@ -167,6 +171,9 @@ pub enum Run {
     Protect { target: Id, radius: f32, walk: Option<WalkTask>, next_check: i64 },
     Attack { target: Id },
     AttackZone { center: V2, internal: f32, external: f32 },
+    /// GoSafetyBuildingTask from an order: `stay` is the static param b5
+    /// (task +0x117), cleared by notify 0x57 when a new order arrives.
+    GoSafety { building: Id, walk: Option<WalkTask>, inside: bool, stay: bool },
 }
 
 /// Give `id` an order (0x4b6100(0) + ExecuteOrder 0x4b4e40). Units
@@ -181,6 +188,7 @@ pub fn give(w: &mut World, id: Id, order: Order) -> bool {
             Order::AttackZone { .. } => "attack_zone",
             Order::Protect { .. } => "protect",
             Order::Attack { .. } => "attack",
+            Order::GoSafety { .. } => "go_safety",
         };
         eprintln!("order {kind} at {} ms", w.now());
     }
@@ -193,6 +201,24 @@ pub fn give(w: &mut World, id: Id, order: Order) -> bool {
         b.has_order = true;
         w.script.orders.insert(id, order);
         return true;
+    }
+    // ExecuteOrder 0x4b4e40: notify 0x57 first (GoSafetyBuildingTask's
+    // OnNotify 0x511d00 clears its stay flag +0x117); a current task that
+    // cannot stop (vt+0x30) keeps running and the order waits at +0x28
+    // until the golem update (0x4b5950) sees the task end [O]. Recorded:
+    // the ogre's waypoint order at 135.363 s, its task switch 1.11 s
+    // later, at a behaviour update (record_ogre.js) [R].
+    if b.current_strategy == Strategy::Golem {
+        if let Some(t) = u.task.as_mut() {
+            if let ai::Body::Scripted(Run::GoSafety { stay, inside, .. }) = &mut t.body {
+                *stay = false;
+                if *inside {
+                    b.has_order = true;
+                    w.script.orders.insert(id, order);
+                    return true;
+                }
+            }
+        }
     }
     b.current_strategy = Strategy::Golem;
     b.new_strategy = Strategy::None;
@@ -219,6 +245,7 @@ pub fn execute(w: &mut World, id: Id) {
         Order::Protect { target, radius } => Run::Protect { target: *target, radius: *radius, walk: None, next_check: 0 },
         Order::Attack { target } => Run::Attack { target: *target },
         Order::AttackZone { center, internal, external } => Run::AttackZone { center: *center, internal: *internal, external: *external },
+        Order::GoSafety { building } => Run::GoSafety { building: *building, walk: None, inside: false, stay: true },
     };
     ai::replace_task(w, id, Task::scripted(order.kind(), Body::Scripted(run)));
 }
@@ -253,7 +280,7 @@ pub fn react(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run, at
         // 0x524db0.
         Run::Waypoint { mode, cur, walk, zone_fight, .. } if *mode > 0 => {
             let wp = w.script.waypoints.points.get(cur.as_str()).map(|p| p.pos);
-            let near = wp.zip(w.ents.get(&a).map(|e| e.pos)).is_some_and(|(p, q)| dist(p, q) < w.task_set.waypoint_bold_external_radius);
+            let near = wp.zip(w.ents.get(&a).map(|e| e.pos)).is_some_and(|(p, q)| dist(p, q) <= w.task_set.waypoint_bold_external_radius);
             if *mode >= 2 || near {
                 if let Some(mut wk) = walk.take() {
                     ai::stop_walk(w, id, &mut wk);
@@ -272,7 +299,7 @@ pub fn react(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run, at
 
 /// Stop the task's walk.
 pub fn halt(w: &mut World, id: Id, run: &mut Run) {
-    if let Run::Waypoint { walk: Some(wk), .. } | Run::Protect { walk: Some(wk), .. } = run {
+    if let Run::Waypoint { walk: Some(wk), .. } | Run::Protect { walk: Some(wk), .. } | Run::GoSafety { walk: Some(wk), .. } = run {
         ai::stop_walk(w, id, wk);
     }
 }
@@ -282,6 +309,39 @@ pub fn halt(w: &mut World, id: Id, run: &mut Run) {
 pub fn process(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run) -> Status {
     let now = w.now();
     match run {
+        // GoSafetyBuildingTask (Process 0x5118b0 -> UseBuildingTask with
+        // GoSafetyBuildingMovement, IsDone 0x514450): walk to the door,
+        // go in, stay while the stay flag is set; then come out [O].
+        Run::GoSafety { building, walk, inside, stay } => {
+            let b = *building;
+            if !w.ents.get(&b).is_some_and(|e| e.alive) {
+                ai::leave(w, id);
+                return Status::Failed;
+            }
+            if *inside {
+                if *stay {
+                    return Status::Working;
+                }
+                ai::leave(w, id);
+                return Status::Done;
+            }
+            if let Some(wk) = walk {
+                if ai::walk_status(w, id, wk) == Status::Working {
+                    return Status::Working;
+                }
+                ai::stop_walk(w, id, wk);
+                *walk = None;
+                ai::enter(w, id, b);
+                *inside = true;
+                return Status::Working;
+            }
+            let Some(door) = w.ents.get(&b).map(|e| e.approach.or(e.door).unwrap_or(e.pos)) else { return Status::Failed };
+            *walk = walk_to(w, id, door, 1.0);
+            if walk.is_none() {
+                return Status::Failed;
+            }
+            Status::Working
+        }
         Run::Attack { target } => {
             if !w.ents.get(target).is_some_and(attackable) {
                 return Status::Done;

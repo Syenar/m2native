@@ -196,7 +196,7 @@ impl Fader {
         *self = Fader { alpha: 1.0, dir: -1, secs };
     }
     /// m2FadeIn (atom 0x5513d0: alpha 0, rising) [I: which atom is which].
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub fn fade_in(&mut self, secs: f32) {
         *self = Fader { alpha: 0.0, dir: 1, secs };
     }
