@@ -181,6 +181,12 @@ pub enum Event {
     Died(Id),
     NewDay(i32),
     Message(String),
+    /// A quest launched (`state` None) or ended (true: won).
+    Quest { name: String, title: String, state: Option<bool> },
+    /// The mission is over for the local player.
+    MissionEnd { victory: bool },
+    /// A script term or action the port does not carry out (once each).
+    Unsupported(String),
 }
 
 /// A circle zone of the mission (`helper/zones`).
@@ -225,7 +231,9 @@ pub struct World {
     /// Hits of this quant, delivered to the target's behaviour next quant:
     /// (target, attacker, damage).
     pub hits: Vec<(Id, Id, f32)>,
-    pub script: script::Script,
+    pub mission: m2_game::mission::run::Mission,
+    /// The mission's result for the local player (true: victory).
+    pub outcome: Option<bool>,
     pub events: Vec<Event>,
     /// Quants run.
     pub quants: u64,
@@ -268,7 +276,7 @@ impl World {
         let mut extra: HashMap<i64, Extra> = HashMap::new();
         let mut zones = HashMap::new();
         let mut locals = ProgramDb::default();
-        let mut script_nodes = Vec::new();
+        let (mut trigger_node, mut quest_node): (Option<Node>, Option<Node>) = (None, None);
         let mut days = DaysCounter::default();
         let mut diplomacy: Option<(Vec<String>, Vec<i64>)> = None;
         for doc in &docs {
@@ -343,7 +351,8 @@ impl World {
                     "helper/spawn_program_collection" => {
                         locals.programs.extend(n.children().map(m2_game::buildings::spawn::data::SpawnProgram::parse));
                     }
-                    "helper/triggers" => script_nodes.extend(n.children().cloned()),
+                    "helper/triggers" => trigger_node = trigger_node.or_else(|| Some(n.clone())),
+                    "helper/quests" => quest_node = quest_node.or_else(|| Some(n.clone())),
                     _ => {}
                 }
             }
@@ -451,7 +460,7 @@ impl World {
         let globals = ProgramDb::load(&vfs).map_err(|e| anyhow::anyhow!("spawn programs: {e:?}"))?;
         let shops = Shops::load(&vfs).unwrap_or_default();
         let player = kingdoms.list.iter().position(|k| k.human);
-        let script = script::Script::new(&script_nodes);
+        let script = m2_game::mission::MissionScript::parse(trigger_node.as_ref(), quest_node.as_ref()).map_err(|e| anyhow::anyhow!("mission script: {e}"))?;
         let mut w = World {
             vfs,
             dir,
@@ -480,7 +489,8 @@ impl World {
             task_set: m2_game::tasks::consts::Settings::shipped(),
             war,
             hits: Vec::new(),
-            script,
+            mission: m2_game::mission::run::Mission::new(script),
+            outcome: None,
             events: Vec::new(),
             quants: 0,
         };

@@ -56,7 +56,7 @@ crates/
   m2-render   wgpu renderer: materials, land, grass, water, sky, decals,
               fog of war, shadows, game camera (docs/rendering.md)
   m2-sim      simulation: clock, movement, combat, pathfinding
-  m2-game     gameplay logic: decisions, tasks, buildings, economy (docs/gameplay.md)
+  m2-game     gameplay logic: decisions, tasks, buildings, economy, mission scripts (docs/gameplay.md, docs/missions.md)
   m2-net      multiplayer: rooms over MQTT, STUN, hole punching, relay, lockstep (docs/net.md)
   m2-launch   launcher: install discovery, settings, updater, join links (docs/distribution.md)
   m2-ui       interface: layouts, skin registries, fonts, strings, layout, input, draw list

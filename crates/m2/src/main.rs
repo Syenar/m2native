@@ -250,9 +250,22 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         for _ in 0..o.ticks {
             game.frame(world::TICK_MS);
             for ev in std::mem::take(&mut game.events) {
-                if let Event::Message(m) = ev {
-                    let now = game.world.now();
-                    game.hud.advise(&gui, &m, now);
+                match ev {
+                    Event::Message(m) => {
+                        let now = game.world.now();
+                        game.hud.advise(&gui, &m, now);
+                        println!("advisor: {}", gui.loc.resolve(&m));
+                    }
+                    Event::Quest { name, state, .. } => println!("quest {name}: {}", match state {
+                        None => "launched",
+                        Some(true) => "won",
+                        Some(false) => "failed",
+                    }),
+                    Event::MissionEnd { victory } => {
+                        println!("mission {}", if victory { "won" } else { "lost" });
+                        game.hud.finish(&gui, &vfs, victory)?;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -451,7 +464,8 @@ impl App {
             Screen::Game(g, _) => {
                 let (evs, over) = g.hud.input(input);
                 let acts: Vec<HudAction> = evs.iter().map(|e| g.hud.action(e)).collect();
-                let leave = acts.contains(&HudAction::Menu);
+                let leave = acts.iter().any(|a| matches!(a, HudAction::Menu | HudAction::Proceed));
+                let replay = acts.contains(&HudAction::Replay);
                 for a in acts {
                     match a {
                         HudAction::TogglePause => {
@@ -473,7 +487,7 @@ impl App {
                             g.sel = c;
                             g.focus(c);
                         }
-                        HudAction::Menu | HudAction::None => {}
+                        HudAction::Menu | HudAction::Proceed | HudAction::Replay | HudAction::None => {}
                     }
                 }
                 if let (false, Some((x, y))) = (over, world_click) {
@@ -483,6 +497,14 @@ impl App {
                 // The in-game menu button: back to the main menu, as Escape.
                 if leave {
                     self.leave_mission();
+                } else if replay {
+                    // Load the same mission again.
+                    let map = self.opts.map.clone().unwrap_or_else(|| DEFAULT_MAP.to_owned());
+                    self.leave_mission();
+                    if let Screen::Menu(_) = &self.screen {
+                        let Screen::Menu(m) = std::mem::replace(&mut self.screen, Screen::Start) else { unreachable!() };
+                        self.screen = Screen::Loading(m, map);
+                    }
                 }
             }
             _ => {}
@@ -557,6 +579,22 @@ impl App {
                                 a.ambient(&name);
                             }
                         }
+                        Event::MissionEnd { victory } => {
+                            // The game pauses under the aftermath window.
+                            gm.command(Command::Pause(true));
+                            if let Err(e) = gm.hud.finish(&self.gui, &self.vfs, victory) {
+                                eprintln!("aftermath: {e:#}");
+                            }
+                        }
+                        Event::Quest { title, state, .. } => {
+                            let what = match state {
+                                None => "quest",
+                                Some(true) => "quest done",
+                                Some(false) => "quest failed",
+                            };
+                            eprintln!("{what}: {}", self.gui.loc.resolve(&title));
+                        }
+                        Event::Unsupported(what) => eprintln!("mission script: {what} is not carried out yet"),
                         _ => {}
                     }
                 }

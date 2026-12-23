@@ -1,0 +1,540 @@
+//! Running a [`MissionScript`]: trigger and quest polling, and the threads
+//! that play action lists with their delays.
+//!
+//! Traced behaviour (docs/missions.md):
+//!
+//! * Triggers (`xHelper::eTrigger::Quant`, scene.dll 0x100d4d90) are checked
+//!   every 0.25 s of game time while the game runs. A disabled trigger is
+//!   skipped. A plain trigger turns on once, the first time its condition
+//!   holds; an `autoreset` trigger is set on or off by its condition at every
+//!   check. Turning on starts the action list (`eTrigger::On` 0x100d4bb0,
+//!   action vt+0xc); turning off resets the condition (vt+0x10).
+//! * Quests (`Game::SC_Quest` quant 0x669310, every 0.25 s from 0x6675b0):
+//!   an Active, enabled quest launches when its launch condition holds
+//!   (event 0x6ad19e, banners); a launched quest wins when its victory
+//!   condition holds (victory reaction, state Victory, event 0x6ad1a0),
+//!   else fails when its defeat condition holds (defeat reaction, state
+//!   Defeat). Victory is checked before defeat.
+//! * `Win mission` (`eAtom_Win_Mission` 0x6e0a70): with no `Kingdoms` the
+//!   local player wins; otherwise the listed kingdoms win and the others
+//!   lose. `Lose mission` mirrors it.
+
+use std::sync::Arc;
+
+use m2_sdl::Node;
+
+use super::{compare, Action, Cmd, Cond, MissionScript, QuestState, Term};
+
+/// Trigger and quest check period (0.25 s, the `0.25` passed to the timer in
+/// 0x100d4d90 and the `0x3e800000` in 0x6675b0).
+pub const POLL_MS: i64 = 250;
+
+/// The world as the mission script sees it.
+pub trait MissionWorld {
+    /// Evaluate a world term (`Arrival`, `Annihilation`, `Building exist`
+    /// ...). `subject` is the entity of an enclosing `entity.for_each`.
+    /// `None` when the term is not supported (counts as false).
+    fn term(&mut self, t: &Term, subject: Option<u32>) -> Option<bool>;
+    /// Carry out a world action. Returns false when it is not supported.
+    fn action(&mut self, a: &Action, subject: Option<u32>) -> bool;
+    /// Entities an `entity.for_each` selector picks.
+    fn select(&mut self, selector: &Node) -> Vec<u32>;
+    /// A uniform draw in `0..n` (n > 0).
+    fn random(&mut self, n: u32) -> u32;
+    /// Length of a game day in seconds (`m2LongDay`).
+    fn day_seconds(&self) -> f64;
+    /// The current game day (for `Counter {type days}`).
+    fn day(&self) -> i64;
+    /// Is this kingdom name the local player's (`player`, or its descriptor)?
+    fn is_player_kingdom(&self, name: &str) -> bool;
+}
+
+/// What the script reports to the presentation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MissionEvent {
+    TriggerOn(String),
+    QuestLaunched(String),
+    QuestDone {
+        name: String,
+        state: QuestState,
+    },
+    /// The local player won (`true`) or lost.
+    End {
+        victory: bool,
+    },
+    Console(String),
+    /// A term or action the world does not support (reported once each).
+    Unsupported(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TriggerState {
+    pub on: bool,
+    pub disabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuestRun {
+    pub state: QuestState,
+    pub launched: bool,
+    /// `Update quest {enabled off}` (SC_Quest +9).
+    pub disabled: bool,
+    pub launched_ms: Option<i64>,
+}
+
+enum Frame {
+    Block {
+        cmds: Arc<Vec<Cmd>>,
+        pc: usize,
+    },
+    While {
+        cond: Arc<Cond>,
+        body: Arc<Vec<Cmd>>,
+    },
+    ForEach {
+        body: Arc<Vec<Cmd>>,
+        items: Vec<u32>,
+        next: usize,
+    },
+}
+
+/// One running action list.
+pub struct Thread {
+    frames: Vec<Frame>,
+    /// Game ms before which the thread waits.
+    wait_until: i64,
+    /// The quant it last ran in (a thread runs once per quant).
+    last: Option<i64>,
+    /// The `script` entity of the innermost `entity.for_each`.
+    subject: Option<u32>,
+    /// Who started it (trigger or quest name), for debugging.
+    pub owner: String,
+}
+
+/// Commands run per thread per quant before it is forced to yield (a
+/// `while` without a delay would otherwise never return).
+const STEP_BUDGET: usize = 256;
+
+pub struct Mission {
+    pub script: Arc<MissionScript>,
+    pub triggers: Vec<TriggerState>,
+    pub quests: Vec<QuestRun>,
+    pub threads: Vec<Thread>,
+    next_poll: i64,
+    /// Day each `Counter {type days}` term started counting, by address of the term.
+    counters: Vec<(usize, i64)>,
+    pub ended: Option<bool>,
+    pub events: Vec<MissionEvent>,
+    reported: Vec<String>,
+}
+
+impl Mission {
+    pub fn new(script: MissionScript) -> Mission {
+        let triggers = script
+            .triggers
+            .iter()
+            .map(|t| TriggerState {
+                on: false,
+                disabled: t.disabled,
+            })
+            .collect();
+        let quests = script
+            .quests
+            .iter()
+            .map(|q| QuestRun {
+                state: q.state,
+                launched: false,
+                disabled: q.disabled,
+                launched_ms: None,
+            })
+            .collect();
+        Mission {
+            script: Arc::new(script),
+            triggers,
+            quests,
+            threads: Vec::new(),
+            next_poll: 0,
+            counters: Vec::new(),
+            ended: None,
+            events: Vec::new(),
+            reported: Vec::new(),
+        }
+    }
+
+    pub fn trigger_on(&self, name: &str) -> bool {
+        self.script
+            .trigger(name)
+            .is_some_and(|i| self.triggers[i].on)
+    }
+
+    pub fn quest_state(&self, name: &str) -> Option<QuestState> {
+        self.script.quest(name).map(|i| self.quests[i].state)
+    }
+
+    fn unsupported(&mut self, what: &str) {
+        if !self.reported.iter().any(|r| r == what) {
+            self.reported.push(what.to_owned());
+            self.events.push(MissionEvent::Unsupported(what.to_owned()));
+        }
+    }
+
+    /// One game quant at game time `now` (ms): checks triggers and quests when
+    /// their 0.25 s period is due, then runs the threads.
+    pub fn quant(&mut self, w: &mut dyn MissionWorld, now: i64) {
+        if self.ended.is_some() {
+            return;
+        }
+        if now >= self.next_poll {
+            self.next_poll = now - now.rem_euclid(POLL_MS) + POLL_MS;
+            self.poll_triggers(w, now);
+            self.poll_quests(w, now);
+        }
+        self.run_threads(w, now);
+    }
+
+    fn poll_triggers(&mut self, w: &mut dyn MissionWorld, now: i64) {
+        for i in 0..self.script.triggers.len() {
+            if self.triggers[i].disabled {
+                continue;
+            }
+            let s = self.script.clone();
+            let cond = &s.triggers[i].cond;
+            if s.triggers[i].autoreset {
+                let v = self.eval(w, cond, None);
+                self.set_on(w, i, v, now);
+            } else if !self.triggers[i].on && self.eval(w, cond, None) {
+                self.set_on(w, i, true, now);
+            }
+        }
+    }
+
+    /// `eTrigger::On`: start the actions when turned on, reset the
+    /// condition's counters when turned off.
+    fn set_on(&mut self, w: &mut dyn MissionWorld, i: usize, on: bool, now: i64) {
+        if self.triggers[i].on == on {
+            return;
+        }
+        self.triggers[i].on = on;
+        let s = self.script.clone();
+        let t = &s.triggers[i];
+        if on {
+            self.events.push(MissionEvent::TriggerOn(t.name.clone()));
+            let (cmds, owner) = (Arc::new(t.actions.clone()), t.name.clone());
+            self.start(w, cmds, owner, now);
+        } else {
+            let mut keys = Vec::new();
+            term_keys(&t.cond, &mut keys);
+            self.counters.retain(|(k, _)| !keys.contains(k));
+        }
+    }
+
+    fn poll_quests(&mut self, w: &mut dyn MissionWorld, now: i64) {
+        for i in 0..self.script.quests.len() {
+            let q = self.quests[i];
+            if q.state != QuestState::Active || q.disabled {
+                continue;
+            }
+            let s = self.script.clone();
+            if !q.launched && self.eval(w, &s.quests[i].launch, None) {
+                self.quests[i].launched = true;
+                self.quests[i].launched_ms = Some(now);
+                self.events
+                    .push(MissionEvent::QuestLaunched(s.quests[i].name.clone()));
+            }
+            if self.quests[i].launched {
+                let state = if self.eval(w, &s.quests[i].victory, None) {
+                    QuestState::Victory
+                } else if self.eval(w, &s.quests[i].defeat, None) {
+                    QuestState::Defeat
+                } else {
+                    continue;
+                };
+                self.quests[i].state = state;
+                let q = &s.quests[i];
+                let cmds = Arc::new(if state == QuestState::Victory {
+                    q.on_victory.clone()
+                } else {
+                    q.on_defeat.clone()
+                });
+                let name = q.name.clone();
+                self.events.push(MissionEvent::QuestDone {
+                    name: name.clone(),
+                    state,
+                });
+                self.start(w, cmds, name, now);
+            }
+        }
+    }
+
+    /// Start an action list; it runs at once up to its first wait.
+    pub fn start(
+        &mut self,
+        w: &mut dyn MissionWorld,
+        cmds: Arc<Vec<Cmd>>,
+        owner: String,
+        now: i64,
+    ) {
+        let mut t = Thread {
+            frames: vec![Frame::Block { cmds, pc: 0 }],
+            wait_until: now,
+            last: None,
+            subject: None,
+            owner,
+        };
+        self.step(w, &mut t, now);
+        if !t.frames.is_empty() {
+            self.threads.push(t);
+        }
+    }
+
+    fn run_threads(&mut self, w: &mut dyn MissionWorld, now: i64) {
+        let mut threads = std::mem::take(&mut self.threads);
+        for t in &mut threads {
+            if self.ended.is_some() {
+                break;
+            }
+            self.step(w, t, now);
+        }
+        threads.retain(|t| !t.frames.is_empty());
+        // Threads started while these ran were pushed to `self.threads`.
+        threads.append(&mut self.threads);
+        self.threads = threads;
+    }
+
+    /// Run a thread until it waits or ends.
+    fn step(&mut self, w: &mut dyn MissionWorld, t: &mut Thread, now: i64) {
+        if now < t.wait_until || t.last == Some(now) {
+            return;
+        }
+        t.last = Some(now);
+        let mut budget = STEP_BUDGET;
+        while let Some(frame) = t.frames.last_mut() {
+            if self.ended.is_some() {
+                t.frames.clear();
+                return;
+            }
+            if budget == 0 {
+                return;
+            }
+            budget -= 1;
+            let cmd = match frame {
+                Frame::Block { cmds, pc } => {
+                    if *pc >= cmds.len() {
+                        t.frames.pop();
+                        continue;
+                    }
+                    *pc += 1;
+                    cmds[*pc - 1].clone()
+                }
+                Frame::While { cond, body } => {
+                    let (cond, body) = (cond.clone(), body.clone());
+                    if self.eval(w, &cond, t.subject) {
+                        t.frames.push(Frame::Block { cmds: body, pc: 0 });
+                        // One pass of a loop per quant at most.
+                        budget = budget.min(body_len_budget(&t.frames));
+                    } else {
+                        t.frames.pop();
+                    }
+                    continue;
+                }
+                Frame::ForEach { body, items, next } => {
+                    if *next >= items.len() {
+                        t.frames.pop();
+                        t.subject = outer_subject(&t.frames);
+                        continue;
+                    }
+                    t.subject = Some(items[*next]);
+                    *next += 1;
+                    let body = body.clone();
+                    t.frames.push(Frame::Block { cmds: body, pc: 0 });
+                    continue;
+                }
+            };
+            match cmd {
+                Cmd::Delay(s) => {
+                    t.wait_until = now + (s * 1000.0).max(0.0) as i64;
+                    if t.wait_until > now {
+                        return;
+                    }
+                }
+                Cmd::DelayDays(d) => {
+                    t.wait_until = now + (d * w.day_seconds() * 1000.0).max(0.0) as i64;
+                    if t.wait_until > now {
+                        return;
+                    }
+                }
+                Cmd::If { cond, body } => {
+                    if self.eval(w, &cond, t.subject) {
+                        t.frames.push(Frame::Block {
+                            cmds: Arc::new(body),
+                            pc: 0,
+                        });
+                    }
+                }
+                Cmd::While { cond, body } => {
+                    t.frames.push(Frame::While {
+                        cond: Arc::new(cond),
+                        body: Arc::new(body),
+                    });
+                }
+                Cmd::ForEach { selector, body } => {
+                    let items = w.select(&selector);
+                    t.frames.push(Frame::ForEach {
+                        body: Arc::new(body),
+                        items,
+                        next: 0,
+                    });
+                }
+                Cmd::Rnd(list) => {
+                    if !list.is_empty() {
+                        let k = w.random(list.len() as u32) as usize;
+                        t.frames.push(Frame::Block {
+                            cmds: Arc::new(vec![list[k.min(list.len() - 1)].clone()]),
+                            pc: 0,
+                        });
+                    }
+                }
+                Cmd::Con(s) => self.events.push(MissionEvent::Console(s)),
+                Cmd::Action(a) => self.act(w, &a, t.subject, now),
+            }
+        }
+    }
+
+    fn act(&mut self, w: &mut dyn MissionWorld, a: &Action, subject: Option<u32>, now: i64) {
+        match a.name.as_str() {
+            "update trigger" => {
+                let Some(name) = a.props.str("trigger") else {
+                    return;
+                };
+                let on = a.props.on("enabled", true);
+                match self.script.trigger(&name) {
+                    Some(i) => self.triggers[i].disabled = !on,
+                    None => self.unsupported(&format!("Update trigger: no trigger {name}")),
+                }
+            }
+            "update quest" => {
+                let Some(name) = a.props.str("quest") else {
+                    return;
+                };
+                let on = a.props.on("enabled", true);
+                match self.script.quest(&name) {
+                    Some(i) => self.quests[i].disabled = !on,
+                    None => self.unsupported(&format!("Update quest: no quest {name}")),
+                }
+            }
+            "win mission" | "lose mission" => {
+                let win = a.name == "win mission";
+                let ks = a.props.list("kingdoms");
+                let player_listed = ks.is_empty() || ks.iter().any(|k| w.is_player_kingdom(k));
+                // Listed kingdoms win (lose); the rest lose (win) — the local
+                // player's result is what the presentation shows.
+                let victory = if win { player_listed } else { !player_listed };
+                self.ended = Some(victory);
+                self.events.push(MissionEvent::End { victory });
+                let _ = now;
+            }
+            _ => {
+                if !w.action(a, subject) {
+                    self.unsupported(&a.name);
+                }
+            }
+        }
+    }
+
+    /// Evaluate a condition.
+    pub fn eval(&mut self, w: &mut dyn MissionWorld, c: &Cond, subject: Option<u32>) -> bool {
+        match c {
+            Cond::True => true,
+            Cond::False => false,
+            Cond::And(v) => v.iter().all(|c| self.eval(w, c, subject)),
+            Cond::Or(v) => v.iter().any(|c| self.eval(w, c, subject)),
+            Cond::Not(c) => !self.eval(w, c, subject),
+            Cond::Term(t) => {
+                let v = self.term(w, t, subject);
+                v != t.inverse
+            }
+        }
+    }
+
+    fn term(&mut self, w: &mut dyn MissionWorld, t: &Term, subject: Option<u32>) -> bool {
+        match t.name.as_str() {
+            // eAtom_is_mission_started: the mission has started (0x331e sent).
+            "mission start" | "autolaunch" => true,
+            // eAtom_is_randomization_started [I]: true once the mission runs.
+            "randomization" => true,
+            "trigger complete" => t.props.str("trigger").is_some_and(|n| self.trigger_on(&n)),
+            // eAtom_SC_QuestComplete (0x704710): the quest's state equals the
+            // wanted one (default Victory, SC_QuestComplete +0x34 = 1).
+            "quest complete" => {
+                let want = t
+                    .props
+                    .str("state")
+                    .and_then(|s| QuestState::parse(&s))
+                    .unwrap_or(QuestState::Victory);
+                t.props.str("quest").and_then(|n| self.quest_state(&n)) == Some(want)
+            }
+            // ST_Random: a draw in 1..=MaxRndValue compared with Value [I: range].
+            "random" => {
+                let max = t.props.num("maxrndvalue").unwrap_or(1.0).max(1.0) as u32;
+                let v = w.random(max) as f64 + 1.0;
+                compare(
+                    &t.props.str("operation").unwrap_or_else(|| "==".into()),
+                    v,
+                    t.props.num("value").unwrap_or(0.0),
+                )
+            }
+            // SC_Counter {type days}: days since the term was first checked
+            // reach `count` (`current` is the starting value).
+            "counter"
+                if t.props
+                    .str("type")
+                    .is_some_and(|s| s.eq_ignore_ascii_case("days")) =>
+            {
+                let key = t as *const Term as usize;
+                let day = w.day();
+                let start = match self.counters.iter().find(|(k, _)| *k == key) {
+                    Some((_, d)) => *d,
+                    None => {
+                        self.counters.push((key, day));
+                        day
+                    }
+                };
+                (day - start) as f64 + t.props.num("current").unwrap_or(0.0)
+                    >= t.props.num("count").unwrap_or(0.0)
+            }
+            _ => match w.term(t, subject) {
+                Some(v) => v,
+                None => {
+                    self.unsupported(&t.name);
+                    false
+                }
+            },
+        }
+    }
+}
+
+/// A while loop's body gets at most one pass per quant: the remaining
+/// budget is cut to the commands of the body just pushed.
+fn body_len_budget(frames: &[Frame]) -> usize {
+    match frames.last() {
+        Some(Frame::Block { cmds, .. }) => cmds.len() + 1,
+        _ => 1,
+    }
+}
+
+/// Addresses of a condition's terms (the keys of their counters).
+fn term_keys(c: &Cond, out: &mut Vec<usize>) {
+    match c {
+        Cond::And(v) | Cond::Or(v) => v.iter().for_each(|c| term_keys(c, out)),
+        Cond::Not(c) => term_keys(c, out),
+        Cond::Term(t) => out.push(t as *const Term as usize),
+        Cond::True | Cond::False => {}
+    }
+}
+
+fn outer_subject(frames: &[Frame]) -> Option<u32> {
+    frames.iter().rev().find_map(|f| match f {
+        Frame::ForEach { items, next, .. } if *next > 0 => items.get(*next - 1).copied(),
+        _ => None,
+    })
+}

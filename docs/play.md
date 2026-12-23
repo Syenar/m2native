@@ -99,9 +99,11 @@ every 100 ticks.
 * No mission list, campaign, save or load; Single Mission plays `single_01`.
 * Fog of war is off: `m2-render` decides at load which entities the
   mission-start fog hides and does not reveal them as units explore.
-* Only the `Mission start` trigger runs; later triggers, quests, waypoints
-  and victory conditions do not. `Set spawn prog` on a building without a
-  spawner gives it one ([I]: the rogue houses' hunters need it).
+* Triggers and quests run (see [missions.md](missions.md)) and a won or
+  lost mission opens the aftermath window, but `Waypoint`, unit orders,
+  camera scripts, cut-scenes and fog reveals are not carried out. `Set spawn
+  prog` on a building without a spawner gives it one ([I]: the rogue houses'
+  hunters need it).
 * Sight (18 m) and danger (12 m) are fixed distances, checked every half
   second per unit, in place of the Sensor extender and the safety field.
   Peasants roam within 35 m of home.
