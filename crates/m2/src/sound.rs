@@ -122,6 +122,12 @@ pub struct DefSound {
     /// Frame notifies ending in `_snd` per clip (lower case):
     /// `(frame, tag)` from the FSM's `AnimName "clip" {frame n "TAG"}`.
     pub frames: HashMap<String, Vec<(i32, String)>>,
+    /// VisualStateManager (`"visialstatemanager"`) effect descs of the
+    /// ENTERING_HERO and EXITING_HERO states: (bone, effect def). A unit
+    /// entering a home (0x56c2f0 -> 0x535270) or leaving it (0x56ba80 ->
+    /// 0x5352d0) switches the state; 0x535a30 spawns the effect at the bone
+    /// (mode 1), whose `{fx {sound ..}}` is the door sound.
+    pub doors: [Option<(String, String)>; 2],
 }
 
 impl DefSound {
@@ -138,6 +144,19 @@ impl DefSound {
         }
         for s in def.components("sound") {
             d.groups.extend(Self::groups(s));
+        }
+        for vsm in def.components("visialstatemanager") {
+            for desc in vsm.children().filter(|c| c.name.eq_ignore_ascii_case("desc") && c.child("effect").is_some()) {
+                let s = |k: &str| desc.child(k).and_then(|c| c.value(0)).and_then(Value::as_str).map(str::to_owned);
+                let slot = match s("enable").map(|e| e.to_ascii_uppercase()).as_deref() {
+                    Some("ENTERING_HERO") => 0,
+                    Some("EXITING_HERO") => 1,
+                    _ => continue,
+                };
+                if let (Some(bone), Some(fx)) = (s("ref"), s("name")) {
+                    d.doors[slot].get_or_insert((bone, fx));
+                }
+            }
         }
         if let Some(fsm) = def.component("FSM.AnimationsFSM") {
             for work in fsm.children().filter(|c| c.name.eq_ignore_ascii_case("StateWork")) {
@@ -447,6 +466,8 @@ struct EntState {
     inside: usize,
     /// Clip and rounded frame last frame (frame notifies).
     clip: Option<(String, i32)>,
+    /// The home a unit was inside last frame (door sounds).
+    home: Option<Id>,
 }
 
 /// What the world sound driver needs to see each frame.
@@ -474,6 +495,11 @@ pub struct WorldSound {
     overrides: HashMap<Id, (Rc<DefSound>, [f32; 2], Option<f32>)>,
     /// Every sound started, when set.
     pub log: Option<Vec<Played>>,
+    /// Door effect def -> its `{fx {sound ..}}` name.
+    door_fx: HashMap<String, Option<String>>,
+    /// Building model bones (model space, lower-case names) and def scale,
+    /// per def name.
+    bones: HashMap<String, Option<(HashMap<String, [f32; 3]>, f32)>>,
 }
 
 fn decour_sounds(vfs: &Vfs) -> (HashMap<String, String>, HashMap<(String, i32), String>) {
@@ -559,7 +585,7 @@ pub fn health_events(old: f32, new: f32, built: bool) -> (Vec<(u8, bool)>, bool)
 impl WorldSound {
     pub fn new(vfs: Arc<Vfs>) -> WorldSound {
         let (weapon_snd, armour_snd) = decour_sounds(&vfs);
-        WorldSound { vfs, index: None, defs: HashMap::new(), ents: HashMap::new(), asks: None, weapon_snd, armour_snd, selected: None, overrides: HashMap::new(), log: None }
+        WorldSound { vfs, index: None, defs: HashMap::new(), ents: HashMap::new(), asks: None, weapon_snd, armour_snd, selected: None, overrides: HashMap::new(), log: None, door_fx: HashMap::new(), bones: HashMap::new() }
     }
 
     /// Read the map's per-entity `"sound"` nodes (`{dir}/map`). The map's
@@ -783,7 +809,7 @@ impl WorldSound {
                 generic.push(s);
             }
         }
-        self.ents.insert(id, EntState { def, states: HashMap::new(), generic, pct, alive, in_build, inside: 0, clip: None });
+        self.ents.insert(id, EntState { def, states: HashMap::new(), generic, pct, alive, in_build, inside: 0, clip: None, home: None });
     }
 
     /// Generic groups each frame (0x4910a0): a timed group plays when due;
@@ -843,6 +869,17 @@ impl WorldSound {
         let st = self.ents.get_mut(&id).unwrap();
         st.alive = e.alive;
         st.in_build = e.in_build;
+        if e.is_unit() && st.home != e.inside {
+            let old = std::mem::replace(&mut st.home, e.inside);
+            // Leaving (0x56ba80 -> 0x5352d0), then entering (0x56c2f0 -> 0x535270).
+            if let Some(b) = old {
+                self.door(eng, v.world, b, 1);
+            }
+            if let Some(b) = e.inside {
+                self.door(eng, v.world, b, 0);
+            }
+        }
+        let st = self.ents.get_mut(&id).unwrap();
         // Frame notifies (0x679c90 on notify 0x38): only for an entity the
         // player sees (0x574690).
         if e.is_unit() && e.visible() && v.world.seen(e) {
@@ -896,6 +933,13 @@ impl WorldSound {
                 }
             }
             Event::Ask { unit, event } => self.ask(eng, v, *unit, event, now),
+            // 0x679e30 event 0xd: 0x4e1f60 plays the template `chest_open`
+            // (0xad0990) at the chest, instant.
+            Event::LootOpened(id) => {
+                if let Some(e) = w.ents.get(id) {
+                    self.play_template(eng, "chest", "chest_open", pos3(e));
+                }
+            }
             Event::LevelUp(id, _) => self.ask(eng, v, *id, "level_up", now),
             Event::Message(key) | Event::MessageBox { message: key, .. } => {
                 // VoiceNotifier (0x49cdc0 -> 0x49c630): a `#id` message has
@@ -919,6 +963,84 @@ impl WorldSound {
             }
             _ => {}
         }
+    }
+
+    /// The door sound of home `b`: the VisualStateManager's ENTERING_HERO
+    /// (`slot` 0) or EXITING_HERO (1) effect spawned at its bone (0x535a30
+    /// mode 1); the effect's `{fx {sound ..}}` plays there in 3-D, once
+    /// (recorded: `misc/door_open` / `misc/door_close`, flags 1, from
+    /// 0x535d98).
+    fn door(&mut self, eng: &mut Engine, w: &World, b: Id, slot: usize) {
+        let Some(e) = w.ents.get(&b) else { return };
+        let def = self.def(&e.def.name);
+        let Some((bone, fx)) = def.doors[slot].clone() else { return };
+        let Some(name) = self.door_sound(&fx) else { return };
+        let at = self.bone_at(e, &bone).unwrap_or_else(|| pos3(e));
+        let d = Desc { name, posi: true, ..Default::default() };
+        self.play_desc(eng, "door", &d, at);
+    }
+
+    fn door_sound(&mut self, fx: &str) -> Option<String> {
+        let key = fx.to_ascii_lowercase();
+        if let Some(s) = self.door_fx.get(&key) {
+            return s.clone();
+        }
+        let index = self.index.get_or_insert_with(|| m2_render::scene::DefIndex::new(&self.vfs));
+        let s = index
+            .path(&key)
+            .and_then(|p| self.vfs.read(p).ok())
+            .and_then(|d| m2_sdl::parse(&d).ok())
+            .and_then(|doc| {
+                doc.nodes()
+                    .filter(|n| n.name.eq_ignore_ascii_case("fx"))
+                    .find_map(|n| n.child("sound").and_then(|c| c.value(0)).and_then(Value::as_str).map(str::to_owned))
+            });
+        self.door_fx.insert(key, s.clone());
+        s
+    }
+
+    /// World position of a bone of building `e`: eBone::Find from the
+    /// entity's root bone (0x535a30 mode 1) reaches the bones of the pieces
+    /// linked by its `structure` too (the castle's door bone `object31_l0_`
+    /// is in the piece `object31_l0_dust_castle`). Model space through the
+    /// def scale, the facing and the spot, as the fire points
+    /// (`visuals::building_bone`).
+    pub fn bone_at(&mut self, e: &Ent, bone: &str) -> Option<[f32; 3]> {
+        let key = e.def.name.to_ascii_lowercase();
+        if !self.bones.contains_key(&key) {
+            let v = self.load_bones(&key, &e.def.dir);
+            self.bones.insert(key.clone(), v);
+        }
+        let (map, scale) = self.bones.get(&key)?.as_ref()?;
+        let p = map.get(&bone.to_ascii_lowercase())?;
+        let f = glam::Vec3::new(e.fwd.x, e.fwd.y, 0.0).normalize_or(glam::Vec3::X);
+        let rot = glam::Mat3::from_cols(f, glam::Vec3::new(-f.y, f.x, 0.0), glam::Vec3::Z) * *scale;
+        Some((rot * glam::Vec3::from(*p) + glam::Vec3::new(e.pos.x, e.pos.y, e.z)).into())
+    }
+
+    fn load_bones(&mut self, key: &str, dir: &str) -> Option<(HashMap<String, [f32; 3]>, f32)> {
+        let model = m2_render::scene::Model::load(&self.vfs, dir)?;
+        let index = self.index.get_or_insert_with(|| m2_render::scene::DefIndex::new(&self.vfs));
+        let path = index.path(key).map(str::to_owned);
+        let scale = path
+            .as_deref()
+            .and_then(|p| self.vfs.read(p).ok())
+            .and_then(|d| m2_sdl::parse(&d).ok())
+            .and_then(|doc| doc.nodes().filter_map(m2_render::scene::def_scale).last())
+            .unwrap_or(1.0);
+        let world = model.skeleton.world();
+        let mut map: HashMap<String, [f32; 3]> = model.skeleton.bones.iter().zip(&world).map(|(b, w)| (b.name.to_ascii_lowercase(), w.pos)).collect();
+        let info = m2_render::scene::DefInfo::load(&self.vfs, path.as_deref());
+        for (place, piece) in info.building.map(|b| b.places).unwrap_or_default() {
+            let Some(b) = model.skeleton.find(&place) else { continue };
+            let Some(ppath) = index.path(&piece.to_ascii_lowercase()).map(str::to_owned) else { continue };
+            let pdir = ppath.rsplit_once('/').map_or("", |p| p.0);
+            let Some(pm) = m2_render::scene::Model::load(&self.vfs, pdir) else { continue };
+            for (pb, pw) in pm.skeleton.bones.iter().zip(pm.skeleton.world()) {
+                map.entry(pb.name.to_ascii_lowercase()).or_insert_with(|| pw.then(&world[b]).pos);
+            }
+        }
+        Some((map, scale))
     }
 
     /// Ask 0x680820: the local player's units only (+ 0x680390).
@@ -996,6 +1118,52 @@ mod tests {
     /// frame notifies are off without models), the house's fire states and
     /// its crash, and the warriors' voices all start, read from the world's
     /// events only.
+    /// Door sounds: units going in and out of homes play the
+    /// VisualStateManager effects' sounds at the door bone. The recording
+    /// of single_01 (record_sound.js) has `misc/door_open` and
+    /// `misc/door_close` at the castle at (17.457, 22.884, 9.251) [R].
+    #[test]
+    fn install_door_sounds() {
+        use crate::world::{World, TICK_MS};
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let vfs = Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 3).expect("single_01 loads");
+        let mut eng = m2_audio::engine::Engine::from_vfs(vfs.clone(), m2_audio::manager::SoundConfig::default());
+        let mut ws = WorldSound::new(vfs);
+        ws.log = Some(Vec::new());
+        let models = crate::models::Models::default();
+        w.quant(TICK_MS);
+        let castle = w.ents.values().find(|e| e.def.name.eq_ignore_ascii_case("castle")).map(|e| e.id).expect("castle");
+        let d = ws.def("castle");
+        let (bone, fx) = d.doors[0].clone().expect("castle entering desc");
+        assert_eq!(ws.door_sound(&fx).as_deref(), Some("misc/door_open"));
+        assert_eq!(d.doors[1].as_ref().and_then(|x| ws.door_sound(&x.1.clone())).as_deref(), Some("misc/door_close"));
+        let at = ws.bone_at(&w.ents[&castle], &bone).expect("door bone");
+        let rec = [17.456_98_f32, 22.884_281, 9.251_1];
+        eprintln!("castle door {at:?}, recorded {rec:?}");
+        // x and y match to the float; z is 5 cm high, the castle's own
+        // height offset (visual-compare.md: the start camera target, the
+        // castle's door_p, is 3 cm high at scale 0.6).
+        assert!((at[0] - rec[0]).abs() < 1e-3 && (at[1] - rec[1]).abs() < 1e-3, "castle door {at:?} vs {rec:?}");
+        assert!((at[2] - rec[2]).abs() < 0.06, "castle door {at:?} vs {rec:?}");
+        let eye = [at[0], at[1], at[2] + 40.0];
+        eng.set_listener(eye, [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+        eng.set_camera(Some(eye));
+        for _ in 0..3000 {
+            w.quant(TICK_MS);
+            let events = std::mem::take(&mut w.events);
+            ws.frame(&mut eng, &View { world: &w, models: &models, eye, selected: None }, &events);
+            eng.update(TICK_MS as f32 / 1000.0);
+        }
+        let log = ws.log.take().unwrap();
+        let doors: Vec<_> = log.iter().filter(|p| p.kind == "door").collect();
+        eprintln!("{} door sounds: {:?}", doors.len(), doors.iter().take(6).map(|p| (&p.name, p.at)).collect::<Vec<_>>());
+        assert!(doors.iter().any(|p| p.name == "misc/door_open"), "no door opened");
+        for p in &doors {
+            assert!(eng.defs().catalog.resolves(&p.name), "{} does not resolve", p.name);
+        }
+    }
+
     #[test]
     fn install_fight_sounds() {
         use crate::world::{World, TICK_MS};
@@ -1052,6 +1220,49 @@ mod tests {
     /// quant are the map's untimed `dummy_snd` groups, and each timed
     /// emitter's gaps lie in `range + [0, 32767e-5 * rand]` (0x490e30 with
     /// the CRT's 15-bit rand()).
+    #[test]
+    fn oracle_door_sounds() {
+        use crate::world::{World, TICK_MS};
+        let (Ok(path), Some(vfs)) = (std::env::var("M2_ORACLE_SOUND"), m2_game::install::vfs()) else { return };
+        let vfs = Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 3).expect("single_01 loads");
+        w.quant(TICK_MS);
+        let mut ws = WorldSound::new(vfs);
+        // Every home's door sounds at its bone.
+        let mut doors: Vec<(String, [f32; 3])> = Vec::new();
+        let mut spots: Vec<[f32; 2]> = Vec::new();
+        for e in w.ents.values().filter(|e| !e.is_unit()) {
+            spots.push([e.pos.x, e.pos.y]);
+            let d = ws.def(&e.def.name);
+            for (bone, fx) in d.doors.iter().flatten() {
+                if let (Some(name), Some(at)) = (ws.door_sound(fx), ws.bone_at(e, bone)) {
+                    doors.push((name, at));
+                }
+            }
+        }
+        let text = std::fs::read_to_string(&path).expect("recording");
+        let (mut n, mut later) = (0, 0);
+        for r in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+            let name = r["name"].as_str().unwrap_or("");
+            if r["ev"] != "alloc" || !name.starts_with("misc/door_") {
+                continue;
+            }
+            let p: Vec<f32> = (0..3).map(|i| r["pos"][i].as_f64().unwrap() as f32).collect();
+            assert_eq!(r["flags"].as_i64(), Some(1), "door sounds are positional one-shots");
+            let hit = doors.iter().find(|(dn, at)| dn == name && (at[0] - p[0]).abs() < 1e-3 && (at[1] - p[1]).abs() < 1e-3 && (at[2] - p[2]).abs() < 0.06);
+            if hit.is_some() {
+                n += 1;
+            } else {
+                // A building raised during the recorded run (none of the
+                // map's stands there).
+                assert!(!spots.iter().any(|s| (s[0] - p[0]).hypot(s[1] - p[1]) < 6.0), "{name} at {p:?}: a home stands there but its door is elsewhere");
+                later += 1;
+            }
+        }
+        eprintln!("{n} recorded door sounds at a map home's door bone; {later} at buildings raised later");
+        assert!(n > 0);
+    }
+
     #[test]
     fn oracle_sound_emitters() {
         let (Ok(path), Some(vfs)) = (std::env::var("M2_ORACLE_SOUND"), m2_game::install::vfs()) else { return };

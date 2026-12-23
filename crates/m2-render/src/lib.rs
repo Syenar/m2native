@@ -7,6 +7,7 @@ pub mod decal;
 pub mod effects;
 pub mod env;
 pub mod fog;
+pub mod gamma;
 pub mod gpu;
 pub mod grass;
 pub mod material;

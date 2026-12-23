@@ -641,6 +641,39 @@ player 0x67a800 and the ask queue 0x67d810 [O]. REA callers of 0x67a800 (evidenc
   in snd_effect.xml and played at the cast point. The fx system's own
   lookup was not traced.
 
+* **Doors** [O][R]: a unit entering a home (Home 0x56c2f0) sets the
+  owner's VisualStateManager state ENTERING_HERO (0x535270; flag name
+  registered at 0x8631c0 from the string at 0x89675c, MCP search_strings
+  `ev_4f079949e4be4218fd282e41132113e8a996ad2c5e911c75233850ec32a43ae5`,
+  xrefs `ev_c3968c8376d50d68e3b19a0ee05e5ed4cd9de7337534258c901c814bcf0fa456`,
+  read_bytes `ev_eec8c7be9803fa6b12cdc64cbc9aaa8ab694050a8835b81b336dd71472046f50`);
+  leaving (0x56ba80) sets EXITING_HERO (0x5352d0). Callers:
+  `ev_9c2e0da331a1cf34707cbee922ec3da945a8da8e6fff3bd942be1cab95e88073`,
+  `ev_2006d5f02c23357c8bda5de395194e3fa58ca2858397002e9feb7da8dd3f2723`.
+  The state's desc in the def's `"visialstatemanager"`
+  (`{enable "ENTERING_HERO"} {ref BONE} {name FX} {effect}`) is applied by
+  0x535a30 mode 1: eBone::Find from the entity's root, then an eSpawn of
+  the effect at the bone. The effects `oneEnteringSnd` / `oneExitingSnd`
+  (`entity/fx/fx_buildings`) are `{fx {sound "misc/door_open"}}` and
+  `"misc/door_close"`. Every unit counts, not only heroes. The bone may be
+  in a piece the `structure` links (the castle's `object31_l0_` is in
+  `object31_l0_dust_castle` on `dummy61`). `oracle_door_sounds` replays
+  the recording: 40 of its 42 door sounds sit on a map home's door bone
+  (x, y to 1 mm, z within 6 cm: the port's castle stands 5 cm high, see
+  visual-compare.md), the other 2 at a building raised during that run.
+  In the recording only the castle played `door_close` in 300 s; the
+  houses' peasants stayed in [I].
+* **Chest** [O]: LootPickup::Open (0x725f70) raises event 0xd through
+  0x679e30, which plays the template `chest_open` (tag 0xad0990, set from
+  registered from the string `"chest_open"` by the static initializer before 0x86e7a0; `caravan_exited` is the one at 0x86e7a0) at the chest through 0x4e1f60
+  (instant; skipped while the global at 0x9c5fb4 is set [I: sound off]).
+  Callers of 0x679e30:
+  `ev_e11eb5ab62cb10a23ce12ba16877ebdce281e5b277ed065c60a4964d43c3d136`.
+* **Caravans** [O]: events 0x11/0x12 play `caravan_exited` /
+  `caravan_arrived` (0xad0994 / 0xad0998) only for a caravan of the local
+  player (0x679e30 compares its kingdom with 0x6549f0); 0x428ff0 raises
+  0x12 on arrival. The port's world has no caravans, so neither plays.
+
 Recording [R]: tools/oracle/record_sound.js hooks audio.dll's
 `eManager::Alloc` and logs each name, flags, position and Majesty2.exe
 return addresses. A hidden single_01 run of 304 s logged 44,440 tries:
@@ -648,8 +681,9 @@ return addresses. A hidden single_01 run of 304 s logged 44,440 tries:
 * peasant and tax collector asks through the queue 0x67d8d6;
 * `effects/indicators/loot_coins_chimes` through the generic attach
   0x490cef;
-* `misc/door_open` / `misc/door_close` from the building door animation
-  (return 0x535d98, outside the desc player; not ported).
+* `misc/door_open` / `misc/door_close` from the building door effects
+  (return 0x535d98, outside the desc player; flags 1: positional,
+  one-shot).
 
 `oracle_sound_emitters` (`M2_ORACLE_SOUND=<jsonl>`) replays two checks from
 the recording. The emitters tried on the first quant must equal the map's
@@ -666,13 +700,12 @@ original yet.
 ## Gaps
 
 - **Miles' inner loops** were not read: mix accumulation, ramp length and resampler. The implementation is the natural reading of the traced set-up code.
-- **`M2Music`** is partly traced: the request, the advance and the track start, but not the per-frame driver. Ambience uses the same name rules and replaces the previous track with a fade. Its exact fade is not traced.
+- **`M2Music`** is partly traced: the request, the advance and the track start, but not the per-frame driver. The script's `Play music` has a `type` (`action` in 9 map actions, `fallback` in 41): the type picks a parameter object (enum names at 0xad8a70, vtable call +0xc in 0x6e7xxx), `sc_play_fallback_music` reaches 0x6e8120, which builds the tag and calls 0x495a70 → 0x494d50 on the main music slot (0xa13388): that stores the tag and the pauses and stops the current track (0x494b80) when they differ. What `action` music does over the fallback (return to it after the track) is not traced; the port plays both as one request. Ambience uses the same name rules and replaces the previous track with a fade. Its exact fade is not traced.
 - **Pause/Preload** internals of `eBuffer` were not read. Preload decodes into the buffer cache.
 - **Merge precedence** for duplicate names (the first template wins) follows the linear lookups, not a traced merge rule.
 - **x87 precision.** Maths runs in f64 with f32 stores where the original stores floats. The original's x87 precision control under D3D9 (24- or 53-bit) was not checked.
 - **World sound** is checked against the original only for map emitters and timers (see "World sound"); hits, buildings, frame sounds and asks were not in the recorded run's view. Not ported:
-  * building door open/close sounds (door animation, return 0x535d98);
-  * chest opening and caravan exited/arrived (0x679e30, raised by 0x428ff0 and others);
+  * caravan exited/arrived (0x679e30; the world has no caravans);
   * event-log voices beyond `#id` messages (VoiceNotifier);
   * hero skill effect sounds (snd_effect.xml through the fx system);
   * motive and one-past-ill / one-to-full events (no data uses them [I]).

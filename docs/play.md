@@ -242,7 +242,7 @@ is [gaps.md](gaps.md). In short:
 * The path network holds the placed entities' obstacles (in-game
   buildings included), not the terrain regions the game also inserts
   (water, steep slopes); water is kept out of destinations instead.
-* Unit models are drawn without shadows. Campaign movies play without
+* Campaign movies play without
   sound; there is no loading screen and no game cursor.
 * The windowed path (event loop, surface, input) shares all drawing and
   world code with `--shot`, which is what the tests and the pictures exercise.

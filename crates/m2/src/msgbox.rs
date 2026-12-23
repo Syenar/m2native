@@ -12,8 +12,21 @@
 
 use std::collections::VecDeque;
 
-use m2_ui::{DrawList, Gui, Input, UiEvent, Value, Window};
+use m2_ui::{DrawCmd, DrawList, Gui, Image, Input, UiEvent, Value, Window};
 use m2_vfs::Vfs;
+use m2_video::{Pacing, Player, PlayerOptions};
+
+pub use crate::world::VIDEO_PICTURE;
+
+/// The tutorial clip of a box whose picture names a video
+/// ([`VIDEO_PICTURE`] prefix): `video/window_video/<name>.ogg`. 0x5df660
+/// gives the name the `ogg` extension (0x74dc50) and drops the video when
+/// the file does not exist (`xRepository::Exist`); then 0x639fb0 plays
+/// `/video/window_video/<name>` looped into the window's `PANEL_video`.
+pub fn video_path(picture: &str) -> Option<String> {
+    let name = picture.strip_prefix(VIDEO_PICTURE)?;
+    Some(format!("video/window_video/{}.ogg", m2_vfs::normalize(name)))
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
@@ -29,7 +42,12 @@ pub struct MsgBoxes {
     queue: VecDeque<Message>,
     win: Option<Window>,
     size: (i32, i32),
+    /// The front box's tutorial clip and its latest picture.
+    video: Option<(Player, Option<Image>)>,
 }
+
+/// Painter key of the box's clip.
+pub const VIDEO_KEY: &str = "msgbox_video";
 
 fn set(win: &mut Window, name: &str, prop: &str, v: Value) {
     if let Some(c) = win.root.find_mut(name) {
@@ -71,7 +89,15 @@ impl MsgBoxes {
             set(&mut win, "panel_hint", "visible", Value::Bool(false));
             set(&mut win, "win_title_text4", "caption", Value::Str(gui.loc.resolve(&m.title).to_owned()));
             set(&mut win, "win_text", "caption", Value::Str(gui.loc.resolve(&m.text).to_owned()));
-            if !m.picture.is_empty() {
+            self.video = None;
+            if let Some(path) = video_path(&m.picture) {
+                // Silent like the menu movies here [I: the clips' sound
+                // goes through the game's own player].
+                if let Some(mut p) = vfs.read(&path).ok().and_then(|d| Player::open(d, PlayerOptions { looping: true, pacing: Pacing::Game, mute: true }).ok()) {
+                    p.play();
+                    self.video = Some((p, None));
+                }
+            } else if !m.picture.is_empty() {
                 set(&mut win, "win_image", "texture", Value::Str(m.picture.to_ascii_uppercase()));
             }
             win.layout(self.size.0.max(1), self.size.1.max(1));
@@ -87,7 +113,29 @@ impl MsgBoxes {
         let gui_ro: &Gui = gui;
         let Some(win) = self.window(gui_ro, vfs) else { return DrawList::default() };
         let win = win.clone();
-        gui.draw(vfs, &win, size)
+        let mut list = gui.draw(vfs, &win, size);
+        if self.video.as_ref().is_some_and(|v| v.1.is_some()) {
+            if let Some(c) = win.root.find("PANEL_video") {
+                let r = c.client;
+                let dst = [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32];
+                list.cmds.push(DrawCmd::Image { key: VIDEO_KEY.into(), dst, clip: r });
+            }
+        }
+        list
+    }
+
+    /// Advance the front box's clip by `dt` seconds; the new picture to
+    /// upload under [`VIDEO_KEY`] when it changed.
+    pub fn advance(&mut self, dt: f64) -> Option<&Image> {
+        let (p, frame) = self.video.as_mut()?;
+        let u = p.update(dt);
+        if u.new_picture || frame.is_none() {
+            let r = p.movie().picture_rect();
+            let f = p.picture()?;
+            *frame = Some(Image { width: r.width, height: r.height, rgba: f.to_rgba_region(r) });
+            return frame.as_ref();
+        }
+        None
     }
 
     /// A mouse event while a box is open (it takes them all). Returns the
@@ -102,6 +150,7 @@ impl MsgBoxes {
     /// Close the front box (OK, Enter or Escape).
     pub fn close(&mut self) -> Option<Message> {
         self.win = None;
+        self.video = None;
         self.queue.pop_front()
     }
 }
@@ -109,6 +158,30 @@ impl MsgBoxes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_pictures_name_window_clips() {
+        assert_eq!(video_path("video:11_hire_hero_05").as_deref(), Some("video/window_video/11_hire_hero_05.ogg"));
+        assert_eq!(video_path("IMG_MSG_MAIN_ADVISOR"), None);
+    }
+
+    /// The tutorial's five `{Video ..}` boxes play their clip in
+    /// `PANEL_video` (0x5df660 -> 0x639fb0).
+    #[test]
+    fn install_tutorial_box_plays_its_clip() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let Ok(gui) = Gui::load(&vfs) else { return };
+        let mut q = MsgBoxes::default();
+        q.push(Message { title: "#11_GenericName".into(), text: "#11_D4_Message_text1".into(), picture: format!("{VIDEO_PICTURE}11_hire_hero_05"), waits: true });
+        q.resize(1280, 720);
+        assert!(q.window(&gui, &vfs).is_some());
+        assert!(q.video.is_some(), "clip did not open");
+        let img = q.advance(0.04).expect("first picture");
+        assert!(img.width > 0 && img.height > 0);
+        let mut gui = gui;
+        let list = q.draw(&mut gui, &vfs, (1280, 720));
+        assert!(list.cmds.iter().any(|c| matches!(c, DrawCmd::Image { key, .. } if key == VIDEO_KEY)), "no clip drawn");
+    }
 
     #[test]
     fn boxes_close_oldest_first() {
