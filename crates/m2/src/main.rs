@@ -869,6 +869,16 @@ impl App {
                 println!("loaded {} in {:.1} s", game.scene.title, t0.elapsed().as_secs_f32());
                 if let Some(a) = &self.audio {
                     a.stop_menu_music();
+                    // The loading screen's briefing voice (new missions only).
+                    if let Launch::Map { .. } = launch {
+                        if let Some(path) = sound::briefing_voice(&self.vfs, &game.world.dir) {
+                            a.engine(|e| {
+                                if let Err(err) = e.play_message(&path) {
+                                    eprintln!("briefing voice {path}: {err}");
+                                }
+                            });
+                        }
+                    }
                 }
                 // A save restarts as the mission it was saved from.
                 self.current = Some(match launch {
@@ -1491,6 +1501,7 @@ impl App {
             Screen::Game(gm, r) => {
                 gm.frame(ms.max(1));
                 let events = std::mem::take(&mut gm.events);
+                let started = std::mem::take(&mut gm.visuals.started);
                 if let Some(a) = &self.audio {
                     // The listener first: 3-D sounds beyond their folder's
                     // range from it do not start.
@@ -1498,7 +1509,10 @@ impl App {
                     let eye = gm.cam.cam.eye().to_array();
                     let view = sound::View { world: &gm.world, models: &gm.models, eye, selected: gm.sel };
                     let ws = &mut gm.sound;
-                    a.engine(|e| ws.frame(e, &view, &events));
+                    a.engine(|e| {
+                        ws.frame(e, &view, &events);
+                        ws.effect_sounds(e, &started);
+                    });
                 }
                 for ev in events {
                     gm.hud.panels.log_event(&self.gui, &gm.world, &ev);

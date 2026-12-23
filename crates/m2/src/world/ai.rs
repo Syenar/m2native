@@ -590,6 +590,12 @@ fn settle(w: &mut World, id: Id, purpose: Purpose, b: Id) {
             // PayDuty is_die (the caravan's preset): the payer is removed.
             let die = w.ents.get(&id).and_then(|e| e.unit.as_ref()).and_then(|u| u.class) == Some(m2_game::tasks::framework::BehaviourClass::Caravan);
             if die {
+                // The task's finish (0x428ff0) raises sound event 0x12
+                // (caravan_arrived) for a caravan, then removes it.
+                if let Some(e) = w.ents.get(&id) {
+                    let ev = super::Event::Caravan { kingdom: e.kingdom, at: [e.pos.x, e.pos.y, e.z], arrived: true };
+                    w.events.push(ev);
+                }
                 w.kill(id, None);
             }
         }
