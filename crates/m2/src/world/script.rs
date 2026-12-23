@@ -480,6 +480,15 @@ impl MissionWorld for Adapter<'_> {
                     self.w.events.push(Event::Ambient(s));
                 }
             }
+            // type action: sc_play_action_music (0x6e8120); fallback or
+            // none: sc_play_fallback_music (0x6e8490).
+            "play music" if p.str("type").is_some_and(|t| t.eq_ignore_ascii_case("action")) => {
+                if let Some(track) = p.list("music").into_iter().next() {
+                    let fade_in = p.num("fade_in").unwrap_or(0.0) as f32;
+                    let fade_out = p.num("fade_out").unwrap_or(0.0) as f32;
+                    self.w.events.push(Event::MusicAction { track, fade_in, fade_out });
+                }
+            }
             "play music" => {
                 let tracks = p.list("music");
                 let pause_min = p.num("pause_min").unwrap_or(20.0) as f32;
@@ -551,8 +560,9 @@ impl MissionWorld for Adapter<'_> {
             "change player gold" | "player.change_gold" | "add gold" => {
                 let gold = p.num("gold").or_else(|| p.num("value")).unwrap_or(0.0) as f32;
                 let k = p.str("kingdom").and_then(|k| self.kingdom(&k)).or(self.w.script_player());
-                if let Some(k) = k.and_then(|k| self.w.kingdoms.list.get_mut(k)) {
+                if let Some((ki, k)) = k.and_then(|ki| self.w.kingdoms.list.get_mut(ki).map(|k| (ki, k))) {
                     let _ = m2_game::economy::treasure::Keeper::add(k, m2_game::economy::treasure::Kind::Money, gold);
+                    self.w.events.push(super::Event::Gold { kingdom: ki, amount: gold });
                 }
             }
             "change fraction" => {

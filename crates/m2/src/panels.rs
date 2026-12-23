@@ -23,6 +23,12 @@ use crate::world::{Event, Id, Kind, World};
 /// EventLogPanel settings (`/set/ui_event_log_panel.set`).
 pub const LOG_FADE_MS: i64 = 15_000;
 pub const LOG_MAX: usize = 5;
+/// `min_catle_money`, `treasure_day`, `attack_day` of the same file: a
+/// treasury at or under 400 gets a row at most every 5 days, the castle
+/// under attack once a day (0x5cc910).
+pub const LOG_MIN_CASTLE_MONEY: f32 = 400.0;
+pub const LOG_TREASURE_DAYS: i32 = 5;
+pub const LOG_ATTACK_DAYS: i32 = 1;
 /// EntityListPanel `update_time` (`/set/ui_entity_list_panel.set`).
 pub const HEROES_EVERY_MS: i64 = 1_000;
 
@@ -91,7 +97,15 @@ pub struct Panels {
     heroes_shown: Vec<ListItem>,
     /// The hero list is slid in (but_entity_index_open toggles it).
     pub index_open: bool,
+    /// The list shown: 0 every hero (`allheroes_LIST`), 1 the parties
+    /// (`party_LIST`); EntityListPanel_ShowAllHero / _ShowParty, 0x5d0f80.
+    pub index_mode: u8,
+    parties_shown: Vec<(u32, Vec<ListItem>)>,
     pub log: Vec<LogEntry>,
+    /// The day of the last low-treasury row and of the last castle-attacked
+    /// row (EventLogPanel +0x4c / +0x54).
+    pub log_treasure_day: i32,
+    pub log_attack_day: i32,
     log_shown: Vec<(String, Option<String>)>,
     /// The entity card: whose, and its tab.
     pub card: Option<(Id, Tab)>,
@@ -215,6 +229,37 @@ impl Panels {
                 }
                 entry(format!("research{name}"), block("#ui_Log_research", &entity_name(gui, name)), image_of(gui, &x.def.name), Some(*building), None)
             }
+            // 0x5ccca0 on 0x6ad082: gold the script gave the player.
+            Event::Gold { kingdom, amount } => {
+                if !mine(Some(*kingdom)) {
+                    return;
+                }
+                entry(format!("gold{now}"), format!("{} {}", gui.loc.resolve("#ui_Log_gold"), *amount as i64), Some("ICON_COUNTER_GOLD".into()), None, None)
+            }
+            // 0x5ccca0 on 0x6ad00a: the player's castle hurt, at most once
+            // every `attack_day` days.
+            Event::Hit { target, .. } => {
+                let Some(x) = w.ents.get(target) else { return };
+                let day = w.days.day;
+                if !mine(x.kingdom) || !x.has_class("castle") || day < self.log_attack_day + LOG_ATTACK_DAYS {
+                    return;
+                }
+                self.log_attack_day = day;
+                entry("castle".into(), gui.loc.resolve("#ui_Log_castle").to_owned(), image_of(gui, &x.def.name), Some(*target), None)
+            }
+            // 0x5cc510 on a new day past `treasure_day` since the last: a
+            // treasury at or under `min_catle_money` gets the row. The game
+            // also attaches an advisor line (#MoreTaxes_Adviser_ask or
+            // #TreasuryEmplty_Adviser_ask drawn from xRnd::std); the port
+            // leaves it out so the world's draws stay untouched [I].
+            Event::NewDay(day) => {
+                if *day <= self.log_treasure_day + LOG_TREASURE_DAYS || w.treasury(w.player) > LOG_MIN_CASTLE_MONEY {
+                    return;
+                }
+                let Some(castle) = w.ents.values().find(|e| e.alive && mine(e.kingdom) && e.has_class("castle")) else { return };
+                self.log_treasure_day = *day;
+                entry("treasure".into(), gui.loc.resolve("#ui_Log_treasure").to_owned(), image_of(gui, &castle.def.name), Some(castle.id), None)
+            }
             _ => return,
         };
         self.log_add(e);
@@ -264,6 +309,16 @@ impl Panels {
 
     /// Rebuild the hero list when due.
     pub fn fill_heroes(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, w: &World) {
+        // 0x5d0f80: one list visible by the mode.
+        for (i, l) in ["allheroes_LIST", "party_LIST"].iter().enumerate() {
+            if let Some(c) = win.root.find_mut(l) {
+                c.props.set("visible", Value::Bool(i == self.index_mode as usize));
+            }
+        }
+        if self.index_mode == 1 {
+            self.fill_parties(win, gui, vfs, w);
+            return;
+        }
         let now = w.now();
         if self.heroes_at.is_some_and(|t| now >= t && now - t < HEROES_EVERY_MS) {
             return;
@@ -275,6 +330,43 @@ impl Panels {
             win.fill_list(gui, vfs, "allheroes_LIST", &items, None, 0);
             self.heroes_shown = items;
         }
+    }
+
+    /// The parties page (0x5d0640): a TMP_PARTY_INDEX row per party of
+    /// the player's, tagged `"<id> name{}"` (0x46dc80), its
+    /// `party_member_<n>` panels filled like hero rows and the unused ones
+    /// hidden [O].
+    pub fn fill_parties(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, w: &World) {
+        let rows: Vec<(u32, Vec<ListItem>)> = w
+            .heroes
+            .parties
+            .iter()
+            .filter(|p| Some(p.kingdom) == w.player && p.members().next().is_some())
+            .map(|p| (p.id, p.members().filter(|m| w.ents.contains_key(m)).map(|m| Panels::hero_row(gui, w, m)).collect()))
+            .collect();
+        if rows == self.parties_shown {
+            return;
+        }
+        let items: Vec<ListItem> = rows.iter().map(|(id, _)| ListItem { captions: Vec::new(), textures: Vec::new(), vars: vec![("tag".into(), Value::Str(format!("{id} name{{}}")))] }).collect();
+        win.fill_list(gui, vfs, "party_LIST", &items, None, 0);
+        if let Some(list) = win.root.find_mut("party_LIST") {
+            let rows_c = list.children.iter_mut().filter(|c| c.name.starts_with("item") && c.name[4..].chars().all(|ch| ch.is_ascii_digit()));
+            for (row, (_, members)) in rows_c.zip(&rows) {
+                for n in 0..4 {
+                    let Some(slot) = row.find_mut(&format!("party_member_{n}")) else { continue };
+                    match members.get(n) {
+                        Some(m) => {
+                            slot.props.set("visible", Value::Bool(true));
+                            for (k, v) in &m.vars {
+                                slot.set_var(k, v.clone());
+                            }
+                        }
+                        None => slot.props.set("visible", Value::Bool(false)),
+                    }
+                }
+            }
+        }
+        self.parties_shown = rows;
     }
 
     /// Fill `EVENT_LOG_LIST` (TMP_EVENT_LOG rows: `event_text`,
@@ -440,7 +532,7 @@ impl Panels {
     /// The stats page (0x5da300): `rpg_ttx_LIST` the four attributes,
     /// `rpg_atack_LIST` the damage per channel (the ones above zero) and
     /// the movement, `rpg_defence_LIST` the three defences, `owngold_LIST`
-    /// the gold carried. A value differing from the base shows green
+    /// and `taxgold_LIST` the gold carried. A value differing from the base shows green
     /// (higher) or red (lower).
     pub fn fill_stats(win: &mut Window, gui: &Gui, vfs: &Vfs, w: &World, id: Id) {
         let e = &w.ents[&id];
@@ -481,8 +573,13 @@ impl Panels {
         win.fill_list(gui, vfs, "rpg_ttx_LIST", &ttx, None, 0);
         win.fill_list(gui, vfs, "rpg_atack_LIST", &atk, None, 0);
         win.fill_list(gui, vfs, "rpg_defence_LIST", &def, None, 0);
-        win.fill_list(gui, vfs, "owngold_LIST", &[row("ICON_COUNTER_GOLD", format!("{}", e.gold as i64), "PersonalMoney")], None, 0);
-        win.fill_list(gui, vfs, "taxgold_LIST", &[], None, 0);
+        // 0x5da300: a unit with a purse gets two ICON_COUNTER_GOLD rows,
+        // PersonalMoney (the purse's +0x40) and TaxMoney (+0x3c, the duty a
+        // taxer carries) [O: ev_4d35ba66]. The port keeps one purse, so a
+        // taxer's gold is its tax and its own money 0 [I].
+        let (own, tax) = if e.has_class("taxer") { (0, e.gold as i64) } else { (e.gold as i64, 0) };
+        win.fill_list(gui, vfs, "owngold_LIST", &[row("ICON_COUNTER_GOLD", format!("{own}"), "PersonalMoney")], None, 0);
+        win.fill_list(gui, vfs, "taxgold_LIST", &[row("ICON_COUNTER_GOLD", format!("{tax}"), "TaxMoney")], None, 0);
     }
 
     /// A TMP_LIST_ICON48 / ICON32 row: `obj_icon`, `obj_text`, `tag`.
@@ -671,6 +768,22 @@ mod tests {
         p.fill_log(&mut win, &gui, &vfs, w.now());
         let list = win.root.find("EVENT_LOG_LIST").unwrap();
         assert_eq!(list.children.iter().filter(|c| c.name.starts_with("item")).count(), 1);
+        // Script gold, the castle under attack (once a day) and a low
+        // treasury (at most every 5 days) get their rows (0x5ccca0, 0x5cc510).
+        let k0 = w.player.unwrap();
+        for key in ["#ui_Log_gold", "#ui_Log_castle", "#ui_Log_treasure"] {
+            assert!(gui.loc.get(key).is_some(), "{key}");
+        }
+        p.log_event(&gui, &w, &Event::Gold { kingdom: k0, amount: 250.0 });
+        assert!(p.log.last().unwrap().text.ends_with(" 250"), "{:?}", p.log.last());
+        let n = p.log.len();
+        p.log_event(&gui, &w, &Event::Hit { target: castle, attacker: castle });
+        p.log_event(&gui, &w, &Event::Hit { target: castle, attacker: castle });
+        assert_eq!(p.log.iter().filter(|e| e.key == "castle").count(), 1);
+        assert!(p.log.len() > n || p.log.len() == LOG_MAX);
+        let low = w.treasury(w.player) <= LOG_MIN_CASTLE_MONEY;
+        p.log_event(&gui, &w, &Event::NewDay(6));
+        assert_eq!(p.log.iter().any(|e| e.key == "treasure"), low);
         // A hero's backpack and actions pages have the shop's icons.
         let k = w.player.unwrap();
         let at = w.ents[&castle].pos;
@@ -681,10 +794,34 @@ mod tests {
             let Some((_, Value::Str(icon))) = r.vars.iter().find(|v| v.0 == "obj_icon") else { panic!("{r:?}") };
             assert!(has_texture(&gui, icon), "{icon} {:?}", w.ents[&hero].fighter.items);
         }
+        // The parties page: one row, the hero in its first member slot,
+        // the other three hidden (0x5d0640, 0x46dc80).
+        let mut slots: [crate::world::heroes::Slot; crate::world::heroes::SLOTS] = Default::default();
+        slots[0].hero = Some(hero);
+        slots[0].leader = true;
+        w.heroes.parties.push(crate::world::heroes::Party { id: 7, kingdom: k, slots, in_building: false, need_destroy: false, building: None, timer: 0 });
+        p.index_mode = 1;
+        p.fill_heroes(&mut win, &gui, &vfs, &w);
+        assert!(!win.root.find("allheroes_LIST").unwrap().props.bool("visible"));
+        let pl = win.root.find("party_LIST").unwrap();
+        let rows: Vec<_> = pl.children.iter().filter(|c| c.name == "item0" || c.name == "item1").collect();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].find("party_member_0").unwrap().visible());
+        assert!(!rows[0].find("party_member_1").unwrap().visible());
+        p.index_mode = 0;
         p.card = Some((hero, Tab::Backpack));
         p.fill_card(&mut win, &gui, &vfs, &w);
         let list = win.root.find("backpack_LIST").unwrap();
         assert_eq!(list.children.len(), pack.len());
+        // The stats page: a taxer's gold is its TaxMoney row (0x5da300).
+        {
+            let tx = w.spawn_unit_at("taxer", at, Some(k), None).unwrap();
+            w.ents.get_mut(&tx).unwrap().gold = 140.0;
+            Panels::fill_stats(&mut win, &gui, &vfs, &w, tx);
+            let rows = |list: &str| win.root.find(list).unwrap().children.iter().filter(|c| c.name.starts_with("item")).count();
+            assert_eq!((rows("owngold_LIST"), rows("taxgold_LIST")), (1, 1));
+            assert!(w.ents[&tx].has_class("taxer"));
+        }
         for t in ["IMG_TTX_STR", "ICON_QUEST_STATUS_ACTIVE", "ICON_COUNTER_GOLD"] {
             assert!(has_texture(&gui, t), "{t}");
         }

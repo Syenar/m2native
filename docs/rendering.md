@@ -103,6 +103,17 @@ renders off screen; `--time`, `--at`, `--yaw`, `--pitch`, `--size`, `--no-fog`,
 built as in the game) and `--construct PCT` shows every building bought fresh and built
 to PCT.
 
+## Unit pose blends
+
+When a unit's clip changes, the drawn pose blends from the last drawn bone locals to
+the new clip's over the blend time (simulation.md 5.4 and 5.6: the blend animator's
+linear weight over `duration`; for pose states `speed` is that duration): rotations
+slerp, positions lerp (`scene::blend_locals`). The time comes from the unit's anim.inc
+`{blend "pose_to_x" {pose "x" begin}}` and fsm.inc pose states (`models::blend_times`,
+test `install_blend_times`: warrior_student walk 0.25 s), else 0.25 s [I]. The blend is
+presentation only; the simulation's clip timing does not change. The capture shortcut
+(no blend when already close, 5.4) is not modelled [I].
+
 ## Video options
 
 | Option | Port |
@@ -111,18 +122,22 @@ to PCT.
 | `grass`, `refraction` (real reflection) | read when a mission loads |
 | `gamma` | the display ramp of render.dll (0x1005b3a0, `m2_render::gamma`): `video/gamma` = 1 + 0.1 × the slider, brightness and contrast 1; applied to the finished window frame (scene and interface) by a copy and a table lookup per channel. `--shot` frames stay without it, like grabs of the real game (GetRenderTargetData does not see a device gamma ramp) |
 | `screen/vertical_sync` | full screen only (the options window enables the box only there, exe 0x60f3c0): Fifo when on, else Immediate or Mailbox; a window always presents with Fifo [I] |
-| `texture_quality`, `texture_filtering`, `anisotropy`, `screen/antialiasing/mode`, `glow`, `lights_quality`, `model_quality`, `fx_quality` | not applied yet: textures load at full size with the materials' own filtering, no multisampling, no glow pass |
+| `texture_filtering`, `anisotropy` | xRender::SetFiltering (render.dll 0x10059bd0, values set by 0x1005b170) [O]: magnification linear; minification anisotropic when `anisotropy` is on, else linear; the mip filter linear only for `trilinear` (`none` and `bilinear` both give point mips); max anisotropy max(1, value). wgpu takes anisotropy only with a linear mip filter, so bilinear with anisotropy samples mips linearly [deviation]. Applied when a mission loads and when the options are accepted (`Renderer::set_filtering` remakes every material bind group) |
+| `glow` | the glow pass's amount (default 0.5; 0 turns it off) |
+| `texture_quality`, `screen/antialiasing/mode`, `lights_quality`, `model_quality`, `fx_quality` | not applied yet: textures load at full size, no multisampling (the default `mode none` matches) |
 
 ## Not done yet
 
-* Glow post-processing (luminosity_glow materials, glow-target sprites).
+* Glow-target sprites of the fx system (the glow pass itself is done, see
+  render/materials.md).
 * Local lights (fx lights, building lights) and their additive passes.
-* Animated UVs (`{animation {uv "run" ...}}`, the water scroll), skeleton-shape
-  particles, particle lights and the refraction target.
-* Transient building piece looks: broken pieces falling and fading, built and
-  appearing pieces fading in, scaffolds fading out; upgrades in progress.
-* Fades of the fog of war, its updates while units move, distance culling bands of
-  shadows, grass removal under buildings.
+* UV animations of skinned units and fx meshes spawned by the fx system (static
+  map entities scroll, see render/materials.md), skeleton-shape particles, particle
+  lights and the refraction target.
+* Broken building pieces falling as rigid bodies (BuildingDeath debris); upgrades in
+  progress. Pieces fade in and out (crates/m2/src/models.rs, [O] 0x540f60).
+* Distance culling bands of shadows, grass removal under buildings. Entities fade
+  over a second as the fog covers or uncovers them (0x59d000).
 * Comparison with the running game: everything here is read statically from the
   binaries and data; frame captures of the original are needed to confirm colours,
   bias and filtering.

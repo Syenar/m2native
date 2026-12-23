@@ -202,6 +202,8 @@ pub struct QuestData {
     /// `none`, `tags`, `days`, `raw`.
     pub counter_type: String,
     pub tag: String,
+    /// `{raw a b ...}` of a raw counter.
+    pub raws: Vec<String>,
     pub count: f64,
 }
 
@@ -394,6 +396,10 @@ fn parse_quest(n: &Node) -> Result<Quest, ScriptError> {
             counter_text: text(d, "counter_text"),
             counter_type: text(d, "counter_type").to_ascii_lowercase(),
             tag: text(d, "tag"),
+            raws: d.child("raw").map(|c| c.values().filter_map(|v| match v {
+                Value::Str(s) | Value::Word(s) => Some(s.clone()),
+                _ => None,
+            }).collect()).unwrap_or_default(),
             count: d
                 .child("count")
                 .and_then(|c| c.value(0))

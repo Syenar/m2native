@@ -423,6 +423,11 @@ impl Game {
     }
 
     fn after_quant(&mut self) {
+        for e in &self.world.events {
+            if let crate::world::Event::Hit { target, .. } = e {
+                self.hud.ping(&self.world, *target);
+            }
+        }
         self.events.append(&mut self.world.events);
         if self.sel.is_some_and(|s| !self.world.ents.contains_key(&s) && !self.world.flags.iter().any(|f| f.id == s)) {
             self.sel = None;
@@ -729,6 +734,7 @@ impl Game {
             return list;
         }
         self.hud.fill_magic(gui, &vfs, &self.world);
+        self.hud.hovered = self.hovered;
         self.hud.fill_panels(gui, &vfs, &self.world);
         let t = self.cam.cam.target;
         let (w, h) = (self.hud.size().0 as u32, self.hud.size().1 as u32);

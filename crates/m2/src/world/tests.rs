@@ -1863,6 +1863,9 @@ fn install_caravan_pays_its_distance_money() {
     }
     assert!(!w.ents.get(&c).is_some_and(|e| e.alive), "the caravan paid and left");
     assert!(w.treasury(Some(k)) >= before + g0 + want - 1e-3, "{} -> {}", before, w.treasury(Some(k)));
+    // Sound events 0x11 (left, from 0x4e8d70) and 0x12 (paid, 0x428ff0).
+    let sounds: Vec<bool> = w.events.iter().filter_map(|e| match e { Event::Caravan { kingdom, arrived, .. } if *kingdom == Some(k) => Some(*arrived), _ => None }).collect();
+    assert_eq!(sounds, [false, true]);
 }
 
 /// Random chests (0x414dc0) now give elixirs (0x414050), artefacts

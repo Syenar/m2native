@@ -92,6 +92,9 @@ impl World {
         let money = m2_game::behaviour::data::caravan_income(&self.heroes.c.caravans, d);
         if let Some(e) = self.ents.get_mut(&id) {
             e.gold += money;
+            // 0x4e8d70 ends with sound event 0x11 (caravan_exited).
+            let ev = super::Event::Caravan { kingdom: e.kingdom, at: [e.pos.x, e.pos.y, e.z], arrived: false };
+            self.events.push(ev);
         }
         money
     }

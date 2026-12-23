@@ -20,6 +20,21 @@ use crate::world::{ai, Command, Id, Kind, World};
 /// entity card and the hint panel are shown by `panels` when wanted.
 const HIDDEN: [&str; 6] = ["ENTITY_CARD", "PANEL_hint", "GRAVEYARD", "FLAG_LIST", "panel_party_manager", "Lord_selection"];
 
+/// The painter key of the aftermath window's movie.
+pub const AFTERMATH_MOVIE: &str = "aftermath_movie";
+
+/// The result movie: the first entry of `video/winmission.playlist` or
+/// `video/losemission.playlist`, looping (a SEQUENTIAL list of one entry
+/// loops) and silent like the other movies here.
+fn aftermath_movie(vfs: &Vfs, victory: bool) -> Option<m2_video::Player> {
+    let list = vfs.read(if victory { "video/winmission.playlist" } else { "video/losemission.playlist" }).ok()?;
+    let first = m2_video::playlist::parse(&list).into_iter().next()?;
+    let path = m2_vfs::normalize(first.path().trim_start_matches('/'));
+    let mut p = m2_video::Player::open(vfs.read(&path).ok()?, m2_video::PlayerOptions { looping: true, pacing: m2_video::Pacing::Game, mute: true }).ok()?;
+    p.play();
+    Some(p)
+}
+
 /// The lists of the building windows (`bpanels`) and the action a row
 /// click stands for.
 const PANEL_LISTS: [(&str, &str); 7] = [
@@ -32,8 +47,75 @@ const PANEL_LISTS: [(&str, &str); 7] = [
     ("LIST_production", "ProductionListItemDbClickAction"),
 ];
 
+/// A minimap ping (MinimapCircleSignal, 0x4d9040): a red disc over a
+/// damaged entity of the player's (event 0x6ad00a, 0x5e2430), its radius
+/// growing 2 px a step to 50 (0x882b6c via 0x85f3b5) then shrinking to 0
+/// (0x4d90b0), alpha `(1 - r/50)·160 + 32` (0x4d9110), colour
+/// alpha·0x1000000 | 0xff0000, a fan of 12 sectors (0x4d9230); one per
+/// entity at a time (0x4d9820) [O].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ping {
+    pub id: Id,
+    pub at: (f32, f32),
+    pub r: f32,
+    pub shrinking: bool,
+}
+
+impl Ping {
+    pub const MAX: f32 = 50.0;
+
+    /// One step; false once it has gone.
+    pub fn step(&mut self) -> bool {
+        if !self.shrinking {
+            self.r += 2.0;
+            if self.r > Self::MAX {
+                self.r = Self::MAX;
+                self.shrinking = true;
+            }
+            true
+        } else {
+            self.r -= 2.0;
+            self.r >= 0.0
+        }
+    }
+
+    pub fn color(&self) -> u32 {
+        let a = ((1.0 - self.r / Self::MAX).max(0.0) * 160.0 + 32.0).round() as u32;
+        (a.min(255) << 24) | 0x00ff_0000
+    }
+}
+
+/// Where the hint panel's text comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintSrc {
+    Control(usize),
+    Entity(Id),
+}
+
+impl HintSrc {
+    fn pretime(self) -> f32 {
+        match self {
+            HintSrc::Control(_) => 0.0,
+            HintSrc::Entity(_) => 0.1,
+        }
+    }
+
+    fn holdtime(self) -> f32 {
+        match self {
+            HintSrc::Control(_) => 0.1,
+            HintSrc::Entity(_) => 0.2,
+        }
+    }
+}
+
 pub struct Hud {
     pub win: Window,
+    /// The world entity under the cursor (for the hint panel).
+    pub hovered: Option<Id>,
+    hint_pending: Option<(HintSrc, std::time::Instant)>,
+    hint_shown: Option<(HintSrc, std::time::Instant)>,
+    /// Minimap pings.
+    pub pings: Vec<Ping>,
     size: (i32, i32),
     /// The advisor message and when it goes away (game ms).
     message: Option<(String, i64)>,
@@ -46,6 +128,11 @@ pub struct Hud {
     /// The `AFTERMATH` window once the mission is over (victory or defeat),
     /// over everything and taking every click.
     pub aftermath: Option<Window>,
+    /// The win or lose movie looping behind the aftermath window
+    /// (0x62e0c0: `/video/winMission.playlist` or `loseMission`, SEQUENTIAL
+    /// and NO_FOCUS) and its last picture, uploaded under
+    /// [`AFTERMATH_MOVIE`].
+    pub aftermath_movie: Option<(m2_video::Player, Option<Image>)>,
     /// The game's control groups and property blocks.
     pub menus: Menus,
     pub menu: ActionMenu,
@@ -165,7 +252,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
+        Ok(Hud { win, hovered: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -225,10 +312,31 @@ impl Hud {
         if multiplayer {
             set_visible(&mut win, "but_replay", false);
         }
+        // 0x62e900 → 0x62e0c0: the result movie, and the window's own
+        // background (root `texture`, MAP_M2_WORLD) changed to the empty
+        // name so the movie shows through [I: DAT_0087fd07 read as ""].
+        self.aftermath_movie = aftermath_movie(vfs, victory).map(|p| (p, None));
+        if self.aftermath_movie.is_some() {
+            win.root.props.set("texture", Value::Str(String::new()));
+        }
         win.layout(self.size.0, self.size.1);
         self.message = None;
         self.aftermath = Some(win);
         Ok(())
+    }
+
+    /// Advance the result movie by `dt` seconds; the new picture to upload
+    /// under [`AFTERMATH_MOVIE`] when it changed.
+    pub fn advance_movie(&mut self, dt: f64) -> Option<&Image> {
+        let (p, frame) = self.aftermath_movie.as_mut()?;
+        let u = p.update(dt);
+        if u.new_picture || frame.is_none() {
+            let r = p.movie().picture_rect();
+            let f = p.picture()?;
+            *frame = Some(Image { width: r.width, height: r.height, rgba: f.to_rgba_region(r) });
+            return frame.as_ref();
+        }
+        None
     }
 
     /// A multiplayer game (0x627f40: no big pause button; 0x623090: the
@@ -257,6 +365,15 @@ impl Hud {
     pub fn advise(&mut self, gui: &Gui, key: &str, now: i64) {
         let text = gui.loc.resolve(key).to_owned();
         self.message = Some((text, now + 20_000));
+    }
+
+    /// A ping over a damaged entity of the player's, unless it has one.
+    pub fn ping(&mut self, w: &World, id: Id) {
+        let Some(e) = w.ents.get(&id) else { return };
+        if w.player.is_none() || e.kingdom != w.player || self.pings.iter().any(|p| p.id == id) {
+            return;
+        }
+        self.pings.push(Ping { id, at: (e.pos.x, e.pos.y), r: 0.0, shrinking: false });
     }
 
     /// Refresh every label from the world.
@@ -409,8 +526,8 @@ impl Hud {
                 under.cmds[0] = DrawCmd::Image { key: "minimap_fog".into(), dst: [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32], clip };
             }
             // Sign sizes 0x9be4d8: 12 x 12, a unit's 5 x 5 (0x9be4e0).
-            let mut sign = |gui: &mut Gui, tex: &str, x: f32, y: f32, color: u32| {
-                let (sw, sh) = if tex == "SIGN_MINIMAP_HERO" { (5, 5) } else { (12, 12) };
+            let mut sign = |gui: &mut Gui, tex: &str, x: f32, y: f32, color: u32, small: bool| {
+                let (sw, sh) = if small { (5, 5) } else { (12, 12) };
                 let (sx, sy) = to(x, y);
                 let at = Rect { x: sx as i32 - sw / 2, y: sy as i32 - sh / 2, w: sw, h: sh };
                 let mut one = DrawList::default();
@@ -425,16 +542,44 @@ impl Hud {
                     }
                 }
             };
+            // 0x5e17b0 from 0x5e1db0: a zone whose name has `@` gets a grey
+            // (0xff808080) SIGN_MINIMAP_HERO sign at its centre, 12 x 12
+            // (that texture's first instance takes 0x9be4d8) [O]. Drawn
+            // first, under the entities.
+            // Under fog they stay hidden: the real frame shows none in the
+            // black of single_01's three `N@tradepost` sites [R].
+            let fogged = |x: f32, y: f32| matches!((&w.fog, w.player), (Some(f), Some(p)) if f.fogged(p, x, y));
+            let mut zs: Vec<(&String, &crate::world::Zone)> = w.zones.iter().filter(|(n, z)| n.contains('@') && !fogged(z.center.x, z.center.y)).collect();
+            zs.sort_by(|a, b| a.0.cmp(b.0));
+            for (_, z) in zs {
+                sign(gui, "SIGN_MINIMAP_HERO", z.center.x, z.center.y, 0xff80_8080, false);
+            }
+            // 0x5e1940: buildings, units and flags in their kingdom's
+            // colour (the colorizer 0x465de0 filled from the kingdom's +0xf4
+            // by 0x5e2b60), 0xff00ffff without one [O]; the real frame's
+            // blue houses and red lair and rats are the player's 0xff6cabff
+            // and the monsters' 0xffff635e [R].
             let nation = |k: Option<usize>| k.and_then(|k| w.kingdoms.list.get(k)).map_or(0xff00_ffff, |k| k.color | 0xff00_0000);
             for e in w.ents.values().filter(|e| e.visible() && w.seen(e) && e.kingdom.is_some()) {
                 if e.is_unit() && !e.alive {
                     continue;
                 }
                 let tex = if e.is_unit() { "SIGN_MINIMAP_HERO" } else { "SIGN_MINIMAP_BUILD" };
-                sign(gui, tex, e.pos.x, e.pos.y, nation(e.kingdom));
+                sign(gui, tex, e.pos.x, e.pos.y, nation(e.kingdom), e.is_unit());
             }
             for f in &w.flags {
-                sign(gui, "SIGN_MINIMAP_FLAG", f.pos.x, f.pos.y, nation(Some(f.kingdom)));
+                sign(gui, "SIGN_MINIMAP_FLAG", f.pos.x, f.pos.y, nation(Some(f.kingdom)), false);
+            }
+            // The pings, a step each frame [I: the game steps them with
+            // the minimap].
+            self.pings.retain_mut(|p| p.step());
+            for p in &self.pings {
+                let (cx, cy) = to(p.at.0, p.at.1);
+                let ring: Vec<(f32, f32)> = (0..24).map(|i| {
+                    let a = i as f32 * std::f32::consts::TAU / 24.0;
+                    (cx + a.cos() * p.r, cy + a.sin() * p.r)
+                }).collect();
+                under.cmds.extend(quad_fill(&ring, p.color(), clip));
             }
             if let Some(v) = view {
                 let p: Vec<(f32, f32)> = v.iter().map(|&(x, y)| to(x, y)).collect();
@@ -449,6 +594,13 @@ impl Hud {
             list.cmds.extend(gui.draw(vfs, h, self.size).cmds);
         }
         if let Some(a) = after {
+            // The movie is full screen, letterboxed, under the window.
+            if let Some(f) = self.aftermath_movie.as_ref().and_then(|m| m.1.as_ref()) {
+                let (w, h) = (self.size.0.max(1) as u32, self.size.1.max(1) as u32);
+                let r = m2_video::letterbox(f.width, f.height, w, h);
+                let dst = [r.x as f32, r.y as f32, (r.x + r.width) as f32, (r.y + r.height) as f32];
+                list.cmds.push(DrawCmd::Image { key: AFTERMATH_MOVIE.into(), dst, clip: Rect { x: 0, y: 0, w: w as i32, h: h as i32 } });
+            }
             list.cmds.extend(a.cmds);
         }
         list
@@ -544,6 +696,10 @@ impl Hud {
             // BUT_hero_info: the card of the selection, or closed again.
             "EntityCardPanel_Open" => {
                 self.toggle_card();
+                HudAction::None
+            }
+            "EntityListPanel_ShowAllHero" | "EntityListPanel_ShowParty" => {
+                self.panels.index_mode = u8::from(a == "EntityListPanel_ShowParty");
                 HudAction::None
             }
             "EntityListPanel_Show" => {
@@ -654,15 +810,13 @@ impl Hud {
     /// PANEL_hint (HintPanel 0x5c4260, ShowInterfaceHint 0x5c5010): over
     /// an action button, its name (`#<userdata>_name`), what it does (the
     /// button's `#<texture>_hint`, autoHint 0x45b930) and its price.
-    fn fill_hint_panel(&mut self, gui: &Gui, w: &World) {
+    /// What the hint panel would show for the control under the cursor:
+    /// header, hot key, about, extra, footer.
+    fn control_hint(&self, gui: &Gui, w: &World) -> Option<(usize, [String; 5])> {
         let (x, y) = self.panels.cursor;
         let hit = self.win.root.find("place_but_action").and_then(|p| p.children.iter().position(|c| c.visible() && c.client.contains(x, y)));
-        let def = hit.and_then(|i| self.menu.controls.get(i).cloned().map(|d| (i, d)));
-        let Some((i, d)) = def else {
-            set_panel_visible(&mut self.win, "PANEL_hint", false);
-            return;
-        };
-        let c = &self.win.root.find("place_but_action").unwrap().children[i];
+        let (i, d) = hit.and_then(|i| self.menu.controls.get(i).cloned().map(|d| (i, d)))?;
+        let c = &self.win.root.find("place_but_action")?.children[i];
         let active = c.active();
         // The control's own texture: the icon of an auto-masked button.
         let tex = Some(c.props.str("icon_texture")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| c.props.str("texture"));
@@ -673,8 +827,7 @@ impl Hud {
         let about = gui.loc.get(&hint_key).map(str::to_owned).unwrap_or_default();
         let cost = c.props.str("text");
         if name.is_empty() && about.is_empty() {
-            set_panel_visible(&mut self.win, "PANEL_hint", false);
-            return;
+            return None;
         }
         let fields = m2_ui::hint::parse_tag(&about);
         let field = |k: &str| m2_ui::hint::tag_field(&fields, k).map(|v| gui.loc.resolve(v).to_owned());
@@ -686,13 +839,61 @@ impl Hud {
             Ok(_) => format!("<red>{}</red>", cost.trim()),
             Err(_) => String::new(),
         };
-        let win = &mut self.win;
-        win.set_var("hint_header_name", Value::Str(header));
-        win.set_var("hint_header_hotkey_text", Value::Str(field("hotkey").unwrap_or_default()));
-        win.set_var("hint_primary_about_text", Value::Str(primary));
-        win.set_var("hint_secondary_text", Value::Str(field("extra").unwrap_or_default()));
-        win.set_var("hint_footer_text", Value::Str(footer));
-        set_panel_visible(win, "PANEL_hint", true);
+        Some((i, [header, field("hotkey").unwrap_or_default(), primary, field("extra").unwrap_or_default(), footer]))
+    }
+
+    /// What the hint panel would show for a world entity: its name and
+    /// `#<raw>_desc` [I: the times are the game's, the text the port's
+    /// reading of HintPanel 0x5c4dd0].
+    fn entity_hint(gui: &Gui, w: &World, id: Id) -> Option<[String; 5]> {
+        let e = w.ents.get(&id)?;
+        if !e.visible() || !w.seen(e) {
+            return None;
+        }
+        let name = strip_tags(&crate::panels::entity_name(gui, &e.def.name));
+        let desc = gui.loc.get(&format!("#{}_desc", e.def.name)).map(str::to_owned).unwrap_or_default();
+        (!name.is_empty()).then(|| [name, String::new(), desc, String::new(), String::new()])
+    }
+
+    /// The hint panel (`PANEL_hint`, HintPanel 0x5c4260/0x5c4dd0): a
+    /// control's hint at once, held 0.1 s after the cursor leaves
+    /// (`pretime_interface 0`, `holdtime_interface 0.1`); a world entity's
+    /// after 0.1 s on it, held 0.2 s (`pretime_entity`, `holdtime_entity`,
+    /// `/set/ui_hint_panel.set`) [O].
+    fn fill_hint_panel(&mut self, gui: &Gui, w: &World) {
+        let now = std::time::Instant::now();
+        let (src, content) = match self.control_hint(gui, w) {
+            Some((i, c)) => (Some(HintSrc::Control(i)), Some(c)),
+            None => match self.hovered.and_then(|id| Hud::entity_hint(gui, w, id).map(|c| (id, c))) {
+                Some((id, c)) => (Some(HintSrc::Entity(id)), Some(c)),
+                None => (None, None),
+            },
+        };
+        if self.hint_pending.as_ref().map(|p| p.0) != src {
+            self.hint_pending = src.map(|s| (s, now));
+        }
+        let ready = match (&self.hint_pending, &content) {
+            (Some((s, since)), Some(_)) => now.duration_since(*since).as_secs_f32() >= s.pretime(),
+            _ => false,
+        };
+        if let (true, Some(c), Some(s)) = (ready, content, src) {
+            let win = &mut self.win;
+            let [header, hotkey, primary, extra, footer] = c;
+            win.set_var("hint_header_name", Value::Str(header));
+            win.set_var("hint_header_hotkey_text", Value::Str(hotkey));
+            win.set_var("hint_primary_about_text", Value::Str(primary));
+            win.set_var("hint_secondary_text", Value::Str(extra));
+            win.set_var("hint_footer_text", Value::Str(footer));
+            set_panel_visible(win, "PANEL_hint", true);
+            self.hint_shown = Some((s, now));
+            return;
+        }
+        // Nothing (yet): the last hint stays for its hold time.
+        let held = self.hint_shown.as_ref().is_some_and(|(s, at)| now.duration_since(*at).as_secs_f32() < s.holdtime());
+        if !held {
+            self.hint_shown = None;
+            set_panel_visible(&mut self.win, "PANEL_hint", false);
+        }
     }
 }
 
@@ -942,6 +1143,27 @@ mod tests {
     use super::*;
     use m2_ui::MouseButton;
 
+    /// ui_hint_panel.set: controls at once, held 0.1 s; entities after
+    /// 0.1 s, held 0.2 s.
+    #[test]
+    fn hint_panel_times() {
+        assert_eq!((HintSrc::Control(0).pretime(), HintSrc::Control(0).holdtime()), (0.0, 0.1));
+        assert_eq!((HintSrc::Entity(1).pretime(), HintSrc::Entity(1).holdtime()), (0.1, 0.2));
+    }
+
+    #[test]
+    fn minimap_ping_grows_and_fades() {
+        let mut p = Ping { id: 1, at: (0.0, 0.0), r: 0.0, shrinking: false };
+        assert_eq!(p.color() >> 24, 192);
+        let mut steps = 0;
+        while p.step() {
+            steps += 1;
+        }
+        assert_eq!(steps, 51, "26 steps up (the 26th clamps to 50), 25 down to 0");
+        p.r = 50.0;
+        assert_eq!(p.color(), 0x20ff_0000);
+    }
+
     /// The HUD's pause button and minimap answer clicks; the open map does
     /// not belong to the HUD, so a click there falls through to the world.
     #[test]
@@ -973,6 +1195,25 @@ mod tests {
         assert!(wx.abs() < 2.0 && (-80.0..-50.0).contains(&wy), "({wx}, {wy})");
         let (acts, over) = press(&mut hud, 640, 300);
         assert!(!over && acts.is_empty());
+    }
+
+    /// The result screen plays the win or lose movie full screen under the
+    /// aftermath window (0x62e0c0).
+    #[test]
+    fn install_aftermath_plays_the_result_movie() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        for victory in [true, false] {
+            let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+            hud.finish(&gui, &vfs, victory, false).unwrap();
+            assert!(hud.aftermath_movie.is_some(), "victory {victory}");
+            let img = hud.advance_movie(0.04).expect("a first picture");
+            assert_eq!((img.width, img.height), (1024, 576));
+            let list = hud.draw(&mut gui, &vfs, &w, None);
+            assert!(list.cmds.iter().any(|c| matches!(c, DrawCmd::Image { key, .. } if key == AFTERMATH_MOVIE)));
+        }
     }
 
     /// The castle's action panel: the build categories, a category's
@@ -1020,3 +1261,4 @@ mod tests {
         assert_eq!(hud.placing, None);
     }
 }
+

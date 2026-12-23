@@ -152,6 +152,46 @@ struct PipeKey {
     format: wgpu::TextureFormat,
 }
 
+/// Texture sampling of the video options, as xRender::SetFiltering
+/// (render.dll 0x10059bd0, values from 0x1005b170) sets it: magnification
+/// linear; minification anisotropic when `anisotropy` is on, else linear;
+/// mip filter linear only for `trilinear` ("none" and "bilinear" both point);
+/// max anisotropy max(1, anisotropy).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Filtering {
+    pub trilinear: bool,
+    /// 0 (off), 2, 4, 8 or 16.
+    pub anisotropy: u16,
+}
+
+impl Default for Filtering {
+    fn default() -> Self {
+        Filtering { trilinear: true, anisotropy: 4 }
+    }
+}
+
+impl Filtering {
+    fn samplers(&self, device: &wgpu::Device) -> (wgpu::Sampler, wgpu::Sampler) {
+        let aniso = self.anisotropy.clamp(1, 16);
+        // wgpu takes anisotropy only with every filter linear: a point mip
+        // filter with anisotropy becomes linear [deviation].
+        let mip = if self.trilinear || aniso > 1 { wgpu::MipmapFilterMode::Linear } else { wgpu::MipmapFilterMode::Nearest };
+        let sampler = |mode: wgpu::AddressMode| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: mode,
+                address_mode_v: mode,
+                address_mode_w: mode,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: mip,
+                anisotropy_clamp: aniso,
+                ..Default::default()
+            })
+        };
+        (sampler(wgpu::AddressMode::Repeat), sampler(wgpu::AddressMode::ClampToEdge))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct MatKey {
     t: [usize; 3],
@@ -214,6 +254,7 @@ pub struct Renderer {
     wrap: wgpu::Sampler,
     clamp: wgpu::Sampler,
     materials: HashMap<MatKey, wgpu::BindGroup>,
+    filtering: Filtering,
     stat: Geometry,
     dynamic: Geometry,
     draw_buf: wgpu::Buffer,
@@ -241,6 +282,11 @@ pub struct Renderer {
     bloom: Option<crate::post::Bloom>,
     /// The video options' bloom amount (0.14); 0 turns bloom off.
     pub bloom_amount: f32,
+    glow: Option<crate::post::Glow>,
+    /// The video option `glow` (0 turns the pass off).
+    pub glow_amount: f32,
+    frame_glow: wgpu::Buffer,
+    bind_glow: wgpu::BindGroup,
     /// Frame constants that come from the scene.
     pub env: crate::env::Environment,
     pub haze_rect: Option<[f32; 4]>,
@@ -419,20 +465,9 @@ impl Renderer {
             bind_group_layouts: &[Some(&caster_frame_layout), Some(&material_layout), Some(&draw_layout)],
             immediate_size: 0,
         });
-        let sampler = |mode: wgpu::AddressMode| {
-            device.create_sampler(&wgpu::SamplerDescriptor {
-                address_mode_u: mode,
-                address_mode_v: mode,
-                address_mode_w: mode,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                // Video options: trilinear with 4x anisotropy (default_options.set).
-                anisotropy_clamp: 4,
-                ..Default::default()
-            })
-        };
-        let (wrap, clamp) = (sampler(wgpu::AddressMode::Repeat), sampler(wgpu::AddressMode::ClampToEdge));
+        // Video options: trilinear with 4x anisotropy (default_options.set).
+        let filtering = Filtering::default();
+        let (wrap, clamp) = filtering.samplers(&device);
         let mut views: Vec<wgpu::TextureView> = Vec::with_capacity(scene.textures.len() + 3);
         let mut kinds = Vec::new();
         for t in &scene.textures {
@@ -479,6 +514,7 @@ impl Renderer {
         let frame_size = std::mem::size_of::<FrameU>() as u64;
         let frame_main = buffer(&device, frame_size, wgpu::BufferUsages::UNIFORM);
         let frame_refl = buffer(&device, frame_size, wgpu::BufferUsages::UNIFORM);
+        let frame_glow = buffer(&device, frame_size, wgpu::BufferUsages::UNIFORM);
         let global_env = scene.global_env.unwrap_or(white_cube);
         let has_water_refl = scene.draws.iter().any(|d| d.material.flags & flags::REAL_REFL != 0);
         let reflection = has_water_refl.then(|| {
@@ -551,6 +587,7 @@ impl Renderer {
         let scene_top = stat_bounds.iter().map(|b| b.1.z).fold(f32::MIN, f32::max);
         let bind_main = frame_bind(&frame_main, reflection.as_ref().map_or(&black_view, |r| &r.0));
         let bind_refl = frame_bind(&frame_refl, &black_view);
+        let bind_glow = frame_bind(&frame_glow, &black_view);
         let geometry = |v: &[Vertex], i: &[u32]| {
             let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
@@ -601,6 +638,7 @@ impl Renderer {
             wrap,
             clamp,
             materials: HashMap::new(),
+            filtering,
             stat,
             dynamic,
             draw_buf,
@@ -621,6 +659,10 @@ impl Renderer {
             depth: None,
             bloom: None,
             bloom_amount: crate::post::BLOOM_AMOUNT,
+            glow: None,
+            glow_amount: crate::post::GLOW_AMOUNT,
+            frame_glow,
+            bind_glow,
             env: scene.env.clone(),
             haze_rect: scene.haze_rect,
             water_altitude: scene.water_altitude,
@@ -682,24 +724,43 @@ impl Renderer {
             clamp: m.clamp,
         };
         if !self.materials.contains_key(&key) {
-            let v = &self.views;
-            let s0 = if key.clamp { &self.clamp } else { &self.wrap };
-            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.material_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&v[key.t[0]]) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&v[key.t[1]]) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&v[key.t[2]]) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&v[key.cube]) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&v[key.volume]) },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(s0) },
-                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.wrap) },
-                ],
-            });
+            let bind = self.material_bind(&key);
             self.materials.insert(key, bind);
         }
         GpuDraw { draw: d.clone(), bind: key }
+    }
+
+    fn material_bind(&self, key: &MatKey) -> wgpu::BindGroup {
+        let v = &self.views;
+        let s0 = if key.clamp { &self.clamp } else { &self.wrap };
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.material_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&v[key.t[0]]) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&v[key.t[1]]) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&v[key.t[2]]) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&v[key.cube]) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&v[key.volume]) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(s0) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.wrap) },
+            ],
+        })
+    }
+
+    /// The video options' texture filtering and anisotropy: new samplers and
+    /// every material bind group made again with them.
+    pub fn set_filtering(&mut self, f: Filtering) {
+        if f == self.filtering {
+            return;
+        }
+        self.filtering = f;
+        (self.wrap, self.clamp) = f.samplers(&self.device);
+        let keys: Vec<MatKey> = self.materials.keys().cloned().collect();
+        for k in keys {
+            let b = self.material_bind(&k);
+            self.materials.insert(k, b);
+        }
     }
 
     /// Replace the per-frame geometry.
@@ -1007,6 +1068,16 @@ impl Renderer {
             f |= flags::HAZE;
         }
         let phase = if m.period > 0.0 { (time / m.period).fract() } else { 0.0 };
+        // ePolyMesh::UVTransform with the UV animation's offsets: the
+        // translation of the texture transform (column 2, or 3 for
+        // position-generated coordinates).
+        let mut uv = m.uv;
+        if let Some(a) = &m.uv_anim {
+            let o = a.offset(time);
+            let c = if m.flags & flags::UV_POS != 0 { 3 } else { 2 };
+            uv[0][c] += o[0];
+            uv[1][c] += o[1];
+        }
         DrawU {
             // w: SMOOTH caster bias (ground and opaque-biased layers, sm.hlsl).
             mode: [m.kind as u32, f, m.alpharef as u32, matches!(d.layer, Layer::Ground | Layer::EntityOpaqueBiased) as u32],
@@ -1014,9 +1085,9 @@ impl Renderer {
             tfactor: m.tfactor,
             color: m.color,
             params: m.params,
-            uv_x: m.uv[0],
-            uv_y: m.uv[1],
-            misc: [-d.layer.bias() / 65535.0, phase, 0.0, 0.0],
+            uv_x: uv[0],
+            uv_y: uv[1],
+            misc: [-d.layer.bias() / 65535.0, phase, m.opacity, 0.0],
             pad: [0.0; 32],
         }
     }
@@ -1042,6 +1113,10 @@ impl Renderer {
         let refl_u = self.frame_constants(refl_vp, vp, v, Some(self.water_altitude), shadow.as_ref());
         self.queue.write_buffer(&self.frame_main, 0, bytemuck::bytes_of(&main_u));
         self.queue.write_buffer(&self.frame_refl, 0, bytemuck::bytes_of(&refl_u));
+        // The glow pass (0x1004c4f0): no haze, the sun's intensity zeroed.
+        let mut glow_u = main_u;
+        glow_u.clip[3] = 1.0;
+        self.queue.write_buffer(&self.frame_glow, 0, bytemuck::bytes_of(&glow_u));
 
         // Uniform slots: static draws first, then dynamic ones.
         let n = (self.stat.draws.len() + self.dynamic.draws.len()) as u64;
@@ -1189,6 +1264,51 @@ impl Renderer {
                 pass.set_bind_group(2, &self.draw_bind, &[(slot * DRAW_STRIDE) as u32]);
                 pass.draw_indexed(gd.draw.first_index..gd.draw.first_index + gd.draw.index_count, 0, 0..1);
             }
+        }
+        // Glow: the luminosity_glow draws again into a black target with
+        // the scene's depth, then the glow passes add them to the frame.
+        let glows: Vec<(bool, usize)> = order.iter().filter(|o| { let g = if o.2 { &self.dynamic } else { &self.stat }; g.draws[o.3].draw.material.glow }).map(|o| (o.2, o.3)).collect();
+        if self.glow_amount > 0.0 && !glows.is_empty() {
+            if self.glow.as_ref().is_none_or(|g| g.width != w || g.height != h || g.format != format || g.amount != self.glow_amount) {
+                self.glow = Some(crate::post::Glow::new(&self.device, w, h, format, self.glow_amount));
+            }
+            let glow = self.glow.as_ref().unwrap();
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("glow draws"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: glow.target(),
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth.as_ref().unwrap().0,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &self.bind_glow, &[]);
+                let mut bound: Option<bool> = None;
+                for &(dynamic, i) in &glows {
+                    let g = if dynamic { &self.dynamic } else { &self.stat };
+                    let gd = &g.draws[i];
+                    if bound != Some(dynamic) {
+                        pass.set_vertex_buffer(0, g.vbuf.slice(..));
+                        pass.set_index_buffer(g.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        bound = Some(dynamic);
+                    }
+                    let slot = if dynamic { ns + i } else { i } as u64;
+                    pass.set_pipeline(&self.pipelines[&Self::key(&gd.draw, false, format)]);
+                    pass.set_bind_group(1, &self.materials[&gd.bind], &[]);
+                    pass.set_bind_group(2, &self.draw_bind, &[(slot * DRAW_STRIDE) as u32]);
+                    pass.draw_indexed(gd.draw.first_index..gd.draw.first_index + gd.draw.index_count, 0, 0..1);
+                }
+            }
+            glow.encode(&mut enc, bloom.map_or(target_view, |b| b.frame()));
         }
         if let Some(b) = bloom {
             b.encode(&mut enc, target_view);

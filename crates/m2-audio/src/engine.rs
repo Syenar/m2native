@@ -211,6 +211,11 @@ impl Engine {
         self.main_music.request(&mut self.music, &mut self.driver, req);
     }
 
+    /// Mission `action` music: one track that interrupts the playlist.
+    pub fn play_action_music(&mut self, track: &str, fade_in: f32, fade_out: f32) {
+        self.main_music.action(&mut self.music, &mut self.driver, track, fade_in, fade_out);
+    }
+
     pub fn stop_music(&mut self, fade: f32) {
         self.main_music.stop(&mut self.music, &mut self.driver, fade);
     }

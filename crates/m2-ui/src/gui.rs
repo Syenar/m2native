@@ -152,6 +152,33 @@ impl Window {
         walk(&self.root, x, y, &mut path).then_some(path)
     }
 
+    /// Give the keyboard focus to the first visible, active component that
+    /// wants it and takes keys (`wants_focus`, not `keyboard_transparent`),
+    /// in tree order. The real in-game menu opens with its first button
+    /// highlighted this way [R]. Returns whether one was found.
+    pub fn focus_first(&mut self) -> bool {
+        fn walk(c: &Component, path: &mut Vec<usize>) -> bool {
+            if !c.props.bool("visible") && c.props.get("visible").is_some() {
+                return false;
+            }
+            if c.active() && c.props.bool("wants_focus") && !c.props.bool("keyboard_transparent") && !path.is_empty() {
+                return true;
+            }
+            for (i, ch) in c.children.iter().enumerate() {
+                path.push(i);
+                if walk(ch, path) {
+                    return true;
+                }
+                path.pop();
+            }
+            false
+        }
+        let mut path = Vec::new();
+        let found = walk(&self.root, &mut path);
+        self.input.focus = found.then_some(path);
+        found
+    }
+
     /// Button look for a component given the input state.
     pub fn button_state(&self, path: &[usize]) -> ButtonState {
         let Some(c) = self.component(path) else { return ButtonState::Normal };
@@ -159,7 +186,7 @@ impl Window {
             ButtonState::Disabled
         } else if self.input.pressed.as_deref() == Some(path) && self.input.hover.as_deref() == Some(path) {
             ButtonState::Down
-        } else if self.input.hover.as_deref() == Some(path) || (c.props.bool("checkbox_mode") && c.props.bool("checked")) {
+        } else if self.input.hover.as_deref() == Some(path) || (c.props.bool("checkbox_mode") && c.props.bool("checked")) || (self.input.hover.is_none() && self.input.focus.as_deref() == Some(path) && c.props.bool("wants_focus") && !c.props.bool("keyboard_transparent")) {
             ButtonState::Highlight
         } else {
             ButtonState::Normal
@@ -506,7 +533,15 @@ impl Gui {
                 wrap: c.props.bool("word_wrap"),
                 underline: c.props.bool("underline"),
             };
-            self.draw_text(vfs, &shown, &font, color, c.client, &opts, clip, list);
+            // A ScrollText shows its text inside its own rectangle, moved
+            // up by `current_slider_pos` [I].
+            let (tr, tclip) = if kind == "SCROLLTEXT" {
+                let r = c.client;
+                (Rect { y: r.y - c.props.int("current_slider_pos"), h: r.h + c.props.int("current_slider_pos"), ..r }, clip.intersect(&r))
+            } else {
+                (c.client, clip)
+            };
+            self.draw_text(vfs, &shown, &font, color, tr, &opts, tclip, list);
         }
         let inner = if c.props.bool("clip") { clip.intersect(&c.client) } else { clip };
         for (i, child) in c.children.iter().enumerate() {

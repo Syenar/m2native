@@ -73,6 +73,10 @@ impl Audio {
         self.with(|e| e.play_music(MusicRequest { tracks, pause_min, pause_max, fade_in: 1.0, fade_out: 1.0 }));
     }
 
+    pub fn action_music(&self, track: &str, fade_in: f32, fade_out: f32) {
+        self.with(|e| e.play_action_music(track, fade_in, fade_out));
+    }
+
     pub fn ambient(&self, name: &str) {
         self.with(|e| {
             if let Err(err) = e.play_ambient(name, 1.0) {

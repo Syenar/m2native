@@ -533,6 +533,21 @@ fn decour_sounds(vfs: &Vfs) -> (HashMap<String, String>, HashMap<(String, i32), 
     (w, a)
 }
 
+/// The loading screen's voice (0x4083e0, a new mission from a `.mi`):
+/// Localization::GenerateBriefingKey (0x409cc0) makes `#<mission>_briefing`
+/// from the map's name and VoiceNotifier (0x49cdc0, `#` keys) plays
+/// `music/voice/<key>.mp3` on the message channel. The port has no loading
+/// screen, so it starts with the mission [I: whether the real loading
+/// screen stops it when the mission begins].
+pub fn briefing_voice(vfs: &Vfs, map_dir: &str) -> Option<String> {
+    let name = map_dir.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    if name.is_empty() {
+        return None;
+    }
+    let path = format!("music/voice/#{name}_briefing.mp3");
+    vfs.exists(&path).then_some(path)
+}
+
 fn pos3(e: &Ent) -> [f32; 3] {
     [e.pos.x, e.pos.y, e.z]
 }
@@ -729,6 +744,20 @@ impl WorldSound {
     }
 
     /// One presentation frame: entity sounds, then the world's events.
+    /// Effects started on units (actions, hits, level-ups, spell targets):
+    /// an effect listed in snd_effect.xml plays its playlist where it
+    /// starts. GlobalSoundDesc::InitLoad (0x496d20) reads the
+    /// `effect`/`playlist` pairs into the map at +0x20 of the desc object
+    /// (app +0x28); the reader of that map was not found [I: played at
+    /// the effect's start, like the player spells].
+    pub fn effect_sounds(&mut self, eng: &mut Engine, started: &[(String, [f32; 3])]) {
+        for (fx, at) in started {
+            if let Some(p) = eng.defs().effects.playlist(fx).map(str::to_owned) {
+                self.play_template(eng, "effect", &p, *at);
+            }
+        }
+    }
+
     pub fn frame(&mut self, eng: &mut Engine, v: &View, events: &[Event]) {
         let w = v.world;
         let now = w.now();
@@ -940,6 +969,14 @@ impl WorldSound {
                     self.play_template(eng, "chest", "chest_open", pos3(e));
                 }
             }
+            // 0x679e30 events 0x11 / 0x12: `caravan_exited` (0xad0994) /
+            // `caravan_arrived` (0xad0998), only for the local player's
+            // caravans (kingdom == 0x6549f0's).
+            Event::Caravan { kingdom, at, arrived } => {
+                if kingdom.is_some() && *kingdom == w.player {
+                    self.play_template(eng, "caravan", if *arrived { "caravan_arrived" } else { "caravan_exited" }, *at);
+                }
+            }
             Event::LevelUp(id, _) => self.ask(eng, v, *id, "level_up", now),
             Event::Message(key) | Event::MessageBox { message: key, .. } => {
                 // VoiceNotifier (0x49cdc0 -> 0x49c630): a `#id` message has
@@ -1118,6 +1155,29 @@ mod tests {
     /// frame notifies are off without models), the house's fire states and
     /// its crash, and the warriors' voices all start, read from the world's
     /// events only.
+    /// snd_effect.xml names effects the actions start on units
+    /// (action_effects.xml): those are the ones `effect_sounds` voices.
+    #[test]
+    fn install_action_effects_have_sounds() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let defs = m2_audio::defs::SoundDefs::load(&vfs);
+        let looks = crate::visuals::Looks::load(&vfs);
+        let mut names: Vec<&str> = looks.actions.values().flat_map(|a| [&a.caster, &a.weapon, &a.target, &a.arrow]).map(|s| s.effect.as_str()).filter(|e| defs.effects.playlist(e).is_some()).collect();
+        names.sort();
+        names.dedup();
+        eprintln!("{} of {} snd_effect pairs are action effects: {names:?}", names.len(), defs.effects.pairs.len());
+        assert!(!names.is_empty());
+    }
+
+    /// The loading screen's voice key (0x409cc0): campaign maps have one,
+    /// the single missions none.
+    #[test]
+    fn install_briefing_voices() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        assert_eq!(briefing_voice(&vfs, "map/campaign_01/11_tutorial").as_deref(), Some("music/voice/#11_tutorial_briefing.mp3"));
+        assert_eq!(briefing_voice(&vfs, "map/single_missions/single_01/"), None);
+    }
+
     /// Door sounds: units going in and out of homes play the
     /// VisualStateManager effects' sounds at the door bone. The recording
     /// of single_01 (record_sound.js) has `misc/door_open` and

@@ -273,20 +273,30 @@ pub struct MusicRequest {
     /// Seconds of silence between tracks, drawn from [min, max).
     pub pause_min: f32,
     pub pause_max: f32,
+    /// Not read by [`MusicPlayer`]: playlist tracks fade in over 0.1 s and
+    /// out over 0.1 s (0x495200, 0x494b80).
     pub fade_in: f32,
     pub fade_out: f32,
 }
 
-/// The game's track sequencer. Partly traced: same-request detection
-/// (0x4948e0), the stop-and-wait on a new request (0x494b80, a 0.1 s fade
-/// when a track was playing), the advance to the next track with a random
-/// pause from the std.dll generator (0x494c90, 0x494aa0; a pause under
-/// 0.0001 s is 0.0001 s). The timer is a linear ramp of a 0/1 phase as in
-/// the original (+0x58..+0x64).
+/// The game's track sequencer `M2Music` slot (ctor 0x494980): slot 0 holds
+/// the `action` track (`sc_play_action_music` 0x6e8120 → 0x494d50, with its
+/// fade in and out), slots 1.. the `fallback` playlist
+/// (`sc_play_fallback_music` 0x6e8490 → 0x494ed0, with its pauses). Traced:
+/// same-request detection (0x4948e0, 0x494d50), the stop-and-wait on a new
+/// request (0x494b80: the action's fade out while it plays, else 0.1 s),
+/// the advance (0x494c90: action → first playlist track after 0.0001 s,
+/// then round the playlist with a random pause from the std.dll generator,
+/// 0x494aa0, at least 0.0001 s) and the track start (0x495200: the action
+/// fades in over its Fade_in, playlist tracks over 0.1 s). The timer is a
+/// linear ramp of a 0/1 phase as in the original (+0x58..+0x64).
 pub struct MusicPlayer {
     pub channel: String,
     req: Option<MusicRequest>,
-    /// -1 before the first request, else the track (1-based; 0 = none).
+    /// Slot 0: the action track, its fade in and fade out.
+    action: Option<(String, f32, f32)>,
+    /// -1 before the first request, 0 the action, else the playlist track
+    /// (1-based).
     index: i32,
     phase: f32,
     target: f32,
@@ -298,7 +308,7 @@ pub struct MusicPlayer {
 
 impl MusicPlayer {
     pub fn new(channel: &str) -> Self {
-        MusicPlayer { channel: channel.to_owned(), req: None, index: -1, phase: 0.0, target: 0.0, rate: 0.0, remaining: 0.0, current: None, waiting: false }
+        MusicPlayer { channel: channel.to_owned(), req: None, action: None, index: -1, phase: 0.0, target: 0.0, rate: 0.0, remaining: 0.0, current: None, waiting: false }
     }
 
     fn set_timer(&mut self, t: f32) {
@@ -319,7 +329,21 @@ impl MusicPlayer {
         self.current.as_deref()
     }
 
-    /// Switch to a new request; the same request again changes nothing.
+    /// 0x494b80: stop the playing track, the action's fade out when it is
+    /// the action, else 0.1 s, and wait that long.
+    fn stop_current(&mut self, mm: &mut MusicManager, drv: &mut Driver) {
+        if let Some(c) = self.current.take() {
+            let fade = match (&self.action, self.index) {
+                (Some(a), 0) => a.2,
+                _ => 0.1,
+            };
+            mm.stop(drv, &self.channel, Some(&c), fade);
+            self.set_timer(fade);
+        }
+    }
+
+    /// The `fallback` playlist; the same request again changes nothing. A
+    /// playing action track goes on and the playlist follows it.
     pub fn request(&mut self, mm: &mut MusicManager, drv: &mut Driver, req: MusicRequest) {
         if let Some(r) = &self.req {
             if r.tracks == req.tracks && (r.pause_min - req.pause_min).abs() < 1e-5 && (r.pause_max - req.pause_max).abs() < 1e-5 {
@@ -330,14 +354,25 @@ impl MusicPlayer {
             self.set_timer(0.0001);
         }
         if self.index > 0 {
-            if let Some(c) = self.current.take() {
-                let fade = if req.fade_out > 0.0 { req.fade_out } else { 0.1 };
-                mm.stop(drv, &self.channel, Some(&c), fade);
-                self.set_timer(fade);
+            self.stop_current(mm, drv);
+        }
+        self.index = (self.index != 0) as i32;
+        self.req = Some(req);
+    }
+
+    /// An `action` track: stops what plays (after its fade) and plays once,
+    /// then the playlist starts again from its first track. The same track
+    /// and fades again change nothing (0x494d50).
+    pub fn action(&mut self, mm: &mut MusicManager, drv: &mut Driver, track: &str, fade_in: f32, fade_out: f32) {
+        if let Some(a) = &self.action {
+            if a.0 == track && (a.1 - fade_in).abs() <= 1e-5 && (a.2 - fade_out).abs() <= 1e-5 {
+                return;
             }
         }
-        self.index = if req.tracks.is_empty() { 0 } else { 1 };
-        self.req = Some(req);
+        self.set_timer(0.0001);
+        self.stop_current(mm, drv);
+        self.index = 0;
+        self.action = Some((track.to_owned(), fade_in, fade_out));
     }
 
     /// Stop the music.
@@ -346,24 +381,34 @@ impl MusicPlayer {
             mm.stop(drv, &self.channel, Some(&c), fade);
         }
         self.req = None;
+        self.action = None;
         self.index = -1;
         self.waiting = false;
     }
 
-    /// The next track, after a pause drawn from the request's range.
-    fn advance(&mut self, rng: &mut StdRandom, req: &MusicRequest) {
+    /// 0x494c90: the next track, after 0.0001 s from the action or a pause
+    /// drawn from the playlist's range.
+    fn advance(&mut self, rng: &mut StdRandom) {
         self.current = None;
-        if req.tracks.is_empty() {
+        let n = self.req.as_ref().map_or(0, |r| r.tracks.len()) as i32 + 1;
+        let prev = self.index;
+        if prev == -1 {
             self.index = 0;
+            self.set_timer(0.0);
             return;
         }
-        let n = req.tracks.len() as i32 + 1;
-        let prev = self.index;
+        if n <= 1 {
+            // An empty playlist (one empty slot): nothing more plays.
+            self.index = 1;
+            self.waiting = false;
+            return;
+        }
         self.index = if prev + 1 >= n { 1 } else { prev + 1 };
         let t = if prev == 0 {
             0.0001
         } else {
-            let p = rng.range(req.pause_min, req.pause_max);
+            let (lo, hi) = self.req.as_ref().map_or((0.0, 0.0), |r| (r.pause_min, r.pause_max));
+            let p = rng.range(lo, hi);
             if p < 0.0001 {
                 0.0001
             } else {
@@ -373,16 +418,27 @@ impl MusicPlayer {
         self.set_timer(t);
     }
 
+    /// The track in the current slot and its fade in (0x495200).
+    fn slot(&self) -> Option<(String, f32)> {
+        if self.index == 0 {
+            return self.action.as_ref().map(|a| (track_path(&a.0), a.1));
+        }
+        let r = self.req.as_ref()?;
+        r.tracks.get((self.index - 1) as usize).map(|t| (track_path(t), 0.1))
+    }
+
     /// Call after [`MusicManager::update`] and before its events are
     /// cleared.
     pub fn update(&mut self, mm: &mut MusicManager, drv: &mut Driver, rng: &mut StdRandom, dt: f32) {
-        let Some(req) = self.req.clone() else { return };
+        if self.req.is_none() && self.action.is_none() {
+            return;
+        }
         if let Some(c) = &self.current {
             let ended = mm.events.iter().any(|e| match e {
                 MusicEvent::Finished { channel, name } => channel.eq_ignore_ascii_case(&self.channel) && name == c,
             });
             if ended {
-                self.advance(rng, &req);
+                self.advance(rng);
             }
         }
         if self.waiting {
@@ -393,15 +449,26 @@ impl MusicPlayer {
             if self.remaining <= 0.0 {
                 self.phase = self.target;
                 self.waiting = false;
-                if self.index > 0 && self.current.is_none() {
-                    let name = track_path(&req.tracks[(self.index - 1) as usize]);
-                    match mm.play(drv, &self.channel, &name, false, req.fade_in) {
-                        Ok(()) => self.current = Some(name),
-                        Err(_) => self.advance(rng, &req),
+                if self.index >= 0 && self.current.is_none() {
+                    match self.slot() {
+                        Some((name, fade)) => match mm.play(drv, &self.channel, &name, false, fade) {
+                            Ok(()) => self.current = Some(name),
+                            // The original waits for ever on a missing
+                            // file; this moves on [I].
+                            Err(_) => self.advance(rng),
+                        },
+                        // No action track in slot 0: on to the playlist.
+                        None if self.index == 0 => self.advance(rng),
+                        None => {}
                     }
                 }
             }
         }
+    }
+
+    /// The slot playing or next (-1, 0 action, 1.. playlist).
+    pub fn index(&self) -> i32 {
+        self.index
     }
 }
 

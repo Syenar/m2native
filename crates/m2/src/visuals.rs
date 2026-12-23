@@ -285,6 +285,9 @@ pub struct Visuals {
     /// Lasting item fx per unit: (fx name, bone, key).
     item_fx: HashMap<Id, Vec<(String, String, FxKey)>>,
     seed: u32,
+    /// Effects started on units since the sound last took them: (fx name,
+    /// position), for snd_effect.xml (sound::WorldSound::effect_sounds).
+    pub started: Vec<(String, [f32; 3])>,
 }
 
 impl Visuals {
@@ -308,6 +311,9 @@ impl Visuals {
             return None;
         }
         let m = bone_of(models, w, id, bone)?;
+        if self.started.len() < 256 {
+            self.started.push((name.to_owned(), m[3]));
+        }
         let key = self.spawn_at(fx, vfs, name, m)?;
         self.riders.push(Rider { key, ent: id, bone: bone.to_owned() });
         Some(key)

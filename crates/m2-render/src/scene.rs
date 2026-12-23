@@ -220,6 +220,98 @@ pub struct DrawMaterial {
     pub period: f32,
     /// luminosity_glow: also drawn into the glow pass.
     pub glow: bool,
+    /// The entity's opacity (xEntity::xOpacity, eScene::Paint scene.dll
+    /// 0x1009faf0): scales the output alpha; 1 for everything else.
+    pub opacity: f32,
+    /// A UV animation of the entity's def (`{animation {uv ..}}`).
+    pub uv_anim: Option<UvAnim>,
+}
+
+/// One `shiftU` / `shiftV` of a UV animation (scene.dll bone_ani_uv.cpp:
+/// reader 0x10025c00 `from to step [pingpong b] [random_start_phase b]`,
+/// step × 50 per second; quant 0x10025ce0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UvShift {
+    pub from: f32,
+    pub to: f32,
+    /// Units per second (the def's per-frame step × 50).
+    pub speed: f32,
+    pub pingpong: bool,
+    pub random_start: bool,
+}
+
+/// `{uv "name" {view ..} {shiftU ..} {shiftV ..}}` (0x10025da0) as the
+/// eUvAnimator plays it (vtable 0x1011c5f0, quant 0x10026200): each shift
+/// moves by speed·delta, jumps back to its start at the end or turns round
+/// with pingpong; the offsets go to ePolyMesh::UVTransform.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct UvAnim {
+    pub u: Option<UvShift>,
+    pub v: Option<UvShift>,
+    /// Start phase in 0..1 for `random_start_phase` (xRnd::std in the
+    /// original; here a hash of the placement) [I].
+    pub phase: f32,
+}
+
+impl UvShift {
+    /// The offset `t` seconds after the start (0x10025ce0 in closed form:
+    /// the start value from 0x10026420, a wrap within 1e-5 of the end).
+    pub fn at(&self, t: f32, phase: f32) -> f32 {
+        let len = self.to - self.from;
+        if len.abs() < 1e-6 {
+            return self.from;
+        }
+        let s0 = if self.random_start { phase * len } else { 0.0 };
+        let p = s0 + self.speed * t;
+        if self.pingpong {
+            let x = p.rem_euclid(2.0 * len.abs());
+            let x = if x <= len.abs() { x } else { 2.0 * len.abs() - x };
+            self.from + x * len.signum()
+        } else {
+            self.from + p.rem_euclid(len.abs()) * len.signum()
+        }
+    }
+}
+
+impl UvAnim {
+    /// The (u, v) texture offsets at `t` seconds.
+    pub fn offset(&self, t: f32) -> [f32; 2] {
+        [self.u.map_or(0.0, |s| s.at(t, self.phase)), self.v.map_or(0.0, |s| s.at(t, self.phase))]
+    }
+
+    /// The first `{uv ..}` animation under a def node that moves.
+    pub fn parse(n: &m2_sdl::Node) -> Option<UvAnim> {
+        if n.name.eq_ignore_ascii_case("uv") {
+            let shift = |k: &str| {
+                let c = n.children().find(|c| c.name.eq_ignore_ascii_case(k))?;
+                let vals: Vec<&Value> = c.values().collect();
+                let f = |i: usize| vals.get(i).and_then(|v| v.as_f64()).map(|v| v as f32);
+                let mut sh = UvShift { from: f(0)?, to: f(1)?, speed: f(2)? * 50.0, pingpong: false, random_start: false };
+                let mut i = 3;
+                while i < vals.len() {
+                    let key = vals[i].as_str().unwrap_or("").to_ascii_lowercase();
+                    // A flag word may carry its bool after it (GetBool).
+                    let on = match vals.get(i + 1) {
+                        Some(Value::Int(b)) => {
+                            i += 1;
+                            *b != 0
+                        }
+                        _ => true,
+                    };
+                    match key.as_str() {
+                        "pingpong" => sh.pingpong = on,
+                        "random_start_phase" => sh.random_start = on,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                Some(sh)
+            };
+            let a = UvAnim { u: shift("shiftu"), v: shift("shiftv"), phase: 0.0 };
+            return (a.u.is_some() || a.v.is_some()).then_some(a);
+        }
+        n.children().find_map(UvAnim::parse)
+    }
 }
 
 impl DrawMaterial {
@@ -240,6 +332,8 @@ impl DrawMaterial {
             uv: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]],
             period: 0.0,
             glow: false,
+            opacity: 1.0,
+            uv_anim: None,
         }
     }
 
@@ -611,6 +705,24 @@ pub struct Skin {
     pub fps: f32,
 }
 
+/// A pose blend between bone locals (the blend animator, docs/simulation.md
+/// 5.4): rotations slerped, positions lerped, weight `w` of `b`.
+pub fn blend_locals(a: &[Matrix34], b: &[Matrix34], w: f32) -> Vec<Matrix34> {
+    let q = |m: &Matrix34| glam::Quat::from_mat3(&glam::Mat3::from_cols(m.rows[0].into(), m.rows[1].into(), m.rows[2].into())).normalize();
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| {
+            if x.rows == y.rows {
+                return Matrix34 { rows: x.rows, pos: glam::Vec3::from(x.pos).lerp(y.pos.into(), w).into() };
+            }
+            let r = q(x).slerp(q(y), w);
+            let m = glam::Mat3::from_quat(r);
+            let p = glam::Vec3::from(x.pos).lerp(y.pos.into(), w);
+            Matrix34 { rows: [m.x_axis.into(), m.y_axis.into(), m.z_axis.into()], pos: p.into() }
+        })
+        .collect()
+}
+
 /// An animation clip bound to a [`Skin`]'s skeleton ([`Skin::load_clip`]).
 pub struct SkinClip {
     clip: m2_anim::Clip,
@@ -666,12 +778,32 @@ impl Skin {
         self.world_of(clip.map(|c| (&c.clip, c.track.as_slice())), frame)
     }
 
+    /// Every bone's local matrix at `frame` of `clip` (None: the bind
+    /// pose), the input of a pose blend.
+    pub fn locals(&self, clip: Option<&SkinClip>, frame: f32) -> Vec<Matrix34> {
+        self.locals_of(clip.map(|c| (&c.clip, c.track.as_slice())), frame)
+    }
+
+    /// Pose the model from bone locals ([`Skin::locals`], maybe blended).
+    pub fn pose_locals(&self, locals: &[Matrix34], out: &mut [Vertex]) {
+        self.skin_with(&self.skeleton.world_with(locals), out);
+    }
+
+    /// The model-space bone matrices for bone locals.
+    pub fn bones_locals(&self, locals: &[Matrix34]) -> Vec<Matrix34> {
+        self.skeleton.world_with(locals)
+    }
+
     /// The skeleton index of bone `name` (case-insensitive).
     pub fn bone_index(&self, name: &str) -> Option<usize> {
         self.skeleton.bones.iter().position(|b| b.name.eq_ignore_ascii_case(name))
     }
 
     fn world_of(&self, clip: Option<(&m2_anim::Clip, &[Option<usize>])>, frame: f32) -> Vec<Matrix34> {
+        self.skeleton.world_with(&self.locals_of(clip, frame))
+    }
+
+    fn locals_of(&self, clip: Option<(&m2_anim::Clip, &[Option<usize>])>, frame: f32) -> Vec<Matrix34> {
         let mut locals: Vec<Matrix34> = self.skeleton.bones.iter().map(|b| b.local).collect();
         if let Some((clip, track)) = clip {
             for (b, l) in locals.iter_mut().enumerate() {
@@ -685,25 +817,15 @@ impl Skin {
                 }
             }
         }
-        self.skeleton.world_with(&locals)
+        locals
     }
 
     fn pose_track(&self, clip: Option<(&m2_anim::Clip, &[Option<usize>])>, frame: f32, out: &mut [Vertex]) {
-        let mut locals: Vec<Matrix34> = self.skeleton.bones.iter().map(|b| b.local).collect();
-        if let Some((clip, track)) = clip {
-            for (b, l) in locals.iter_mut().enumerate() {
-                let Some(t) = track[b] else { continue };
-                let (tr, rot) = clip.sample(t, frame);
-                if let Some(q) = rot {
-                    l.rows = Matrix34::from_quat(q, [0.0; 3]).rows;
-                }
-                if let Some(p) = tr {
-                    l.pos = p;
-                }
-            }
-        }
-        let world = self.skeleton.world_with(&locals);
-        let m: Vec<Matrix34> = self.inv_bind.iter().zip(&world).map(|(i, w)| i.then(w)).collect();
+        self.skin_with(&self.skeleton.world_with(&self.locals_of(clip, frame)), out);
+    }
+
+    fn skin_with(&self, world: &[Matrix34], out: &mut [Vertex]) {
+        let m: Vec<Matrix34> = self.inv_bind.iter().zip(world).map(|(i, w)| i.then(w)).collect();
         for (v, o) in self.verts.iter().zip(out.iter_mut()) {
             let (mut p, mut n, mut t) = ([0f32; 3], [0f32; 3], [0f32; 3]);
             for k in 0..3 {
@@ -907,6 +1029,15 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
             s.castle = Some((Vec3::from(w.pos), door));
         }
         placed += add_model(vfs, &mut s, model, &w, extra, opts) as usize;
+        // The def's UV animation on the entity's draws [I: every view, not
+        // only the one it names]; the start phase from the placement.
+        if let Some(mut a) = info.and_then(|i| i.uv_anim) {
+            let h = (w.pos[0].to_bits() ^ w.pos[1].to_bits().rotate_left(16)).wrapping_mul(0x9e37_79b9);
+            a.phase = (h >> 8) as f32 / (1u32 << 24) as f32;
+            for d in &mut s.draws[first_draw..] {
+                d.material.uv_anim = Some(a);
+            }
+        }
         if let (Some(id), true) = (e.id, s.draws.len() > first_draw) {
             s.entity_draws.push((id, first_draw..s.draws.len()));
             if key.contains("nati_") {
@@ -1438,6 +1569,8 @@ pub struct DefInfo {
     /// one (eEntity::LoadIt, scene.dll 0x10002730, stores it at +0x60). The
     /// castle's is 0.6, heroes' 1.0 to 1.45.
     pub scale: Option<f32>,
+    /// A moving UV animation of the def (lava patches, fx meshes).
+    pub uv_anim: Option<UvAnim>,
 }
 
 impl DefInfo {
@@ -1457,6 +1590,9 @@ impl DefInfo {
             shadow_keys(root, &mut info);
             if let Some(k) = def_scale(root) {
                 info.scale = Some(k);
+            }
+            if info.uv_anim.is_none() {
+                info.uv_anim = UvAnim::parse(root);
             }
         }
         info.building = BuildingDef::parse(&doc);
@@ -1630,6 +1766,24 @@ mod tests {
         assert_eq!(flags_of(r#"{entity {skeleton {"shadow/caster" 1}}}"#), flags::SHADOW);
         assert!(Layer::Ground.shadow_caster() && Layer::Water.shadow_caster());
         assert!(!Layer::GroundDecal.shadow_caster() && !Layer::Background.shadow_caster());
+    }
+
+    #[test]
+    fn uv_animation_scrolls_and_wraps() {
+        let doc = m2_sdl::parse(br#"{entity {Skeleton {animation {uv "run_01" {view "lava_01"} {shiftV 0 1 -0.001 random_start_phase}}}}}"#).unwrap();
+        let a = doc.nodes().find_map(UvAnim::parse).unwrap();
+        assert!(a.u.is_none());
+        let v = a.v.unwrap();
+        assert_eq!((v.from, v.to, v.random_start, v.pingpong), (0.0, 1.0, true, false));
+        assert!((v.speed + 0.05).abs() < 1e-6);
+        // -0.05 a second through [0, 1): 20 s a round.
+        assert!((v.at(2.0, 0.0) - 0.9).abs() < 1e-4);
+        assert!((v.at(22.0, 0.0) - 0.9).abs() < 1e-3);
+        let pp = UvShift { from: 0.0, to: 1.0, speed: 0.5, pingpong: true, random_start: false };
+        assert!((pp.at(3.0, 0.0) - 0.5).abs() < 1e-5);
+        // A view with no shift does not move.
+        let still = m2_sdl::parse(br#"{entity {animation {uv "run" {view "water"}}}}"#).unwrap();
+        assert!(still.nodes().find_map(UvAnim::parse).is_none());
     }
 
     #[test]
