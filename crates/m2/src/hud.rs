@@ -714,6 +714,12 @@ impl Hud {
                     ev.push(UiEvent::Message { action: Some("ListRow".into()), message: msg.into(), component: format!("{l}#{i}") });
                 }
             }
+            // A party member (`party_member_<n>` of a party_LIST row,
+            // EntityListPanel_EntityItemSelect like a hero row).
+            if let Some((i, n)) = self.party_member_at(x, y) {
+                let msg = if right { "MT_MOUSERCLICK" } else { "MT_MOUSELCLICK" };
+                ev.push(UiEvent::Message { action: Some("ListRow".into()), message: msg.into(), component: format!("party_LIST:{n}#{i}") });
+            }
         }
         // The waiting window's kick (KickWaitPlayer, bound in code).
         if let Input::Down { x, y, .. } = input {
@@ -800,14 +806,16 @@ impl Hud {
                 self.chat.close();
                 HudAction::None
             }
+            // 0x5d1340 / 0x5d1370: the mode, and the list slides in.
             "EntityListPanel_ShowAllHero" | "EntityListPanel_ShowParty" => {
                 self.panels.index_mode = u8::from(a == "EntityListPanel_ShowParty");
+                self.slide_index(true);
                 HudAction::None
             }
+            // 0x5d1300: slide in, or out (0x5d0c10).
             "EntityListPanel_Show" => {
-                self.panels.index_open = !self.panels.index_open;
-                set_visible(&mut self.win, "PANEL_entity_index", self.panels.index_open);
-                self.win.layout(self.size.0, self.size.1);
+                let open = !self.panels.index_open;
+                self.slide_index(open);
                 HudAction::None
             }
             a if a.starts_with("EntityCardPanel_Show") => {
@@ -844,10 +852,62 @@ impl Hud {
         self.card_default = true;
     }
 
+    /// Start the hero list's slide (EntityListPanel 0x5d1300 / 0x5d0c10):
+    /// `ENTITY_INDEX`'s `right` heads for 0 (in) or minus its width (out);
+    /// going out hides `entity_index_container` at once, going in shows it
+    /// at once [O].
+    fn slide_index(&mut self, open: bool) {
+        self.panels.index_open = open;
+        let Some(c) = self.win.root.find("ENTITY_INDEX") else { return };
+        let width = c.props.int("width");
+        let from = self.panels.index_slide.map_or(c.props.int("right") as f32, |(cur, _)| cur);
+        self.panels.index_slide = Some((from, if open { 0 } else { -width }));
+        set_visible(&mut self.win, "entity_index_container", open);
+        self.win.layout(self.size.0, self.size.1);
+    }
+
+    /// The hero list's slide (0x5d1be0): `right` moves `speed_up` px/s
+    /// towards a larger target, `speed_down` towards a smaller one (both
+    /// 800 in `/set/ui_entity_list_panel.set`), truncated to whole pixels.
+    pub fn tick_index(&mut self, dt: f32) {
+        let Some((cur, target)) = self.panels.index_slide else { return };
+        let diff = target as f32 - cur;
+        let speed = if diff <= 0.0 { crate::panels::INDEX_SPEED_DOWN } else { crate::panels::INDEX_SPEED_UP };
+        let step = speed * dt;
+        let (cur, done) = if step <= diff.abs() { (cur + step * diff.signum(), false) } else { (target as f32, true) };
+        self.panels.index_slide = if done { None } else { Some((cur, target)) };
+        if let Some(c) = self.win.root.find_mut("ENTITY_INDEX") {
+            c.props.set("right", Value::Int(if done { target } else { cur as i32 }));
+        }
+        self.win.layout(self.size.0, self.size.1);
+    }
+
+    /// The party row and member slot under the cursor, on the parties page.
+    fn party_member_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
+        if self.panels.index_mode != 1 || !self.panels.index_open {
+            return None;
+        }
+        let i = self.win.list_item_at("party_LIST", x, y)?;
+        let list = self.win.root.find("party_LIST")?;
+        let row = list.children.iter().filter(|c| c.name.starts_with("item") && c.name[4..].chars().all(|ch| ch.is_ascii_digit())).nth(i)?;
+        let inside = |r: &m2_ui::Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+        (0..4).find(|n| row.find(&format!("party_member_{n}")).is_some_and(|c| c.visible() && inside(&c.frame))).map(|n| (i, n))
+    }
+
     /// A click on a list row.
     fn row_click(&mut self, component: &str, right: bool) -> HudAction {
         let Some((list, i)) = component.split_once('#') else { return HudAction::None };
         let Ok(i) = i.parse::<usize>() else { return HudAction::None };
+        if let Some(n) = list.strip_prefix("party_LIST:").and_then(|n| n.parse::<usize>().ok()) {
+            return match self.panels.party_members.get(i).and_then(|m| m.get(n)).copied() {
+                Some(id) if right => {
+                    self.panels.card = Some((id, Tab::Stats));
+                    HudAction::Select { id, focus: false }
+                }
+                Some(id) => HudAction::Select { id, focus: true },
+                None => HudAction::None,
+            };
+        }
         match list {
             // EntityListPanel_EntityItemSelect: left selects and centres
             // (0x5d09a0), right opens the card (0x5dd930).
@@ -1319,6 +1379,35 @@ mod tests {
             let list = hud.draw(&mut gui, &vfs, &w, None);
             assert!(list.cmds.iter().any(|c| matches!(c, DrawCmd::Image { key, .. } if key == AFTERMATH_MOVIE)));
         }
+    }
+
+    /// but_entity_index_open slides the hero list's `right` out by its
+    /// width at 800 px/s and back, the rows hidden while out (0x5d1300,
+    /// 0x5d0c10, 0x5d1be0).
+    #[test]
+    fn install_hero_list_slides() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 1024, 768).unwrap();
+        let x0 = hud.win.root.find("ENTITY_INDEX").unwrap().frame.x;
+        let width = hud.win.root.find("ENTITY_INDEX").unwrap().props.int("width");
+        let show = UiEvent::Message { action: Some("EntityListPanel_Show".into()), message: "MT_MOUSELCLICK".into(), component: "but_entity_index_open".into() };
+        hud.action(&show);
+        assert!(!hud.panels.index_open);
+        assert!(!hud.win.root.find("entity_index_container").unwrap().visible(), "the rows go at once");
+        hud.tick_index(0.1);
+        let x1 = hud.win.root.find("ENTITY_INDEX").unwrap().frame.x;
+        // ENTITY_INDEX has can_be_outside false, so UpdateRect (0x7bd220)
+        // keeps it inside the screen: only `right` moves.
+        assert_eq!(x1, x0);
+        assert!(hud.win.root.find("ENTITY_INDEX").unwrap().props.int("right") < -5);
+        hud.tick_index(1.0);
+        assert!(hud.panels.index_slide.is_none());
+        assert_eq!(hud.win.root.find("ENTITY_INDEX").unwrap().props.int("right"), -width);
+        hud.action(&show);
+        hud.tick_index(1.0);
+        assert_eq!(hud.win.root.find("ENTITY_INDEX").unwrap().props.int("right"), 0);
+        assert!(hud.win.root.find("entity_index_container").unwrap().visible());
     }
 
     /// The hint panel stacks its sections by their text and sizes itself

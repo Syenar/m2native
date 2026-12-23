@@ -383,6 +383,7 @@ impl Game {
     /// game's QuantControl clamps the frame), the camera and the effects.
     pub fn frame(&mut self, ms: u32) {
         self.hud.chat.tick(ms as f32 / 1000.0);
+        self.hud.tick_index(ms as f32 / 1000.0);
         if let Some(net) = &mut self.mp {
             // The lockstep game: commands go to the session, the world runs
             // the ticks every player sealed; no pause, speed or modal
