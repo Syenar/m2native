@@ -27,6 +27,8 @@ pub mod economy;
 pub mod magic;
 pub mod install;
 pub mod items;
+pub mod loot;
+pub mod lords;
 pub mod mission;
 pub mod passage;
 pub mod sdl;

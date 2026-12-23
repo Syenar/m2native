@@ -415,6 +415,11 @@ impl Game {
                 self.hud.placing = None;
             }
             HudAction::Command(c) => self.command(c.clone()),
+            HudAction::Building { action, owner } => {
+                for c in building_commands(&self.world, action, *owner) {
+                    self.command(c);
+                }
+            }
             HudAction::BeginSpell(name) => {
                 // Instant spells go at once (no target point).
                 let instant = self.world.spells.get(name).is_some_and(|s| s.instant);
@@ -694,5 +699,29 @@ mod tests {
             material: m2_render::scene::DrawMaterial::simple(None),
             center: [0.0; 3],
         }
+    }
+}
+
+/// The commands of a building button whose window the port does not draw
+/// [I]: the tavern's GatherParty (first click: start the casting; then fill
+/// the party at random and approve it), the graveyard (raise the cheapest
+/// dead hero, the panel's default sort) and the Hall of Lords (summon the
+/// first lord the treasury can pay).
+pub fn building_commands(w: &World, action: &str, owner: Id) -> Vec<Command> {
+    let Some(k) = w.player else { return Vec::new() };
+    match action {
+        "GatherPartyAction" => {
+            if w.builder(owner).is_some_and(|b| b.casting) {
+                vec![Command::RandomFillParty { tavern: owner }, Command::ApproveParty { tavern: owner, ok: true }]
+            } else {
+                vec![Command::GatherParty { tavern: owner }]
+            }
+        }
+        "GraveyardResurrectAction" => w.cheapest_dead(k).into_iter().map(|(hero, _)| Command::Resurrect { graveyard: owner, hero, kingdom: k as u8 }).collect(),
+        "HallOfLordsOpenLordListAction" => {
+            let gold = w.treasury(Some(k));
+            w.lord_offers(k).into_iter().find(|(_, p)| *p <= gold).map(|(mission, _)| Command::SummonLord { hall: owner, mission }).into_iter().collect()
+        }
+        _ => Vec::new(),
     }
 }
