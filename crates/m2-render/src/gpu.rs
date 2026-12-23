@@ -126,6 +126,44 @@ struct FrameU {
     texel_tm: [[f32; 4]; 4],
     light: [f32; 4],
     shadow: [f32; 4],
+    local_n: [f32; 4],
+    locals: [[[f32; 4]; 4]; MAX_LOCAL_LIGHTS],
+}
+
+/// Local lights in one frame (the shader's array).
+pub const MAX_LOCAL_LIGHTS: usize = 8;
+
+/// A point or spot light of the fx system (scene.dll's light view) as the
+/// shader takes it (render.dll SetupShaderLights 0x10059e70: PS c14..29).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalLight {
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub position: [f32; 3],
+    pub radius: f32,
+    pub radius0: f32,
+    /// Spot: direction and inner and outer cone angles (radians).
+    pub spot: Option<([f32; 3], f32, f32)>,
+}
+
+impl LocalLight {
+    fn rows(&self) -> [[f32; 4]; 4] {
+        let span = (self.radius - self.radius0).max(1e-4);
+        let (dir, cone) = match self.spot {
+            Some((d, a0, a)) => {
+                let (c0, c) = ((a0 * 0.5).cos(), (a * 0.5).cos());
+                let k = 1.0 / (c0 - c).max(1e-4);
+                ([d[0], d[1], d[2], 1.0], [k, -c * k])
+            }
+            None => ([0.0; 4], [0.0, 0.0]),
+        };
+        [
+            [self.color[0], self.color[1], self.color[2], self.intensity],
+            [self.position[0], self.position[1], self.position[2], 1.0],
+            [-1.0 / span, self.radius / span, cone[0], cone[1]],
+            dir,
+        ]
+    }
 }
 
 #[repr(C)]
@@ -285,6 +323,11 @@ pub struct Renderer {
     glow: Option<crate::post::Glow>,
     /// The video option `glow` (0 turns the pass off).
     pub glow_amount: f32,
+    /// This frame's local lights, most effective first; at most
+    /// `max_local_lights` are used (`lights_quality`: off 0, medium 3,
+    /// full all, MostEffective 0x10040980).
+    pub local_lights: Vec<LocalLight>,
+    pub max_local_lights: usize,
     frame_glow: wgpu::Buffer,
     bind_glow: wgpu::BindGroup,
     /// Frame constants that come from the scene.
@@ -308,6 +351,8 @@ fn tex_format(f: TexFormat) -> wgpu::TextureFormat {
 
 /// Upload a texture of any kind with all its stored levels.
 pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, t: &TextureData) -> wgpu::TextureView {
+    let reduced = crate::texture::apply_quality(t);
+    let t = reduced.as_ref().unwrap_or(t);
     let (bytes, edge) = t.format.block();
     let (dimension, layers, view_dim) = match t.kind {
         TexKind::D2 => (wgpu::TextureDimension::D2, 1, wgpu::TextureViewDimension::D2),
@@ -653,7 +698,7 @@ impl Renderer {
             caster_pipelines: HashMap::new(),
             bind_caster,
             stat_bounds,
-            stat_hidden: Vec::new(),
+            stat_hidden: initial_hidden(scene),
             scene_top,
             shadow_settings,
             depth: None,
@@ -661,6 +706,8 @@ impl Renderer {
             bloom_amount: crate::post::BLOOM_AMOUNT,
             glow: None,
             glow_amount: crate::post::GLOW_AMOUNT,
+            local_lights: Vec::new(),
+            max_local_lights: MAX_LOCAL_LIGHTS,
             frame_glow,
             bind_glow,
             env: scene.env.clone(),
@@ -792,6 +839,7 @@ impl Renderer {
 
     /// Which static draws (`Scene::draws` order) to leave out, such as the
     /// entities the fog of war hides; missing entries are drawn.
+    /// The scene's damage-only building pieces start hidden.
     pub fn set_hidden(&mut self, hidden: &[bool]) {
         self.stat_hidden.clear();
         self.stat_hidden.extend_from_slice(hidden);
@@ -925,6 +973,14 @@ impl Renderer {
             texel_tm: texel_tm.to_cols_array_2d(),
             light,
             shadow: [shadow.is_some() as u32 as f32, falloff[0], falloff[1], falloff[2]],
+            local_n: [self.local_lights.len().min(self.max_local_lights).min(MAX_LOCAL_LIGHTS) as f32, 0.0, 0.0, 0.0],
+            locals: {
+                let mut a = [[[0.0; 4]; 4]; MAX_LOCAL_LIGHTS];
+                for (o, l) in a.iter_mut().zip(self.local_lights.iter().take(self.max_local_lights)) {
+                    *o = l.rows();
+                }
+                a
+            },
         }
     }
 
@@ -1253,6 +1309,9 @@ impl Renderer {
                 }
                 let g = if dynamic { &self.dynamic } else { &self.stat };
                 let gd = &g.draws[i];
+                if gd.draw.material.glow_only {
+                    continue;
+                }
                 if bound != Some(dynamic) {
                     pass.set_vertex_buffer(0, g.vbuf.slice(..));
                     pass.set_index_buffer(g.ibuf.slice(..), wgpu::IndexFormat::Uint32);
@@ -1367,4 +1426,18 @@ mod tests {
         let m = mirror_z(2.0);
         assert!((m.transform_point3(Vec3::new(1.0, 2.0, 5.0)) - Vec3::new(1.0, 2.0, -1.0)).length() < 1e-6);
     }
+}
+
+/// Static draws hidden from the start: building pieces drawn only for
+/// damage (Scene::damage_pieces).
+pub fn initial_hidden(scene: &Scene) -> Vec<bool> {
+    let mut h = vec![false; scene.draws.len()];
+    for (id, r) in &scene.entity_draws {
+        if scene.damage_pieces.contains(id) {
+            for x in &mut h[r.clone()] {
+                *x = true;
+            }
+        }
+    }
+    h
 }

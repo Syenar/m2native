@@ -44,6 +44,7 @@ mod mpmenu;
 mod mpnet;
 mod mprun;
 mod models;
+mod moviesound;
 mod msgbox;
 mod options;
 mod optionswin;
@@ -109,6 +110,9 @@ struct Opts {
     /// `--fxdemo`: a shot of the game's effects (heroes with gear, a fight
     /// with missiles, a damaged castle).
     fxdemo: bool,
+    /// `--fx NAME`: start that fx entity at the camera's target before the
+    /// ticks run (repeatable).
+    fx: Vec<String>,
     /// Shots: buy this building at the castle before the ticks run.
     build: Option<String>,
     /// Shots: place a flag (attack, protect, fear, explore) before the ticks.
@@ -187,6 +191,7 @@ fn parse() -> Result<Opts> {
         distance: None,
         headless: false,
         fxdemo: false,
+        fx: Vec::new(),
         build: None,
         flag: None,
         open: None,
@@ -269,6 +274,7 @@ fn parse() -> Result<Opts> {
             "--only" => o.ap.only = Some(args.next().context("--only TEXT")?),
             "--wall" => o.ap.wall = Some(args.next().context("--wall SECONDS")?.parse()?),
             "--fxdemo" => o.fxdemo = true,
+            "--fx" => o.fx.push(args.next().context("--fx NAME")?),
             "--mp" => o.mp = Some(args.next().context("--mp host|join")?),
             "--players" => o.mp_players = args.next().context("--players N")?.parse()?,
             "--seconds" => o.mp_seconds = Some(args.next().context("--seconds S")?.parse()?),
@@ -410,6 +416,7 @@ fn main() -> Result<()> {
         vfs,
         gui,
         audio,
+        movie_sounds: Default::default(),
         opts: o,
         cursor: (0.0, 0.0),
         drag: None,
@@ -584,8 +591,10 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         let t0 = std::time::Instant::now();
         let mut game = Game::load(vfs.clone(), &gui, map, o.seed, (w, h))?;
         println!("loaded {} in {:.1} s", game.scene.title, t0.elapsed().as_secs_f32());
+        let settings = options::Settings::load(&vfs, &SaveStore::default_profile().profile);
+        apply_texture_quality(&vfs, &settings);
         let mut r = Renderer::new(device.clone(), queue.clone(), &game.scene);
-        apply_shadows(&mut r, &options::Settings::load(&vfs, &SaveStore::default_profile().profile));
+        apply_shadows(&mut r, &settings);
         let t1 = std::time::Instant::now();
         game.frame(world::TICK_MS);
         let castle = game.castle();
@@ -625,9 +634,16 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             }
         }
         let demo = o.fxdemo.then(|| visuals_demo(&mut game)).flatten();
+        for name in &o.fx {
+            let t = game.cam.cam.target;
+            let m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [t.x, t.y, game.world.ground(m2_sim::loco::V2::new(t.x, t.y))]];
+            if game.fx.as_mut().and_then(|f| f.spawn(&vfs, name, m, 1)).is_none() {
+                println!("fx {name}: not started");
+            }
+        }
         for _ in 0..o.ticks {
             game.frame(world::TICK_MS);
-            if o.fxdemo {
+            if o.fxdemo || !o.fx.is_empty() {
                 // Pose the units every frame: effects ride on their bones.
                 game.upload(&mut r);
             }
@@ -912,6 +928,13 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
 
 /// The shadow type of the player's `shadow_quality` (the map's size stays
 /// as the renderer made it), the texture filtering and the glow.
+/// `video/texture_quality` (the `/texture/quality.set` preset): textures
+/// uploaded from now on drop that many top mip levels.
+fn apply_texture_quality(vfs: &Vfs, s: &options::Settings) {
+    let name = s.word("video/texture_quality");
+    m2_render::texture::set_quality(m2_render::texture::TextureQuality::load(vfs, &name));
+}
+
 fn apply_shadows(r: &mut Renderer, s: &options::Settings) {
     use m2_render::shadow::{ShadowQuality as Q, ShadowSettings};
     let q = [Q::Off, Q::Low, Q::Medium, Q::High, Q::Highest][s.shadow_quality().min(4)];
@@ -922,6 +945,13 @@ fn apply_shadows(r: &mut Renderer, s: &options::Settings) {
     r.set_filtering(m2_render::gpu::Filtering { trilinear: s.word("video/texture_filtering") == "trilinear", anisotropy: aniso });
     // The glow pass's amount (video/glow, 0 turns it off).
     r.glow_amount = s.float("video/glow", m2_render::post::GLOW_AMOUNT).max(0.0);
+    // lights_quality (MostEffective, render.dll 0x10040980): off no local
+    // lights, medium 3, full all.
+    r.max_local_lights = match options::enum_index(&s.word("video/lights_quality"), &options::LIGHTS) {
+        Some(0) => 0,
+        Some(1) => 3,
+        _ => m2_render::gpu::MAX_LOCAL_LIGHTS,
+    };
 }
 
 /// A key's name as the profile's `key_bindings` write it.
@@ -993,6 +1023,8 @@ struct App {
     vfs: Arc<Vfs>,
     gui: Gui,
     audio: Option<audio::Audio>,
+    /// The sound of the menu movie, a message box clip and the result movie.
+    movie_sounds: [moviesound::MovieSound; 3],
     opts: Opts,
     cursor: (f64, f64),
     drag: Option<MouseButton>,
@@ -1085,6 +1117,7 @@ impl App {
         }
         match loaded {
             Ok(game) => {
+                apply_texture_quality(&self.vfs, &self.settings);
                 let mut r = Renderer::new(g.device.clone(), g.queue.clone(), &game.scene);
                 apply_shadows(&mut r, &self.settings);
                 if let Some((img, _)) = &game.hud.minimap {
@@ -1809,6 +1842,9 @@ impl App {
         }
         match &mut self.screen {
             Screen::Menu(m) | Screen::Loading(m, _) => {
+                self.movie_sounds[0].feed(m.player_mut(), self.audio.as_ref());
+                self.movie_sounds[1].feed(None, self.audio.as_ref());
+                self.movie_sounds[2].feed(None, self.audio.as_ref());
                 if m.advance(ms as f64 / 1000.0) {
                     if let Some(f) = m.picture() {
                         g.painter.update_image("movie", f);
@@ -1891,6 +1927,9 @@ impl App {
                 if let Some(img) = gm.hud.advance_movie(ms as f64 / 1000.0) {
                     g.painter.update_image(hud::AFTERMATH_MOVIE, img);
                 }
+                self.movie_sounds[0].feed(None, self.audio.as_ref());
+                self.movie_sounds[1].feed(gm.boxes.player_mut(), self.audio.as_ref());
+                self.movie_sounds[2].feed(gm.hud.aftermath_movie.as_mut().map(|m| &mut m.0), self.audio.as_ref());
                 let list = gm.hud_list(&mut self.gui);
                 if let Some((img, _)) = &gm.hud.minimap_fog {
                     g.painter.update_image("minimap_fog", img);

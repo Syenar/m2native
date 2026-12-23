@@ -234,8 +234,9 @@ ev_dc681f5c5bb2162f5330d951db7a105e604870223bdc1b0dbaeec71ea13901bc).
   constrain water: upright at z = `WaterAltitude` (eLand+0x28). mp_01 has 528.
 * Meshes PM01 format 0x117, flat at z = 0; water_m2_01 has 21 vertices, alpha 3 at the
   outer ring, 204 inner, 229 centre: shores are this alpha fade over land that dips
-  below 0. uv ≈ 0.5 + x/19.7, 0.5 − y/19.7; their `{uv "run" {view ..}}` names no
-  shiftU / shiftV, so it does not move anything (render/materials.md, UV animations).
+  below 0. uv ≈ 0.5 + x/19.7, 0.5 − y/19.7. water_m2_01's `{uv "run" {view ..}}`
+  names no shiftU / shiftV, so it does not move; 19 other water defs scroll (for
+  example water_m2_02 `{shiftV 0 1 0.0006}`) [O] (render/materials.md, UV animations).
 * `eWaterMaterial` (`render:` 0x10049a70); default options take the full water shader
   with BUMP and REAL_REFLECTION; medium/low use the simple path (vertex alpha only).
   Layer water: Z test without write, no bias, never static-batched; no shadows (the def

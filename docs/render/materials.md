@@ -361,11 +361,21 @@ function `ev_db4bf5aa959dd3176b410f172808a84bbdb7814b10034ad2d727f4ec0f7fb5dc`).
 quant (0x10026200) moves each shift by step·delta (0x10025ce0): past the end it jumps
 back to the start, or turns round with pingpong; the start value is `from`, or a random
 point of the range with `random_start_phase` (0x10026420). The offsets go to
-ePolyMesh::UVTransform. 78 defs have UV animations and 43 of them move (lava patches,
-fx meshes such as `big_light`, `magic_trap`); the water defs' `{uv "run" {view ..}}`
-has no shift, so water does not scroll from it [O]. The port (`UvAnim` in scene.rs)
-adds the offsets to the texture transform's translation for map entities; the random
-start comes from a hash of the placement [I].
+ePolyMesh::UVTransform. 78 defs have UV animations and 43 of them move [O]: 19 water
+defs (water_m2_02 `{shiftV 0 1 0.0006}`, the sea, river and foam defs; water_m2_01 has
+no shift and stays still), 4 landscape patches (lava_01..03, waterfall), 3 rock
+cracks, 8 fx meshes (`big_light`, `magic_trap`, `lava_plane`, ...), 2 hero items, 6
+monsters (boss_lich, undead_ghost's view "ghost_skin", ...) and
+`tower_magic_uv.inc`. The port (`UvAnim` in scene.rs) adds the offsets to the texture
+transform's translation of the draws of the named view (every view when the def
+names none) on map entities, unit models (load_unit) and fx meshes; the random start
+comes from a hash of the placement [I], and `autostart`'s default is taken as on [I].
+
+Def overrides of the material (0x1001b060): `materials/luminosity/color C` sets the
+luminosity and `materials/luminosity/glow` the glow bit on the def's views [O]. The
+port applies both (`LumOverride` in scene.rs) on map entities, units and fx meshes;
+the only glow users are fx meshes (`big_light`, `big_light_central`, `heal_base`,
+`star`), so the glow pass lights up with mass heal, level up and the like.
 
 REA evidence: render-decomp 0x1004c4f0.c (copies draws with material bit 11, one pass, light id 2, saves light 2
 +0x54; clear to black), 0x1004c140.c (downscale, copy with a second shader, blur H and V, ONE/ONE with PS c1 =

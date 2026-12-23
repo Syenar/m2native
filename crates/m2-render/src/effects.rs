@@ -4,9 +4,9 @@
 //! A frame ticks them and turns their sprite quads into [`Dynamic`] draws:
 //! the sprite's texture with CLAMP, its blend mode and alpha reference,
 //! vertex colour, boundary haze and the fog of war, unlit, no culling, in
-//! the quad's layer (docs/render/effects.md). Quads aimed at the glow and
-//! refraction post-process targets, skeleton shapes and lights are not
-//! drawn yet.
+//! the quad's layer (docs/render/effects.md). Glow-target quads go to the
+//! glow pass only, skeleton shapes draw their fx mesh, lights become the
+//! renderer's local lights; refraction-target quads are not drawn yet.
 
 use crate::gpu::{Dynamic, Renderer};
 use crate::material::Blend;
@@ -53,6 +53,9 @@ pub struct Effects {
     paths: HashMap<String, Option<String>>,
     textures: HashMap<String, Option<usize>>,
     out: FxOutput,
+    /// The models of `shape.skeleton` particles by entity name, with their
+    /// textures uploaded (scene texture index → renderer index).
+    meshes: HashMap<String, Option<(crate::scene::Scene, Vec<usize>)>>,
     /// Defs that failed to load, with the error.
     pub failed: Vec<(String, String)>,
 }
@@ -74,7 +77,7 @@ impl Effects {
             }
         }
         let keys = vec![0; instances.len()];
-        Effects { instances, keys, next_key: 1, lib, paths: HashMap::new(), textures: HashMap::new(), out: FxOutput::default(), failed }
+        Effects { instances, keys, next_key: 1, lib, paths: HashMap::new(), textures: HashMap::new(), out: FxOutput::default(), meshes: HashMap::new(), failed }
     }
 
     /// Start the fx entity `name` (an `entity/**/<name>.def` whose root is
@@ -171,7 +174,7 @@ impl Effects {
             i.draw(&view, &mut out);
         }
         let mut quads: Vec<(Layer, &Quad)> =
-            out.quads.iter().filter(|q| q.target == Target::Scene).filter_map(|q| layer(q).map(|l| (l, q))).collect();
+            out.quads.iter().filter(|q| matches!(q.target, Target::Scene | Target::Glow)).filter_map(|q| layer(q).map(|l| (l, q))).collect();
         // Layers in order; sorted layers back to front by camera depth,
         // the others grouped by texture.
         quads.sort_by(|a, b| {
@@ -192,6 +195,12 @@ impl Effects {
             m.set_blend(blend(q.blend), q.alpharef);
             m.flags |= flags::VCOLOR | flags::BOUNDARY | flags::FOGMAP;
             m.clamp = true;
+            // A flow's `{target glow}`: into the glow pass only [I: the
+            // glow target's sprite list is not traced].
+            if q.target == Target::Glow {
+                m.glow = true;
+                m.glow_only = true;
+            }
             let same = run.as_ref().is_some_and(|(l, rm, ..)| *l == layer && *rm == m);
             if !same {
                 flush(&mut dynamic, &mut run);
@@ -219,8 +228,81 @@ impl Effects {
             }
         }
         flush(&mut dynamic, &mut run);
+        if std::env::var_os("M2_DEBUG_FXMESH").is_some() && !out.meshes.is_empty() {
+            eprintln!("fx meshes: {:?}", out.meshes.iter().map(|m| (&m.entity, m.color, m.matrix[3])).collect::<Vec<_>>());
+        }
+        for m in &out.meshes {
+            self.mesh(vfs, r, m, &mut dynamic);
+        }
+        r.local_lights = local_lights(&out.lights, target);
+        if std::env::var_os("M2_DEBUG_FXMESH").is_some() && !r.local_lights.is_empty() {
+            eprintln!("local lights: {:?}", r.local_lights);
+        }
         self.out = out;
         dynamic
+    }
+
+    /// This frame's fx lights.
+    pub fn lights(&self) -> &[m2_fx::FxLight] {
+        &self.out.lights
+    }
+
+    /// A `shape.skeleton` particle's model (an `entity/fx/fx_meshes` def)
+    /// at the particle's matrix (Paint 0x1000e1d0), in its bind pose [I:
+    /// the particle's `animation` and `frame` are not played]; the
+    /// particle colour's alpha fades it like an entity opacity.
+    fn mesh(&mut self, vfs: &Vfs, r: &mut Renderer, q: &m2_fx::MeshRequest, d: &mut Dynamic) {
+        let key = q.entity.trim().to_ascii_lowercase();
+        if !self.meshes.contains_key(&key) {
+            let path = self.paths.entry(key.clone()).or_insert_with(|| FxLibrary::find(vfs, &key)).clone();
+            let opts = crate::scene::LoadOptions { sky: false, real_reflection: false, fog: false, grass: false, ..Default::default() };
+            let loaded = path.and_then(|p| p.rsplit_once('/').map(|x| x.0.to_owned())).and_then(|dir| crate::scene::load(vfs, &dir, None, &opts).ok()).filter(|s| !s.indices.is_empty()).map(|s| {
+                let tex = s.textures.iter().enumerate().map(|(i, t)| if i == 0 { 0 } else { r.add_texture(t) }).collect();
+                (s, tex)
+            });
+            if std::env::var_os("M2_DEBUG_FXMESH").is_some() {
+                eprintln!("fx mesh {key}: {:?}", loaded.as_ref().map(|l| (l.0.draws.len(), l.0.indices.len(), l.0.min, l.0.max, l.0.draws.iter().map(|d| (d.layer, d.material.blend, d.material.flags, d.material.textures, d.material.uv_anim.is_some())).collect::<Vec<_>>(), l.0.vertices.first().map(|v| v.color))));
+            }
+            self.meshes.insert(key.clone(), loaded);
+        }
+        let Some((s, tex)) = self.meshes.get(&key).and_then(Option::as_ref) else { return };
+        let m = q.matrix;
+        let xf = |p: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| p[0] * m[0][k] + p[1] * m[1][k] + p[2] * m[2][k] + m[3][k]) };
+        let xd = |p: [f32; 3]| -> Vec3 { Vec3::from(std::array::from_fn::<f32, 3, _>(|k| p[0] * m[0][k] + p[1] * m[1][k] + p[2] * m[2][k])).normalize_or_zero() };
+        let base = d.vertices.len() as u32;
+        let first = d.indices.len() as u32;
+        for v in &s.vertices {
+            let mut o = *v;
+            o.pos = xf(v.pos);
+            o.normal = xd(v.normal).into();
+            let t = xd([v.tangent[0], v.tangent[1], v.tangent[2]]);
+            o.tangent = [t.x, t.y, t.z, v.tangent[3]];
+            d.vertices.push(o);
+        }
+        d.indices.extend(s.indices.iter().map(|i| i + base));
+        let alpha = q.color[3] as f32 / 255.0;
+        for dr in &s.draws {
+            let mut nd = dr.clone();
+            nd.first_index += first;
+            let map = |t: Option<usize>| t.map(|i| tex.get(i).copied().unwrap_or(0));
+            for t in nd.material.textures.iter_mut() {
+                *t = map(*t);
+            }
+            nd.material.cube = map(nd.material.cube);
+            nd.material.volume = map(nd.material.volume);
+            nd.material.flags &= !flags::CAST;
+            if alpha < 1.0 {
+                nd.material.opacity *= alpha;
+                if nd.layer < Layer::Alpha {
+                    nd.layer = Layer::AlphaZWrite;
+                }
+                if matches!(nd.material.blend, Blend::None | Blend::Test | Blend::TestEqual) {
+                    nd.material.set_blend(Blend::Blend, 0);
+                }
+            }
+            nd.center = xf(dr.center);
+            d.draws.push(nd);
+        }
     }
 
     fn texture(&mut self, vfs: &Vfs, r: &mut Renderer, path: &str) -> Option<usize> {
@@ -261,4 +343,29 @@ fn layer(q: &Quad) -> Option<Layer> {
         L::AlphaZWrite => Layer::AlphaZWrite,
         L::Debug => return None,
     })
+}
+
+/// The fx lights for the shader, nearest the camera target first. The
+/// original picks the most effective lights per drawn object box
+/// (xLight::MostEffective 0x10040980) and draws one additive pass per group
+/// [I: one list for the whole frame here].
+pub fn local_lights(lights: &[m2_fx::FxLight], target: Vec3) -> Vec<crate::gpu::LocalLight> {
+    let mut v: Vec<(f32, crate::gpu::LocalLight)> = lights
+        .iter()
+        .filter(|l| l.radius > 0.0 && l.intensity > 0.0 && l.color.iter().any(|&c| c > 0.0))
+        .map(|l| {
+            let d = (Vec3::from(l.position) - target).length() - l.radius;
+            let ll = crate::gpu::LocalLight {
+                color: l.color,
+                intensity: l.intensity,
+                position: l.position,
+                radius: l.radius,
+                radius0: l.radius0,
+                spot: l.spot.then_some((l.direction, l.angle0, l.angle)),
+            };
+            (d, ll)
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    v.into_iter().map(|x| x.1).collect()
 }

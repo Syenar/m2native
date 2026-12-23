@@ -176,3 +176,56 @@ round's start), the same yaw, fov, distance and target x/y.
 Counts this round: 2 scenes; 1 difference fixed (unit shadows); 1 sound
 check matched (40 of 42 door positions); 1 comparison left open
 (brightness, box not closed).
+
+## Round 3: brightness, damage, construction, effects
+
+A third hidden copy (pid 56528; `start.ps1 -Multi`, `background.js`,
+`statewatch.js`, `startmission.js`, then `unpause.js`, `grab.js`,
+`exec.js`) ran single_01. The loading screen waits for its Start: send
+`event 0x6ad1a4` (a `click` on the button does not reach it); the advisor's
+box stayed open through four `dikey 0x1c` again. Grabs
+`m2oracle-56528-r3c_*.png` (3840x2160) in `target/oracle-recordings`:
+start, two warriors spawned and raised to level 11-12 (`exp`), the castle at
+40 % (`castlehp 0.4`), eight rats, and the player's AI (`m2KingdomAI 1`)
+building. Camera: pitch 0.6000, yaw 0.3109, fov 1.1345, distance 43.6,
+target (13.0827, 32.0303, 4.1700) [R]. The port's frames:
+`m2 --shot ... --map single_01 --close-boxes --size 3840x2160 --camera
+13.0827,32.0303,4.17,0.3109,0.6,43.6` (`--fxdemo` for the castle at 40 %).
+
+* **Colours** [R]: the real scene under the open box averages (68.1, 63.4,
+  50.5) in the lower left and (65.9, 63.3, 31.0) at the right; the port's
+  same regions (136.7, 126.4, 100.6) and (132.6, 127.2, 63.0): the real is
+  0.50 of the port in every channel, within 1 %. So the real game dims the
+  scene to half under a message box, and the port's lit colours (ground,
+  grass, buildings) match the real ones. Round 2's open brightness item is
+  closed by this.
+* **Damaged castle** [R]: at 40 % the real castle drops its static model for
+  single pieces and loses the top of its big tower, the roof behind it and
+  the right tower's roof. The port drew the intact castle (map buildings
+  stayed static). Fixed: below full health a map building's static pieces
+  go and its single pieces show without the broken ones
+  (render/game-fx.md, "Damaged map buildings"); the tower top now breaks
+  the same way. Still different: the port breaks fewer pieces at 40 % (the
+  right roof and the right tower's top stay).
+* **Fires on the damaged castle** [R]: a fire on the left roof and smoke
+  over the tower in both.
+* **Construction** [R]: scaffolds in both are grey poles with brown plank
+  floors; the real AI's buildings and the port's `--build guild_warrior`
+  are different buildings, so only the materials were compared.
+* **Shadows** [R]: buildings, barrels and the cart throw soft shadows to the
+  lower right in both. The strength was not measured (the box's dimming
+  hides it).
+* **Level-up glow**: the warriors levelled far from the camera (they were
+  spawned at the map's spawn point), so the glow was too small to compare.
+  The port now draws `hero_levelup`'s fx meshes (`star`, `heal_base`) with
+  their luminosity glow and its light.
+* Not compared this round: a corpse fading (the rats fought out of view),
+  lava UV scroll (no lava in single_01; pp01 and campaign 44_demon_king have
+  `lava_01` patches) and the mage guild's roof colour (still grey in the
+  port, blue in the real game).
+
+Counts this round: 6 scenes grabbed (start, heroes, level-up, castle at
+40 %, fight, AI building), 5 compared; 1 difference fixed (damaged castle
+pieces), 4 matched (colours to 1 %, fires, scaffold materials, shadow
+direction), 2 remain (fewer broken pieces, mage guild roof); level-up,
+corpse fade and lava not compared.
