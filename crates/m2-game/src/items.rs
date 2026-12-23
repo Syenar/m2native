@@ -182,6 +182,9 @@ pub struct BottleDef {
     /// `effect` (HealthPotion +0x110, reader 0x6504b0): health percent
     /// points restored.
     pub effect: f32,
+    /// `cost "money" n`: the item's own price, the value the purchaser
+    /// counts for an owned bottle (0x4fb020 -> 0x4b1120).
+    pub cost: f32,
 }
 
 /// `set/inventory/bottles.set`.
@@ -217,7 +220,15 @@ impl Bottles {
                 .unwrap_or_default()
                 .to_owned();
             let effect = cb.child("effect").and_then(|e| e.value(0)).and_then(m2_sdl::Value::as_f64).unwrap_or(0.0) as f32;
-            list.push(BottleDef { kind, name, effect });
+            let cost = cb
+                .child("bottle_base")
+                .and_then(|b| b.child("cost"))
+                .and_then(|c| {
+                    let v: Vec<&m2_sdl::Value> = c.values().collect();
+                    v.chunks(2).find(|p| p[0].as_str().is_some_and(|k| k.eq_ignore_ascii_case("money"))).and_then(|p| p.get(1)).and_then(|x| x.as_f64())
+                })
+                .unwrap_or(0.0) as f32;
+            list.push(BottleDef { kind, name, effect, cost });
         }
         Bottles { list }
     }
@@ -234,8 +245,8 @@ pub enum Item {
     Weapon(String),
     /// `Game::Armour`: the unit class and the grade (`{type class grade}`).
     Armour { class: String, grade: i32 },
-    /// A bottle: its kind, its shops.set name and its effect.
-    Bottle { kind: BottleKind, name: String, effect: f32 },
+    /// A bottle: its kind, its shops.set name, its effect and its price.
+    Bottle { kind: BottleKind, name: String, effect: f32, cost: f32 },
 }
 
 impl Item {
@@ -275,7 +286,7 @@ pub fn initial_items(def: &m2_def::EntityDef) -> Vec<Item> {
 
 /// Send one EffectorParams block to a cache (0x646710 -> 0x647e60): each
 /// non-zero field, in block order; `sign` -1 removes it (0x646bb0: the
-/// additive fields subtracted, the multiplicative ones divided [inferred]).
+/// additive fields as `-v`, the multiplicative ones as `f32(1 / v)`).
 pub fn apply(cache: &mut Stats, p: &Stats, sign: f32) {
     let add = |c: &mut f32, v: f32| {
         if v != 0.0 {
@@ -284,7 +295,9 @@ pub fn apply(cache: &mut Stats, p: &Stats, sign: f32) {
     };
     let mul = |c: &mut f32, v: f32| {
         if v != 0.0 {
-            *c = if sign > 0.0 { st(*c as f64 * v as f64) } else { st(*c as f64 / v as f64) };
+            // 0x646bb0 sends `f32(1 / v)` for the multiplicative fields.
+            let m = if sign > 0.0 { v } else { st(1.0 / v as f64) };
+            *c = st(*c as f64 * m as f64);
         }
     };
     for i in 0..4 {
@@ -409,6 +422,6 @@ mod tests {
     #[test]
     fn bottles_parse() {
         let b = Bottles::parse(br#"{bottle_wrap {bottle_type "HealthPotion"} {concrete_bottle {bottle_base {inventory_base {active 0} {editorname "healthpotion_0"}} {cost "money" 5 "wood" 0}} {effect 50}}}"#);
-        assert_eq!(b.list, vec![BottleDef { kind: BottleKind::HealthPotion, name: "healthpotion_0".into(), effect: 50.0 }]);
+        assert_eq!(b.list, vec![BottleDef { kind: BottleKind::HealthPotion, name: "healthpotion_0".into(), effect: 50.0, cost: 5.0 }]);
     }
 }

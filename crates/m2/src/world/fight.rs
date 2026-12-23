@@ -4,6 +4,7 @@
 //! (docs/simulation.md §4); this module only sequences them.
 
 use m2_game::combat::{choose, rest_heal, score, Alignment, Effect, Perks};
+use m2_game::items::Item;
 use m2_sim::combat::{compute_hit, Health, Level, Rpg, Stats};
 
 use super::defs::DefData;
@@ -53,11 +54,49 @@ pub struct Fighter {
     /// the health percent is above m2Building_CanBeAttacked and never
     /// cleared (notify 9, 0x54b0f4).
     pub can_attack: bool,
+    /// The M2Inventory items, in the order they were added.
+    pub items: Vec<Item>,
+    /// The items' EffectorParams summed (the item part of the RPG cache).
+    pub item_cache: Stats,
+    /// Per def action: in the ActionManager now (upgrades add and remove).
+    pub active: Vec<bool>,
 }
 
 impl Fighter {
     pub fn new(d: &DefData) -> Fighter {
-        Fighter { rpg: d.rpg_at(d.level.level), level: d.level, perks: Perks::default(), ready: vec![0; d.actions.len()], swing: None, swings: 0, can_attack: false }
+        let mut rpg = d.rpg_at(d.level.level);
+        if let Some(r) = rpg.as_mut() {
+            r.cache = d.item_cache;
+        }
+        Fighter {
+            rpg,
+            level: d.level,
+            perks: Perks::default(),
+            ready: vec![0; d.actions.len()],
+            swing: None,
+            swings: 0,
+            can_attack: false,
+            items: d.items.clone(),
+            item_cache: d.item_cache,
+            active: d.actions_on.clone(),
+        }
+    }
+
+    /// The RPG cache block: the items' block with the perks' skill and
+    /// resistance on top (both reach the same M2Inventory cache, 0x647e60).
+    pub fn refresh_cache(&mut self, perks: &m2_game::combat::PerkDb) {
+        let (dps, def, _stun) = self.perks.cache(perks);
+        if let Some(r) = self.rpg.as_mut() {
+            r.cache = self.item_cache;
+            for c in 0..3 {
+                if dps[c] != 0.0 {
+                    r.cache.dps[c] = m2_sim::num::st(r.cache.dps[c] as f64 + dps[c] as f64);
+                }
+                if def[c] != 0.0 {
+                    r.cache.defence[c] = m2_sim::num::st(r.cache.defence[c] as f64 + def[c] as f64);
+                }
+            }
+        }
     }
 }
 
@@ -89,6 +128,7 @@ impl World {
             let usable = a.alignment == Alignment::Harm
                 && a.hits_enemies()
                 && a.kind != "summon"
+                && e.fighter.active.get(i).copied().unwrap_or(true)
                 && e.fighter.ready.get(i).is_none_or(|&t| now >= t)
                 && a.min_unit_level <= e.fighter.level.level
                 && a.mana_cost <= 1e-6
@@ -103,7 +143,7 @@ impl World {
     pub fn reach(&self, id: Id) -> (f32, f32) {
         let e = &self.ents[&id];
         let r = e.def.rpg.as_ref().map(m2_game::combat::reach_of).unwrap_or(m2_def::Reach { h2h_da: 1.0, h2h_de: 2.0, dst_da: 10.0, dst_de: 15.0 });
-        let ranged = e.def.actions.iter().any(|a| a.ranged);
+        let ranged = e.def.actions.iter().enumerate().any(|(i, a)| a.ranged && e.fighter.active.get(i).copied().unwrap_or(true));
         (r.h2h_da.max(1.0), if ranged { r.dst_da.max(r.h2h_da) } else { 0.0 })
     }
 
@@ -182,7 +222,9 @@ impl World {
         tgt_l.level = t.fighter.level.level;
         let mut att_l = att.clone();
         att_l.level = a.fighter.level.level;
-        let h = compute_hit(&att_l, &tgt_l, act.channel, act.skill_mod, 1.0, duration, LEVEL_UP_SPEED);
+        // Execute's divisor is ff * the weapon's timeDiff (1 without a weapon).
+        let time_diff = m2_game::items::time_diff(&a.fighter.items, &self.defs.decour);
+        let h = compute_hit(&att_l, &tgt_l, act.channel, act.skill_mod, time_diff, duration, LEVEL_UP_SPEED);
         self.add_experience(id, h.exp);
         let now = self.now();
         let killed = {
@@ -255,11 +297,7 @@ impl World {
             let e = self.ents.get_mut(&id).unwrap();
             if !e.fighter.perks.list.is_empty() {
                 let (hp, _mana) = e.fighter.perks.quant(&db, now);
-                let (dps, def, _stun) = e.fighter.perks.cache(&db);
-                if let Some(r) = e.fighter.rpg.as_mut() {
-                    r.cache.dps = dps;
-                    r.cache.defence = def;
-                }
+                e.fighter.refresh_cache(&db);
                 if hp != 0.0 {
                     let mut h = Health { value: e.hp, min: 0.0, max: e.max_hp, locked: false };
                     h.add(hp);

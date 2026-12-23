@@ -19,7 +19,6 @@
 
 use m2_game::behaviour::ids::{notify, Ask, ElixirType, EntityId, ModeTag, Strategy, TaskKind, TaskStatus};
 use m2_game::behaviour::ports::{DynamicParams, PartyPort, TaskParams, TaskPort, UnitPort};
-use m2_game::economy::trading::CommodityType;
 use m2_game::tasks::framework::Status;
 use m2_game::tasks::geom::P2;
 use m2_game::tasks::misc::{guard_route, GuardPoint};
@@ -217,17 +216,6 @@ fn nearest_building(w: &World, id: Id, f: impl Fn(&super::Ent) -> bool) -> Optio
     best.map(|b| b.1)
 }
 
-/// Shops heroes buy from (potions, weapons, armour, elixirs).
-fn sells_to_heroes(w: &World, def: &str) -> Option<f32> {
-    let shop = w.shops.by_entity(def)?;
-    [CommodityType::Potions, CommodityType::Weapon, CommodityType::Armour, CommodityType::Elixir]
-        .iter()
-        .flat_map(|&t| shop.list(t).iter())
-        .map(|c| c.money())
-        .filter(|&m| m > 0.0)
-        .reduce(f32::min)
-}
-
 /// Evaluate: can `kind` run now, and on which target.
 pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Option<Option<Id>> {
     use TaskKind as K;
@@ -259,7 +247,8 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
             home.or_else(|| nearest_building(w, id, |b| b.door.is_some())).map(Some)
         }
         K::Purchase => {
-            let shop = nearest_building(w, id, |b| sells_to_heroes(w, &b.def.name).is_some_and(|p| me.gold >= p))?;
+            // 0x4fbf00 per shop: the nearest one with something to buy.
+            let shop = nearest_building(w, id, |b| w.purchase_offer(id, b.id).is_some())?;
             Some(Some(shop))
         }
         K::UndergoTreatment => {
@@ -446,15 +435,7 @@ fn settle(w: &mut World, id: Id, purpose: Purpose, b: Id) {
             }
         }
         Purpose::Purchase => {
-            let price = w.ents.get(&b).and_then(|b| sells_to_heroes(w, &b.def.name)).unwrap_or(0.0);
-            let paid = w.ents.get_mut(&id).map_or(0.0, |e| {
-                let p = price.min(e.gold);
-                e.gold -= p;
-                p
-            });
-            if let Some(king) = w.kingdoms.list.get_mut(k) {
-                let _ = m2_game::economy::treasure::Keeper::add(king, m2_game::economy::treasure::Kind::Money, paid);
-            }
+            w.buy(id, b);
         }
         Purpose::Treatment => {
             if let Some(e) = w.ents.get_mut(&id) {
@@ -840,13 +821,13 @@ impl UnitPort for UnitEnv<'_> {
         (0.0, 0.0)
     }
     fn has_health_potion(&self) -> bool {
-        false
+        self.w.has_health_potion(self.id)
     }
     fn use_elixir(&mut self, _types: &[ElixirType]) -> bool {
         false
     }
-    fn drink_potion(&mut self, _health: bool) -> bool {
-        false
+    fn drink_potion(&mut self, health: bool) -> bool {
+        health && self.w.drink_health_potion(self.id)
     }
     fn ask(&mut self, _ask: Ask) {}
     fn home(&self) -> Option<EntityId> {
