@@ -86,6 +86,70 @@ pub struct Models {
     /// Buildings whose pieces have been drawn once (their first pieces
     /// show at once).
     piece_seen: std::collections::HashSet<Id>,
+    /// Per unit: the clip shown, its last bone locals and the pose blend
+    /// running into it (from locals, start ms, seconds).
+    blends: HashMap<Id, UnitBlend>,
+    /// Blend seconds into each clip, by def (pose states of `fsm.inc`).
+    blend_times: HashMap<String, HashMap<String, f32>>,
+}
+
+struct UnitBlend {
+    anim: Anim,
+    last: Vec<m2_world::Matrix34>,
+    from: Option<(Vec<m2_world::Matrix34>, i64, f32)>,
+}
+
+/// The most common pose-state blend time in the shipped `fsm.inc` files
+/// (544 of 1,121 `{pose}` states), for clips without one.
+pub const DEFAULT_BLEND_S: f32 = 0.25;
+
+/// Blend seconds into each clip of a unit: `anim.inc` names the pose blends
+/// (`{blend "pose_to_walk" {pose "walk" begin}}`), `fsm.inc`'s pose states
+/// give their time (`{StateWork .. {pose} {AnimName "pose_to_walk" {speed
+/// 0.25}}}`: for pose states `speed` is the blend duration, 0x4c8930). The
+/// first state found for a clip wins [I: the FSM picks the state by path].
+pub fn blend_times(vfs: &Vfs, dir: &str) -> HashMap<String, f32> {
+    fn walk<'a>(items: &'a [m2_sdl::Item], name: &str, out: &mut Vec<&'a m2_sdl::Node>) {
+        for it in items {
+            if let m2_sdl::Item::Node(n) = it {
+                if n.name.eq_ignore_ascii_case(name) {
+                    out.push(n);
+                }
+                walk(&n.items, name, out);
+            }
+        }
+    }
+    let doc = |f: &str| vfs.read(&format!("{dir}/{f}")).ok().and_then(|b| m2_sdl::parse(&b).ok());
+    let mut into: HashMap<String, String> = HashMap::new();
+    if let Some(d) = doc("anim.inc") {
+        let mut v = Vec::new();
+        walk(&d.items, "blend", &mut v);
+        for n in v {
+            let Some(name) = n.value(0).and_then(m2_sdl::Value::as_str) else { continue };
+            let Some(pose) = n.child("pose") else { continue };
+            let begin = pose.values().nth(1).and_then(m2_sdl::Value::as_str).is_none_or(|w| w.eq_ignore_ascii_case("begin"));
+            if let (Some(clip), true) = (pose.value(0).and_then(m2_sdl::Value::as_str), begin) {
+                into.insert(name.to_ascii_lowercase(), clip.to_ascii_lowercase());
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    if let Some(d) = doc("fsm.inc") {
+        let mut v = Vec::new();
+        walk(&d.items, "StateWork", &mut v);
+        for n in v {
+            if n.child("pose").is_none() {
+                continue;
+            }
+            for a in n.children().filter(|c| c.name.eq_ignore_ascii_case("AnimName")) {
+                let Some(blend) = a.value(0).and_then(m2_sdl::Value::as_str) else { continue };
+                let Some(clip) = into.get(&blend.to_ascii_lowercase()) else { continue };
+                let speed = a.child("speed").and_then(|s| s.value(0)).and_then(m2_sdl::Value::as_f64).unwrap_or(DEFAULT_BLEND_S as f64) as f32;
+                out.entry(clip.clone()).or_insert(speed);
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -173,6 +237,7 @@ impl Models {
         self.fades.retain(|id, _| w.ents.contains_key(id));
         self.piece_fades.retain(|k, _| w.ents.contains_key(&k.0));
         self.piece_seen.retain(|id| w.ents.contains_key(id));
+        self.blends.retain(|id, _| w.ents.contains_key(id));
         for e in w.ents.values() {
             // Hidden while its spot is unexplored for the player
             // (VisibleByUser); a change fades over a second (0x59d000).
@@ -263,8 +328,33 @@ impl Models {
                 let n = c.frame_count().max(2) - 1;
                 let f = ms as f32 / 1000.0 * c.fps;
                 let frame = if anim == Anim::Death { f.min(n as f32) } else { f % n as f32 };
-                skin.pose_clip(Some(c), frame, &mut self.pose);
-                bones = skin.bones(Some(c), frame);
+                let target = skin.locals(Some(c), frame);
+                // A clip change blends from the pose shown (the blend
+                // animator: linear weight over the pose state's time).
+                let now = self.last_ms.unwrap_or(0);
+                let times = self.blend_times.entry(name.clone()).or_insert_with(|| blend_times(vfs, &dir));
+                let clip_name = m.clip_names.get(&anim).cloned().unwrap_or_default();
+                let ub = self.blends.entry(e.id).or_insert_with(|| UnitBlend { anim, last: target.clone(), from: None });
+                if ub.anim != anim {
+                    let dur = times.get(&clip_name).copied().unwrap_or(DEFAULT_BLEND_S);
+                    ub.from = (dur > 0.001 && ub.last.len() == target.len()).then(|| (ub.last.clone(), now, dur));
+                    ub.anim = anim;
+                }
+                let locals = match &ub.from {
+                    Some((from, t0, dur)) => {
+                        let w = ((now - t0) as f32 / 1000.0 / dur).clamp(0.0, 1.0);
+                        if w >= 1.0 {
+                            ub.from = None;
+                            target
+                        } else {
+                            m2_render::scene::blend_locals(from, &target, w)
+                        }
+                    }
+                    None => target,
+                };
+                skin.pose_locals(&locals, &mut self.pose);
+                bones = skin.bones_locals(&locals);
+                ub.last = locals;
             } else if let Some(skin) = skin {
                 bones = skin.bones(None, 0.0);
             }
@@ -744,6 +834,34 @@ mod tests {
         o = fog_step(o, true, 0.6);
         assert_eq!(o, 1.0);
         assert_eq!(fog_step(0.2, false, 0.5), 0.0);
+    }
+
+    /// The pose blend times of a shipped unit: fsm.inc's pose states into
+    /// anim.inc's blends.
+    #[test]
+    fn install_blend_times() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let t = blend_times(&vfs, "entity/units/citizens/warrior_student");
+        assert_eq!(t.get("walk"), Some(&0.25), "{t:?}");
+        assert!(t.contains_key("idle"), "{t:?}");
+    }
+
+    /// Half way between two bone locals.
+    #[test]
+    fn blend_locals_slerps_and_lerps() {
+        use m2_world::Matrix34;
+        let a = Matrix34 { rows: Matrix34::IDENTITY.rows, pos: [0.0; 3] };
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        // 90 degrees about z.
+        let b = Matrix34::from_quat([0.0, 0.0, s, s], [2.0, 0.0, 0.0]);
+        let m = &m2_render::scene::blend_locals(&[a], &[b], 0.5)[0];
+        assert!((m.pos[0] - 1.0).abs() < 1e-6);
+        let half = Matrix34::from_quat([0.0, 0.0, (std::f32::consts::PI / 8.0).sin(), (std::f32::consts::PI / 8.0).cos()], [0.0; 3]);
+        for r in 0..3 {
+            for c in 0..3 {
+                assert!((m.rows[r][c] - half.rows[r][c]).abs() < 1e-5, "{:?} {:?}", m.rows, half.rows);
+            }
+        }
     }
 
     /// Piece fades: up over 4 s, down over 3 s from the break.

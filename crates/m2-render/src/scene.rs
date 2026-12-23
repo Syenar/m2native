@@ -615,6 +615,24 @@ pub struct Skin {
     pub fps: f32,
 }
 
+/// A pose blend between bone locals (the blend animator, docs/simulation.md
+/// 5.4): rotations slerped, positions lerped, weight `w` of `b`.
+pub fn blend_locals(a: &[Matrix34], b: &[Matrix34], w: f32) -> Vec<Matrix34> {
+    let q = |m: &Matrix34| glam::Quat::from_mat3(&glam::Mat3::from_cols(m.rows[0].into(), m.rows[1].into(), m.rows[2].into())).normalize();
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| {
+            if x.rows == y.rows {
+                return Matrix34 { rows: x.rows, pos: glam::Vec3::from(x.pos).lerp(y.pos.into(), w).into() };
+            }
+            let r = q(x).slerp(q(y), w);
+            let m = glam::Mat3::from_quat(r);
+            let p = glam::Vec3::from(x.pos).lerp(y.pos.into(), w);
+            Matrix34 { rows: [m.x_axis.into(), m.y_axis.into(), m.z_axis.into()], pos: p.into() }
+        })
+        .collect()
+}
+
 /// An animation clip bound to a [`Skin`]'s skeleton ([`Skin::load_clip`]).
 pub struct SkinClip {
     clip: m2_anim::Clip,
@@ -670,12 +688,32 @@ impl Skin {
         self.world_of(clip.map(|c| (&c.clip, c.track.as_slice())), frame)
     }
 
+    /// Every bone's local matrix at `frame` of `clip` (None: the bind
+    /// pose), the input of a pose blend.
+    pub fn locals(&self, clip: Option<&SkinClip>, frame: f32) -> Vec<Matrix34> {
+        self.locals_of(clip.map(|c| (&c.clip, c.track.as_slice())), frame)
+    }
+
+    /// Pose the model from bone locals ([`Skin::locals`], maybe blended).
+    pub fn pose_locals(&self, locals: &[Matrix34], out: &mut [Vertex]) {
+        self.skin_with(&self.skeleton.world_with(locals), out);
+    }
+
+    /// The model-space bone matrices for bone locals.
+    pub fn bones_locals(&self, locals: &[Matrix34]) -> Vec<Matrix34> {
+        self.skeleton.world_with(locals)
+    }
+
     /// The skeleton index of bone `name` (case-insensitive).
     pub fn bone_index(&self, name: &str) -> Option<usize> {
         self.skeleton.bones.iter().position(|b| b.name.eq_ignore_ascii_case(name))
     }
 
     fn world_of(&self, clip: Option<(&m2_anim::Clip, &[Option<usize>])>, frame: f32) -> Vec<Matrix34> {
+        self.skeleton.world_with(&self.locals_of(clip, frame))
+    }
+
+    fn locals_of(&self, clip: Option<(&m2_anim::Clip, &[Option<usize>])>, frame: f32) -> Vec<Matrix34> {
         let mut locals: Vec<Matrix34> = self.skeleton.bones.iter().map(|b| b.local).collect();
         if let Some((clip, track)) = clip {
             for (b, l) in locals.iter_mut().enumerate() {
@@ -689,25 +727,15 @@ impl Skin {
                 }
             }
         }
-        self.skeleton.world_with(&locals)
+        locals
     }
 
     fn pose_track(&self, clip: Option<(&m2_anim::Clip, &[Option<usize>])>, frame: f32, out: &mut [Vertex]) {
-        let mut locals: Vec<Matrix34> = self.skeleton.bones.iter().map(|b| b.local).collect();
-        if let Some((clip, track)) = clip {
-            for (b, l) in locals.iter_mut().enumerate() {
-                let Some(t) = track[b] else { continue };
-                let (tr, rot) = clip.sample(t, frame);
-                if let Some(q) = rot {
-                    l.rows = Matrix34::from_quat(q, [0.0; 3]).rows;
-                }
-                if let Some(p) = tr {
-                    l.pos = p;
-                }
-            }
-        }
-        let world = self.skeleton.world_with(&locals);
-        let m: Vec<Matrix34> = self.inv_bind.iter().zip(&world).map(|(i, w)| i.then(w)).collect();
+        self.skin_with(&self.skeleton.world_with(&self.locals_of(clip, frame)), out);
+    }
+
+    fn skin_with(&self, world: &[Matrix34], out: &mut [Vertex]) {
+        let m: Vec<Matrix34> = self.inv_bind.iter().zip(world).map(|(i, w)| i.then(w)).collect();
         for (v, o) in self.verts.iter().zip(out.iter_mut()) {
             let (mut p, mut n, mut t) = ([0f32; 3], [0f32; 3], [0f32; 3]);
             for k in 0..3 {
