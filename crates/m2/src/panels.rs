@@ -440,7 +440,7 @@ impl Panels {
     /// The stats page (0x5da300): `rpg_ttx_LIST` the four attributes,
     /// `rpg_atack_LIST` the damage per channel (the ones above zero) and
     /// the movement, `rpg_defence_LIST` the three defences, `owngold_LIST`
-    /// the gold carried. A value differing from the base shows green
+    /// and `taxgold_LIST` the gold carried. A value differing from the base shows green
     /// (higher) or red (lower).
     pub fn fill_stats(win: &mut Window, gui: &Gui, vfs: &Vfs, w: &World, id: Id) {
         let e = &w.ents[&id];
@@ -481,8 +481,13 @@ impl Panels {
         win.fill_list(gui, vfs, "rpg_ttx_LIST", &ttx, None, 0);
         win.fill_list(gui, vfs, "rpg_atack_LIST", &atk, None, 0);
         win.fill_list(gui, vfs, "rpg_defence_LIST", &def, None, 0);
-        win.fill_list(gui, vfs, "owngold_LIST", &[row("ICON_COUNTER_GOLD", format!("{}", e.gold as i64), "PersonalMoney")], None, 0);
-        win.fill_list(gui, vfs, "taxgold_LIST", &[], None, 0);
+        // 0x5da300: a unit with a purse gets two ICON_COUNTER_GOLD rows,
+        // PersonalMoney (the purse's +0x40) and TaxMoney (+0x3c, the duty a
+        // taxer carries) [O: ev_4d35ba66]. The port keeps one purse, so a
+        // taxer's gold is its tax and its own money 0 [I].
+        let (own, tax) = if e.has_class("taxer") { (0, e.gold as i64) } else { (e.gold as i64, 0) };
+        win.fill_list(gui, vfs, "owngold_LIST", &[row("ICON_COUNTER_GOLD", format!("{own}"), "PersonalMoney")], None, 0);
+        win.fill_list(gui, vfs, "taxgold_LIST", &[row("ICON_COUNTER_GOLD", format!("{tax}"), "TaxMoney")], None, 0);
     }
 
     /// A TMP_LIST_ICON48 / ICON32 row: `obj_icon`, `obj_text`, `tag`.
@@ -685,6 +690,15 @@ mod tests {
         p.fill_card(&mut win, &gui, &vfs, &w);
         let list = win.root.find("backpack_LIST").unwrap();
         assert_eq!(list.children.len(), pack.len());
+        // The stats page: a taxer's gold is its TaxMoney row (0x5da300).
+        {
+            let tx = w.spawn_unit_at("taxer", at, Some(k), None).unwrap();
+            w.ents.get_mut(&tx).unwrap().gold = 140.0;
+            Panels::fill_stats(&mut win, &gui, &vfs, &w, tx);
+            let rows = |list: &str| win.root.find(list).unwrap().children.iter().filter(|c| c.name.starts_with("item")).count();
+            assert_eq!((rows("owngold_LIST"), rows("taxgold_LIST")), (1, 1));
+            assert!(w.ents[&tx].has_class("taxer"));
+        }
         for t in ["IMG_TTX_STR", "ICON_QUEST_STATUS_ACTIVE", "ICON_COUNTER_GOLD"] {
             assert!(has_texture(&gui, t), "{t}");
         }
