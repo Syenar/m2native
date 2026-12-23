@@ -32,8 +32,48 @@ const PANEL_LISTS: [(&str, &str); 7] = [
     ("LIST_production", "ProductionListItemDbClickAction"),
 ];
 
+/// A minimap ping (MinimapCircleSignal, 0x4d9040): a red disc over a
+/// damaged entity of the player's (event 0x6ad00a, 0x5e2430), its radius
+/// growing 2 px a step to 50 (0x882b6c via 0x85f3b5) then shrinking to 0
+/// (0x4d90b0), alpha `(1 - r/50)·160 + 32` (0x4d9110), colour
+/// alpha·0x1000000 | 0xff0000, a fan of 12 sectors (0x4d9230); one per
+/// entity at a time (0x4d9820) [O].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ping {
+    pub id: Id,
+    pub at: (f32, f32),
+    pub r: f32,
+    pub shrinking: bool,
+}
+
+impl Ping {
+    pub const MAX: f32 = 50.0;
+
+    /// One step; false once it has gone.
+    pub fn step(&mut self) -> bool {
+        if !self.shrinking {
+            self.r += 2.0;
+            if self.r > Self::MAX {
+                self.r = Self::MAX;
+                self.shrinking = true;
+            }
+            true
+        } else {
+            self.r -= 2.0;
+            self.r >= 0.0
+        }
+    }
+
+    pub fn color(&self) -> u32 {
+        let a = ((1.0 - self.r / Self::MAX).max(0.0) * 160.0 + 32.0).round() as u32;
+        (a.min(255) << 24) | 0x00ff_0000
+    }
+}
+
 pub struct Hud {
     pub win: Window,
+    /// Minimap pings.
+    pub pings: Vec<Ping>,
     size: (i32, i32),
     /// The advisor message and when it goes away (game ms).
     message: Option<(String, i64)>,
@@ -165,7 +205,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
+        Ok(Hud { win, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -257,6 +297,15 @@ impl Hud {
     pub fn advise(&mut self, gui: &Gui, key: &str, now: i64) {
         let text = gui.loc.resolve(key).to_owned();
         self.message = Some((text, now + 20_000));
+    }
+
+    /// A ping over a damaged entity of the player's, unless it has one.
+    pub fn ping(&mut self, w: &World, id: Id) {
+        let Some(e) = w.ents.get(&id) else { return };
+        if w.player.is_none() || e.kingdom != w.player || self.pings.iter().any(|p| p.id == id) {
+            return;
+        }
+        self.pings.push(Ping { id, at: (e.pos.x, e.pos.y), r: 0.0, shrinking: false });
     }
 
     /// Refresh every label from the world.
@@ -452,6 +501,17 @@ impl Hud {
             }
             for f in &w.flags {
                 sign(gui, "SIGN_MINIMAP_FLAG", f.pos.x, f.pos.y, nation(Some(f.kingdom)), false);
+            }
+            // The pings, a step each frame [I: the game steps them with
+            // the minimap].
+            self.pings.retain_mut(|p| p.step());
+            for p in &self.pings {
+                let (cx, cy) = to(p.at.0, p.at.1);
+                let ring: Vec<(f32, f32)> = (0..24).map(|i| {
+                    let a = i as f32 * std::f32::consts::TAU / 24.0;
+                    (cx + a.cos() * p.r, cy + a.sin() * p.r)
+                }).collect();
+                under.cmds.extend(quad_fill(&ring, p.color(), clip));
             }
             if let Some(v) = view {
                 let p: Vec<(f32, f32)> = v.iter().map(|&(x, y)| to(x, y)).collect();
@@ -958,6 +1018,19 @@ fn line(a: (f32, f32), b: (f32, f32), color: u32, clip: Rect) -> Vec<DrawCmd> {
 mod tests {
     use super::*;
     use m2_ui::MouseButton;
+
+    #[test]
+    fn minimap_ping_grows_and_fades() {
+        let mut p = Ping { id: 1, at: (0.0, 0.0), r: 0.0, shrinking: false };
+        assert_eq!(p.color() >> 24, 192);
+        let mut steps = 0;
+        while p.step() {
+            steps += 1;
+        }
+        assert_eq!(steps, 51, "26 steps up (the 26th clamps to 50), 25 down to 0");
+        p.r = 50.0;
+        assert_eq!(p.color(), 0x20ff_0000);
+    }
 
     /// The HUD's pause button and minimap answer clicks; the open map does
     /// not belong to the HUD, so a click there falls through to the world.

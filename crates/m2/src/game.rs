@@ -423,6 +423,11 @@ impl Game {
     }
 
     fn after_quant(&mut self) {
+        for e in &self.world.events {
+            if let crate::world::Event::Hit { target, .. } = e {
+                self.hud.ping(&self.world, *target);
+            }
+        }
         self.events.append(&mut self.world.events);
         if self.sel.is_some_and(|s| !self.world.ents.contains_key(&s) && !self.world.flags.iter().any(|f| f.id == s)) {
             self.sel = None;
