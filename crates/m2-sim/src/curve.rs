@@ -355,7 +355,7 @@ impl CurveBuilder {
 }
 
 /// `eLine` (0x10107c90).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct Line {
     pub a: V2,
     pub d: V2,
@@ -384,7 +384,7 @@ impl Line {
 }
 
 /// `eArc` (0x10108210, the from/to/centre/radius/sense constructor).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct Arc {
     pub c: V2,
     pub r: f32,
@@ -428,7 +428,7 @@ impl Arc {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub enum Traj {
     Line(Line),
     Arc(Arc),
@@ -462,7 +462,7 @@ pub const STOP: u32 = 0x100;
 pub const CORNER: u32 = 0x200;
 
 /// One `eTask` of an `xLocomotion::ePath`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct Seg {
     pub traj: Traj,
     /// Waypoint tag (low byte) | STOP | CORNER.
@@ -535,7 +535,7 @@ pub fn build(segs: &mut [Seg]) {
 }
 
 /// `xLocomotion::eController` (scene.dll): position on a built path.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct Controller {
     /// Segment index (+0x00).
     pub seg: usize,

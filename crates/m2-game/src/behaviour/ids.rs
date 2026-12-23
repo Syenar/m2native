@@ -2,13 +2,13 @@
 //! strategies, motives, task names, notify ids and elixir types.
 
 /// An entity, by its `eObjectId<u16>` (0xffff means none in the exe).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntityId(pub u16);
 
 /// Behaviour strategy, `+0x60` (requested) and `+0x64` (current). Name
 /// table 0x9b0ab0; name to id 0x41ea90 (an unknown name gives `None`);
 /// id to name 0x41ea70.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Strategy {
     /// "golem" (id 0): the player's direct orders, task group 0.
     Golem,
@@ -57,7 +57,7 @@ impl Strategy {
 /// to id 0x423260 (a std::map; an unknown name reads the map's end node,
 /// an undefined index). "safety" appears in designer data and is skipped
 /// by the readers that check for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Motive {
     /// "work" (id 0).
     Work,
@@ -108,7 +108,7 @@ impl Motive {
 /// The tasks the behaviours look up by name (`0x4b3f90(group, &name)`),
 /// with the exe's name literal. The task code itself is in `crate::tasks`;
 /// names are compared by pointer in the exe, by value here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(missing_docs)]
 pub enum TaskKind {
     WaypointBold,

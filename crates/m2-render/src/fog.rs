@@ -65,7 +65,7 @@ pub const BLUR_WEIGHTS: [f32; 7] = {
 };
 
 /// The world box both maps cover.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub min: [f32; 2],
     pub max: [f32; 2],
@@ -450,7 +450,7 @@ pub fn mission_visors(
 /// One kingdom's explored map (M2Fogmap at kingdom +0x104): bytes at +8
 /// indexed `ix * 512 + iy`, and per 32x32 block a count of set cells at
 /// +0x40008 indexed `bx * 16 + by`. Cells never clear.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ExploredMap {
     cells: Vec<u8>,
     blocks: Vec<u32>,
@@ -791,7 +791,7 @@ impl FogDef {
 }
 
 /// An entity's FogVisor as it is used: `multi * radius` and the flag.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct VisorDef {
     /// `multi * radius` (0x59b12a), the disc and explore radius.
     pub radius: f32,

@@ -55,7 +55,7 @@ pub fn handle_status(s: u32) -> Status {
 }
 
 /// `WalkStaticParams` (+4/+8 point, +0xc distance, +0x10 stop flag).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct WalkParams {
     pub point: P2,
     /// Stop this far from the point; −1 = walk to the point.
@@ -73,7 +73,7 @@ impl WalkParams {
 /// `Game::AI::WalkTask` (ctor 0x523d10, size 0x6c; vtable 0x89516c).
 /// Fields: +0x40/+0x44 point, +0x48 distance, +0x4c stop flag, +0x50
 /// tick timer, +0x68 handle.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct WalkTask {
     pub params: WalkParams,
     pub handle: MoveHandle,

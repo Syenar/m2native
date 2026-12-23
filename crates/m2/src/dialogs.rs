@@ -1,0 +1,479 @@
+//! The game's list windows and the in-game menu, driven by their own
+//! layouts through m2-ui: MISSION_SINGLE, SAVE_GAME, LOAD_GAME,
+//! MENU_INGAME, CAMPAIGN_SELECT and CAMPAIGN_MAP, with SYSTEM_MSG for the
+//! overwrite and delete confirmations (docs/saves.md §4, §6).
+
+use m2_game::campaign::{Campaign, LevelState, Progress};
+use m2_ui::{DrawCmd, DrawList, Gui, Input, ListItem, Rect, UiEvent, Value, Window};
+use m2_vfs::Vfs;
+
+use crate::missions::MissionEntry;
+use crate::saves::{SaveEntry, SaveStore};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    /// MENU_MAIN, MENU_SINGLE, MENU_CAMPAIGN: buttons only.
+    Plain,
+    Missions,
+    Save,
+    Load { campaign: bool },
+    InGame,
+    Campaigns,
+    CampaignMap { campaign: usize },
+}
+
+/// What a dialog asks the program to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Act {
+    None,
+    /// CloseWindow / MissionLoadBackAction: back to what was under it.
+    Close,
+    /// Open another window by name.
+    Open(String),
+    StartMission(MissionEntry),
+    LoadSave(SaveEntry),
+    SaveAs(String),
+    StartCampaign(usize),
+    PlayLevel { campaign: usize, level: usize },
+    OpenSave,
+    OpenLoad,
+    Restart,
+    MainMenu,
+    Exit,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Confirm {
+    Overwrite(String),
+    Delete(usize),
+}
+
+pub struct Dialog {
+    pub win: Window,
+    pub kind: Kind,
+    size: (i32, i32),
+    pub missions: Vec<MissionEntry>,
+    pub saves: Vec<SaveEntry>,
+    pub campaigns: Vec<Campaign>,
+    pub progress: Option<Progress>,
+    pub sel: Option<usize>,
+    scroll: usize,
+    /// The save name being typed (SAVE_GAME's `new_save_name`).
+    pub edit: String,
+    msg: Option<(Window, Confirm)>,
+    /// A picture over a component: (component, vfs path).
+    image: Option<(String, String)>,
+    last_click: Option<(usize, std::time::Instant)>,
+    /// Levels on the campaign map: (battle panel, level index, playable).
+    battles: Vec<(String, usize, bool)>,
+    /// Scroll the list to keep the selection in view (off after the wheel).
+    follow: bool,
+}
+
+fn set(win: &mut Window, name: &str, prop: &str, v: Value) {
+    if let Some(c) = win.root.find_mut(name) {
+        c.props.set(prop, v);
+    }
+}
+
+fn caption(win: &mut Window, name: &str, text: &str) {
+    set(win, name, "caption", Value::Str(text.to_owned()));
+}
+
+/// The list component of a dialog kind.
+fn list_name(kind: &Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Missions => Some("LIST_mission"),
+        Kind::Save => Some("list_save"),
+        Kind::Load { .. } => Some("list_load"),
+        Kind::Campaigns => Some("list_campaign"),
+        _ => None,
+    }
+}
+
+impl Dialog {
+    pub fn kind_of(name: &str) -> Kind {
+        match name.to_ascii_uppercase().as_str() {
+            "MISSION_SINGLE" => Kind::Missions,
+            "SAVE_GAME" => Kind::Save,
+            "LOAD_GAME" => Kind::Load { campaign: false },
+            "MENU_INGAME" => Kind::InGame,
+            "CAMPAIGN_SELECT" => Kind::Campaigns,
+            "CAMPAIGN_MAP" => Kind::CampaignMap { campaign: 0 },
+            _ => Kind::Plain,
+        }
+    }
+
+    /// Open window `name` (a registry name) as `kind`.
+    pub fn open(gui: &Gui, vfs: &Vfs, name: &str, kind: Kind, size: (i32, i32)) -> anyhow::Result<Dialog> {
+        let mut win = gui.window(vfs, name)?;
+        win.layout(size.0, size.1);
+        Ok(Dialog {
+            win,
+            kind,
+            size,
+            missions: Vec::new(),
+            saves: Vec::new(),
+            campaigns: Vec::new(),
+            progress: None,
+            sel: None,
+            scroll: 0,
+            edit: String::new(),
+            msg: None,
+            image: None,
+            last_click: None,
+            battles: Vec::new(),
+            follow: true,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.win.name
+    }
+
+    pub fn resize(&mut self, w: i32, h: i32) {
+        if self.size != (w, h) {
+            self.size = (w, h);
+            self.win.layout(w, h);
+            if let Some((m, _)) = &mut self.msg {
+                m.layout(w, h);
+            }
+        }
+    }
+
+    fn rows(&self, gui: &Gui, vfs: &Vfs) -> usize {
+        list_name(&self.kind).and_then(|l| self.win.list_geometry(gui, vfs, l)).map_or(1, |g| g.rows)
+    }
+
+    fn len(&self) -> usize {
+        match self.kind {
+            Kind::Missions => self.missions.len(),
+            Kind::Save | Kind::Load { .. } => self.saves.len(),
+            Kind::Campaigns => self.campaigns.len(),
+            _ => 0,
+        }
+    }
+
+    /// Rebuild the list rows and the selection's panel.
+    pub fn refresh(&mut self, gui: &mut Gui, vfs: &Vfs) {
+        let loc = &gui.loc;
+        let items: Vec<ListItem> = match &self.kind {
+            Kind::Missions => self.missions.iter().map(|m| ListItem::caption("mission_name", loc.resolve(&m.title))).collect(),
+            Kind::Save | Kind::Load { .. } => self
+                .saves
+                .iter()
+                .map(|s| {
+                    let title = mission_title(&self.missions, &s.info.map).map(|t| loc.resolve(t).to_owned()).unwrap_or_else(|| crate::missions::title(vfs, loc, &s.info.map));
+                    ListItem::caption("mission_name", s.info.label(loc, &title))
+                })
+                .collect(),
+            Kind::Campaigns => self.campaigns.iter().map(|c| ListItem::caption("mission_name", loc.resolve(&c.loc_name))).collect(),
+            _ => Vec::new(),
+        };
+        if let Some(l) = list_name(&self.kind) {
+            let n = self.len();
+            if let Some(s) = self.sel {
+                if s >= n {
+                    self.sel = n.checked_sub(1);
+                }
+            }
+            let rows = self.rows(gui, vfs);
+            if let (Some(s), true) = (self.sel, self.follow) {
+                if s < self.scroll {
+                    self.scroll = s;
+                } else if s >= self.scroll + rows {
+                    self.scroll = s + 1 - rows;
+                }
+            }
+            self.scroll = self.scroll.min(n.saturating_sub(rows));
+            self.win.fill_list(gui, vfs, l, &items, self.sel, self.scroll);
+        }
+        self.image = None;
+        match self.kind.clone() {
+            Kind::Missions => {
+                let m = self.sel.and_then(|i| self.missions.get(i)).cloned();
+                let (t, d) = m.as_ref().map(|m| (gui.loc.resolve(&m.title).to_owned(), gui.loc.resolve(&m.description).to_owned())).unwrap_or_default();
+                caption(&mut self.win, "select_mission_name", &t);
+                caption(&mut self.win, "select_mission_description", &d);
+                set(&mut self.win, "select_mission_description", "word_wrap", Value::Bool(true));
+                set(&mut self.win, "select_mission_description", "clip", Value::Bool(true));
+                set(&mut self.win, "but_start", "active", Value::Bool(m.is_some()));
+                self.image = m.and_then(|m| m.image).map(|p| ("select_mission_img".to_owned(), p));
+            }
+            Kind::Save | Kind::Load { .. } => {
+                let s = self.sel.and_then(|i| self.saves.get(i)).cloned();
+                let shot = if matches!(self.kind, Kind::Save) { "pss_bg" } else { "pss_bg9" };
+                self.image = s.as_ref().and_then(|s| self.missions.iter().find(|m| m.dir.eq_ignore_ascii_case(&s.info.map)).and_then(|m| m.image.clone()).or_else(|| {
+                    let p = format!("{}/mission_image.dds", s.info.map);
+                    vfs.exists(&p).then_some(p)
+                })).map(|p| (shot.to_owned(), p));
+                set(&mut self.win, "but_delete", "active", Value::Bool(s.is_some()));
+                set(&mut self.win, "but_load", "active", Value::Bool(s.is_some()));
+                if matches!(self.kind, Kind::Save) {
+                    caption(&mut self.win, "new_save_name", &self.edit);
+                    set(&mut self.win, "new_save_name", "text", Value::Str(self.edit.clone()));
+                }
+            }
+            Kind::Campaigns => {
+                let c = self.sel.and_then(|i| self.campaigns.get(i)).cloned();
+                caption(&mut self.win, "select_campaign_description", &c.as_ref().map(|c| gui.loc.resolve(&c.loc_description).to_owned()).unwrap_or_default());
+                set(&mut self.win, "select_campaign_description", "word_wrap", Value::Bool(true));
+                set(&mut self.win, "select_campaign_description", "clip", Value::Bool(true));
+                if let Some(c) = &c {
+                    if !c.select_picture.is_empty() {
+                        set(&mut self.win, "select_campaign_img", "texture", Value::Str(c.select_picture.clone()));
+                    }
+                }
+                set(&mut self.win, "but_start", "active", Value::Bool(c.is_some()));
+            }
+            Kind::CampaignMap { campaign } => self.place_battles(gui, campaign),
+            _ => {}
+        }
+        self.win.layout(self.size.0, self.size.1);
+        if let Some((_, p)) = &self.image {
+            if !gui.store.images.contains_key(p) {
+                if let Some(img) = vfs.read(p).ok().and_then(|d| m2_ui::Image::decode(&d).ok()) {
+                    gui.store.images.insert(p.clone(), img);
+                }
+            }
+        }
+    }
+
+    /// The campaign map's level buttons (`battle_N` panels, filled by
+    /// 0x6037a0) at the levels' `p2_location` share of the map picture,
+    /// with `s_buttonActive` (open) or `s_buttonPassed` (complete) plus the
+    /// state suffix `_n`/`_f`/`_h`/`_p`/`_d`; hidden and closed levels stay
+    /// off. The install registers no such textures, so the map falls back
+    /// to `but_cmap_temp`.
+    fn place_battles(&mut self, gui: &Gui, ci: usize) {
+        let (Some(c), Some(p)) = (self.campaigns.get(ci).cloned(), self.progress.clone()) else { return };
+        // p2_location is a share of the world map picture (`win_bg`); the
+        // buttons sit in `panel_mission_buttons`.
+        let full = Rect { x: 0, y: 0, w: self.size.0, h: self.size.1 };
+        let map = self.win.rect_of("win_bg").unwrap_or(full);
+        let parent = self.win.rect_of("panel_mission_buttons").unwrap_or(full);
+        let available = c.available(&p);
+        self.battles.clear();
+        let mut slot = 1;
+        for (i, l) in c.levels.iter().enumerate() {
+            if !l.show_on_map || p.hidden[i] || l.movie_only {
+                continue;
+            }
+            let done = p.state[i] == LevelState::Complete;
+            let open = available.contains(&i);
+            if !done && !open {
+                continue;
+            }
+            let name = format!("battle_{slot}");
+            slot += 1;
+            let x = map.x + (l.location.0 * map.w as f32).round() as i32 - parent.x;
+            let y = map.y + (l.location.1 * map.h as f32).round() as i32 - parent.y;
+            set(&mut self.win, &name, "left", Value::Int(x));
+            set(&mut self.win, &name, "top", Value::Int(y));
+            let base = if done { &l.button_passed } else { &l.button_active };
+            let want = format!("{base}_n").to_ascii_uppercase();
+            let known = gui.skin.units.contains_key(&want) || gui.skin.textures.contains_key(&want) || gui.skin.sets.contains_key(&want);
+            let tex = if known { want } else { "BUT_CMAP_TEMP".to_owned() };
+            set(&mut self.win, &name, "texture", Value::Str(tex));
+            set(&mut self.win, &name, "visible", Value::Bool(true));
+            set(&mut self.win, &name, "color", Value::Str(if open { "WHITE".into() } else { "GREY".into() }));
+            self.battles.push((name, i, open));
+        }
+        for k in slot..=30 {
+            set(&mut self.win, &format!("battle_{k}"), "visible", Value::Bool(false));
+        }
+        caption(&mut self.win, "win_title_text", &c.loc_name);
+    }
+
+    /// Show SYSTEM_MSG with a question.
+    fn ask(&mut self, gui: &Gui, vfs: &Vfs, title: &str, text: &str, c: Confirm) {
+        let Ok(mut m) = gui.window(vfs, "SYSTEM_MSG") else { return };
+        caption(&mut m, "win_title_text", gui.loc.resolve(title));
+        caption(&mut m, "win_text", text);
+        set(&mut m, "win_text", "word_wrap", Value::Bool(true));
+        m.layout(self.size.0, self.size.1);
+        self.msg = Some((m, c));
+    }
+
+    /// The interface of the dialog (and its question box), with its picture.
+    pub fn draw(&self, gui: &mut Gui, vfs: &Vfs) -> DrawList {
+        let mut list = gui.draw(vfs, &self.win, self.size);
+        if let Some((comp, path)) = &self.image {
+            if let (Some(r), true) = (self.win.rect_of(comp), gui.store.images.contains_key(path)) {
+                let at = list.cmds.len();
+                let full = Rect { x: 0, y: 0, w: self.size.0, h: self.size.1 };
+                let cmd = DrawCmd::Image { key: path.clone(), dst: [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32], clip: full };
+                // Over the frame's background, under nothing else of note.
+                list.cmds.insert(at.min(list.cmds.len()), cmd);
+            }
+        }
+        if let Some((m, _)) = &self.msg {
+            let l = gui.draw(vfs, m, self.size);
+            list.cmds.extend(l.cmds);
+        }
+        list
+    }
+
+    /// Typed text (SAVE_GAME's name box). Enter saves.
+    pub fn key_text(&mut self, gui: &mut Gui, vfs: &Vfs, text: &str) -> Act {
+        if self.kind != Kind::Save || self.msg.is_some() {
+            return Act::None;
+        }
+        for ch in text.chars() {
+            match ch {
+                '\u{8}' => {
+                    self.edit.pop();
+                }
+                '\r' | '\n' => return self.save_clicked(gui, vfs),
+                c if !c.is_control() && self.edit.chars().count() < 60 && c != '"' && !"\\/:*?<>|".contains(c) => self.edit.push(c),
+                _ => {}
+            }
+        }
+        self.refresh(gui, vfs);
+        Act::None
+    }
+
+    /// The mouse wheel scrolls the list a row per notch.
+    pub fn wheel(&mut self, gui: &mut Gui, vfs: &Vfs, notches: i32) {
+        if list_name(&self.kind).is_none() {
+            return;
+        }
+        let max = self.len().saturating_sub(self.rows(gui, vfs));
+        self.scroll = (self.scroll as i64 - notches as i64).clamp(0, max as i64) as usize;
+        self.follow = false;
+        self.refresh(gui, vfs);
+    }
+
+    fn select(&mut self, gui: &mut Gui, vfs: &Vfs, i: usize) {
+        self.sel = Some(i);
+        self.follow = true;
+        if self.kind == Kind::Save {
+            // LoadDlgItemSelectedAction: the row's name goes into the name box [I].
+            if let Some(s) = self.saves.get(i) {
+                self.edit = s.info.name.clone();
+            }
+        }
+        self.refresh(gui, vfs);
+    }
+
+    fn save_clicked(&mut self, gui: &mut Gui, vfs: &Vfs) -> Act {
+        let name = self.edit.trim().to_owned();
+        if name.is_empty() {
+            return Act::None;
+        }
+        if self.saves.iter().any(|s| s.info.name == name) {
+            // 0x6141c0: replacing a save asks first.
+            let t = gui.loc.resolve("#uiRenConfirmPart2Save").to_owned();
+            self.ask(gui, vfs, "#uiSaveRenHeader", &t, Confirm::Overwrite(name));
+            return Act::None;
+        }
+        Act::SaveAs(name)
+    }
+
+    /// Route a mouse event; the dialog's own answer.
+    pub fn input(&mut self, gui: &mut Gui, vfs: &Vfs, store: &SaveStore, input: Input) -> (Vec<UiEvent>, Act) {
+        if let Some((m, c)) = &mut self.msg {
+            let evs = m.handle(input);
+            let c = c.clone();
+            for e in &evs {
+                if let UiEvent::Message { action: Some(a), message, .. } = e {
+                    if !message.eq_ignore_ascii_case("MT_MOUSELCLICK") {
+                        continue;
+                    }
+                    match a.as_str() {
+                        "_SysMsg_Yes" | "_SysMsg_OK" => {
+                            self.msg = None;
+                            match c {
+                                Confirm::Overwrite(name) => return (evs, Act::SaveAs(name)),
+                                Confirm::Delete(i) => {
+                                    if let Some(s) = self.saves.get(i).cloned() {
+                                        if let Err(e) = store.delete(&s) {
+                                            eprintln!("delete: {e:#}");
+                                        }
+                                        self.saves.remove(i);
+                                    }
+                                    self.refresh(gui, vfs);
+                                }
+                            }
+                            return (evs, Act::None);
+                        }
+                        "_SysMsg_No" => {
+                            self.msg = None;
+                            return (evs, Act::None);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return (evs, Act::None);
+        }
+        let evs = self.win.handle(input);
+        // List rows: a press selects; a second press on the same row soon
+        // after is the double click (MT_ITEM_DBL_CLICK).
+        if let (Input::Down { x, y, .. }, Some(l)) = (input, list_name(&self.kind)) {
+            if let Some(i) = self.win.list_item_at(l, x, y) {
+                let now = std::time::Instant::now();
+                let double = self.last_click.is_some_and(|(j, t)| j == i && now.duration_since(t).as_millis() < 400);
+                self.last_click = Some((i, now));
+                self.select(gui, vfs, i);
+                if double {
+                    let a = match self.kind {
+                        Kind::Load { .. } => self.saves.get(i).cloned().map(Act::LoadSave),
+                        Kind::Save => Some(self.save_clicked(gui, vfs)),
+                        Kind::Campaigns => Some(Act::StartCampaign(i)),
+                        _ => None,
+                    };
+                    return (evs, a.unwrap_or(Act::None));
+                }
+                return (evs, Act::None);
+            }
+        }
+        if let (Input::Down { x, y, .. }, Kind::CampaignMap { campaign }) = (input, &self.kind) {
+            let campaign = *campaign;
+            let hit = self.battles.iter().find(|(n, _, open)| *open && self.win.rect_of(n).is_some_and(|r| r.contains(x, y))).map(|b| b.1);
+            if let Some(level) = hit {
+                return (evs, Act::PlayLevel { campaign, level });
+            }
+        }
+        let mut act = Act::None;
+        for e in &evs {
+            let UiEvent::Message { action: Some(a), message, .. } = e else { continue };
+            if !message.eq_ignore_ascii_case("MT_MOUSELCLICK") {
+                continue;
+            }
+            let disabled = |w: &Window, n: &str| w.root.find(n).is_some_and(|c| !c.active());
+            act = match (a.as_str(), &self.kind) {
+                ("StartSingleGameAction", _) => self.sel.and_then(|i| self.missions.get(i)).cloned().map_or(Act::None, Act::StartMission),
+                ("SelectSingleBackAction", _) => Act::Open("MENU_SINGLE".into()),
+                ("SaveDlgSaveGameAction", _) => self.save_clicked(gui, vfs),
+                ("LoadDlgLoadSelectedGameAction", _) if !disabled(&self.win, "but_load") => self.sel.and_then(|i| self.saves.get(i)).cloned().map_or(Act::None, Act::LoadSave),
+                ("LoadDlgDeleteSelectedGameAction", _) => match self.sel {
+                    Some(i) if i < self.saves.len() => {
+                        let t = format!("{} {}", gui.loc.resolve("#uiDeleteConfirmPart1"), gui.loc.resolve("#uiDeleteConfirmPart2Save"));
+                        self.ask(gui, vfs, "#uiSaveDelHeader", &t, Confirm::Delete(i));
+                        Act::None
+                    }
+                    _ => Act::None,
+                },
+                ("CloseWindow" | "MissionLoadBackAction", _) => Act::Close,
+                ("IngameSaveMissionAction", _) => Act::OpenSave,
+                ("IngameLoadMissionAction", _) => Act::OpenLoad,
+                ("MissionRestartAction", _) => Act::Restart,
+                ("OpenMainMenuAction", _) => Act::MainMenu,
+                ("ExitGameAction", _) => Act::Exit,
+                ("SelectCampaignStartAction", _) => self.sel.map_or(Act::None, Act::StartCampaign),
+                ("SelectCampaignBackAction", _) => Act::Open("MENU_CAMPAIGN".into()),
+                ("OpenIngameMenuAction", Kind::CampaignMap { .. }) => Act::Open("MENU_CAMPAIGN".into()),
+                _ => Act::None,
+            };
+            if act != Act::None {
+                break;
+            }
+        }
+        (evs, act)
+    }
+}
+
+fn mission_title<'a>(missions: &'a [MissionEntry], map: &str) -> Option<&'a str> {
+    missions.iter().find(|m| m.dir.eq_ignore_ascii_case(map)).map(|m| m.title.as_str())
+}

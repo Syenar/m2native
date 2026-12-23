@@ -413,7 +413,7 @@ impl PerkDb {
 }
 
 /// A perk on a unit: its end and next periodic tick, in game ms.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct ActivePerk {
     pub name: String,
     /// 0 = permanent.
@@ -422,7 +422,7 @@ pub struct ActivePerk {
 }
 
 /// The perks of a unit and what they add to its cache block.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct Perks {
     pub list: Vec<ActivePerk>,
 }

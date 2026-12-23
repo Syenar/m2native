@@ -34,7 +34,7 @@ pub const CARAVANS_SET: &str = "set/caravans.set";
 
 /// `Game::TreasuresGenerator` (object 0x28; extender vtable 0x8bfce0,
 /// name "treasuresgenerator"): gold per day, f32 per kind at +0x20/+0x24.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Default)]
 pub struct TreasuresGenerator {
     pub per_day: [f32; 2],
 }
@@ -151,7 +151,7 @@ pub fn on_new_day(g: &TreasuresGenerator, site: &mut dyn IncomeSite) -> Result<D
 
 /// `Game::DaysCounter` (scene extender vtable 0x8b155c, static info 0xad08fc):
 /// +0x10 day count, +0x14 deadline (eQuantTimer, game ms, 0 = not armed).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Default)]
 pub struct DaysCounter {
     pub day: i32,
     pub deadline: i64,

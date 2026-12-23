@@ -36,7 +36,7 @@ impl Default for FinderSettings {
 /// Cell offsets tried around the origin (0xad0bf8 for queue A, 0xad4880 for B).
 /// The game builds each once per process and reshuffles it in place on every
 /// request, so the order carries over between requests (and maps).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SpiralTable {
     /// (dx, dy) cells, unique.
     pub cells: Vec<(i32, i32)>,
@@ -139,7 +139,7 @@ pub struct PlaceArgs<'a, C> {
 }
 
 /// One queued search (0x70-byte object, ctor 0x6859b0).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct PlaceRequest<C> {
     /// Origin (+0x00).
     pub origin: [f32; 3],
@@ -177,7 +177,7 @@ pub struct Delivery<C> {
 }
 
 /// The finder: two FIFO queues (A +0x10 first, B +0x54) and their tables.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct PlaceFinder<C> {
     /// Queue A (alt = false).
     pub queue_a: Vec<PlaceRequest<C>>,

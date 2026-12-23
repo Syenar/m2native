@@ -10,6 +10,10 @@ name = "m2"
 path = "src/main.rs"
 
 [dependencies]
+postcard.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flate2.workspace = true
+serde.workspace = true
 anyhow.workspace = true
 m2-vfs.workspace = true
 m2-sdl.workspace = true

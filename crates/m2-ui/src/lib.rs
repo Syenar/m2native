@@ -21,6 +21,7 @@
 pub mod draw;
 pub mod gui;
 pub mod image;
+pub mod list;
 pub mod loc;
 pub mod skin;
 pub mod text;
@@ -30,6 +31,7 @@ pub mod xml;
 pub use draw::{Canvas, DrawCmd, DrawList, Painter, Quad, TextureStore};
 pub use gui::{ButtonState, Font, Gui, Input, MouseButton, UiEvent, Window};
 pub use image::Image;
+pub use list::{ListGeometry, ListItem};
 pub use loc::Localization;
 pub use skin::Skin;
 pub use widget::{Component, Props, Rect, Value};

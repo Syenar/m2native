@@ -56,7 +56,7 @@ fn p2(v: V2) -> P2 {
     (v.x, v.y)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
     Safety,
     Purchase,
@@ -65,7 +65,7 @@ pub enum Purpose {
     Pay,
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub enum Body {
     Idle,
     RandomWalk(RandomWalkTask),
@@ -79,7 +79,7 @@ pub enum Body {
 }
 
 /// A fight: the target and the chase.
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Fight {
     pub target: Id,
     pub walk: Option<WalkTask>,
@@ -87,7 +87,7 @@ pub struct Fight {
     pub give_up: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Task {
     pub kind: TaskKind,
     pub params: TaskParams,

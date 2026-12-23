@@ -18,6 +18,7 @@
 
 pub mod behaviour;
 pub mod buildings;
+pub mod campaign;
 pub mod combat;
 pub mod consts;
 pub mod defs;
@@ -26,6 +27,7 @@ pub mod install;
 pub mod mission;
 pub mod passage;
 pub mod sdl;
+pub mod serde_util;
 pub mod sort;
 pub mod targets;
 pub mod tasks;

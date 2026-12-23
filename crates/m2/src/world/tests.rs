@@ -252,3 +252,46 @@ fn install_heroes_destroy_rogue_houses() {
     }
     assert!(won, "the quest is won");
 }
+
+/// Save and load: a world saved at tick N and loaded again runs on exactly
+/// as the one it was saved from. After N + M ticks both have the same state
+/// hash and the same saved state, byte for byte (docs/saves.md).
+#[test]
+fn install_save_and_load_continue_identically() {
+    let Some(mut a) = single_01(11) else { return };
+    let vfs = a.vfs.clone();
+    let guild = a.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == a.player).map(|e| e.id).expect("warrior guild");
+    let script = |t: u32| match t {
+        50 | 900 => vec![Command::Recruit { guild }],
+        400 => vec![Command::Speed(2.0)],
+        1300 => vec![Command::Speed(1.0)],
+        _ => Vec::new(),
+    };
+    const N: u32 = 1600;
+    const M: u32 = 1600;
+    for t in 0..N {
+        a.run_tick(&frame(t, &script(t)));
+    }
+    let hired = a.ents.values().filter(|e| e.def.name == "hero_warrior").count();
+    assert!(hired >= 1, "a recruited hero is in the saved world");
+    let saved = a.state().expect("save");
+    let mut b = World::restore(vfs.clone(), 0.0, &saved).expect("load");
+    assert_eq!(b.state_hash(), a.state_hash(), "loaded world differs");
+    assert_eq!(b.state().unwrap(), saved, "the loaded state saves to the same bytes");
+    for t in N..N + M {
+        let f = frame(t, &script(t));
+        a.run_tick(&f);
+        b.run_tick(&f);
+        if t % 100 == 99 {
+            assert_eq!(a.state_hash(), b.state_hash(), "diverged by tick {t}");
+        }
+    }
+    assert_eq!(a.state().unwrap(), b.state().unwrap(), "states differ after {M} more ticks");
+    // An uninterrupted run from the start gives the same world too.
+    let mut c = single_01(11).unwrap();
+    for t in 0..N + M {
+        c.run_tick(&frame(t, &script(t)));
+    }
+    assert_eq!(c.state_hash(), b.state_hash());
+    eprintln!("save: {} bytes, {} entities, hash {:016x}", saved.len(), b.ents.len(), b.state_hash());
+}

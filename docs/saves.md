@@ -1,0 +1,230 @@
+# Saves, mission list and campaigns
+
+How the shipped game saves, lists missions and runs campaigns, and how m2
+does the same. Everything about the shipped game was read with REA from
+`Majesty2.exe` and `scene.dll` of the Collection install. Addresses are in
+`Majesty2.exe` unless marked SCN (`scene.dll`). Evidence ids:
+
+* EXE decompile-all: `ev_9aafb6b411f7bd09c1e4f4b31e51c855a5c83c6e4214b91b5f92cf9f66ac2f97`
+  (per-function pseudocode for every address below unless another id is given);
+* scene.dll decompile-all: `ev_8570f4d5734f65091e4a56311f34f23fad6d754f0884abd8d885754bd2ef4196`;
+* live queries (id prefixes): 0x4ad9d0 `ev_f5590da0`, 0x4e1150 `ev_06ca51bb`,
+  save strings `ev_93195ee7`, `Save<N>` 0x4df3d0 `ev_5742d41b`, 0x4e02c0
+  `ev_d85b03bc`, file name strings `ev_994fffdf` `ev_d61241ab` `ev_378e6d3b`,
+  `.sav` cipher 0x74e540 `ev_b5dbc70a`, 0x72f3e0 `ev_cf8285b6`, info writer
+  0x48e0e0 `ev_15a37242`, autosave without callers `ev_f9405588`
+  `ev_870a22cf` `ev_22b16bc6`, mission list 0x608670 `ev_9eeb4be5`, 0x608100
+  `ev_12aa3bd3`, 0x6099a0 `ev_9cb78b8d`, `/map/Single_missions`
+  `ev_324a28c7`, `/map/` `ev_dc91b53c`, `.mi` `ev_45118e46`,
+  `/mission_image.dds` `ev_fb45661d`, `:` `ev_23d8d3fe`, action vtables
+  0x8a6e60 `ev_db5fa411`, xref 0x6091c0 `ev_3fa6ed14`, campaign map buttons
+  0x6037a0 assembly `ev_a7a87952f23259b91cde831386c2453fa6455be191da6396ca9d22a8ec7745ff`,
+  suffix strings 0x8a08b4 `ev_5e8dad2cc8f596f29033e5bd36629314c1aafef584a67549b4a3908583c9c029`
+  and 0x8a69d0 `ev_674d1650a617c9f3116fdc9a7c48806938f93e00ecac9cf4c82a0a959af71bef`.
+
+Marks: [I] inferred, [U] unknown.
+
+## 1. The shipped save system
+
+**Where.** A profile lives in `Documents\majesty2\profiles\<id>\` (0x4ada90
+`/profiles/`, `profiles.list` 0x4adb00; the profile loader 0x4ae9a0 appends
+`saves`). The SaveLoadManager (0x4e1150) keeps two roots: +0x2c
+`saves\singles\` and +0x48 `saves\campaigns\`; 0x4def20 picks the campaign
+root when a campaign is played (0x4358f0). The list is a scan of the root
+(0x4e0c70 → 0x4dfdb0).
+
+**Slots.** Each save is a folder `Save<N>`: a new save takes the first N
+whose `<N>/info.sav` is missing (0x4df3d0). Saving under a display name that
+already exists reuses that folder (0x4e02c0, which clears the old one with
+0x4df140).
+
+**Files in a slot.**
+
+| file | written by | holds |
+|---|---|---|
+| `map.sav` | SCN `xScene::eManager::Store` 0x100bedd0, layer 1 | the scene's map layer |
+| `mission.sav` | same, layer 2 | mission objects, scripts |
+| `state.sav` | same, layer 4 | the world state |
+| `info.sav` | 0x48e0e0 (reader 0x48e4c0) | what the lists show |
+| `sshot.dds` | event 0x6ad1e5 | the picture shown in Save/Load |
+| `kingdoms.fogmap.tga` | 0x59c610 on 0x3312 → 0x59c150 (loader 0x59c370 from 0x6554f0) | explored maps |
+
+`StorePrepare` is SCN 0x100bf470; loading goes 0x4e0db0 → SCN Process
+0x100bf550; quests read their part in 0x668cb0. The `*.sav` files go
+through `FileSystem::M2SaveLoad` (vtable 0x8903d8): magic `m2s ` and version
+`v1.1`, an encrypting stream (cipher 0x74e540, 0x72f3e0); the reader 0x72efc0
+also takes plain files and versions below 1.2. The key derivation (hash
+0x751410) is [U] in part.
+
+**info.sav** is SDL:
+
+```
+{name "..."} {campaing_id "..."} {origin "<eLocation>"}
+{savemethod 0|1|2}        0 auto, 1 quick, 2 named
+{systime Y M D h m s} {day N}
+```
+
+The label builder 0x48e800 shows the name, or "Quick save" (`#uiQuicksave`)
+/ "Autosave" (`#uiAutosave`), the mission, the day and `%1%/%2% %3%:%4%`
+(month/day hour:minute); a month of 0 gives "bad game save time". Saves
+needing a DLC the install lacks are flagged by 0x4e0920 → 0x4dfc40, with the
+warnings of 0x4abc20.
+
+**Keys.** The in-game key handler 0x626b30: DIK 0x3F (F5) quick saves
+(0x4ac480), DIK 0x43 (F9) quick loads (0x4abfb0: the latest entry with
+savemethod 1 of the current mode, loaded by 0x4abde0). A quick save is named
+`QuickSave-` + 0x4ac390 `%02d%02d%02d_%02d-%02d-%02d` (day, month, year−2000,
+hour, minute, second), savemethod 1 (0x4abb70); OnQuickSave is 0x62f9a0.
+`AutoSave-` (0x4ac530) has no callers; the `auto_save` option is registered
+(0x65ed80) but nothing reads it [U] — the shipped game does not autosave.
+The console's save (0x55d490) writes savemethod 2; its list is 0x55e060.
+
+**Last save and Continue.** Globals 0xac4c04/0xac4bd8 (last single save) and
+0xac4bbc/0xac4b90 (last campaign save), kept in the profile as `{last_saves
+{single ""} {campaign ""}}` (read 0x4ded80, written 0x4decd0). MENU_SINGLE's
+Continue is enabled only with a last single save (0x609130); it validates
+(0x4abc20) and loads it (0x616610, event 0x6ddd1a).
+
+## 2. The windows
+
+From `interface/enguine/skins/general/windows/`:
+
+* `MENU_INGAME`: `but_return_to_game` CloseWindow, `but_save_game`
+  IngameSaveMissionAction (0x61f4a0), `but_load_game`
+  IngameLoadMissionAction, `but_restart_mission` MissionRestartAction,
+  `but_options`, `but_exit_to_menu` OpenMainMenuAction,
+  `but_exit_to_windows` ExitGameAction.
+* `SAVE_GAME` (MissionSaveWindow, ctor 0x6133f0 → base 0x614990, registered
+  0x62f9e0): on open (0x613850) the name box `new_save_name` gets
+  `%1% (%2%/%3% %4%:%5%)` — mission title, month/day hour:minute — and the
+  newest save is selected. Save (0x6141c0) on an existing name asks
+  `#uiSaveRenHeader` / `#uiRenConfirmPart2Save` first, then 0x613f40 →
+  0x4e02c0(name, 2). Delete (0x614b60) asks `#uiSaveDelHeader` /
+  `#uiDeleteConfirmPart1` `#uiDeleteConfirmPart2Save`. The picture is
+  `<folder>/sshot.dds` (0x6150d0, mounted by 0x614de0).
+* `LOAD_GAME` (0x616160): `list_load`, the picture `pss_bg9`, `but_load`
+  LoadDlgLoadSelectedGameAction, `but_delete`
+  LoadDlgDeleteSelectedGameAction, `but_cancel` MissionLoadBackAction.
+* `MENU_SINGLE`: `but_continue` SingleMenu_ContinueGame (0x6098f0,
+  0x609550), `but_quick_mission` SingleMenuSelect (0x6091c0 →
+  evOpenSingleSelectMission 0x6ddd19, opening `MISSION_SINGLE`),
+  `but_load_mission` SingleMenuLoad (0x6090e0 → evLoadMissionDlg
+  0x6ad022), `but_back` SingleMenuBack (0x609190).
+* `MENU_CAMPAIGN`: `but_continue` OpenCampaignSelectWindowAction,
+  `but_new_campaign` StartNewCampaignAction, `but_load_campaign`
+  OpenCampaignLoadDlgAction, `but_back` CloseWindow.
+* Questions use `SYSTEM_MSG` (`msg_system.xml`: `win_title_text`,
+  `win_text`, `but_yes` _SysMsg_Yes, `but_not` _SysMsg_No).
+
+## 3. m2's saves
+
+`crates/m2/src/saves.rs`, `crates/m2/src/world/save.rs`.
+
+**Where.** A profile of m2's own: `M2NATIVE_PROFILE` if set, else
+`profiles\0` beside m2native's settings file (`%APPDATA%\m2native\`). m2
+never writes into the game's `Documents\majesty2`. Below it the game's
+layout: `saves\singles\Save<N>\` and `saves\campaigns\Save<N>\`, the same
+first-free-N rule and folder reuse by name.
+
+**Files.** `info.sav` is the game's SDL block (same keys, same savemethod
+values) plus `{m2native {map "<dir>"} {level "<name>"} {camera x y dist}}`;
+it is plain text, not run through the game's cipher. `state.sav` is `M2NS`,
+a u32 format version, then the deflated world state. The game's `map.sav`,
+`mission.sav`, fog map and screenshot are not written: the state holds what
+they hold for m2.
+
+**The world state** (`World::state`, `World::restore`) is a postcard
+(serde) encoding, floats bit-exact, of everything that changes while
+playing: the map folder and load seed (the path network is built from it),
+the clock, the three random generators, every entity with its def name,
+position, health, level, task, behaviour, motivators, fight and movement
+state, the next id, the kingdoms with their treasuries and inventories, the
+player, the day counter, mission locals, the building place finder, the war
+table, hits, missiles, the mission run (trigger and quest states, running
+threads with their frames, `Counter-days` counters, `ended`, `reported`),
+the outcome, the quants and the fog explored maps. What the install gives
+(defs, globals, terrain, navigation, zones, shops, the mission script) is
+loaded again from the map folder; defs are found by name. A load checks the
+version, the folder and the seed.
+
+**Identical play.** `world::tests::install_save_and_load_continue_identically`
+plays single_01 for 1600 ticks (recruits, speed changes), saves, restores,
+plays 1600 more and compares the state hash every 100 ticks and the state
+bytes at the end with the saved world and with an uninterrupted 3200-tick
+run. `saves::tests::install_game_save_round_trip` does the same through the
+program's path (Game, the store's files, `Game::load_save`). A save of
+single_01 at 80 s is about 1 MB of state before deflate.
+
+**Menus.** F5 / F9 and the four windows of §2 work as there: MENU_INGAME
+(Escape or the menu button; the world waits), SAVE_GAME with the typed
+name defaulting to `Title (MM/DD hh:mm)`, replace and delete questions in
+SYSTEM_MSG, LOAD_GAME with labels in the 0x48e800 form, Continue loading
+`last_saves`. A quick save is `QuickSave-DDMMYY_hh-mm-ss`. No autosave, as
+the shipped game.
+
+## 4. Mission list
+
+`SelectSingleMissionWindow` (ctor 0x608470) fills `LIST_mission` (0x608670,
+0x608a00): eSelect (0x5e8f80) over `/map/Single_missions`, kept by
+extension `mi` (0x4722d0), entries 0x473010; `user_maps` are mounted there
+too (0x72bc60). Shop missions (0x484c60: pp01, pp03, pp05, pp06, pp11–pp14 at
+`/map/<p>/<p>.mi`) are added when owned (states 0x1013/0x9b7a; Steam
+ownership [U]). Title 0x472070: the `.info` name (reader 0x471e30) else
+`#<mission>_name` (0x46eae0); description 0x4721a0: the `.info` description
+else `#<mission>_briefing` (0x409cc0); picture `<dir>/mission_image.dds`.
+Selecting (0x608100) sets eLocation `dir:name` (0x6ddd18); Start (0x607d20 →
+0x6ddd14 → evLoadSelectedMission 0x6ddd16).
+
+m2 (`missions.rs`, `dialogs.rs`): the same scan, sorted [I], then the shop
+missions present in the install. Every edition's `map/single_missions`
+holds pp02, pp04 and single_01..06; expansions add none. Rows are
+`TMP_LIST_MISSION` with `mission_name`; the selection shows
+`select_mission_name`, `select_mission_img` and `select_mission_description`.
+
+## 5. Campaigns
+
+`CampaignsManager::LoadFromNode` (0x436190) reads `map/*/campaign.xml`, at
+most five: base `campaign_01`, `campaign_exp_01`, `campaign_exp_02`,
+`campaign_exp_03`. A level (reader 0x75b330): `trueFolder`,
+`hasAftermath`, `hasStartingShop`, `showOnStrategicMap`, `isMovieOnly`,
+`hidden` (+0x582/+0x583), `repeatable` (+0x581, default true), `condition`
+(+0x554 via 0x75aae0: gold 3, silver 2, bronze 1, none −3), ExtraConditions.
+State +0x540: 0 open, 1 complete, 2 closed.
+
+* Reset 0x75f120: all open, result (+0x52c) −3, hidden restored.
+* Available (Level::HasAvailableLevels 0x759fb0, Campaign 0x75e790): an
+  open level with no result is playable; a complete one passes on to its
+  NextLevelSet (+0x494).
+* Complete (Level::MakeComplete 0x759d70): siblings under the same parents
+  (+0x420) close; children open when the result reaches their condition and
+  their extra conditions hold (0x759950).
+* Levels are linked by CreateLevels 0x760cc0 / 0x760b20 (adders 0x759d00
+  next, 0x759f40 previous). State: Campaign::LoadState 0x761260; profile
+  statistics Profile::Store 0x4ae350, CampaignStatistics 0x71e230.
+
+The campaign map (0x6037a0) fills `battle_N` from a template: position
+`map.x + location.x × map.w`, `map.y + location.y × map.h`; the button
+textures are `s_buttonActive` / `s_buttonPassed` with `_n` (or `_f` for an
+open level), `_h`, `_p`, `_d`. The install registers none of those names,
+so m2 draws `but_cmap_temp` for them.
+
+m2 (`m2-game/src/campaign.rs`, `menu.rs`): `Campaign::all`, `available`,
+`complete` follow those rules; `campaign::tests::install_campaigns` plays
+every campaign by always taking the first available level and reaches every
+level (Campaign_01 17 of 17, Campaign_Exp_03 11 of 11). Progress per
+campaign (state, medal, hidden per level, and the last campaign) is
+`campaigns.sav` (SDL) in m2's profile. Movie-only levels (the intro) are
+done on reaching the map. A won level counts as bronze [I]; medals by
+ExtraConditions, carried heroes, starting shops and the aftermath's campaign
+statistics are not done.
+
+## 6. Not done
+
+* The game's `.sav` cipher and its scene layers; m2 cannot read the shipped
+  game's saves, nor the game m2's.
+* `sshot.dds` is not written; Save/Load show the mission picture instead.
+* Shop missions are listed when present, without an ownership check.
+* `Counter-days` terms inside `If` are keyed by a temporary's address and
+  are dropped on save (they restart counting after a load).
+* Campaign saves record the campaign and level; loading one plays on, and
+  winning it completes the level.

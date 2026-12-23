@@ -31,6 +31,7 @@ pub const ENEMY: u8 = 1;
 pub const ALLY: u8 = 2;
 pub const SAME: u8 = 3;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct WorldFog {
     pub rect: Rect,
     /// One explored map per kingdom of `World::kingdoms`.

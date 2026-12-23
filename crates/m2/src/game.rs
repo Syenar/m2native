@@ -102,6 +102,11 @@ pub struct Game {
     /// Explored cells of the player's kingdom when the hidden draws were last
     /// worked out.
     fog_seen: Option<u32>,
+    /// The campaign and level being played (names), None for a single mission.
+    pub campaign: Option<(String, String)>,
+    /// MENU_INGAME, SAVE_GAME or LOAD_GAME over the game; the world waits
+    /// while one is open.
+    pub overlay: Option<crate::dialogs::Dialog>,
 }
 
 /// `single_01` → `map/single_missions/single_01`; a path stays a path.
@@ -118,11 +123,48 @@ pub fn map_dir(vfs: &Vfs, name: &str) -> Result<String> {
 impl Game {
     pub fn load(vfs: Arc<Vfs>, gui: &Gui, map: &str, seed: u32, size: (u32, u32)) -> Result<Game> {
         let dir = map_dir(&vfs, map)?;
+        Game::build(vfs, gui, &dir, size, |vfs, water| World::load(vfs, &dir, water, seed))
+    }
+
+    /// A saved mission: the map of the save, then its world state, the
+    /// camera where it was.
+    pub fn load_save(vfs: Arc<Vfs>, gui: &Gui, state: &[u8], info: &crate::saves::SaveInfo, size: (u32, u32)) -> Result<Game> {
+        let (dir, _) = crate::world::save::state_head(state)?;
+        let mut g = Game::build(vfs, gui, &dir, size, |vfs, water| World::restore(vfs, water, state))?;
+        if info.camera[2] > 0.0 {
+            g.cam.cam.target.x = info.camera[0];
+            g.cam.cam.target.y = info.camera[1];
+            g.cam.cam.distance = info.camera[2];
+        }
+        g.campaign = (!info.campaign.is_empty()).then(|| (info.campaign.clone(), info.level.clone()));
+        Ok(g)
+    }
+
+    /// What `info.sav` says about this game.
+    pub fn save_info(&self, name: &str, method: crate::saves::SaveMethod) -> crate::saves::SaveInfo {
+        let mi = crate::world::mission_file(&self.vfs, &self.world.dir);
+        let mission = mi.rsplit('/').next().unwrap_or("").trim_end_matches(".mi").to_owned();
+        let (campaign, level) = self.campaign.clone().unwrap_or_default();
+        crate::saves::SaveInfo {
+            name: name.to_owned(),
+            campaign,
+            level,
+            origin: crate::missions::location(&self.world.dir, &mission),
+            method,
+            systime: crate::saves::now(),
+            day: self.world.days.day,
+            map: self.world.dir.clone(),
+            camera: [self.cam.cam.target.x, self.cam.cam.target.y, self.cam.cam.distance],
+        }
+    }
+
+    fn build(vfs: Arc<Vfs>, gui: &Gui, dir: &str, size: (u32, u32), world: impl FnOnce(Arc<Vfs>, f32) -> Result<World>) -> Result<Game> {
+        let dir = dir.to_owned();
         // The fog of war is played: the scene lists the entities the fog
         // hides, the world explores, and each frame redraws the fog map.
         let opts = m2_render::LoadOptions { fog_dynamic: true, ..Default::default() };
         let scene = m2_render::load(&vfs, &dir, None, &opts).with_context(|| format!("loading {dir}"))?;
-        let world = World::load(vfs.clone(), &dir, scene.water_altitude, seed)?;
+        let world = world(vfs.clone(), scene.water_altitude)?;
         let cam = Cam::new(&scene, CameraConfig::load(&vfs));
         let fx = (!scene.fx.is_empty()).then(|| Effects::new(&vfs, &scene.fx));
         let mut hud = Hud::new(gui, &vfs, size.0 as i32, size.1 as i32)?;
@@ -149,19 +191,23 @@ impl Game {
             inputs: Vec::new(),
             fog_map,
             fog_seen: None,
+            campaign: None,
+            overlay: None,
         })
     }
 
     /// One rendered frame of `ms` real milliseconds: one world quant (the
     /// game's QuantControl clamps the frame), the camera and the effects.
     pub fn frame(&mut self, ms: u32) {
-        for b in std::mem::take(&mut self.inputs) {
-            if let Some(c) = Command::decode(&b) {
-                self.world.command(&c);
+        if self.overlay.is_none() {
+            for b in std::mem::take(&mut self.inputs) {
+                if let Some(c) = Command::decode(&b) {
+                    self.world.command(&c);
+                }
             }
+            self.world.quant(ms);
+            self.after_quant();
         }
-        self.world.quant(ms);
-        self.after_quant();
         self.cam.update(&self.scene, (ms as f32 * 0.1).min(50.0));
         self.time += ms as f32 / 1000.0;
         if let Some(fx) = &mut self.fx {
@@ -253,7 +299,11 @@ impl Game {
     /// The HUD over the frame.
     pub fn hud_list(&mut self, gui: &mut Gui) -> m2_ui::DrawList {
         let t = self.cam.cam.target;
-        self.hud.draw(gui, &self.vfs, &self.world, self.sel, (t.x, t.y))
+        let mut list = self.hud.draw(gui, &self.vfs, &self.world, self.sel, (t.x, t.y));
+        if let Some(o) = &self.overlay {
+            list.cmds.extend(o.draw(gui, &self.vfs).cmds);
+        }
+        list
     }
 
     /// Look at a world position (a minimap click).

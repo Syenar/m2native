@@ -12,7 +12,7 @@ use super::ids::Motive;
 use m2_sim::num::st;
 
 /// `ValueBounds<float>` (vt 0x8859f8, 0x14 bytes): value with optional bounds.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct ValueBounds {
     /// +4.
     pub value: f32,
@@ -49,7 +49,7 @@ impl ValueBounds {
 }
 
 /// Motivator state.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct Motivator {
     /// +0x18 current motive (ctor: work).
     pub current: Motive,

@@ -66,7 +66,7 @@ impl<E: Env> ReflexQuery for EnvQuery<'_, E> {
 }
 
 /// The base extender's state. Offsets are in the extender object.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Behaviour {
     /// Subclass state and identity.
     pub class: ClassState,

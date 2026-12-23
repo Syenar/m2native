@@ -21,12 +21,26 @@ unit's task.
 
 ## What runs
 
-**Front end** (`menu.rs`). `MENU_MAIN` and `MENU_SINGLE` from the game's own
-layouts, drawn by `m2-ui` over the main menu movie (`video/mainmenu.playlist`,
-`m2-video`), with the interface sounds the layouts name and the menu music
-(`m2-audio`, cpal output). Single Mission, then Quick Mission (or Continue or
-Load) starts `single_01`, or the `--map` mission; there is no mission list or
-save game yet. Exit and Escape leave.
+**Front end** (`menu.rs`, `dialogs.rs`). The game's own layouts, drawn by
+`m2-ui` over the main menu movie (`video/mainmenu.playlist`, `m2-video`),
+with the interface sounds the layouts name and the menu music (`m2-audio`,
+cpal output). Single Mission: Quick Mission opens `MISSION_SINGLE`, the
+list of every mission of the install (`missions.rs`: `map/single_missions`
+then the shop missions present) with its title, picture and briefing; Start
+plays the selected one. Load opens `LOAD_GAME` over the profile's single
+saves, Continue loads the last one (both off without saves, as the game's
+0x609130). Campaign: New opens `CAMPAIGN_SELECT` (every `map/*/campaign.xml`),
+Start begins it on `CAMPAIGN_MAP` with the open levels as buttons; a level
+won marks it complete and the map shows what it opened; Continue goes back
+to the campaign played last. Exit leaves; Escape goes back one window.
+Rules and sources: [saves.md](saves.md).
+
+**In a mission**, Escape or the menu button opens `MENU_INGAME` over the
+game (the world waits while it is open): Save (`SAVE_GAME`, a typed name,
+replacing asks first), Load (`LOAD_GAME`), Restart, End Game (to the menu),
+Exit to Windows. F5 writes a quick save and F9 loads the latest one.
+`--shot --map NAME --menu SAVE_GAME` draws one of these windows over the
+mission off screen.
 
 **Drawing** (`painter.rs`). `m2_ui::Painter` on the GPU: the draw list as
 textured quads in one small wgpu pass, matching `m2_ui::Canvas` (the CPU
@@ -105,7 +119,10 @@ every 100 ticks.
 
 ## Not yet, or simplified
 
-* No mission list, campaign, save or load; Single Mission plays `single_01`.
+* Saves hold the whole world but not the game's own `.sav` files (see
+  [saves.md](saves.md)); no screenshot (`sshot.dds`) is written. Campaign
+  medals, carried heroes and the level's starting shop are not done; a won
+  level counts as bronze.
 * Fog of war ([render/fog.md](render/fog.md)): the units' and buildings'
   FogVisors explore as they move and the fog map is redrawn every frame;
   hidden entities pop in without the game's one-second fade, and autofog

@@ -54,7 +54,7 @@ pub const RELATION_SELF: i32 = 3;
 pub const RELATION_WAR: i32 = 1;
 
 /// One 0x6ad07f event.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct TreasuryEvent {
     pub kind: Kind,
     /// The amount read back after the store.
@@ -64,7 +64,7 @@ pub struct TreasuryEvent {
 }
 
 /// `Game::Kingdom`, treasury part.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Kingdom {
     /// KingdomDescriptor name tag (+0xfc), e.g. "player_kingdom".
     pub name: String,
@@ -355,7 +355,7 @@ pub enum KingdomsError {
 
 /// `Game::Kingdoms` (scene extender, static info 0xacfeec): the kingdoms in
 /// creation order (vector at +0x18..+0x1c).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct Kingdoms {
     pub list: Vec<Kingdom>,
 }

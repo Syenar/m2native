@@ -16,7 +16,7 @@ pub fn random_start(current: i64, period: f32, rng: &mut Lcg) -> i64 {
 }
 
 /// Periodic timer (0x48f760). At most one fire per call, no catch-up.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Periodic {
     pub deadline: i64,
 }

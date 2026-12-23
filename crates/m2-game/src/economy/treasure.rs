@@ -18,7 +18,7 @@ use m2_sdl::{Item, Node, Value};
 pub const KINDS: usize = 2;
 
 /// A treasure kind (index into the name table at 0x88cc48).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// "money" (0x883558).
     Money = 0,
@@ -73,7 +73,7 @@ pub enum PayError {
 }
 
 /// The value part of a `Game::TreasureKeeper` (no vtable, no save id).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Default)]
 pub struct Treasure {
     /// Amount per kind (+4, +0xc), f32 as the game stores it.
     pub value: [f32; KINDS],

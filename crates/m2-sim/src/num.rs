@@ -13,7 +13,7 @@ pub fn st(x: f64) -> f32 {
 
 /// The game's linear congruential generator (gembase 0x100023b0) with a
 /// draw counter, used for the multiplayer desync check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lcg {
     pub state: u32,
     pub counter: u32,
