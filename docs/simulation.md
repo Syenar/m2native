@@ -768,6 +768,20 @@ written as `m2_sim::cost::passage_ahead` with its recorder
 caller in Majesty2.exe (0x4ba750) is itself unreferenced, so it stays
 unchecked.
 
+Area cost with a walking unit (units blocking each other, the
+`PassageCost` rules above that look at the mover's own entity and at moving
+units) only applies when the eHandle carries an entity. In scene.dll that
+happens on the walker paths `xPather::ePath::IsPassable` (0x10101de0, the
+path's handle at +0x14), `eCarPathBuilder::IsPassable` (0x10104250),
+`eCarPathBuilder::Try` (0x101047f0) and `TrySpline` (0x101045d0); the
+other callers of the area sum 0x100eeb30 pass an empty handle. On single_01
+with the Kingdom Bot running and about 100 units moving, none of these four
+was called in 30 s, and none of 2,535 area sums, 62 per-area costs and 223
+trajectory passage costs in 20 s had an entity in its handle (REA Frida
+probes on the live game). So in the shipped game the walker parts of
+`PassageCost` are not reached in normal play, and m2-sim's cost code
+(which treats the walker as an input) is not checked against them. [O]
+
 ### 3.7 Open pathfinding questions
 
 - Resolved: border portals, the cell-segment helpers, clipping in 0x100f40a0 and leaf id order (section 3.4).

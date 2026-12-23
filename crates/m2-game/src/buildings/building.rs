@@ -235,6 +235,64 @@ impl HpTracker {
     }
 }
 
+/// Health percents at which fire effects start and stop (0x547320).
+pub const FIRE_THRESHOLDS: [u8; 3] = [25, 50, 75];
+
+/// Name prefix of the fire effects of one threshold ("fire_25_" ...); the
+/// FXAttachment effects whose tag name starts with it belong to it.
+pub fn fire_prefix(threshold: u8) -> String {
+    format!("fire_{threshold}_")
+}
+
+/// What the fire-threshold handler 0x547320(last, pct) does to a building's
+/// fire effects (FXAttachment extender, created when missing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FireChange {
+    /// Nothing (in_build at upgrade level 0, i.e. the first construction,
+    /// or no threshold crossed).
+    None,
+    /// Health fell: start the effects of these thresholds (0x547100 with
+    /// [`fire_prefix`]; each start makes one synced draw per effect node
+    /// with variants).
+    Start(Vec<u8>),
+    /// Health rose: stop every effect named with these thresholds' prefixes
+    /// (0x71bc50).
+    Stop(Vec<u8>),
+    /// Stop every effect named fire_25_, fire_50_ or fire_75_ (an upgrade is
+    /// being built, or health is at or below 0.001 %).
+    ClearAll,
+}
+
+/// The decision of 0x547320(last, pct) [O]. `in_build` is Building +0x74 and
+/// `upgrade_level` the Upgrades level 0x543a40 (+0x208). Health counts as
+/// present when `pct > 0.001` (NaN too). Falling (`pct <= last`): threshold
+/// `t` starts when `last >= t && pct < t`. Rising: it stops when
+/// `last < t && pct >= t`.
+pub fn fire_change(last: f32, pct: f32, in_build: bool, upgrade_level: i32) -> FireChange {
+    if in_build {
+        if upgrade_level == 0 {
+            return FireChange::None;
+        }
+        if upgrade_level > 0 {
+            return FireChange::ClearAll;
+        }
+    }
+    if !(pct > 0.001 || pct.is_nan()) {
+        return FireChange::ClearAll;
+    }
+    let ts = FIRE_THRESHOLDS.iter().copied();
+    let list: Vec<u8> = if pct <= last {
+        ts.filter(|&t| last >= t as f32 && pct < t as f32).collect()
+    } else {
+        ts.filter(|&t| last < t as f32 && pct >= t as f32).collect()
+    };
+    match (list.is_empty(), pct <= last) {
+        (true, _) => FireChange::None,
+        (false, true) => FireChange::Start(list),
+        (false, false) => FireChange::Stop(list),
+    }
+}
+
 /// geometry.dll `Vec3::K`, the unit z vector, used when a direction is too short to normalise.
 pub const VEC3_K: [f32; 3] = [0.0, 0.0, 1.0];
 
@@ -349,6 +407,17 @@ pub fn quants_to_complete(start: f32, max: f32, peasants: u32, delta: f32, s: &B
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fire_thresholds() {
+        assert_eq!(fire_change(80.0, 40.0, false, 0), FireChange::Start(vec![50, 75]));
+        assert_eq!(fire_change(25.0, 24.9, false, 0), FireChange::Start(vec![25]));
+        assert_eq!(fire_change(40.0, 75.0, false, 0), FireChange::Stop(vec![50, 75]));
+        assert_eq!(fire_change(30.0, 31.0, false, 0), FireChange::None);
+        assert_eq!(fire_change(30.0, 0.0, false, 0), FireChange::ClearAll);
+        assert_eq!(fire_change(30.0, 10.0, true, 0), FireChange::None);
+        assert_eq!(fire_change(30.0, 10.0, true, 2), FireChange::ClearAll);
+    }
+
     use super::*;
 
     #[test]

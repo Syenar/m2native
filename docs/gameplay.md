@@ -6,7 +6,7 @@ What heroes, monsters and citizens decide, how buildings are built, upgraded and
 
 - Same as simulation.md: **[O] observed** in disassembly or shipped data, with an address; **[I] inferred** from observed code but not seen directly or run; **[U] unknown**. Addresses without a module prefix are in `Majesty2.exe` (image base 0x400000).
 - Numbers that come from the player's install (definitions, `.set` files, console scripts) are read at run time and are not repeated here beyond examples. Constants compiled into the exe are given with their address.
-- **Checked against the running game:** the behaviour timers and motive counting (3.4, 3.6), task choice (4.1.3), target allure (5.2, 5.3), the flag and death prizes and GiveMoney (5.4.3, 7.4.4, 7.4.5), the per-area passage cost without a walker (2), the building piece direction (6.5), the place finder (6.11), Pay and building prices (7.2.2). Each such section says so; 8.0 lists the recordings and what they did not reach.
+- **Checked against the running game:** the behaviour timers and motive counting (3.4, 3.6), task choice (4.1.3), target allure (5.2, 5.3), the flag and death prizes and GiveMoney (5.4.3, 7.4.4, 7.4.5), the per-area passage cost without a walker (2), the building piece direction (6.5), the place finder (6.11), Pay and building prices (7.2.2), duty, tax collection, the day counter and daily income (7.3, 8.5), protect and explore bounties (5.4.3), repairs, fire thresholds and upgrade starts (6.5, 6.7), hero hire cost and time, trade progress and spawn placement (6.18). Each such section says so; 8.0 lists the recordings and what they did not reach.
 - **Checked twice against the asm:** the per-area passage cost (section 2), the behaviour first deadline and cadence (3.4), task evaluation, sorting and choice with the slot-16 skip (4.1.3), hero allure (5.2), the attack bounty amounts (5.4.3), building cost and daily income (7.2.2, 7.4.2) and the building health pipeline (6.5) were each read a second time by someone who had not written them; the corrections that came out of it are in the code and the text.
 
 ---
@@ -1640,6 +1640,13 @@ states 1 and 4 (0x5431f0). `building::building_state`.
   0x71bfb0 -> 0x71bcc0, which makes one synced draw per effect node with a non-empty variant
   list (`(s>>8) % n`, drawn even when n = 1) [O]. These draws come before the piece draws; the
   caller supplies them through `fire(last, pct, rng)`, since the effect data is not modelled.
+  Which effects start or stop is `building::fire_change(last, pct, in_build, level)`: while
+  in_build, level 0 (first construction) does nothing and a level above 0 (an upgrade) stops
+  every `fire_25_` / `fire_50_` / `fire_75_` effect; otherwise health at or below 0.001 %
+  (not NaN) stops them all; falling (`pct <= last`) starts threshold `t` when
+  `last >= t > pct` (0x547100 with the prefix); rising stops the effects whose tag name starts
+  with the prefix of each `t` with `last < t <= pct` (0x71bc50). Checked against 30,797 calls
+  (8.0) [O]; none of the 92 recorded starts drew from the synced generator.
 - If `pct < 95 <= last`, has_static is set and +0x81 is set, the building leaves static
   mode (0x549d49): +0x81 is cleared, its static pieces are hidden (0x53faa0) and the others
   shown (0x53f980), see [render/buildings.md](render/buildings.md) [O]. The other branch
@@ -2898,12 +2905,19 @@ Recorded on single_01 in one hidden game (Majesty2.exe at its image base, scene.
 | Building health (6.5) | `oracle_buildings` (`M2_BUILDINGS_RECORDING`, `;`) | 19,337 calls with their draws, 18,004 with the direction | fire-threshold draws (8.4 item 4) |
 | Place finder (6.11) | `oracle_finder` (`M2_FINDER_RECORDING`) | 21 requests and shuffles, 2,998 place tests, 20 deliveries, the table build | a search that runs off the table |
 | Prices and Pay (7.2) | `oracle_economy` (`M2_ECONOMY_RECORDING`) | 25 building prices, 40 payments | taxes and duty (8.5.2), income and days (8.5.3) |
+| Duty, taxes, days, income (7.3.5-7.3.7, 8.5.2, 8.5.3) | `oracle_duty` (`M2_DUTY_RECORDING`) | 537 duty payments through BuildingLogic 0x4319f0 (238 into the castle treasury, 206 into building accounts, 93 refused); 777 tax collections 0x431a30 (283 collected, 494 refused); 46 day-counter steps 0x677a90; 256 daily incomes 0x724c00 with the keeper Adds (233 building accounts, 23 the kingdom) | income with a kingdom bonus (all 256 had none) |
+| Protect and explore bounties (5.4.3, 7.4.4) | `oracle_flags` (`M2_FLAGS_RECORDING`) | 11 protect day ticks 0x597d10 (per-day share, split 0x597280 among 1 to 9 heroes, prize left, days), 3 of them the last day; 7 explore rewards 0x59a670 and 4 repeated completions | a protect day with no hero on guard after the split fix (one earlier run had one; it kept the prize) |
+| Repairs, fires, upgrades (6.5, 6.7, 8.4) | `oracle_repair` (`M2_REPAIR_RECORDING`) | 14,441 Health Adds 0x443070 (6,849 peasant repair amounts, 117 locked); 35,989 magic-construction stores; 30,797 fire-threshold calls 0x547320 (92 starts, 40 stops, 9,303 clears); 11 upgrade starts 0x53bcf0 | 12 Adds where a hero drank a potion inside the damage event (skipped); the draws inside a fire start (none of the 92 drew) |
+| Hiring (6.18, 7.2.3, 8.4.3) | `oracle_hire` (`M2_HIRE_RECORDING`) | 9 hero hires 0x5862a0 against shops.set (cost, time); 1,248 trade progress steps 0x44b000; 324 placements 0x421ac0 (facing, draws, 76 pushed out, whole placement) | the hero price payment (the 31 orders through 0x582b90 were all free); progress steps of commodities with another time getter (8,006, vt+0x14 = 0x444bd0) |
+| Walker area cost (2) | `record_areas.js` walker mode | none: no walker call in a running mission (docs/simulation.md 3.6) | all of it |
 
 Notes from the runs:
 
 - The allure globals (0x9b5384, 0x9b5410) hold 1.0 until 0x4c12f0 loads them at the first evaluation; a snapshot taken earlier is stale. Loaded: hero 0.1, 1.0, 30.0, 20.0, 2.0, 1.5, 1.0, 1.0, 0, 0; monster 0.1, 2.0, 0, 0.
 - A behaviour object's address is reused by later entities, so a replay keys its state by the first-deadline event, not by address alone.
 - None of the 1,485 area records had a walker entity, so the walker paths of `area_cost` are checked against the asm only.
+- Second pass (duty, bounties, repairs, hiring): everything matched the existing Rust code except the fire thresholds of 0x547320, which had no model; `buildings::building::fire_change` now implements them and matches all 30,797 recorded calls. Frida's `returnAddress` is wrong for an entry hooked by more than one loaded script, so those recorders match nested calls by the call running on the thread.
+- A protect day pays `trunc(prize) / days` (int) and leaves `trunc(trunc(prize) - per)`; the Kingdom Bot also changes a bounty between days, so a tick has to be read from its own entry state.
 
 ### 8.1 Behaviours
 
@@ -3193,6 +3207,8 @@ guards, spawn and hire items follow in 8.4.1 to 8.4.3.
    calls per quant during construction: one per building whose percent moved by >= 1e-6.
 4. **Fire-threshold draws.** Hook 0x71bcc0 and log the counter change and the caller chain
    while a building burns through 75 / 50 / 25 %. This answers whether 0x547320 draws.
+   Done with `record_repair.js` (8.0): starts and stops match `fire_change`; the 92 starts
+   recorded made no draw.
 5. **State codes.** Hook the return of 0x5448e0 and notify 0x5d sends from 0x549820. Log
    in_build (+0x74), the upgrade level (Upgrades+0x208), the health percent, and old/new.
    Expect `building::building_state`.

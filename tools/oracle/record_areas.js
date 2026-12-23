@@ -22,11 +22,19 @@
 //   {ev:"sum", n, ks:[k...], acc:[bits...], blocked}
 //       one per 0x100eeb30 call: the area records in call order (last area
 //       first), the rounded running sum after each (0x100eeb79)
+//
+// With WALKER_ONLY (on when <tmp>/m2oracle-<pid>-areas-walker exists),
+// only calls with a walker entity (handle +0 set, e.g. the trajectory
+// builder's IsPassable 0x10104250) are written: a sum with its area
+// records when one of them had a walker, and walker calls made outside a
+// sum.
 'use strict';
 const MAX = 150000;
 const scn = Process.getModuleByName('scene.dll');
 const s = (va) => scn.base.add(va - 0x10000000);
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
+let WALKER_ONLY = false;
+try { File.readAllText(dir + '/m2oracle-' + Process.id + '-areas-walker'); WALKER_ONLY = true; } catch (e) {}
 const out = new File(dir + '/m2oracle-' + Process.id + '-areas.jsonl', 'w');
 let n = 0, buf = [], done = false;
 const listeners = [];
@@ -69,7 +77,12 @@ hook(0x100eea48, field('stat', (c) => c.eax.toUInt32() & 0xff));
 hook(0x100eeaac, field('coll', (c) => c.eax.toUInt32() & 0xff));
 hook(0x100eead0, field('rel', (c) => c.eax.toInt32()));
 hook(0x100eeae8, field('fl', (c) => c.eax.add(0x1c).readU16()));
-const exit = (x) => function () { const r = cur[this.threadId]; if (!r) return; delete cur[this.threadId]; r.x = x; delete r.me_ptr; emit(r); };
+const exit = (x) => function () {
+  const r = cur[this.threadId]; if (!r) return; delete cur[this.threadId]; r.x = x; delete r.me_ptr;
+  const sm = sums[this.threadId];
+  if (sm && WALKER_ONLY) { sm.areas.push(r); if (r.me) sm.walker = true; return; }
+  if (!WALKER_ONLY || r.me) emit(r);
+};
 hook(0x100eea07, exit(0));
 hook(0x100eeb08, exit(1));
 hook(0x100eeb13, exit(2));
@@ -78,10 +91,16 @@ hook(0x100eeb30, function () {
   const v = this.context.esp.add(8).readPointer();
   const b = v.add(4).readPointer();
   const cnt = b.isNull() ? 0 : v.add(8).readPointer().sub(b).toInt32() >> 2;
-  sums[this.threadId] = { ev: 'sum', n: cnt, ks: [], acc: [], blocked: 0 };
+  sums[this.threadId] = { ev: 'sum', n: cnt, ks: [], acc: [], blocked: 0, areas: [], walker: false };
 });
 hook(0x100eeb7d, function () { const sm = sums[this.threadId]; if (sm) sm.acc.push(u(this.context.esp.add(0xc))); });
-const endSum = (blocked) => function () { const sm = sums[this.threadId]; if (!sm) return; delete sums[this.threadId]; sm.blocked = blocked; emit(sm); };
+const endSum = (blocked) => function () {
+  const sm = sums[this.threadId]; if (!sm) return; delete sums[this.threadId]; sm.blocked = blocked;
+  const areas = sm.areas, walker = sm.walker; delete sm.areas; delete sm.walker;
+  if (WALKER_ONLY && !walker) return;
+  for (const r of areas) emit(r);
+  emit(sm);
+};
 hook(0x100eeb98, endSum(1));
 hook(0x100eeb93, endSum(0));
 hook(0x100eebb5, endSum(0));
