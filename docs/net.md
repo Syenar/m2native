@@ -360,7 +360,9 @@ Nothing leaves 127.0.0.1: the tests start a local MQTT broker
   key agreed per link, would fix that.
 * **No rate limits** on what a player or a relay client may send.
 * IPv4 only (as m2online).
-* From the game: races (SelectRaceMonster) and teams (BUTTON_sendTEAM, 2 vs. 2
-  alliances) are carried in the lobby but not applied; no kick button
-  (the row's `but_kick_player` has no action); the flag counter is shown, not
-  edited; MP statistics in the aftermath are not filled; no in-game chat line.
+* From the game: races (SelectRaceMonster, Monster Kingdom edition only) are
+  carried in the lobby but not applied; BUTTON_sendTEAM is team chat, and no
+  alliance setting was found; the flag counter is shown, not edited. The
+  in-game chat panel, the waiting window with the host's kick, the lobby
+  kick and the end-screen statistics are in (docs/hud.md "Multiplayer in
+  the game").

@@ -115,6 +115,13 @@ were; 12 differences remain (below).
   box starts about 90 px lower, the real text is spaced wider and wraps
   earlier; the real frame has a status line top left (the "No Internet
   connection" notice).
+* Round 3, not compared with a real frame (no multiplayer or end-screen
+  recording): the chat panel (`--chat "+Ann:hi;Bob:yo"`), the waiting
+  window (`--waiting Bob:16,Cid:6`, the host at 16 s and 6 s: Bob's kick
+  shown, Cid's countdown 9) and the end screen with its statistics column
+  (`--aftermath win --ticks 3000`: day 4, gold gained, kills). The bars in
+  the waiting window are drawn in the skin's FUCHSIA `bar_color`, which
+  looks wrong.
 
 ## Tools
 
