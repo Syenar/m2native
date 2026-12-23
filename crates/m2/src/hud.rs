@@ -8,7 +8,7 @@
 use anyhow::Result;
 use m2_game::targets::flags::FlagKind;
 use m2_ui::dynamic::{ControlDef, Menus};
-use m2_ui::{DrawCmd, DrawList, Gui, Image, Input, Rect, UiEvent, Value, Window};
+use m2_ui::{DrawCmd, DrawList, Gui, Image, Input, ListItem, Rect, UiEvent, Value, Window};
 use m2_vfs::Vfs;
 
 use crate::panels::{Panels, Tab};
@@ -281,15 +281,33 @@ impl Hud {
     /// Show the end of the mission: the `AFTERMATH` window as the game's
     /// 0x62e980 fills it (title `#uiPlayerVictoryTitle` /
     /// `#uiPlayerDefeatTitle`, banner `aftermath_win` / `aftermath_lose`).
-    pub fn finish(&mut self, gui: &Gui, vfs: &Vfs, victory: bool, multiplayer: bool) -> Result<()> {
+    pub fn finish(&mut self, gui: &Gui, vfs: &Vfs, victory: bool, cols: &[(String, u32, crate::stats::KingdomStats)], multiplayer: bool) -> Result<()> {
         let mut win = gui.window(vfs, "AFTERMATH")?;
         let (title, banner) = if victory { ("#uiPlayerVictoryTitle", "aftermath_win") } else { ("#uiPlayerDefeatTitle", "aftermath_lose") };
         set_caption(&mut win, "win_title_text", gui.loc.resolve(title));
         if let Some(c) = win.root.find_mut("win_title_fr") {
             c.props.set("texture", Value::Str(banner.to_owned()));
         }
-        // The statistics table is filled from systems this build does not keep.
-        set_visible(&mut win, "panel_list_stats", false);
+        // The statistics (0x62e980, 0x62d910): the row names in
+        // `param_LIST`, a column per player, the others hidden.
+        let rows: Vec<ListItem> = crate::stats::ROWS
+            .iter()
+            .map(|k| ListItem { vars: vec![("item_text".into(), Value::Str(gui.loc.resolve(k).to_owned()))], ..Default::default() })
+            .collect();
+        win.fill_list(gui, vfs, "param_LIST", &rows, None, 0);
+        for i in 1..=4 {
+            let Some(c) = win.root.find_mut(&format!("TMP_LIST_STATISTIC{i}")) else { continue };
+            let Some((name, color, s)) = cols.get(i - 1) else {
+                c.props.set("visible", Value::Bool(false));
+                continue;
+            };
+            c.props.set("visible", Value::Bool(true));
+            c.set_var("statistic_text", Value::Str(name.clone()));
+            c.set_var("player_color", Value::Str(format!("0x{color:08X}")));
+            for (j, v) in s.row().iter().enumerate() {
+                c.set_var(&format!("statistic_caption_pos{}", j + 1), Value::Str(v.clone()));
+            }
+        }
         // 0x62e980: no Replay in a multiplayer game.
         if multiplayer {
             set_visible(&mut win, "but_replay", false);

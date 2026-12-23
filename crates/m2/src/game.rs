@@ -126,6 +126,8 @@ pub struct Game {
     marker: crate::selection::Marker,
     /// The entity under the cursor.
     pub hovered: Option<Id>,
+    /// The end screen's statistics.
+    pub stats: crate::stats::Stats,
     /// Cut-scenes and linked camera trajectories on screen.
     pub cinema: crate::cinema::Cinema,
     /// Script message boxes (GAME_MSG), oldest first.
@@ -185,6 +187,28 @@ impl Game {
         let now = self.world.now();
         self.hud.advise(gui, "#uiLoadWait4Players", now);
         self.mp = Some(net);
+    }
+
+    /// The end screen's columns (0x62e980 → 0x62d910): the players'
+    /// kingdoms, by place in a multiplayer game, else the player's alone;
+    /// (name, kingdom colour, statistics).
+    pub fn aftermath_columns(&self) -> Vec<(String, u32, crate::stats::KingdomStats)> {
+        let w = &self.world;
+        let col = |k: usize, name: String| {
+            let c = w.kingdoms.list.get(k).map_or(0xffff_ffff, |k| k.color | 0xff00_0000);
+            (name, c, self.stats.kingdoms.get(k).cloned().unwrap_or(crate::stats::KingdomStats { days: 1, ..Default::default() }))
+        };
+        match (&w.mp, &self.mp) {
+            (Some(st), Some(net)) => st
+                .places
+                .iter()
+                .take(4)
+                .map(|(slot, &k)| col(k, net.setup.seat(*slot).map_or_else(|| format!("#{slot}"), |s| s.name.clone())))
+                .collect(),
+            // The profile's name in a single game (0x4aba10); the port's
+            // player name (m2native.ini, else the system user).
+            _ => w.player.map(|k| vec![col(k, m2_launch::config::Config::load_default().name())]).unwrap_or_default(),
+        }
     }
 
     /// What the network said, for the player: chat, players leaving, the
@@ -344,6 +368,7 @@ impl Game {
             bars_alt: false,
             marker: Default::default(),
             hovered: None,
+            stats: Default::default(),
             cinema: Default::default(),
             boxes,
             lords: None,
@@ -442,6 +467,7 @@ impl Game {
                 self.hud.ping(&self.world, *target);
             }
         }
+        self.stats.observe(&self.world, &self.world.events);
         self.events.append(&mut self.world.events);
         if self.sel.is_some_and(|s| !self.world.ents.contains_key(&s) && !self.world.flags.iter().any(|f| f.id == s)) {
             self.sel = None;

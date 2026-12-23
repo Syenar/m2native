@@ -52,6 +52,7 @@ mod questlog;
 mod saves;
 mod visuals;
 mod sound;
+mod stats;
 mod world;
 
 use std::path::PathBuf;
@@ -110,6 +111,8 @@ struct Opts {
     /// Shots: chat lines (`name:text`, `;`-separated) in the chat panel,
     /// `+` first to show the history with the edit box.
     chat: Option<String>,
+    /// Shots: the end screen (`win` or `lose`) after the ticks.
+    aftermath: Option<bool>,
     /// Shots: be placing this building, the cursor at the screen's centre.
     place: Option<String>,
     /// Shots: every health bar (the `all` mode).
@@ -176,6 +179,7 @@ fn parse() -> Result<Opts> {
         flag: None,
         open: None,
         chat: None,
+        aftermath: None,
         place: None,
         bars: false,
         card: false,
@@ -208,6 +212,7 @@ fn parse() -> Result<Opts> {
             "--flag" => o.flag = Some(args.next().context("--flag KIND")?),
             "--open" => o.open = Some(args.next().context("--open GROUP")?),
             "--chat" => o.chat = Some(args.next().context("--chat LINES")?),
+            "--aftermath" => o.aftermath = Some(args.next().context("--aftermath win|lose")? == "win"),
             "--close-boxes" => o.close_boxes = true,
             "--place" => o.place = Some(args.next().context("--place RAW")?),
             "--bars" => o.bars = true,
@@ -618,7 +623,8 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                     }),
                     Event::MissionEnd { victory } => {
                         println!("mission {}", if victory { "won" } else { "lost" });
-                        game.hud.finish(&gui, &vfs, victory, false)?;
+                        let cols = game.aftermath_columns();
+                        game.hud.finish(&gui, &vfs, victory, &cols, false)?;
                     }
                     _ => {}
                 }
@@ -705,6 +711,13 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             }
             d.refresh(&mut gui, &vfs);
             game.overlay = Some(d);
+        }
+        if let Some(v) = o.aftermath {
+            let cols = game.aftermath_columns();
+            game.hud.finish(&gui, &vfs, v, &cols, false)?;
+            while game.boxes.open() {
+                game.close_box();
+            }
         }
         if let Some(c) = &o.chat {
             let (open, lines) = c.strip_prefix('+').map_or((false, c.as_str()), |l| (true, l));
@@ -1696,7 +1709,8 @@ impl App {
                             if gm.mp.is_none() {
                                 gm.command(Command::Pause(true));
                             }
-                            if let Err(e) = gm.hud.finish(&self.gui, &self.vfs, victory, gm.mp.is_some()) {
+                            let cols = gm.aftermath_columns();
+                            if let Err(e) = gm.hud.finish(&self.gui, &self.vfs, victory, &cols, gm.mp.is_some()) {
                                 eprintln!("aftermath: {e:#}");
                             }
                         }

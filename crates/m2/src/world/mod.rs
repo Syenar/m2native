@@ -472,6 +472,10 @@ pub enum Event {
     /// The script gave a kingdom gold (0x69b030 raises 0x6ad082; the event
     /// log shows `#ui_Log_gold %d` for the player's, 0x5ccca0).
     Gold { kingdom: usize, amount: f32 },
+    /// An entity was killed, by `killer` if known (0x6ad00b for a unit,
+    /// 0x6ad00c for a building: data killer, victim), for the statistics
+    /// (KingdomStatistic 0x676090).
+    Killed { victim: Id, killer: Option<Id> },
     /// LootPickup::Open (0x725f70) opened a chest: sound event 0xd
     /// (chest_opening) through 0x679e30.
     LootOpened(Id),
@@ -1445,6 +1449,7 @@ impl World {
         }
         let obs = std::mem::take(&mut e.obstacles);
         self.events.push(Event::Died(id));
+        self.events.push(Event::Killed { victim: id, killer });
         // The flags pay before the killer loots: the attack pool takes the
         // target's gold with it (0x5984e0).
         self.flag_target_died(id);
