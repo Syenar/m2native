@@ -375,6 +375,31 @@ and xrefs ev_fd209854bf65fb71f32ad39f9cb5ea922cd2690cd5203c147d5082fb35c59668,
 ev_fb3e4ca9140a27584dccc2f31cbf5d406769b8890cea4543916714e6ee5311a8
 (0x8bbd90, 0x872720).
 
+### Tutorial clips in message boxes
+
+A script `Message box` may name a `{Video "11_hire_hero_05"}` (five uses,
+all in `11_tutorial.mi`). SC_MessageBox (0x6ea810) then passes the video
+name in the picture's place, with a flag set when it is a video (the
+picture otherwise comes from `picture` through 0x401c10 / 0x453e30), to
+the GAME_MSG queue 0x5de410 [O]. 0x5df660, filling the window, gives the
+name the `ogg` extension (0x74dc50) and drops the video (flag and name
+cleared) when `xRepository::Exist` says the file is missing; otherwise it
+finds `PANEL_video` and plays the clip there through 0x639fb0 with loop 1
+[O]. Before that it calls 0x4daa60(0) once when a byte of the window
+object is set [unconfirmed: what it does].
+
+Port: the script puts `video:<name>` in the box's picture slot
+(`world::VIDEO_PICTURE`, so a saved box keeps it without a layout change);
+`msgbox::MsgBoxes` opens `video/window_video/<name>.ogg` looped, muted
+[I: the clips' sound], advances it every frame and draws its picture over
+`PANEL_video` under the key `msgbox_video`. Test:
+`install_tutorial_box_plays_its_clip`. The real game's box was not
+grabbed with a clip playing.
+
+REA evidence: exe-decomp 0x6ea810.c (`param_4` the video: empty → picture
+lookup; `local_9c` = video empty), 0x5df660.c (`"ogg"`, `Exist`,
+`"PANEL_video"`, `FUN_00639fb0(.., 1)`).
+
 ### VideoPlayList
 
 The playlist class has these parts:
@@ -592,6 +617,8 @@ video-oracle "<install>\rk_theora.dll" <movie.ogg>...
   game, which must not be started for this work. The DirectSound clock
   (play position, 0.3 s buffer) is left to the host through
   `Player::set_clock`.
+- Intermission movies between campaign levels: not traced (the intro,
+  the map background and the outros play, see play.md).
 - How campaign intros, outros and the map background are started was not
   traced past Campaign::Load. 0x63a570, which plays a movie inside a named
   GUI control, has no direct callers and is probably reached from script.

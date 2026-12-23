@@ -106,3 +106,37 @@ were; 12 differences remain (below).
 * `m2 --shot ... --camera X,Y,Z,YAW,PITCH,DIST` sets the camera after the
   start position and prints the camera, castle and door.
 * `m2tool ui tree` with `M2_UI_ALL_PROPS=1` prints every property.
+
+## Round 2: units, doors, message boxes
+
+A second hidden copy (pid 44828; `start.ps1 -Multi`, `background.js`,
+`grab.js`, `statewatch.js`, `startmission.js`, `unpause.js`, `exec.js`)
+ran single_01 with three `hero_warrior` spawned; grabs
+`m2oracle-44828-start_units.png`, `-start_units2.png`, `-clear1.png`
+(3840x2160, kept in `target/oracle-recordings`). The port's frames came
+from `m2 --shot ... --map single_01 --ticks 300 --close-boxes` at the same
+size. The real camera logged pitch 0.6000 there (0.7600 in the first
+round's start), the same yaw, fov, distance and target x/y.
+
+* **Unit shadows** [R]: the real tax collector throws a soft shadow on the
+  ground. The port drew none: only static draws went into the shadow map.
+  Fixed: dynamic draws with the caster flag cast (render/shadows.md "Port
+  notes"); heroes, rats and peasants now shadow the ground in the port's
+  frames.
+* **Door sounds** [R]: 40 of the 42 `misc/door_open` / `misc/door_close`
+  sounds of the sound recording (`m2oracle-59236-sound.jsonl`) sit on a
+  door bone the port now computes (x and y to 1 mm; z 4-5 cm high, the
+  same offset as the castle's door_p in the first round); see audio.md
+  "Doors".
+* **Brightness under the advisor's box** [R]: the real ground averages
+  (68, 65, 30) in the lower right quarter, the port's (136, 132, 59). The
+  advisor's message box stayed open in all three real grabs (`dikey 0x1c`
+  did not close it in this run), and the real game dims the scene under
+  its windows (first round), so this is not yet a colour difference;
+  regrab with the box closed.
+* The mage guild's roof is player blue in the real game and grey in the
+  port (first round's open item, unchanged).
+
+Counts this round: 2 scenes; 1 difference fixed (unit shadows); 1 sound
+check matched (40 of 42 door positions); 1 comparison left open
+(brightness, box not closed).

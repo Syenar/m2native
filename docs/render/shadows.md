@@ -211,6 +211,15 @@ facts (`shadow/receive.inc`), not RE.
 
 ## Port notes
 
+* Units and other dynamic draws (missiles, buildings raised in play, linked gear) cast:
+  the selection's `ePyramid::FindShadow` walks every entity of the spatial index
+  (scene-decomp 0x1009fdf0) with no static-only test [O], and a unit model's primitives keep
+  the caster flag on casting layers like any map entity. The port keeps no box for a
+  dynamic draw, so its centre must lie inside the main frustum grown by 4 m and within the
+  haze radius [I: the margin]. The real game's frames show a soft shadow under a tax
+  collector at the start of single_01 [R: grab `m2oracle-44828-start_units.png`, kept in
+  `target/oracle-recordings`].
+
 * `shadow::fit` normalises the sun, and for type 1 without casting volumes uses the point
   depth range (the original divides by garbage).
 * GPU: Depth32Float map cleared to 1, Less with writes, no depth bias, main-pass cull,
