@@ -988,6 +988,8 @@ rogue), rats, greater rats, ratmen, skeletons, guards and buildings:
   random blocks from the recording, cache block zero).
 - 342 hits by guards and tower guards and 31 hits on heroes differ by the cache block
   (guards' dps is base + 1, heroes' defence includes items); the cache is not recorded.
+  `oracle_items.rs` replays the same files with each unit's def items in the cache
+  (gameplay.md §7.5): 1873 of 1895 hits match; the 22 others lack a recorded random block.
 - 1328 AddExperience calls (level, experience, level ups) and 80 SetMax calls bit for
   bit; 23 of the SetMax arguments are the hero maxHealth formula at the new level.
 - 23020 Health::SetValue calls (clamp) bit for bit.
@@ -998,15 +1000,16 @@ rogue), rats, greater rats, ratmen, skeletons, guards and buildings:
   zero [I]), Level (def `Level` block), perks, per-action cooldowns, the swing in
   progress, and `can_attack` for buildings.
 - A fight chooses the action like 0x52bbc0 (score 0x4a2670, strictly highest from -0.5)
-  among harm actions that target enemies, are off cooldown, within `minUnitLevel`, cost
-  no mana [I] and are in reach (h2hDa / dstDa edge to edge). The clip of the action's
+  among harm actions that target enemies, are off cooldown, within `minUnitLevel`, whose
+  mana cost the unit's Mana holds (0x4a2190, gameplay.md §6.19) and are in reach (h2hDa / dstDa edge to edge). The clip of the action's
   FSM tag (`action_effects.xml` `animation`) times the hit at its first `ATTACK` frame
   and frees the unit at its end, so the cadence is the clip [I: AI latency not added].
 - Ranged actions fly a missile at `missile_velocity` and apply the hit on landing.
 - ComputeHit/ApplyHit as above with `m2LevelUpSpeed` 6; level ups re-read the RPG blocks
   and SetMax keeping the ratio (`Event::LevelUp`). AddPerk effects start perks;
   periodic HealthChange blocks tick per period [I first tick one period in]; Skill and
-  Resistance blocks fill the cache.
+  Resistance blocks are added to the items' cache block (gameplay.md §7.5.1), and the
+  worn weapon's timeDiff divides the raw damage.
 - Sensor radius is the def's `m2sensor` ViewRadius. Heroes in GoSafetyBuilding stay
   inside until healed, healing at the shops' rest `Healing time` rate.
 - Annihilation quests ("All tagged", e.g. single_01 `destroy_roug_houses`) are won when
@@ -1015,8 +1018,8 @@ rogue), rats, greater rats, ratmen, skeletons, guards and buildings:
 ### 4.11 Open combat questions
 
 - [I] Target choice in the port is the nearest attackable enemy, not the allure order.
-- [U] The random stat block draw at spawn; the cache block from items, castle upgrades
-  and guard bonuses.
+- [U] The random stat block draw at spawn. (The cache block from items and guard bonuses:
+  gameplay.md §7.5, recording-checked.)
 - [U] Mana use by actions (actions with a mana cost are not chosen in the port).
 - [U] The ruin model of destroyed map buildings (the static scene keeps drawing them).
 

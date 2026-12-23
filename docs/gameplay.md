@@ -1416,6 +1416,8 @@ REA evidence (§5.4): exe-decomp 0x596cc0.c, 0x450180.c, 0x450350.c, 0x4504a0.c,
 
 ### 5.5 Purchases [O]
 
+What a hero buys in a given shop and how the item reaches its inventory: §7.5.3.
+
 `Game::AI::Purchaser` (vt 0x892350, ctor 0x4fae70, loader 0x4fa780) sits in HeroBehaviour+0x90 (ctor 0x4e6cd0). That HeroBehaviour vt14 returns it is [unconfirmed]. Its arrays have 21 slots; slot 20 means "none".
 
 | Offset | Array | Meaning |
@@ -1846,7 +1848,8 @@ most 5 slots. In the install, 97 defs have an Upgrades node: 61 are empty, 17 ha
 - Peasants then build the building up to the new max (state 4 -> 0).
 - **Built** 0x53b720 (from completion 0x544420): if current-1 >= 0, slot[current-1] is
   applied (0x53b2e0): TreasuresGenerator money (0x724880(0, money)), ActionManager add_action
-  (0x70d110) and remove_action (0x70c900). [O]
+  (0x70d110) and remove_action (0x70c900). [O] The world applies it when construction
+  completes (§7.5.5).
 - **Announce** 0x53af10 (infrequent slot 1 of vt 0x896d54): once the building is Ready, it
   sets announced = 1, raises event 0x6ad114 {building, level} and unsubscribes
   (0x48f100). [O]
@@ -2684,11 +2687,12 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
   `ev_eb61d72285c219be573170ce602397c06fe345feeba69dea51d41b18b08a1496`; callers of 0x480b00
   `ev_01298bf06fbb25984709089fecb4ddd688715986ccea4a627ed623c90c5f4825`; search_strings
   `ev_7ca82a7f99d4e3b5145829dbc0927d1e6d7c886b08857b3fd696f647458d12fd`.
-* `D` = REA decompile-all output only (not re-confirmed by a live call:
-  the shared REA session was on another module): CanInvent 0x642170,
-  Laboratory quant 0x642b50, Inventor 0x478300 (ported in §6.18),
+* `E7` = batch_decompile `ev_ac6fc5c3aa731ed2b657a99eb8177054afe1a2e5177224ab63f11d8c7846d1d0`
+  (summary view `ev_fb2d0556dcac89d86a702e3de6a5dac1606a02a4f925ba4699764b130c483b63`):
+  CanInvent 0x642170, Laboratory quant 0x642b50, Inventor 0x478300,
   InventUserAction 0x635000, CanUse 0x4a2780, PointSpellWand 0x6582a0,
-  area gather 0x482050.
+  area gather 0x482050 (it goes through a scene spatial index, 0x482500 /
+  0x4827c0, so the radius test itself stays [U]).
 
 #### Spell data (`gamedata/magic/spells.xml`)
 * Loader 0x4dce60 reads `/gameData/magic/spells.xml` into a
@@ -2712,9 +2716,9 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
   25-50 ×3, 50-100 ×5, 100-150 ×7, 150-200 ×9, 200-250 ×10, 250-10000 ×15).
 
 #### Casting
-1. **Wand** (PointSpellWand 0x6582a0 [D]): a point spell snaps to the
+1. **Wand** (PointSpellWand 0x6582a0 [O E7]): a point spell snaps to the
    entity under the cursor when it passes the filter; an area spell
-   (0x482050 [D]) gathers what passes within `area` ([U] 2-D distance,
+   (0x482050 [O E7]) gathers what passes within `area` ([U] 2-D distance,
    inclusive). The wand casts only when can-cast passes and the cooldown
    fraction is below 1.19e-7 [O E1 0x65bc90].
 2. **Can-cast** 0x480a00 [O E1]: a summon needs a placeable point
@@ -2763,16 +2767,18 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
    Spell icons use the `BUT_<icon>` textures [I].
 
 #### Research in the world
-* `InventAction` (InventUserAction 0x635000 [D]) / `CheckInventionAction`:
+* `InventAction` (InventUserAction 0x635000 [O E7]) / `CheckInventionAction`:
   the button is hidden unless the building's shop sells the invention
   (shops.set `inventions`), and hidden once invented [I]; active when
-  CanInvent 0x642170 [D] passes (not invented, not in progress, price in
+  CanInvent 0x642170 [O E7] passes (not invented, not in progress, price in
   the treasury, parents invented, `Building Level <= upgrade + 1`). The
   price (`Cost money`) is paid at the order [I]; the front of the
-  building's queue steps by Inventor 0x478300 [D] each quant and, at 1,
-  the invention counts for the kingdom (Laboratory quant 0x642b50 [D],
-  event 0x6ad168). [I] Inventions are per kingdom, not per laboratory; a
-  destroyed building's queue is dropped.
+  building's queue steps by Inventor 0x478300 [O E7] each quant and, at 1,
+  the invention counts for the kingdom (Laboratory quant 0x642b50 [O E7],
+  event 0x6ad168): it goes into `World::inventions` through
+  `World::invent`, the one set that unlocks spells, shop items (§7.5) and
+  `{invention}` prerequisites. [I] Inventions are per kingdom, not per
+  laboratory; a destroyed building's queue is dropped.
 * Prerequisites `{invention X}` (build, hire) now need the invention.
 
 #### Hero mana (Game::Mana, vt 0x89af5c)
@@ -2784,11 +2790,16 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
 * Regeneration (notify 9 in 0x569630 → 0x442fe0 [O E1]): `+dt` per quant
   while below the maximum (0x4a3cd0), when the flag at `the_exref+0x504`
   is set ([U] what sets it; the port takes it as on).
-* CanUse 0x4a2780 [D] → 0x4a2190 [O E1]: an action with a mana cost above
+* CanUse 0x4a2780 [O E7] → 0x4a2190 [O E1]: an action with a mana cost above
   1e-6 needs a Mana extender with `cost <= value`. Execute 0x4a3820 [O E1]
   spends the cost (0x4a4640 with `-cost`) before setting the cooldown.
   The port now lets units pick harmful actions with a mana cost and
   spends it when the swing starts; perk `ManaChange` blocks change mana.
+* Spending mana raises the mana event (0x6ad121) for the hero's mana
+  reflex (0x569360, below `mana_min_percent` it drinks a ManaPotion). A
+  ManaPotion sets mana to `((cur / max) * 100 + effect) * max * 0.01`
+  ([I] the HealthPotion rule 0x6506e0 on the Mana bounds; the ManaPotion
+  use was not traced).
 * Not done: buff and heal actions (the port's fights pick harmful
   actions only), invention-gated hero abilities bought at guilds
   (`CommodityAction`), resurrection (`resurrect_if_can`), spell effects
@@ -3292,6 +3303,141 @@ is kept through resurrection (cards are not touched by 0x5a5e40); the
 exact shape of `_IntersectMain` (sphere vs entity bounds); 0x598480.
 
 REA evidence (7.4): exe-decomp 0x656320.c, 0x6563a0.c (event 0x6ad07f), 0x6560a0.c, 0x656080.c, 0x477bb0.c, 0x477be0.c, 0x477d80.c (tag +0xfc, 1e-05), 0x656860.c / 0x656820.c (+0x40564 deadline, +0x40568 percent; asm ev_36db8aaeb716196a81f94a22ea90f14c88b118fd5199c97c803736514614e51b: unsigned `jc`, clock pointer 0x87d090), 0x677940.c, 0x677a90.c (scene +0x504, +0x10 day, +0x14 deadline, event 0x6ad085), 0x677990.c, 0x724dd0.c (entity +0xb4 bit 0x100), 0x724c00.c, 0x724bd0.c, 0x724ab0.c (`v + b*v*0.01`), 0x4e8d70.c, 0x4e30b0.c, 0x597000.c, 0x5970f0.c, 0x597280.c, 0x5984e0.c (stride 0x38, _ftol2, tower_guard 0x572280), 0x414dc0.c (`%100`, `% m2ChestRandomGold` 0xa0ee28), 0x564720.c, 0x5a5380.c (map end +0x4b8, Level +0x1c or 1), 0x5a5e40.c, 0x55cc20.c, 0x55cd20.c, 0x55cde0.c. Defaults: m2LongDay ev_f64ae3bd1a2ecc97bd6a3f8778f781884b10ad12ec9ae452df0c24fc222f2757 (20.0 at 0x88d8a8 ev_ef0d26b4cec27cbef3d39b7f3d13972105a61dd61aa75625075d32e313bd0acc), PercentTreasuresForDie ev_fe7f21cf19f6f1af3b17bb5f63771eeea26e6c84fb2698144adfc3e0432eac91, Radius_PresentPrize ev_c9c69c3310a68d386074f3afc0e3ea7befbe588831fc363ed116c3b9e1e110e2, ChestRandomGold (int 0) ev_838eb09cacb87837608705bd549fc6a434e66a5cdab13331c94459097bad4388, observer timings ev_6e97dc7f064c60ea709c5f08069fe7eaaa25f7b6dfdc3f3265bd6c9a67e81410, ev_2024401865733e585c2f22d12f79c826aea86d4685cf5d1e4df0f7dcc49b0b56, ev_3a111405e422eaaf592710f051d944fe92cf7a8fb90fdad5ebf551c26997122d, ev_09f077adedb1f5109f9aeeb76cec708dcc33b0e0679211414bb7e44b2f3ba5d1, TempleZone 60 ev_ef912e693e7e8d0d25fb953dc1fec6a82b3f2ff573fb396298abcd61c30794a2 / ev_3e0841fd55463e3fffc6847bb5108ea66d2a37dc22cbf2d543d8ab38e132b101. Vtables: CaravanBehaviour slot 21 = 0x4e8d70 ev_1a17ef6b8fef2599bf9bf0303d863e0db40e865b00a24628ef7338a2146be9e5; TreasuresGenerator ev_c1c0e8f95d7b01385e75ffb3ccdbda2326de38a7b0ce9795e0c743726f743c26 (DDA 0x724e20 slot 2; reader 0x7249d0 called from 0x725090); TreasureKeeperExtender ev_62292d330944254d412360efb23a4608d02f9f5d9d0cb556f03df0de3b075267 (reader 0x7253a0 called from 0x725790); LootPickup ev_4ca8454f8765c83ac68d3c8f60cffe1981933d142c08d069fa0fe56e1d70e531; EntityPrimeCost ev_72f69484e9772777b4c19485abadfa28ef4aa183bba2928fd5f81c40a1151997 (DDA 0x56f150 slot 2; reader 0x56f0d0 called from 0x56f320); GraveManager ev_11d0810027e4d2262abcb8cc7f64403651faf623bcd54d1a49338bd04b66e7db, handler xrefs ev_d9a08c9b94a284b901889bb14c59dea22c1279d741d982f2b873940071ffc8c5; TradepostsObserver ev_516ed3227902b003360856b1abe4415989528982e3b160e0b09185c7bd1422af, handler xrefs ev_8db2b45558200885a31564bedf969a915854e4913b3b47cc26be3e418d0cbf31; console atoms ev_cf792c57a36aa6785529b9aa3b6593a4bd54632d792afc9be26e03325ed78ef8.
+
+### 7.5 Items, inventories and their bonuses
+
+Code: `m2_game::items` (data and rules), `crates/m2/src/world/items.rs` (purchases, potions,
+research gate, upgrade bonuses), `Fighter::{items, item_cache, active}` in `fight.rs`.
+Labels: **[O]** observed in a live REA call (evidence id given), **[R]** checked against a
+recording of the real game, **[I]** inferred, **[U]** not traced. Addresses are Majesty2.exe
+VAs; every evidence id below is a live `procedure_pseudo_code` / `xrefs` / `list_documents`
+call on Majesty2.exe (sha256 76655838…).
+
+#### 7.5.1 The cache block
+- `Game::M2Inventory` (ctor 0x6489d0) registers ten event handlers on its owner; all go to
+  0x647e60, which writes the RPG *cache* block: str 0x6ad09a, agi 0x6ad09e, int 0x6ad0a2,
+  sta 0x6ad0a6, maxHealth 0x6ad0aa, maxMana 0x6ad0ae and `dps[ch]` 0x6ad0b7, `defence[ch]`
+  0x6ad0bc (data `{f32 v, i32 channel}`) are added, `cache = f32(cache + v)`; movement
+  0x6ad0b2 and frequencyFactor 0x6ad0c0 are multiplied, `cache = f32(cache * v)`. [O ctor
+  ev_1c3975b0e848e743c18fce7b5c71f5c6a3a56b7fc5395fe060388ec0e843be8f, handler
+  ev_00419e78385a0d5c4f079a3d7a90398741c9ceba0762d0d9b116c7a0a08ce11a]
+- AddItem 0x6483c0 (at most 80 items of a kind) calls the item's vt+0x4c; when that is false,
+  0x646710 sends each **non-zero** field of the item's EffectorParams (InventoryItem +0x14,
+  ctor 0x646350) as the event above, in block order, then vt+0x44. RemoveItem 0x648640 is
+  the mirror: 0x646bb0 sends `-v` for the additive fields and `f32(1 / v)` for movement and
+  frequencyFactor. [O 0x646710 ev_77c714116c807bad0940e698b0717be087a164a11d44a4e290e8a1d5d6abb750,
+  0x646bb0 ev_05330186d3d3b239cf4beca12797460227a5fa07ae2db760d9556a6bb7a7754c] (`items::apply`)
+- The world keeps `item_cache` (the items' sum from a neutral block, movement and ff 1) and
+  folds the perks' Skill/Resistance blocks on top of it each quant (`Fighter::refresh_cache`).
+  Both reach the same cache in the game, in time order; for the shipped data (integer item
+  values) the sum is the same. [I]
+- No item in the install has a non-zero maxHealth, maxMana, movement, stat or
+  frequencyFactor field (checked over all six `unit_decour.xml` copies), so items never
+  change the maximum health; only dps and defence move. [O data]
+
+#### 7.5.2 Item data
+- `gamedata/units/unit_decour.xml` (binary TXML, six mounted copies): `Weapons/WeaponGroup
+  {name}/Weapon {name, cost, timeDiff, missile, gunsCount, Params}` and `Units/Unit {class,
+  UseableWeapons {weapongroup}, Armour/Set {grade, cost, item, Params}, Upgrades/Item}`.
+  `Params` is an rpg_params block (loader 0x451700, keys `dps_hth`, `defence_range`...). The
+  per-class loader 0x712b20 looks the class up or inserts it (0x716220), then reads
+  UseableWeapons 0x712310, Armour 0x712530 -> Set 0x712250 (map keyed by grade) and Upgrades
+  0x712610 [O 0x712b20 ev_22f739dfccf457e78125ae4651500589079cd402045015b9b9ca9697b8ed1ffe, 0x712250
+  ev_65103a950a0341d056a27ce6c4aa6e3cafc108b588fd130d23552379d12a8803]. The copies are merged in mount order, a later class record extending and a
+  later grade replacing the earlier one [O loader shape; R]: copy 0 gives hero_warrior grade
+  0 `defence_hth 0`, copy 1 gives 20, and the recorded damage on a warrior needs 20.
+  Weapons are keyed by name the same way [I].
+- Weapon ctor 0x58e4b0 sets timeDiff (+0x17c) to 1 [decompile-all text only; the live call
+  could not be made while another session held the shared REA target]; all 309 shipped
+  weapons have `timeDiff 1` [O data]. ComputeHit's divisor is `ff * timeDiff`; the port passes
+  the worn weapon's timeDiff. [R: all recorded divisors are 1]
+- Def inventories: `{"m2inventory" {allItems {"Weapon" {weapon_name n}} {"Armour" {type class
+  grade}}}}` (238 includes: 142 Weapon, 49 Armour, nothing else). The **guard bonuses** are
+  these items: `guard` wears `sitizen_guard_halberd_01` (dps_hth 1), `tower_guard`
+  `tower_bow` (dps_range 8). [O data; R]
+- Bottles: `set/inventory/bottles.set` (`bottle_type` HealthPotion/ManaPotion, `editorname`,
+  item `cost`, `effect`; HealthPotion reader 0x6504b0, effect at +0x110). Elixirs, artefacts
+  and enchants (`unit_elixirs.xml`, `unit_artefacts.xml`, `unit_enchants.xml`) name perks;
+  the port does not carry them. [O data]
+
+#### 7.5.3 Buying (hero purchases)
+- **Choice** 0x4fbf00(hero, shop) [O ev_b5873e90961d3e1389720479268512501ac48e52205e5535e9ae434e7867cafd]:
+  nothing with an empty purse (0x718260 <= 0); else the Purchaser's needs (§5.5) in order,
+  skipping type 0 (money); per type the shop's commodity list of its category (0x58bfe0
+  [O ev_0a57b388eddc6022de5d68cd49a0be5863a32d03194c1e9bd4a76a0975337092], refilled by 0x58a000 with the offers whose vt+0x30 availability passes
+  [O ev_de7abb2a4c3eba13565f9f7451ec1b749fdc42554e3734eabea091941fe63d19]):
+  - armour (category 10): offers whose armour class equals the hero's entity name, priced by
+    GetCost 0x4484d0 (the decour grade cost via 0x64a4c0
+    [O ev_473f12e32225e13a12d9fadb9276ab3b99c127a5fabe2faff313aeba86519365]), dearer than
+    the worn armour's value (0x4fb2b0) and within the purse;
+  - weapon (7): offers the hero's class can wield (0x7129d0: the weapon is in one of the
+    class's usable groups [O ev_6a2232e8649cc91fe1a628cd1ca943e7e0df2a1657547476abbe17835c4d1a59]),
+    priced by GetCost 0x43fca0 (decour `cost`
+    [O ev_e8a0d3a872454e9a377e32dc9aa0b17c51584d6a83354402219fa857b755f3e6]), dearer than
+    the worn weapon (0x4fa9c0) and within the purse;
+  - of those the dearest, ties to the later offer (0x4fad90
+    [O ev_f95be987c9a8303379a722f0ac5e248ec8e2b9460c02b6243c3ec97702093fbe], `pick_upgrade`);
+  - potion_mana (9) / potion_health (10): the first affordable bottle offer whose prototype
+    casts to ManaPotion / HealthPotion;
+  - action, artefact, enchants, elixirs: not modelled in the port [U in the world].
+  The gate 0x431990 on the hero's cash card (resource lists intersect) is taken as true for
+  money [I]. The purchase task targets the nearest own shop where the choice finds
+  something [I: the shop walk order].
+- **Payment**: the hero's purse pays, the seller building's cash machine account 0 (the
+  world's building `gold`) receives the same price (§7.2.3). [O §7.2.3] The production time
+  of the order ("Production time") is not modelled: the item arrives when the visit ends [I].
+- **Delivery** BuyWeaponOrderCallback complete 0x580e30
+  [O ev_970f7f4ff092b6195139e63478f187e03b2f6235dc211e7495e9fd0b29b1dfde; ctor 0x580bf0
+  ev_f2aabc489126ec9b72f5fc1e3758c1bde1e3bfa359aad7897e0f35c792e4277a]: remove the worn
+  Weapon (0x648640 [O ev_d925409b14936b934a6e1d33c0387e8d7ef024fa94c51dc7a94401ca2fe0267a]),
+  remove every Enchant whose type (+0x11c) is not 8 (static), clone the commodity's weapon
+  and AddItem it (0x6483c0 [O ev_bd365409cc3b68fc6e7dc4c92b058167f8090fb16d17f6bb9a9d0b8729c25a28];
+  0x646710 is called from 0x648605 inside it
+  [O ev_430162c396eb254d5e3fba16af05dafa6827c35564b77bd1df27bc609b7bcbfa]), notify 0x59.
+  BuyArmourOrderCallback 0x585290 [O ev_bd7a73a85584221d455a85c4bd4f9a8f47f17e5e8a1e24bf7b755c736811e340;
+  ctor 0x585050 ev_9518fa74cde8a86ca16e601be7ce90932c419d1d6d570853b005bd062a6afd43]: remove
+  the worn Armour, add the new one, notify 0x58 and 0x59. (`items::equip`; the world has no
+  enchants.)
+- **Research gate**: every shipped weapon, armour and potion offer needs an invention
+  (`{invention swords_1}`...). `World::inventions` (per kingdom, saved) answers
+  `prerequisites_met`; research itself belongs to the research module and fills it through
+  `World::invent`. [I: the integration point]
+
+#### 7.5.4 Potions
+- HealthPotion use 0x6506e0 [O ev_efbf4435f155e02c561268277c7f551afe1821fae31e6700920e213dd457c01a]:
+  plays `use_health_potion` at `head_fx_point`, leaves the inventory (0x648640) and calls
+  Health::SetValue 0x56d260 with `((cur / max) * 100 + effect) * max * 0.01` (x87 until the
+  f32 argument). `items::potion_health`. A ManaPotion is drunk by the mana reflex with the same
+  rule on the Mana bounds ([I], `World::drink_mana_potion`, see §6.19).
+
+#### 7.5.5 Upgrade bonuses
+- Built 0x53b720 [O ev_41b237b9f37cd8b96897bcf62375b901fd7f27a8e01aa9d5d046be1894896e33]
+  applies slot[current - 1] with 0x53b2e0
+  [O ev_42a41f3907fd66afd5406c181fd89a57f1825d9253a754761096df9158ecc3f0]: when the
+  building has a TreasuresGenerator, `per_day[0] = f32(per_day[0] + money)` (0x724880
+  [O ev_b322e8680d9a44709316da0775fa1c8cef07cbc1cbf2f289aa5399b70b73d341]); add_action
+  names join the ActionManager (0x70d110), then remove_action names leave it (0x70c900).
+  Shipped: castle money 75 / 150, market 125 / 225; tower_guard adds
+  `tower_guard_imp_attack` and removes `tower_guard_attack`; tradepost adds
+  `tower_guard_attack`. The port appends upgrade-only actions to the def's action list
+  switched off (`DefData::actions_on`) and flips `Fighter::active` when the level is built
+  (`World::upgrade_built`, called from construction). [O; world test
+  `install_upgrades_add_actions_and_income`]
+
+#### 7.5.6 Checked against the real game
+`crates/m2-game/tests/oracle_items.rs` (`M2_COMBAT_RECORDING`) replays the five combat
+recordings with every unit wearing its def items: **1873 hits match raw damage and damage
+bit for bit** (before: 1277), including all 382 guard, guard_veteran and tower_guard hits and
+all 236 hits on armoured heroes. The other 22 hits lack the attacker's random stat block in
+the record. Purchases, potions and upgrade bonuses are REA static only: no recording of a
+purchase exists yet (driving research in a hidden game copy needs the UI action path).
+
+#### 7.5.7 Open questions
+- [U] Elixirs, artefacts and enchants in the world (perks from items; spells/research work).
+- [U] HeroBehaviour's buy cadence and which shop it walks to first (the port takes the nearest
+  own shop with an offer).
+- [I] Weapons merged by name across decour copies (no conflicting weapon in the install).
+- [U] Whether item maxHealth changes would SetMax (no shipped item has one).
 
 ## 8. Runtime recordings
 

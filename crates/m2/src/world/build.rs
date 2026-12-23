@@ -92,8 +92,8 @@ impl World {
     /// The prerequisite chain of 0x4ce5c0 the world can answer. A
     /// `buildings` entry `name_N` needs a finished `name` at level N (level
     /// 1 is the building as bought) [I: the helper is called through a
-    /// vtable, 0x43f030]; `invention` entries need the kingdom to have
-    /// researched them (`world::magic`).
+    /// vtable, 0x43f030]; inventions are looked up in [`World::invented`]
+    /// (research, `world::magic`, fills it).
     pub fn prerequisites_met(&self, k: usize, p: &Prerequisites) -> bool {
         if p.gold.is_some_and(|g| self.treasury(Some(k)) < g) {
             return false;
@@ -281,6 +281,7 @@ impl World {
             e.in_build = false;
             e.hp = e.max_hp;
             e.spawner_on = true;
+            self.upgrade_built(id);
             self.events.push(Event::Built(id));
         }
     }

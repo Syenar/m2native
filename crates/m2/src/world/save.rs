@@ -34,7 +34,7 @@ use super::defs::{DefData, Defs};
 use super::{fight, fog, Ent, Id, World};
 
 /// Version of the state layout; a save of another version is refused.
-pub const STATE_VERSION: u32 = 3;
+pub const STATE_VERSION: u32 = 4;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -84,6 +84,7 @@ struct StateOut<'a> {
     quants: u64,
     fog: &'a Option<fog::WorldFog>,
     flags: &'a Vec<super::build::Flag>,
+    inventions: &'a BTreeMap<usize, std::collections::BTreeSet<String>>,
     magic: &'a super::magic::MagicState,
 }
 
@@ -111,6 +112,7 @@ struct StateIn {
     quants: u64,
     fog: Option<fog::WorldFog>,
     flags: Vec<super::build::Flag>,
+    inventions: BTreeMap<usize, std::collections::BTreeSet<String>>,
     magic: super::magic::MagicState,
 }
 
@@ -155,6 +157,7 @@ impl World {
             quants: self.quants,
             fog: &self.fog,
             flags: &self.flags,
+            inventions: &self.inventions,
             magic: &self.magic,
         };
         postcard::to_allocvec(&out).map_err(|e| anyhow!("save state: {e}"))
@@ -203,6 +206,7 @@ impl World {
         self.quants = s.quants;
         self.fog = s.fog;
         self.flags = s.flags;
+        self.inventions = s.inventions;
         self.magic = s.magic;
         self.events.clear();
         Ok(())

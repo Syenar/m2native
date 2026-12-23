@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use m2_def::{EntityDef, RpgTable};
 use m2_game::combat::{actions_of, level_of, rpg_of, ActionDef, ActionsDb, AttackAnims, PerkDb};
-use m2_sim::combat::{Level, Rpg};
+use m2_game::items::{cache_of, initial_items, Bottles, Decour, Item};
+use m2_game::targets::purchase::Purchaser;
+use m2_sim::combat::{Level, Rpg, Stats};
 use m2_game::behaviour::data::EntityBehaviour;
 use m2_game::economy::income::TreasuresGenerator;
 use m2_sdl::{Node, Value};
@@ -29,11 +31,15 @@ pub struct DefData {
     pub hero: bool,
     /// The def's `Level` block.
     pub level: Level,
-    /// The `ActionManager` actions, resolved in unit_actions.xml.
+    /// The `ActionManager` actions, resolved in unit_actions.xml, then the
+    /// actions an upgrade level adds (`add_action`, ActionManager 0x70d110).
     pub actions: Vec<ActionDef>,
     /// The def has a `Mana` extender (Game::Mana vt 0x89af5c): actions
     /// with a mana cost need one (0x4a2190).
     pub mana: bool,
+    /// Per action: in the ActionManager from the start (the upgrade-only
+    /// ones are off until their level is built).
+    pub actions_on: Vec<bool>,
     /// Attack clips by FSM tag (hit frame and duration).
     pub anims: AttackAnims,
     /// `m2sensor` view radius (metres).
@@ -52,6 +58,12 @@ pub struct DefData {
     pub fog: m2_render::fog::FogDef,
     /// The `Upgrades` extender (levels, their cost and health).
     pub upgrades: Option<m2_game::buildings::upgrades::UpgradesDef>,
+    /// The `m2inventory` start items (weapon, armour).
+    pub items: Vec<Item>,
+    /// Their EffectorParams summed into a cache block (M2Inventory).
+    pub item_cache: Stats,
+    /// The hero's `PurchaseManager` (desired shares per purchase type).
+    pub purchaser: Option<Purchaser>,
 }
 
 impl DefData {
@@ -76,6 +88,10 @@ pub struct Defs {
     cache: HashMap<String, Option<Rc<DefData>>>,
     pub actions: ActionsDb,
     pub perks: Rc<PerkDb>,
+    /// `unit_decour.xml`: weapons, armour grades, usable weapon groups.
+    pub decour: Rc<Decour>,
+    /// `set/inventory/bottles.set`.
+    pub bottles: Rc<Bottles>,
     /// `Healing time` of the shops' `rest` commodity (seconds to heal fully
     /// inside a building; CommodityRest 0x442bd0).
     pub rest_healing_time: f32,
@@ -137,6 +153,8 @@ impl Defs {
             cache: HashMap::new(),
             actions: ActionsDb::load(vfs).unwrap_or_default(),
             perks: Rc::new(PerkDb::load(vfs).unwrap_or_default()),
+            decour: Rc::new(Decour::load(vfs).unwrap_or_default()),
+            bottles: Rc::new(Bottles::load(vfs)),
             rest_healing_time,
         }
     }
@@ -177,7 +195,19 @@ impl Defs {
         });
         let hero = def.classes.iter().any(|c| c.eq_ignore_ascii_case("hero"));
         let level = level_of(&def);
-        let actions: Vec<ActionDef> = actions_of(&def).iter().filter_map(|a| self.actions.get(a).cloned()).collect();
+        let upgrades = def.component("Upgrades").map(m2_game::buildings::upgrades::UpgradesDef::from_node);
+        let mut actions: Vec<ActionDef> = actions_of(&def).iter().filter_map(|a| self.actions.get(a).cloned()).collect();
+        let mut actions_on = vec![true; actions.len()];
+        for name in upgrades.iter().flat_map(|u| u.slots.iter()).flat_map(|s| s.add_action.iter()) {
+            if !actions.iter().any(|a| a.name.eq_ignore_ascii_case(name)) {
+                if let Some(a) = self.actions.get(name) {
+                    actions.push(a.clone());
+                    actions_on.push(false);
+                }
+            }
+        }
+        let items = initial_items(&def);
+        let item_cache = cache_of(&items, &self.decour);
         let anims = if actions.is_empty() { AttackAnims::default() } else { AttackAnims::load(vfs, &def) };
         let view_radius = m2_game::targets::data::sensor(&def).map_or(0.0, |s| s.view_radius);
         let max_health = def.rpg.as_ref().map_or(100.0, |r| rpg_of(r, hero, level.level).max_health()).max(1.0);
@@ -201,7 +231,11 @@ impl Defs {
             door,
             radius,
             fog: m2_render::fog::FogDef::load(vfs, Some(&path)),
-            upgrades: def.component("Upgrades").map(m2_game::buildings::upgrades::UpgradesDef::from_node),
+            upgrades,
+            items,
+            item_cache,
+            purchaser: m2_game::targets::data::purchaser(&def),
+            actions_on,
         })
     }
 }

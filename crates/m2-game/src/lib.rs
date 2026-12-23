@@ -26,6 +26,7 @@ pub mod defs;
 pub mod economy;
 pub mod magic;
 pub mod install;
+pub mod items;
 pub mod mission;
 pub mod passage;
 pub mod sdl;

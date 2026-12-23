@@ -19,6 +19,7 @@ pub mod ai;
 pub mod defs;
 pub mod fog;
 pub mod fight;
+pub mod items;
 pub mod magic;
 pub mod nav;
 pub mod save;
@@ -27,7 +28,7 @@ pub mod spawn;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
@@ -395,11 +396,14 @@ pub struct World {
     pub fog: Option<fog::WorldFog>,
     /// Bounty flags.
     pub flags: Vec<build::Flag>,
+    /// Researched inventions per kingdom (shop prerequisites
+    /// `{invention X}`); research fills it.
+    pub inventions: BTreeMap<usize, BTreeSet<String>>,
     /// The spells (`gamedata/magic/spells.xml`).
     pub spells: Rc<m2_game::magic::SpellDb>,
-    /// The inventions (`gamedata/inventions/inventions.graphml`).
-    pub inventions: Rc<m2_game::buildings::hire::research::InventionDb>,
-    /// Research, inventions done, spell cooldowns and summons.
+    /// The inventions DB (`gamedata/inventions/inventions.graphml`).
+    pub invention_db: Rc<m2_game::buildings::hire::research::InventionDb>,
+    /// Research queues, spell cooldowns and summons.
     pub magic: magic::MagicState,
 }
 
@@ -679,8 +683,9 @@ impl World {
             quants: 0,
             fog,
             flags: Vec::new(),
+            inventions: BTreeMap::new(),
             spells: Rc::new(m2_game::magic::SpellDb::load(&vfs_spells)),
-            inventions: Rc::new(m2_game::buildings::hire::data::load_inventions(&vfs_spells).unwrap_or_default()),
+            invention_db: Rc::new(m2_game::buildings::hire::data::load_inventions(&vfs_spells).unwrap_or_default()),
             magic: magic::MagicState::default(),
         };
         let ids: Vec<Id> = w.ents.keys().copied().collect();
@@ -833,7 +838,7 @@ impl World {
                 self.delete_flag(*flag);
             }
             Command::Invent { building, invention } => {
-                if !self.invent(*building, invention) {
+                if !self.order_research(*building, invention) {
                     self.events.push(Event::Message(format!("cannot research {invention}")));
                 }
             }
@@ -1004,6 +1009,8 @@ impl World {
                     Some(TaskClass::Hero | TaskClass::HeroMonster | TaskClass::SecurityGuardMonster)
                 ) || self.ents[&id].def.has_class("guard");
                 let busy = self.ents[&id].unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.fight.is_some() || t.kind == m2_game::behaviour::ids::TaskKind::AttackEntity);
+                // Event 0x6ad121 (mana lowered) for the mana reflex.
+                let mana_ev = self.ents.get_mut(&id).is_some_and(|e| std::mem::take(&mut e.fighter.mana_dropped));
                 let mut rng = self.rng;
                 {
                     let mut env = ai::UnitEnv { w: self, id };
@@ -1037,6 +1044,9 @@ impl World {
                             // Notify 0x4a from the sensor: an enemy came into sight.
                             b.on_react(Some(ai::eid(e)), &mut cx);
                         }
+                    }
+                    if mana_ev {
+                        b.on_mana_event(&mut cx);
                     }
                     b.on_quant(&mut cx);
                 }
@@ -1179,8 +1189,8 @@ impl World {
             h.u8(e.alive as u8);
             h.u32(e.fighter.mana.to_bits());
         }
-        for (k, l) in self.magic.invented.iter().enumerate() {
-            h.u32(k as u32);
+        for (k, l) in &self.inventions {
+            h.u32(*k as u32);
             h.u32(l.len() as u32);
         }
         for (b, q) in &self.magic.labs {

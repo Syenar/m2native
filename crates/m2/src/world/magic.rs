@@ -32,11 +32,10 @@ pub struct Research {
     pub progress: f32,
 }
 
-/// The magic and research state the tick owns (saved).
+/// The magic and research state the tick owns (saved). The inventions
+/// done are `World::inventions`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MagicState {
-    /// Inventions done, per kingdom, in completion order.
-    pub invented: Vec<Vec<String>>,
     /// Research queues by building; only the front progresses.
     pub labs: BTreeMap<Id, Vec<Research>>,
     /// Spell cooldowns per kingdom (the CulldownManager is per scene, run
@@ -65,10 +64,6 @@ fn d2(a: V2, b: V2) -> f32 {
 impl World {
     // ------------------------------------------------------------ research
 
-    pub fn invented(&self, k: usize, name: &str) -> bool {
-        self.magic.invented.get(k).is_some_and(|l| l.iter().any(|i| i.eq_ignore_ascii_case(name)))
-    }
-
     fn in_research(&self, k: usize, name: &str) -> bool {
         self.magic.labs.iter().any(|(b, q)| self.ents.get(b).is_some_and(|e| e.kingdom == Some(k)) && q.iter().any(|r| r.invention.eq_ignore_ascii_case(name)))
     }
@@ -82,19 +77,19 @@ impl World {
         let Some(b) = self.ents.get(&building).filter(|b| b.alive) else { return OfferState::HIDDEN };
         let Some(k) = b.kingdom else { return OfferState::HIDDEN };
         let sold = self.seller_commodity(building, CommodityType::Inventions, |c| matches!(&c.kind, CommodityKind::Invention { invention, .. } if invention.eq_ignore_ascii_case(name)));
-        let Some(i) = self.inventions.find(name) else { return OfferState::HIDDEN };
+        let Some(i) = self.invention_db.find(name) else { return OfferState::HIDDEN };
         if sold.is_none() || self.invented(k, name) {
             return OfferState::HIDDEN;
         }
-        let info = &self.inventions.items[i];
-        let parents = self.inventions.parents[i].iter().all(|&p| self.invented(k, &self.inventions.items[p].name));
+        let info = &self.invention_db.items[i];
+        let parents = self.invention_db.parents[i].iter().all(|&p| self.invented(k, &self.invention_db.items[p].name));
         let level = info.building_level as i64 <= b.upgrade.unwrap_or(0) + 1;
         let ok = !b.in_build && !self.in_research(k, name) && self.treasury(Some(k)) >= info.price && parents && level;
         OfferState { offer: if ok { Offer::Active } else { Offer::Inactive }, cost: Some(info.price) }
     }
 
     /// InventAction: pay the price and queue the research at the building.
-    pub fn invent(&mut self, building: Id, name: &str) -> bool {
+    pub fn order_research(&mut self, building: Id, name: &str) -> bool {
         let st = self.invent_offer(building, name);
         if st.offer != Offer::Active {
             return false;
@@ -103,8 +98,8 @@ impl World {
         if self.kingdoms.list[k].add(Treasure::Money, -st.cost.unwrap_or(0.0)).is_err() {
             return false;
         }
-        let i = self.inventions.find(name).unwrap();
-        let name = self.inventions.items[i].name.clone();
+        let i = self.invention_db.find(name).unwrap();
+        let name = self.invention_db.items[i].name.clone();
         self.magic.labs.entry(building).or_default().push(Research { invention: name, progress: 0.0 });
         true
     }
@@ -127,7 +122,7 @@ impl World {
                 self.magic.labs.remove(&b);
                 continue;
             };
-            let time = self.inventions.find(&f.invention).map_or(0.0, |i| self.inventions.items[i].time);
+            let time = self.invention_db.find(&f.invention).map_or(0.0, |i| self.invention_db.items[i].time);
             f.progress = inventor_step(f.progress, delta, time);
             if f.progress < 1.0 {
                 continue;
@@ -136,11 +131,10 @@ impl World {
             if q.is_empty() {
                 self.magic.labs.remove(&b);
             }
+            // One set of inventions drives spells, shop items and
+            // prerequisites (`World::invent`, `world::items`).
             if let Some(k) = k {
-                if self.magic.invented.len() <= k {
-                    self.magic.invented.resize(k + 1, Vec::new());
-                }
-                self.magic.invented[k].push(done.invention.clone());
+                self.invent(k, &done.invention);
             }
             self.events.push(Event::Invented { name: done.invention, building: b });
         }
