@@ -112,6 +112,38 @@ other windows.
     command; `m2SetGameSpeed 4` speeds the hidden game up, and
     `m2CheatMoneyGenaratorMulti "player" 50 100000` sets a 50 % income bonus.
 
+  * `grab.js` dumps the back buffer to PNG. It hooks render.dll
+    `xRender::eScreen::Present` (export 0x10056c20) and every 5 frames reads
+    `<tmp>/m2oracle-<pid>-grab.txt`; each new line is one grab: a bare name
+    goes to `<tmp>/m2oracle-<pid>-<name>.png`, a path is used as is. The copy
+    is GetBackBuffer, then a system-memory surface filled by
+    GetRenderTargetData (device vtable +0x80; resolved through a render
+    target first when multisampled), LockRect, and a PNG written in JS. A
+    3840x2160 grab takes 13-19 s; log in `m2oracle-<pid>-grab.log`.
+  * `exec.js` command lines beyond console commands: `shot NAME` (queue a
+    grab), `gui ACTION` (`m2ExecuteGUIAction`: `QuestlogOpenAction`,
+    `IngameOpenOptionsAction`, `SelectMyCastleAction`,
+    `FocusCameraOnSelectionAction`, ...), `castlehp F` (the player's castle
+    health through Health::SetValue 0x56d260), `exp RAW X` (AddExperience
+    0x56a460 on living units of a raw id), `select RAW [K]`, `event 0xID`
+    (send a base.dll event; `event 0x6ad1a4` is the loading screen's Start),
+    `dikey CODE` (a DirectInput key down/up through ui.dll
+    `xUi::xInput::eEvent::Process`: `dikey 0x1c` is Enter, which closes the
+    advisor's message boxes; posted window messages do not reach the game,
+    which reads DirectInput), `cam` (log `xRender::cameraPerspective`:
+    pitch +0xc, yaw +0x10, fov +0x14, distance +0x18, target +0x2c, eye
+    +0x3c). Unload and load `exec.js` again to run a new commands file.
+    `click`/`key` (posted messages) and `callv` stay for reference; they do
+    not work. `select` still faults (selection control 0x574a50).
+  * `closebox.js` marks the script's message box atom closed (0x6ea810);
+    the GUI box stays on screen, so prefer `dikey 0x1c`.
+
+Mission start for screenshots: `start.ps1 -Multi`, attach REA Frida, load
+`background.js`, `grab.js`, `statewatch.js`; at the main menu
+`startmission.js`; on GameStateLevel unload it, load `unpause.js` and
+`exec.js` with `event 0x6ad1a4`, then `dikey 0x1c` three or four times about
+200 frames apart. The scenes compared so far are in `docs/visual-compare.md`.
+
 Scripts log to files in the temp folder (`m2oracle-*.log`, `*.jsonl`).
 Calls into the game run from the main thread's message loop (`GetMessageA`
 is pumped once per frame), never from inside the scene clock step.

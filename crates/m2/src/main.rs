@@ -11,7 +11,7 @@
 //! ```text
 //! m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]
 //! m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]
-//!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y]] [--menu NAME] [--size WxH]
+//!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo]] [--menu NAME] [--size WxH]
 //! m2 --map NAME --ticks N --headless      (the world tick alone; prints its state hash and explored share)
 //! ```
 //!
@@ -63,7 +63,7 @@ use painter::UiPainter;
 use world::{Command, Event};
 
 const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]\n       \
-                     m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y]] [--menu NAME] [--size WxH]\n       \
+                     m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo]] [--menu NAME] [--size WxH]\n       \
                      m2 --map NAME --ticks N --headless";
 
 struct Opts {
@@ -98,6 +98,9 @@ struct Opts {
     card: bool,
     /// Shots: the cursor here (tool tips, hint panel).
     cursor: Option<(i32, i32)>,
+    /// `--camera`: target x, y, z, yaw, pitch, distance (eCamera fields as
+    /// the original's `cameraPerspective` holds them), for frame comparison.
+    camera: Option<[f32; 6]>,
 }
 
 fn parse() -> Result<Opts> {
@@ -123,6 +126,7 @@ fn parse() -> Result<Opts> {
         bars: false,
         card: false,
         cursor: None,
+        camera: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -145,6 +149,11 @@ fn parse() -> Result<Opts> {
                 let s = args.next().context("--cursor X,Y")?;
                 let (x, y) = s.split_once(',').context("--cursor X,Y")?;
                 o.cursor = Some((x.parse()?, y.parse()?));
+            }
+            "--camera" => {
+                let s = args.next().context("--camera X,Y,Z,YAW,PITCH,DIST")?;
+                let v: Vec<f32> = s.split(',').map(|t| t.trim().parse()).collect::<Result<_, _>>().context("--camera X,Y,Z,YAW,PITCH,DIST")?;
+                o.camera = Some(v.try_into().map_err(|_| anyhow::anyhow!("--camera takes six numbers"))?);
             }
             "--seed" => o.seed = args.next().context("--seed N")?.parse()?,
             "--size" => {
@@ -477,7 +486,18 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             c.cfg.distance_min = c.cfg.distance_min.min(d);
             c.distance = d;
         }
+        {
+            let c = &game.cam.cam;
+            println!("camera: target {:.4},{:.4},{:.4} yaw {:.4} pitch {:.4} distance {:.4} eye {:?}; castle and door {:?}", c.target.x, c.target.y, c.target.z, c.yaw, c.pitch, c.distance, c.eye(), game.scene.castle);
+        }
         game.cam.update(&game.scene, 50.0);
+        if let Some([x, y, z, yaw, pitch, d]) = o.camera {
+            let c = &mut game.cam.cam;
+            c.target = glam::Vec3::new(x, y, z);
+            c.yaw = yaw;
+            c.pitch = pitch;
+            c.distance = d;
+        }
         // `--menu` over a mission: one of the in-game windows.
         if !o.menu.eq_ignore_ascii_case("MENU_MAIN") {
             let mut d = Dialog::open(&gui, &vfs, &o.menu, Dialog::kind_of(&o.menu), (w as i32, h as i32))?;

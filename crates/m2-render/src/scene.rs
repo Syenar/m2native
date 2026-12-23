@@ -16,7 +16,7 @@ use glam::Vec3;
 use m2_mesh::{Mesh, VertexLayout};
 use m2_sdl::Value;
 use m2_vfs::Vfs;
-use m2_world::{Instances, Matrix34, Skeleton};
+use m2_world::{Entity, Instances, Matrix34, Skeleton};
 use std::collections::{HashMap, HashSet};
 
 /// Per-draw shader flags; the same bits as `shader.wgsl`.
@@ -330,6 +330,12 @@ pub struct Scene {
     /// Every placed map entity with an id and its range of `draws` (models
     /// only), so the game can stop drawing one (a destroyed building).
     pub entity_draws: Vec<(i64, std::ops::Range<usize>)>,
+    /// The draws of `*nati_*` building pieces with the id of the building
+    /// they hang on: the game colours them with the owner kingdom's `color`
+    /// (Majesty2.exe 0x65c8a0 / 0x65c7f0 / 0x65c730: Kingdom+0xf4 into the
+    /// piece entity's colour +0x98, which the view draws as its group
+    /// TFACTOR). The other pieces stay white.
+    pub nati_draws: Vec<(i64, std::ops::Range<usize>)>,
     texture_names: HashMap<String, Option<usize>>,
 }
 
@@ -409,6 +415,7 @@ impl Scene {
             fog: None,
             fog_entities: Vec::new(),
             entity_draws: Vec::new(),
+            nati_draws: Vec::new(),
             texture_names: HashMap::new(),
         }
     }
@@ -823,6 +830,7 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
     let copies = if matches!(opts.pieces, PieceView::Health(_)) { add_rebuild_copies(&mut all) } else { HashMap::new() };
     let by_id: HashMap<i64, usize> = all.entities.iter().enumerate().filter_map(|(i, e)| e.id.map(|id| (id, i))).collect();
     let link_of: HashMap<i64, &m2_world::Link> = all.links.iter().map(|l| (l.child, l)).collect();
+    let piece_owner: HashMap<i64, i64> = all.pieces.iter().filter_map(|p| Some((p.id, p.owner?))).collect();
     let mut world: Vec<Option<Matrix34>> = vec![None; all.entities.len()];
     let ctx = Placement { all: &all, by_id: &by_id, link_of: &link_of, hm: &hm, water: s.water_altitude, defs: &defs, vfs };
     for i in 0..all.entities.len() {
@@ -901,6 +909,17 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
         placed += add_model(vfs, &mut s, model, &w, extra, opts) as usize;
         if let (Some(id), true) = (e.id, s.draws.len() > first_draw) {
             s.entity_draws.push((id, first_draw..s.draws.len()));
+            if key.contains("nati_") {
+                let mut owner = id;
+                for _ in 0..16 {
+                    match (piece_owner.get(&owner), link_of.get(&owner)) {
+                        (Some(&o), _) if o != owner => owner = o,
+                        (_, Some(l)) => owner = l.parent,
+                        _ => break,
+                    }
+                }
+                s.nati_draws.push((owner, first_draw..s.draws.len()));
+            }
         }
         if follows_fog && s.draws.len() > first_draw {
             s.fog_entities.push(FogEntity { draws: first_draw..s.draws.len(), pos: [w.pos[0], w.pos[1]] });
@@ -1415,6 +1434,10 @@ pub struct DefInfo {
     pub building: Option<BuildingDef>,
     /// A building piece: its def flags.
     pub piece: Option<PieceDef>,
+    /// `{xform scale S}` of the def: the entity's scale unless the map gives
+    /// one (eEntity::LoadIt, scene.dll 0x10002730, stores it at +0x60). The
+    /// castle's is 0.6, heroes' 1.0 to 1.45.
+    pub scale: Option<f32>,
 }
 
 impl DefInfo {
@@ -1432,6 +1455,9 @@ impl DefInfo {
                 info.flags.extend(f.values().filter_map(Value::as_str).map(str::to_ascii_lowercase));
             }
             shadow_keys(root, &mut info);
+            if let Some(k) = def_scale(root) {
+                info.scale = Some(k);
+            }
         }
         info.building = BuildingDef::parse(&doc);
         info.piece = PieceDef::parse(&doc);
@@ -1448,6 +1474,28 @@ impl DefInfo {
             f &= !flags::RECEIVE;
         }
         f
+    }
+}
+
+/// The `{xform ... scale S ...}` (or `{scale S}`) directly under a def root.
+pub fn def_scale(root: &m2_sdl::Node) -> Option<f32> {
+    root.children().filter_map(def_scale_of).last()
+}
+
+/// The scale one `xform` / `scale` node of a def root sets.
+pub fn def_scale_of(c: &m2_sdl::Node) -> Option<f32> {
+    if c.name.eq_ignore_ascii_case("xform") {
+        let vals: Vec<&Value> = c.values().collect();
+        vals.chunks(2)
+            .filter_map(|kv| match kv {
+                [n, v] if n.as_str().is_some_and(|n| n.eq_ignore_ascii_case("scale")) => v.as_f64().map(|v| v as f32),
+                _ => None,
+            })
+            .last()
+    } else if c.name.eq_ignore_ascii_case("scale") {
+        c.value(0).and_then(Value::as_f64).map(|v| v as f32)
+    } else {
+        None
     }
 }
 
@@ -1520,6 +1568,15 @@ impl Placement<'_> {
         ensure_def(self.vfs, self.defs, &key, models, infos);
         let constrain = e.constrain.as_deref().map(str::to_ascii_lowercase).or_else(|| infos[&key].constrain.clone());
         let link = e.id.and_then(|id| self.link_of.get(&id));
+        // The def's scale unless the map gave one.
+        let scaled;
+        let e = match infos[&key].scale {
+            Some(k) if !e.scale_given => {
+                scaled = Entity { scale: k, ..e.clone() };
+                &scaled
+            }
+            _ => e,
+        };
         let w = match (link, e.xy) {
             (Some(l), _) if depth < 16 => {
                 let p = *self.by_id.get(&l.parent)?;

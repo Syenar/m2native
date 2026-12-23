@@ -483,8 +483,14 @@ impl Gui {
         if !text.is_empty() && !font.is_empty() {
             let shown = self.loc.resolve(&text).to_owned();
             let color = self.color(&color);
+            let formatted = c.props.bool("formatted_mode");
             let opts = text::Options {
-                align: TextAlign::parse(&c.props.str("text_align")),
+                // A plain TAL_LEFT gives way to the engine's TAL_WIDTH.
+                align: match TextAlign::parse(&c.props.str("text_align")) {
+                    TextAlign::Left if formatted && !is_button => TextAlign::Width,
+                    a => a,
+                },
+                formatted: formatted && !is_button,
                 dx: c.props.int("text_dx"),
                 dy: c.props.int("text_dy"),
                 kerning: c.props.int("kerning"),
@@ -553,7 +559,9 @@ impl Gui {
         let size = |g: &mut Gui, name: &str| g.unit_size(vfs, name).unwrap_or((8, c.client.h));
         if !dent.trim().is_empty() {
             let (dw, dh) = size(self, dent.trim());
-            for i in 0..vals.len() {
+            // Inner options only: the real Options window shows no dent at
+            // the first and last stops (docs/visual-compare.md).
+            for i in 1..vals.len().saturating_sub(1) {
                 let x = crate::controls::slider_x(t, i, vals.len());
                 let y = c.client.y + (c.client.h - dh) / 2 + c.props.int("dent_vpos");
                 self.draw_texture(vfs, dent.trim(), Rect { x: x - dw / 2, y, w: dw, h: dh }, 0xFFFF_FFFF, clip, list);
@@ -671,7 +679,20 @@ impl Gui {
             }
         }
         let lines = text::layout(&runs, &fonts, o, r.w as f32);
-        let line_h = |l: &text::Line| l.runs.iter().filter_map(|run| fonts.get(&run.font.to_ascii_uppercase())).map(Font::line_height).fold(0.0f32, f32::max);
+        let formatted = o.formatted;
+        let line_h = |l: &text::Line| {
+            l.runs
+                .iter()
+                .filter_map(|run| fonts.get(&run.font.to_ascii_uppercase()).map(|f| (run, f)))
+                .map(|(run, f)| {
+                    if formatted {
+                        run.text.chars().filter_map(|ch| f.glyph(ch)).map(|g| g[3] - g[1]).fold(f.line_height(), f32::max)
+                    } else {
+                        f.line_height()
+                    }
+                })
+                .fold(0.0f32, f32::max)
+        };
         let total: f32 = lines.iter().map(|l| line_h(l) + o.spacing as f32 + l.after).sum();
         let mut y = r.y as f32 + o.dy as f32;
         if o.align.vcenter() {
@@ -707,12 +728,12 @@ impl Gui {
                 for ch in run.text.chars() {
                     let Some(g) = f.glyph(ch) else { continue };
                     if let (' ', Some(sp)) = (ch, space) {
-                        x += sp + o.kerning as f32;
+                        x += sp + run.kerning(o.kerning) as f32;
                         continue;
                     }
                     let (gw, gh) = (g[2] - g[0], g[3] - g[1]);
                     push_quad(list, &tex, &f.tuv, g, Mirror::default(), [x, y, x + gw, y + gh], run.color, false, clip);
-                    x += f.advance(ch, o.kerning);
+                    x += f.advance(ch, run.kerning(o.kerning));
                 }
                 if o.underline {
                     let uy = y + lh - f.baseline;

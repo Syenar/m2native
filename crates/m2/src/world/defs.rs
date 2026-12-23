@@ -58,6 +58,10 @@ pub struct DefData {
     pub door: Option<[f32; 3]>,
     /// Bounding radius of the obstacles (selection and spacing).
     pub radius: f32,
+    /// `{xform scale S}` of the def (1 without one). The entity's world
+    /// matrix carries it (eEntity::LoadIt, scene.dll 0x10002730, entity+0x60),
+    /// so `obstacles` and `door` above are already multiplied by it.
+    pub scale: f32,
     /// What the def (and its model) says about the fog of war: its FogVisor.
     pub fog: m2_render::fog::FogDef,
     /// The `Upgrades` extender (levels, their cost and health).
@@ -200,11 +204,18 @@ impl Defs {
         let dir = path.rsplit_once('/').map_or("", |p| p.0).to_owned();
         let stem = path.rsplit('/').next().unwrap_or("").trim_end_matches(".def").to_owned();
         let mdl = vfs.read(&format!("{dir}/{stem}.mdl")).ok().and_then(|d| m2_sdl::parse(&d).ok());
+        let scale = def.nodes.iter().filter_map(m2_render::scene::def_scale_of).last().unwrap_or(1.0);
         let (obstacles, door) = match &mdl {
             Some(doc) => {
                 let sk = Skeleton::parse(doc);
-                let door = sk.find("door_p").map(|b| sk.world()[b].pos);
-                (zone_obstacles(doc), door)
+                let door = sk.find("door_p").map(|b| sk.world()[b].pos.map(|v| v * scale));
+                let mut obstacles = zone_obstacles(doc);
+                for o in &mut obstacles {
+                    for v in &mut o.verts {
+                        *v = V2::new(v.x * scale, v.y * scale);
+                    }
+                }
+                (obstacles, door)
             }
             None => (Vec::new(), None),
         };
@@ -256,6 +267,7 @@ impl Defs {
             obstacles,
             door,
             radius,
+            scale,
             fog: m2_render::fog::FogDef::load(vfs, Some(&path)),
             upgrades,
             items,

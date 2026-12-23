@@ -195,6 +195,7 @@ fn new_piece_entity(def: &str, id: i64) -> Entity {
         z: None,
         angles: [0.0; 3],
         scale: 1.0,
+        scale_given: false,
         constrain: None,
         player: None,
         upgrade: None,
@@ -412,7 +413,7 @@ mod tests {
 
     #[test]
     fn health_from_map_def_or_rpg() {
-        let mut e = Entity { def: "x".into(), id: Some(1), xy: None, z: None, angles: [0.0; 3], scale: 1.0, constrain: None, player: None, upgrade: None, health_current: None, health_max: Some(2500.0) };
+        let mut e = Entity { def: "x".into(), id: Some(1), xy: None, z: None, angles: [0.0; 3], scale: 1.0, scale_given: false, constrain: None, player: None, upgrade: None, health_current: None, health_max: Some(2500.0) };
         let d = BuildingDef { rpg_building: true, ..Default::default() };
         assert_eq!(health_percent(&e, Some(&d), None, None), 100.0);
         e.health_current = Some(50.0);

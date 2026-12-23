@@ -56,6 +56,11 @@ pub struct Options {
     pub spacing: i32,
     pub wrap: bool,
     pub underline: bool,
+    /// `formatted_mode`: the tagged-text engine lays it out, with the
+    /// `interface/enguine/common/taggedtext.xml` Defaults (read at
+    /// 0x7d7030): `TAL_WIDTH` blocks, and lines as tall as their tallest
+    /// glyph (the real quest log's 22 px lines of 17-22 px glyphs).
+    pub formatted: bool,
 }
 
 /// A piece of text in one font and colour.
@@ -64,6 +69,19 @@ pub struct Run {
     pub text: String,
     pub font: String,
     pub color: u32,
+    /// Set inside a `<font>` tag: its own `kerning` attribute, -1 without
+    /// one (the tag parser 0x7da1a0 keeps a per-run kerning at style+0x38;
+    /// the real game draws `<font face=..>` quest titles 1 px tighter a
+    /// glyph than the label's kerning 0, docs/visual-compare.md). None:
+    /// the component's kerning.
+    pub kerning: Option<i32>,
+}
+
+impl Run {
+    /// The kerning this run is drawn with in a component of `kerning`.
+    pub fn kerning(&self, kerning: i32) -> i32 {
+        self.kerning.unwrap_or(kerning)
+    }
 }
 
 /// One laid-out line.
@@ -83,7 +101,7 @@ pub struct Line {
 /// Split tagged text into runs. Text without `<` is one run.
 pub fn parse_tagged(s: &str, font: &str, color: u32, skin: &Skin) -> Vec<Piece> {
     let mut out = Vec::new();
-    let mut stack: Vec<(String, u32, &'static str)> = vec![(font.to_owned(), color, "")];
+    let mut stack: Vec<(String, u32, &'static str, Option<i32>)> = vec![(font.to_owned(), color, "", None)];
     let mut block: Vec<(Option<Align>, f32, f32)> = Vec::new();
     let mut rest = s;
     while !rest.is_empty() {
@@ -108,7 +126,8 @@ pub fn parse_tagged(s: &str, font: &str, color: u32, skin: &Skin) -> Vec<Piece> 
                 let top = stack.last().unwrap().clone();
                 let f = e.attr("face").map(str::to_owned).unwrap_or(top.0);
                 let c = e.attr("color").and_then(|c| skin.color(c)).unwrap_or(top.1);
-                stack.push((f, c, "font"));
+                let k = e.attr("kerning").and_then(|v| v.trim().parse().ok()).unwrap_or(-1);
+                stack.push((f, c, "font", Some(k)));
             }
             ("font", true) => {
                 if stack.len() > 1 {
@@ -141,19 +160,19 @@ pub enum Piece {
     Break { align: Option<Align>, indent: f32, after: f32 },
 }
 
-fn push_text(out: &mut Vec<Piece>, t: &str, stack: &[(String, u32, &'static str)]) {
+fn push_text(out: &mut Vec<Piece>, t: &str, stack: &[(String, u32, &'static str, Option<i32>)]) {
     if t.is_empty() {
         return;
     }
     let t = xml::unescape(t);
-    let (f, c, _) = stack.last().unwrap();
+    let (f, c, _, k) = stack.last().unwrap();
     for (i, part) in t.split('\n').enumerate() {
         if i > 0 {
             out.push(Piece::Break { align: None, indent: 0.0, after: 0.0 });
         }
         let part = part.trim_end_matches('\r');
         if !part.is_empty() {
-            out.push(Piece::Run(Run { text: part.to_owned(), font: f.clone(), color: *c }));
+            out.push(Piece::Run(Run { text: part.to_owned(), font: f.clone(), color: *c, kerning: *k }));
         }
     }
 }
@@ -164,7 +183,7 @@ fn font<'a>(fonts: &'a HashMap<String, Font>, name: &str) -> Option<&'a Font> {
 
 /// Width of a line in pixels.
 pub fn line_width(l: &Line, fonts: &HashMap<String, Font>, kerning: i32) -> f32 {
-    l.runs.iter().map(|r| font(fonts, &r.font).map_or(0.0, |f| r.text.chars().map(|c| f.advance(c, kerning)).sum())).sum::<f32>() + l.indent
+    l.runs.iter().map(|r| font(fonts, &r.font).map_or(0.0, |f| r.text.chars().map(|c| f.advance(c, r.kerning(kerning))).sum())).sum::<f32>() + l.indent
 }
 
 /// Break pieces into lines; with `wrap`, also at spaces to fit `width`.
@@ -190,7 +209,7 @@ pub fn layout(pieces: &[Piece], fonts: &HashMap<String, Font>, o: &Options, widt
                     continue;
                 }
                 let f = font(fonts, &r.font);
-                let adv = |s: &str| f.map_or(0.0, |f| s.chars().map(|c| f.advance(c, o.kerning)).sum::<f32>());
+                let adv = |s: &str| f.map_or(0.0, |f| s.chars().map(|c| f.advance(c, r.kerning(o.kerning))).sum::<f32>());
                 for word in split_keep_spaces(&r.text) {
                     let used = line_width(lines.last().unwrap(), fonts, o.kerning);
                     if used > 0.0 && used + adv(word.trim_end()) > width && !lines.last().unwrap().runs.is_empty() {
@@ -202,8 +221,8 @@ pub fn layout(pieces: &[Piece], fonts: &HashMap<String, Font>, o: &Options, widt
                     }
                     let last = lines.last_mut().unwrap();
                     match last.runs.last_mut() {
-                        Some(lr) if lr.font == r.font && lr.color == r.color => lr.text.push_str(word),
-                        _ => last.runs.push(Run { text: word.to_owned(), font: r.font.clone(), color: r.color }),
+                        Some(lr) if lr.font == r.font && lr.color == r.color && lr.kerning == r.kerning => lr.text.push_str(word),
+                        _ => last.runs.push(Run { text: word.to_owned(), font: r.font.clone(), color: r.color, kerning: r.kerning }),
                     }
                 }
             }

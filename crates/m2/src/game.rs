@@ -219,8 +219,9 @@ impl Game {
         // The player's options: grass and water reflection are read at load.
         let settings = crate::options::Settings::load(&vfs, &crate::saves::SaveStore::default_profile().profile);
         let opts = m2_render::LoadOptions { fog_dynamic: true, grass: settings.grass(), real_reflection: settings.real_reflection(), ..Default::default() };
-        let scene = m2_render::load(&vfs, &dir, None, &opts).with_context(|| format!("loading {dir}"))?;
+        let mut scene = m2_render::load(&vfs, &dir, None, &opts).with_context(|| format!("loading {dir}"))?;
         let world = world(vfs.clone(), scene.water_altitude)?;
+        nation_colours(&mut scene, &world);
         let cam = Cam::new(&scene, CameraConfig::load(&vfs));
         // Always there: the game starts effects of its own as it runs.
         let fx = Some(Effects::new(&vfs, &scene.fx));
@@ -693,6 +694,20 @@ mod tests {
             cull: m2_render::scene::Cull::None,
             material: m2_render::scene::DrawMaterial::simple(None),
             center: [0.0; 3],
+        }
+    }
+}
+
+/// Colour the `*nati_*` pieces of the map's buildings with their kingdom's
+/// `color` (Majesty2.exe 0x65c8a0: Kingdom+0xf4 into the piece's colour,
+/// drawn as the view's TFACTOR; the player's blue roofs).
+fn nation_colours(scene: &mut m2_render::Scene, world: &World) {
+    for (owner, draws) in scene.nati_draws.clone() {
+        let Some(k) = world.ents.get(&(owner as crate::world::Id)).and_then(|e| e.kingdom).and_then(|k| world.kingdoms.list.get(k)) else { continue };
+        let c = k.color;
+        let rgba = [((c >> 16) & 0xff) as f32 / 255.0, ((c >> 8) & 0xff) as f32 / 255.0, (c & 0xff) as f32 / 255.0, ((c >> 24) & 0xff) as f32 / 255.0];
+        for d in &mut scene.draws[draws] {
+            d.material.tfactor = [rgba[0], rgba[1], rgba[2], d.material.tfactor[3]];
         }
     }
 }
