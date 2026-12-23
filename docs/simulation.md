@@ -661,7 +661,7 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
   - Leaf cost per slot: `T = terrain[pp]`; `S = pp in {4,5} ? 0 : slope[level]`; `cost = (T < 0 || S < 0) ? INF : 1 + T + S`.
   - A leaf is emitted only if `|max - 1| > 1e-5`. Uniform children merge; the root's uniform flag is discarded.
   - Regions are inserted as owned boxes.
-- [I] The effective cost multiplier inside emitted terrain is `2 + T + S`, versus 1 on plain ground. Shipped values: 3.25 at 28-34°, 3.5 for shallow water.
+- [R] The effective cost multiplier inside emitted terrain is `2 + T + S`, versus 1 on plain ground: node finalise 0x100f5820 starts each slot factor at 1.0 and adds the cost (`1 + T + S`) of every containing obstacle, capped at 100000 (REA CLI decompile ev_da2e6a7959a6a844123a804901443d98c1d1b03276f16e23d8bd30c75ccd760f), and `oracle_pnet` compares every node factor bit for bit. Shipped values: 3.25 at 28-34°, 3.5 for shallow water.
 
 ### 3.4 Network build (event 0x3305) [O]
 
@@ -751,8 +751,7 @@ the real game; **[unconfirmed]** = inferred, not seen.
   edge lists after each; the queue after 539 of them), 68 queue applies,
   37 terrain changes and 176 block rebuilds with the whole network compared
   after each, all bit for bit.
-- [unconfirmed] The block range of an **actor's** polygon zone comes from the
-  `eBoundingTemplate<ePolygon2>`'s cached box, not the polygon's own: 14
+- [O] The block range of an obstacle comes from the box that the intersector `Construct` (0x100ac0d0) makes of the zone's bounding object, widened by the cell scale (+0x20), not from the polygon's vertices, which 0x100f7170 collects separately (obstacle add 0x100f96f0, REA CLI decompile ev_c8a71d2ce9d223ef621934d7870072eb0ecedd4ad2c652bfcac65c24177d1d69). [R] For an **actor's** polygon zone that box is the `eBoundingTemplate<ePolygon2>`'s cached one, not the polygon's own: 14
   actor inserts had a range other than the polygon box gives, so the replay
   takes it from the record. Building zones all match.
 - **Which entities are network obstacles, and the "unit" bit.**

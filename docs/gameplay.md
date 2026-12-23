@@ -2531,7 +2531,7 @@ Code: `m2_game::buildings::hire`. Addresses are Majesty2.exe VAs.
    - For each queue (map ordered by kingdom key 0x40fdf0, then seller u16), the front is marked started (0x57bba0).
    - IsDone 0x57bd50 is true when the seller or its EntitySeller ext (0x44a060) is gone. It is false while the seller still holds the order (0x589520). For type 2 it is also false while the temporary_action_holder has a record (0x565610).
    - When the front is done: pop it, send 0x6ad184 {uid, seller}, and start the next front. At most one completion per queue per quant.
-   - [I] The PM is a scene manager, so it sees a completion one quant after the seller.
+   - [R] The PM is a scene manager, so it sees a completion one quant after the seller. `tools/oracle/record_pmlag.js` on single_01 with the Kingdom Bot (pid 996, 6 minutes, 16 PM orders): every IsDone (0x57bd50) first returned true exactly one PM quant (0x57df70) after the seller's TradeOrderWithCallback (0x5890b0) reached progress >= 1, always at a later `eQuantImpl::current`.
 6. **Cancel 0x57e5f0** [O]: seller cancel 0x58a710 (commodity vt[15] release, economy refund 0x4b17a0/0x4b1380), then erase 0x57ff40, then 0x6ad185. The request dtor does not cancel the order.
 7. **Progress 0x57bdf0** [O]:
    - type 2: holder elapsed/life × 100;
@@ -2599,7 +2599,7 @@ No level is set. InventionOrderCallback OnComplete 0x580230 is empty.
 - **Spawner schedule** (+0x54):
   - time = timers::set(now, delay) (0x68e751).
   - Quant 0x68d540 runs only if (no Death ext or Death+0x18 != 0) and (Health% > 0, NaN, or no Health).
-  - A due entry (time != 0 and time <= now) gets time 0. When enabled it is spawned with 0x68ca70 and erased. When disabled it stays and keeps counting as pending for ever [I].
+  - A due entry (time != 0 and time <= now) gets time 0. When enabled it is spawned with 0x68ca70 and erased. When disabled it stays and keeps counting as pending for ever [O]: an entry with time 0 is skipped by every later quant, also after the spawner is enabled again, and only the quant's spawn path erases entries (the other users of +0x54 are the ctor 0x68d0e0, dtor 0x68d1c0, copy 0x68d6a0, saver 0x68c5f0 and loader 0x68d7b0). The pending count 0x68c940 counts every entry of the type whatever its time; its only caller is the KeepPopulation deficit 0x53e940 (MCP procedure_callers ev_5542d0ca31ebd69549c4f7e2e3c84b4aaba059d71a156609783d58a4d0eaddb7). So that type stays one short for good. `residents::SpawnSchedule` does the same.
 
 #### PopulationManager [O]
 - 0x4188b0. free 0x418860 = max − reserved − members; NULL member slots still count.
@@ -3900,7 +3900,7 @@ Breakpoint/hook sites a later recording session can use to check the port. Log g
 | 0x44b000 entry/exit | order +0x1c before/after, dt, commodity time | `trade_progress_step` |
 | 0x5890b0 | progress at callback | completion at >= 1 |
 | 0x589810 | seller, list index, front name | one finish per list per quant, Health gate 0x589910 |
-| 0x57df70 | queue key, front uid, IsDone result | PM lag of one quant [I] |
+| 0x57df70 | queue key, front uid, IsDone result | PM lag of one quant [R] (`record_pmlag.js`) |
 | 0x53ec48 (call 0x68d010) | type, delay | 15 s + 2 s shared delay |
 | 0x68e751 | scheduled time vs now | `timers::set` |
 | 0x68ca70 | type, door point, spawned entity | spawner draws via 0x421ac0 |
