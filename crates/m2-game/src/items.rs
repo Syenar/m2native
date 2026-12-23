@@ -363,10 +363,13 @@ pub fn equip(items: &mut Vec<Item>, new: Item) {
 
 /// HealthPotion use (0x6506e0): the new health value,
 /// `((cur / max) * 100 + effect) * max * 0.01`, worked in the x87 register
-/// and stored once to f32 as Health::SetValue's argument.
+/// and stored once to f32 as Health::SetValue's argument. Both constants
+/// are f32 in memory (`fmul [0x880a30]` = 100.0, `fmul [0x881a90]` =
+/// f32(0.01), asm ev_16942860b21ae3ec7dd384b289d98e9c949ee59d7ecdf2c4538898c4074130d9),
+/// so the last factor is 0.009999999776, not 0.01.
 pub fn potion_health(cur: f32, max: f32, effect: f32) -> f32 {
     let (c, m) = (cur as f64, max as f64);
-    st(((c / m) * 100.0 + effect as f64) * m * 0.01)
+    st(((c / m) * 100.0 + effect as f64) * m * (0.01f32 as f64))
 }
 
 #[cfg(test)]

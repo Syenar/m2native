@@ -6,7 +6,6 @@
 //! stores to f32, intermediates of one expression stay in x87 registers.
 
 use super::consts::Settings;
-use super::trading::CommodityType;
 use super::treasure::{self, Keeper, Kind, NegativeValue, PayError, Treasure};
 
 /// `CommodityBuilding::GetCost` (0x4ce130): the shops.set Cost, raised once per
@@ -68,20 +67,26 @@ pub fn gather_party(payer: &mut dyn Keeper, cost: f32) -> Result<bool, NegativeV
     Ok(true)
 }
 
-/// The money part of `EntitySeller` order making (0x582b90): the payer pays
-/// the commodity price with the throwing Pay (0x4b13d0, `ENotEnoughTreasures`
-/// when short); then, for every commodity type except `units` (hero hiring),
-/// the seller building's cash-machine account 0 (Building +0x7c, vtable +0x18)
-/// receives the same price through AddAll (0x4b1380). The order itself
+/// The money part of `EntitySeller` order making (0x582b90, and its copies
+/// 0x57d390 / 0x57d620 / 0x57d8b0 for queued orders and 0x4fe980..0x4ff8e0
+/// for hero purchases): the payer pays the commodity price with the
+/// throwing Pay (0x4b13d0, `ENotEnoughTreasures` when short); then, when the
+/// order has a buying entity (the fifth argument: a hero), the seller
+/// building's cash-machine account 0 (Building +0x7c, vtable +0x18)
+/// receives the same price through AddAll (0x4b1380). The kingdom's own
+/// orders (hero hires, research) pass no buyer and credit nothing
+/// (`cmp [esp+0x68], 0` at 0x582c65, asm
+/// ev_83ddaa40ab4cc014e51e8ad8df9a0eac4ceed489baa931fab74a51ad6b0447db; the
+/// decompiler shows it as a test of the type). The order itself
 /// (production queue, callback) is in `crate::buildings::hire`.
 pub fn pay_order(
     payer: &mut dyn Keeper,
     price: &Treasure,
-    ty: CommodityType,
+    buyer: bool,
     seller_account: Option<&mut dyn Keeper>,
 ) -> Result<(), PayError> {
     treasure::pay(payer, price, None, true)?;
-    if ty != CommodityType::Units {
+    if buyer {
         if let Some(acc) = seller_account {
             treasure::add_all(acc, price)?;
         }
@@ -140,12 +145,13 @@ mod tests {
     fn order_payment() {
         let mut kingdom = money(1000.0);
         let mut guild = Treasure::zero();
-        pay_order(&mut kingdom, &money(300.0), CommodityType::Potions, Some(&mut guild)).unwrap();
+        // A hero buying a potion: the shop is credited.
+        pay_order(&mut kingdom, &money(300.0), true, Some(&mut guild)).unwrap();
         assert_eq!((kingdom.get(Kind::Money), guild.get(Kind::Money)), (700.0, 300.0));
-        // Hiring a hero: nothing is credited to the guild.
-        pay_order(&mut kingdom, &money(300.0), CommodityType::Units, Some(&mut guild)).unwrap();
+        // The kingdom hiring a hero (no buyer): nothing is credited.
+        pay_order(&mut kingdom, &money(300.0), false, Some(&mut guild)).unwrap();
         assert_eq!((kingdom.get(Kind::Money), guild.get(Kind::Money)), (400.0, 300.0));
-        assert!(pay_order(&mut kingdom, &money(5000.0), CommodityType::Units, None).is_err());
+        assert!(pay_order(&mut kingdom, &money(5000.0), false, None).is_err());
         assert_eq!(kingdom.get(Kind::Money), 400.0);
     }
 }

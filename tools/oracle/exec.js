@@ -4,7 +4,8 @@
 // OutputDebugString, which native calls from Frida cannot survive).
 'use strict';
 // The commands: <tmp>/m2oracle-<pid>-commands.txt (one per line) when it
-// exists, else the default below.
+// exists, else the default below. A line `wait N` delays the next one by N
+// frames.
 let COMMANDS = ['m2SpawnCrowd "beast_rat" "bad_rough" 12'];
 try {
   const t = File.readAllText((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-' + Process.id + '-commands.txt');
@@ -30,6 +31,9 @@ const gmOrig = new NativeFunction(gm, 'int', ['pointer', 'pointer', 'uint', 'uin
 Interceptor.replace(gm, new NativeCallback(function (msg, hwnd, lo, hi) {
   if (i >= COMMANDS.length || this.threadId !== mainTid || ++frames < 5) return gmOrig(msg, hwnd, lo, hi);
   const cmd = COMMANDS[i++]; frames = 0;
+  // `wait N` holds the next command back N more frames.
+  const w = /^wait\s+(\d+)$/.exec(cmd);
+  if (w) { frames = 5 - parseInt(w[1], 10); log.push('waiting ' + w[1]); return gmOrig(msg, hwnd, lo, hi); }
   running = true; out = '';
   try { const s = Memory.alloc(64); strCtor(s, Memory.allocUtf8String(cmd)); exec(s, ptr(0)); log.push('ran ' + cmd + (out ? ': ' + out : '')); } catch (e) { log.push(cmd + ' threw ' + e); }
   running = false;
