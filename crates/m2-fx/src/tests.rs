@@ -286,3 +286,30 @@ fn trace_sprite_view_runs_along_the_bone_x_axis() {
     assert!(dot(y, view().forward).abs() < 1e-5 && dot(x, y).abs() < 1e-5);
     assert!(len(sub(q.corners[0], [0.0, 5.0, 0.0])) < 1e-5);
 }
+
+#[test]
+fn skeleton_speed_orientation_keeps_identity_rows() {
+    // pf Paint 0x1000e1d0 turns only `origin` and `billboard`; `speed` (3)
+    // falls through to the identity like `world` (0).
+    let w = FlatWorld::default();
+    let def = load(
+        "{fx {particle_flow {axis_z} {birth {limit 1}{batch 1}{time_to_live 0.01}} {init {\"effect.acc\" {x 3}{y 4}}}
+          {common {\"shape.skeleton\" \"blizzard_base\" {orientation speed}}}}}",
+    );
+    let mut i = FxInstance::new(def, IDENT, 1);
+    i.tick(50, &w);
+    let o = draw(&i);
+    assert_eq!(o.meshes.len(), 1);
+    let m = o.meshes[0].matrix;
+    assert_eq!([m[0], m[1], m[2]], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+}
+
+#[test]
+fn particle_opacity_rounds_to_nearest() {
+    // pf 0x10005b90: round(byte * opacity * 0.003921569), not a floor.
+    assert_eq!(opacity_scale(1, 128), 1);
+    assert_eq!(opacity_scale(255, 128), 128);
+    assert_eq!(opacity_scale(100, 200), 78);
+    assert_eq!(opacity_scale(255, 255), 255);
+    assert_eq!(opacity_scale(200, 0), 0);
+}

@@ -12,6 +12,21 @@ Everything here comes from reading the shipped binaries and data. Addresses
 are virtual addresses: `audio.dll`/`mss.dll` at 0x10000000, `mss32.dll` at
 0x21100000, `Majesty2.exe` at 0x400000.
 
+All addresses were checked with REA. `REA evidence` lines cite the
+decompile-all output by short name (`<module>-decomp`, file `<addr>.c`) and
+MCP or CLI results by their full evidence id:
+
+| short name | file | manifest evidence id |
+|---|---|---|
+| exe-decomp | Majesty2.exe | ev_9aafb6b411f7bd09c1e4f4b31e51c855a5c83c6e4214b91b5f92cf9f66ac2f97 |
+| audio-decomp | audio.dll | ev_f5a0523692483e2e20ab841a60a595d6f52e3f52d04396ec241e88cae9b7f9db |
+| mss-decomp | mss.dll | ev_9ad52ad3f70b2097e148f00357bc15caa0f7636f3b3209defbdd49f5b093dac3 |
+| mss32-decomp | mss32.dll | ev_fb3668a8b7c16cdf39e3c695d00aba8bbcddaf96be91cf48c30ded59cfdacf88 |
+| scene-decomp | scene.dll | ev_8570f4d5734f65091e4a56311f34f23fad6d754f0884abd8d885754bd2ef4196 |
+
+`app.dll` has no decompile-all output; its one address was decompiled with
+the REA CLI.
+
 ## Module map
 
 | module | replaces | contents |
@@ -36,13 +51,30 @@ are virtual addresses: `audio.dll`/`mss.dll` at 0x10000000, `mss32.dll` at
   - unit asks (0x67d6c0);
   - the mission music sequencer `Game::Sound::M2Music` (0x494b80..0x495c00);
   - ducking (0x49a7c0..0x49b6b0);
-  - the audibility handler (0x49d4e0).
+  - the audibility handler (0x49d4e0, registered by 0x49d590 with
+    `xAudio::xSound::SetAudibilityHandler`).
 - **scene.dll** wraps everything in `xScene::xSound`: Start, Stop, IsPlaying, UpdatePosition, SetVolume, Listener and Preload. A 2-D start passes flags 5 | loop << 1 (0x100c9280).
-- **app.dll** places the listener from the camera (0x1000dc40).
+- **app.dll** places the listener from the camera
+  (`xSceneControl::eCameraControl::UpdateListener`, 0x1000dba0), at most
+  every 0.05 s.
 - **audio.dll** holds two managers:
   - the sound manager: LoadLocal 0x1000bbc0, SetVolume 0x1000ba90, Alloc 0x1000caf0, Quant 0x1000d140;
   - the music manager: Play 0x100104e0, slot setup 0x1000f350, Stop 0x1000fab0, update 0x1000ef10, focus pause 0x1000fc90.
-- **mss.dll** is a thin `eProviderMSS` over Miles. It never calls reverb, velocity/Doppler or master volume functions. It opens the driver with `AIL_open_digital_driver(frequency, 16, 0x10 …)` at the `frequency` option (44 100).
+- **mss.dll** is a thin `eProviderMSS` over Miles. It never calls reverb, velocity/Doppler or master volume functions. It opens the driver with `AIL_open_digital_driver(frequency, bits, channels, 0)` (0x1000295e). Channels is 0x10 unless a speaker name is given (then its enum value, or -1 if unknown); if that fails it retries with 2. The frequency (44 100) and 16 bits come from the caller [unconfirmed].
+
+REA evidence: exe-decomp 0x60f940.c, 0x65f4a0.c, 0x496430.c, 0x67a630.c,
+0x67a800.c, 0x67d6c0.c, 0x494b80.c, 0x495c00.c, 0x49a7c0.c, 0x49b6b0.c,
+0x49d590.c; scene-decomp 0x100c9280.c (`xScene::xSound::Start`,
+`-(loop != 0) & 2 | 5`); audio-decomp 0x1000bbc0.c (`LoadLocal`),
+0x1000ba90.c (`SetVolume`), 0x1000caf0.c (`Alloc`), 0x1000d140.c
+(`Quant`), 0x100104e0.c, 0x1000f350.c, 0x1000fab0.c, 0x1000ef10.c,
+0x1000fc90.c; mss-decomp (imported `AIL_*` list); app.dll CLI decompile
+ev_a7d521e18463ae3b42627789bc3b118b84513c7d9217118df782e4c385fca11c; mss.dll
+CLI instructions
+ev_ec184216f60fff6bcefc1804ed0a4513708fb32ce07e62e94f9026d9b5cf63b4 and
+ev_75839210cb7c64a93e2c96fe66017b03a523f066c2c566432bf39af4889fb408
+(0x10002940, 0x1000295e). The earlier "app.dll 0x1000dc40" was an address inside
+UpdateListener, not its start.
 
 ## Data
 
@@ -60,17 +92,32 @@ are virtual addresses: `audio.dll`/`mss.dll` at 0x10000000, `mss32.dll` at
 | `map/**/*.mi` | `Play music` (Music list, Pause_min/max, Fade_in/out, Tag) and `Play ambient` | – |
 
 Merging follows the exe's `XMLFileMerger` (table at 0x8c1b58, 16 entries,
-registered with `xIo::xRepository::RegisterFileMerger`):
+registered with `xIo::xRepository::RegisterFileMerger` in 0x7304f0):
 
-- the generic merge (0x730250) appends;
-- ask.xml has its own merge under `UnitsAskList` (0x730470);
-- the material table and ducking.xml are not in the table. They are read with `xIo::GetStream`, so the top copy wins.
+- `snd_playlists.xml` and `snd_effect.xml` use the generic merge (0x730330),
+  which appends [unconfirmed: REA has no function at 0x730330, so its body
+  was not read];
+- ask.xml has its own merge (0x730470), under `UnitsAskList` [unconfirmed,
+  same reason];
+- the material table and ducking.xml are not in the table. ducking.xml is
+  read through one `Utility::GEMFileStreamIn` (0x743250, from 0x49b6b0), so
+  the top copy wins [top-copy rule unconfirmed].
+
+REA evidence: exe-decomp 0x7309c0.c (`NeedFileMerge`), 0x7304f0.c,
+0x49b6b0.c, 0x743250.c; MCP read_bytes
+ev_4b7679507f15b1058c0ab4bb7264e911c4669adda92e0924e0f8fb82272851ca (table:
+{name, function} pairs) and
+ev_9a6a76c1df75ee5cf270a4c8788971b84449feb696831e061376660c1e0eff3b (names).
+The earlier "generic merge 0x730250" was wrong: 0x730250 is a loop that
+registers repository entries; the table's generic entry is 0x730330.
 
 **What is shipped.**
 
 - All WAVs are 16-bit PCM at 44.1 kHz, except three mono files at 11 025 Hz. There is no ADPCM in the game data.
 - Music is MP3 at 44.1 kHz: 22 top-level tracks and 10 ambient tracks.
-- Voice messages are `music/voice/#<message id>.mp3`. The exe's message player builds the name from `#id` (0x49cdc0 → 0x49c630).
+- Voice messages are `music/voice/#<message id>.mp3`. The exe's message player builds the name from `#id` (0x49cdc0 → 0x49c630). 0x49cdc0 calls 0x49c630 when the name starts with `#`; 0x49c630 puts the strings at 0xa13410 and 0xa1342c around it [their text unconfirmed].
+
+REA evidence: exe-decomp 0x49cdc0.c, 0x49c630.c.
 
 ## Sound definitions
 
@@ -84,7 +131,7 @@ registered with `xIo::xRepository::RegisterFileMerger`):
   - a folder with one file plays it;
   - otherwise a shuffle bag: a counter starts at the file count; r = (std >> 8) % counter; the counter goes down by one; file[r] swaps with file[counter]; file[counter] plays.
   - The std.dll generator is `s = s * 0x7ff8a3ed + 0x2aa01d31`. Its float form is `(s >> 8) * 2^-24`.
-- **Templates.** The chooser (0x496430) is linear: it takes the first template with the name. Its only caller (0x67a835) passes "random", so the choice is always the CRT `rand() % n` (`s = s * 214013 + 2531011`, `(s >> 16) & 0x7fff`).
+- **Templates.** The chooser (0x496430) is linear: it takes the first template with the name that has at least one desc (a same-named template with no descs is passed over). Its only caller (0x67a800, call at 0x67a835) passes random = 1, so the choice is always the CRT `rand() % n` (`s = s * 214013 + 2531011`, `(s >> 16) & 0x7fff`).
   - A positional desc starts as 3-D at the owner; any other desc is 2-D (0x67a800).
   - Effects and material hits map to templates.
 - **Asks** (0x67d6c0): n counts the filled val slots from the last one down; then `std.below(n)`.
@@ -102,6 +149,20 @@ registered with `xIo::xRepository::RegisterFileMerger`):
 
   The option sliders store slider × 0.1 (0x60f940).
 
+  The log and message values subtract from the already clamped voice × m.
+
+REA evidence: exe-decomp 0x65f4a0.c, 0x60f940.c, 0x496430.c (0x2c-byte
+templates, 0x28-byte descs, `rand() % n` only when the flag is set),
+0x67a800.c (posi byte +0x25 picks the 3-D start), 0x67d6c0.c (n from val3,
+val2, val1; `(s >> 8) % n` with `0x7ff8a3ed`, `0x2aa01d31`); audio-decomp
+0x1000bbc0.c (`* 0.01`, cap 1000), 0x1000deb0.c; MCP procedure_callers
+ev_7fce7511ec4faacd65353b2d1908c440b81adebea72b13b2328dcff6c06190cc (0x496430:
+only 0x67a800); audio.dll CLI instructions
+ev_71fb0acff47e6bdcbf3535b3dd6f520d4c9a538fbce90abb7c2bc651a60f028c
+(0x1000deb0: `SHR EAX,0x8`, `DIV` by the counter, then the counter − 1).
+The earlier "first template with the name" missed the empty-template skip;
+`Playlists::choose` now matches.
+
 ## Voices (`manager.rs`)
 
 **Pools** (0x1000e870):
@@ -113,13 +174,13 @@ registered with `xIo::xRepository::RegisterFileMerger`):
 
 | setting | address | value |
 |---|---|---|
-| snd_updatesPerSec | 0x10016130 | 3 |
+| snd_updatesPerSec (`g_soundUpdateFreq`; the name is not in audio.dll) | 0x10016130 | 3 |
 | snd_rolloff | 0x10016844 | 5.0 |
 | snd_useMaxDistance | 0x10016874 | false |
 | snd_cutoffPart | 0x100168b8 | 0.5 |
 | snd_keepTime | 0x100168e8 | 200 ms |
 | snd_antiReverbThreshold | 0x10016918 | 100 ms |
-| snd_disable | 0x10016948 | – |
+| snd_disable | 0x10016948 | false |
 
 **Init** (0x1000c970) sets two Miles factors through the provider:
 
@@ -175,7 +236,9 @@ registered with `xIo::xRepository::RegisterFileMerger`):
 
    A granted candidate starts if needed (PrepareMixing, position, loop, start). A refused one is stopped. A looping one stays pending and tries again next frame.
 
-**Audibility handler** (exe 0x49d4e0). With the camera origin c:
+**Audibility handler** (exe 0x49d4e0). With the camera origin c
+[unconfirmed: REA has no function at 0x49d4e0, so the formula below was not
+re-read]:
 
 - t = (|c − p|² − min²) / (max² − min²);
 - t < 0 gives 1, else 1 − min(t, 1);
@@ -188,6 +251,60 @@ registered with `xIo::xRepository::RegisterFileMerger`):
   - k = 0.1 when v ≤ 0;
   - k = v × 0.50929576 + 0.1 below π/2;
   - k = 0.9 otherwise.
+
+REA evidence: audio-decomp 0x1000c970.c (`Init`: provider +0x18 with
+0x3f800000, +0x1c with the rolloff value), 0x1000e870.c (`maxBuffers`
+against supported − 4; `maxAmbientBuffers`), 0x1000eb60.c (2-D message),
+0x1000caf0.c, 0x1000e460.c (`SetDistances`: 1e38 and 1.0), 0x1000e3e0.c
+(`eBuffer::Volume`), 0x1000ba90.c, 0x1000d140.c (`Quant`), 0x10007150.c
+(insertion under 0x20), 0x1000b8c0.c (`OnListenerChanged`), 0x1000ffa0.c;
+exe-decomp 0x49d590.c. audio.dll CLI: read-bytes
+ev_2197bf142f21464a7d61ededc31d84c0c3b2bec435dd2bdbfab2dc67416d005d
+(0x10016130 = 3, 0x10016134 `maxBuffers` = 20, 0x10016138
+`maxAmbientBuffers` = 5) and
+ev_fb21bc12e05173869f1a6903a1b0b5cfda8a5bd0b31a9de6049aa32a43ece7ae
+(0x10011464 = 1000.0, 0x100114c8 = 1e38, 0x10011a98 = 2.0 as a double,
+0x10011ab0 = 5e37, 0x10011ab8 = 5.0, 0x10011abc = 200.0, 0x10011508
+`.mp3 .wav .ogg`), read-bytes
+ev_b812a8b4de14b9967c3f68b21bd659d50584fd7d3d5185d13fea741af5aa19bb
+(0x10011454 = 0.5); xrefs
+ev_763049be9a04ff07728b1cf8f478bd455cb77195b52b07881677e67d1c5612ae
+(0x10016130 read by `Quant`); string search
+ev_dc9104905fe21e88869ad5944040fe830337ddb0cdc8b6447af86f6db873cd23 and
+xrefs ev_2c69e484514a2beff1522a3492b872b57fabb8531ea3b38f4222a9bbf3c29a4f,
+ev_2d03f85b11286feb928b58793f84b2da0eb36aea6c38ef046ddc2cdbb9543b23,
+ev_6de4544efe0de20c5c057562f7884d2e36283d99b5db27ce6365fbb7f444ba5e,
+ev_b7b1feb324731979d3c3087f3236e8c85cabd6667eb10036a525ad00924e1988,
+ev_69722583731c08daac321b2f3f4c2448b5c404f23bd7329bd882f46c7cf5ef09,
+ev_1fe7ba00e8577489f30f6ec5df216c1fc21fedf4f586e9b7f9f8e6f52ee6f1ba (the
+static initialisers of the six `snd_*` settings, objects at 0x10016818,
+0x10016848, 0x1001688c, 0x100168bc, 0x100168ec, 0x1001691c with the value
+at +0x2c); inspect-native-instruction
+ev_9a7dbe4a40e51bca4403ff368352c7c1fb136f6fad4a519bbcc474f9e89006f0 and
+ev_9f9c80c2c9daab7eb33ceea18ee71047c87a523f0a61201f767ebcbc0cae36ad
+(`FLD [0x10011ab8]` / `FSTP [0x10016844]`),
+ev_6fca3e469ca873f7242c7fbb6e01fad973245eef57771e4b811f561adb5f5b57
+(useMaxDistance 0),
+ev_c1c33a32a8b56b2ec054d2e154c4ad235587321be3306999d070b4be46e61f74
+(cutoffPart from 0x10011454),
+ev_c14ffce8e65850fccab7fb7ef0a1161b46e41ae67695c81d15d2e65cc55a7a8a
+(keepTime from 0x10011abc),
+ev_adaa67cb3ec9f389fb6c96c962bacfc3add411820febae055f7450fd350c0fc2
+(antiReverbThreshold 0x64),
+ev_d1ac11df45bdff633246f49b4db1877a45d6a8d6752535ed4aa3d24405615d91
+(disable 0); instructions
+ev_1dcae16cbee30ffd5ad953c4d4d905e19e68e8842fd1a3c64c9c33c0a2fb6826
+(`Quant`: `pow(2.0, dist / min)`; quota `min(cap, max(maxBuffers × share,
+1)) + 0.5` through `_ftol`; `FMUL [0x10011464]`). mss.dll CLI: xrefs
+ev_570b44ddf44951522ebe7f8c928321bbed8b21923636e9b0ee19130a60397d50 and
+read-bytes ev_988dfd9376761ff1d99e9f5cd343c66d6d84e4b05c91cbe284bad9808e7267dd
+(`eProviderMSS` vtable 0x100033bc: +0x18 = 0x10001090, +0x1c =
+0x100010b0), inspect-native-instruction
+ev_4bd7f8eadb55325a3a9ed1b3b3896d780034a8e9470e8df6495ec64656cdd0d6
+(constructor stores 0x100033bc); mss-decomp 0x10001090.c, 0x100010b0.c.
+app.dll CLI decompile
+ev_a7d521e18463ae3b42627789bc3b118b84513c7d9217118df782e4c385fca11c
+(0x1000dba0: 0.1, 0.50929576, 0.9, π/2, +0x3c, +0x48).
 
 ## Miles 3-D maths (`miles.rs`, `mixer.rs`)
 
@@ -224,6 +341,26 @@ Miles' right vector is up × face. With the game's face along +x and z up, right
 - Previous gains are kept for ramping, and positions are 16.16 fixed point.
 - `AIL_set_sample_volume_levels` (0x2112cec0) stores L/R raw and the mixer uses them raw. The pan/volume pair it derives is unused.
 
+0x2112a640 also derives a Doppler pitch from the velocities (constant
+0.355; result 0.25 or 4 at the limits). The game never sets a velocity.
+
+REA evidence: mss32-decomp 0x21133be0.c (±0x3f3504f3, 3.0), 0x2112a430.c
+(mute or clamp at max, min ≥ 1e-4, callback only past min + 1e-4),
+0x2112a0d0.c, 0x2112a640.c (π − acos with ±0.9999 snaps, √(1/n) at the
+listener, `1 / √P`, clamp to [0, 1]), 0x21130720.c (2048, 0x7ff, 65536),
+0x21128f60.c, 0x2112cec0.c. mss32.dll CLI inspect-native-instruction walk of
+the default callback 0x2112a410 (not a function in REA's analysis):
+ev_2dafc7211bb1d82a2925f3a71f75899e041a9e3ff0591665aab4f1d9a6bf6569,
+ev_2a21d5bee576533510469e7ed86879f88eac1268352f17846abab7ac09552e2f,
+ev_870c2542237c669346ae26e417df3c0301fef1bc984b4abf0b8a6e8027a9cd38,
+ev_b0a45a1c91774b69fa9698e3768a31f45a812b0ecfa71d80c8577e3cf468ff4d,
+ev_1754694b586e48aaee4edca9f02d8ff019455d0476c3d96f153508609c6a0e85,
+ev_dd09dbbbc2b81eb9215854264aff5baba747c842ed7f9df8b121dec9b5dc0daf,
+ev_2d881c9ea5a3657a20ad34fbacea46e457cd200405215fc267b1b0249008671f,
+ev_677aeb4643c76ccff454eecf0594ed9faae68159ff8a4662f33e710ab6cf015b
+(min / ((dist − min) × rolloff + min)). The pow exponent inside 0x2112a640
+is hidden by the decompiler; "a^P" is [unconfirmed].
+
 **Not traced**, implemented in the obvious way: Miles' inner loops (accumulate s × gain, shift right 11, clip), the linear gain ramp across a 256-frame block, and linear interpolation when resampling. Unity 2-D playback is bit-exact with the source under these choices.
 
 ## Music (`music.rs`)
@@ -251,13 +388,30 @@ Miles' right vector is up × face. With the game's face along +x and z up, right
 
 **Ducking:**
 
-- ducking.xml loads into a matrix of up to 5 × 5 (0x49b6b0).
+- ducking.xml loads into a matrix of up to 5 × 5 (0x49b6b0; at most 0x19 cells).
 - **Target** for a row (0x49a980): the minimum factor over the active columns, starting from 1.
-- **Ramp** (0x49ac90): when the target changes by 1e-5 or more, the row ramps linearly to it. The ramp takes m2SoundDuck's first value (0x9b448c) going down and its second (0x9b4490) going up. Both default to 0.1.
-- **Volume applied** (0x49a7c0) = clamp(base × factor, 0, 1). The `sound` row scales the four sound channels (option volume × factor). The other rows set the music channel.
+- **Ramp** (0x49ac90): when the target changes by 1e-5 or more, the row ramps linearly to it. The ramp takes m2SoundDuck's first value (0x9b448c) going down and its second (0x9b4490) going up. Both default to 0.1; the console atom `m2SoundDuck` (0x49bc90) calls 0x49ab60, which clamps each to [0.1, 7] (MCP procedure_assembly ev_387476577d94e430885e0d854db59d47c47ba87cdc53622f92b7d788cffee69d). `SoundConsole::apply_con` now clamps the same way. A ramp time ≤ 0 jumps at once.
+- **Volume applied** = clamp(base × factor, 0, 1), computed in 0x49ac90 and passed to 0x49a7c0. The `sound` row scales the four sound channels (option volume × factor). The other rows set the music channel.
 - **The shipped table:**
   - a message ducks main music to 0.5, ambience to 0.6, the log to 0.1 and sounds to 0.3;
   - a log line ducks sounds to 0.3.
+
+REA evidence: audio-decomp 0x1000ef10.c (event 0x2723), 0x100104e0.c,
+0x1000fab0.c (−1 / fade, provider +0x8c), 0x1000f350.c, 0x1000fc90.c,
+0x1000ffa0.c (events 0x12/0x13), 0x1000f080.c
+(`xIo::xRepository::Exist`, `xIo::GetItem`); exe-decomp 0x4948e0.c,
+0x494aa0.c (`* 5.9604645e-08`), 0x494b80.c, 0x494c90.c (wrap to index 1;
+first track and pauses under 1e-4 use 0x88b430), 0x495200.c (0x3dcccccd
+fade unless index 0), 0x6e8120.c, 0x49a980.c, 0x49ab60.c, 0x49ac90.c,
+0x49a7c0.c, 0x49b6b0.c; MCP read_bytes
+ev_6b952b91801337ddf964e7ce2523d868d17c35973d320bdbf41e2923738558f8
+(0x88b430 = 1e-4), ev_eab6e03c81d616e78172ede791f531400b048e7d71fe05b8756ba65a191dbef3
+(0x9b448c, 0x9b4490 = 0.1); xrefs
+ev_5f4c4a762832fd12de7c0280985bace564b8a0f0b378087009bf393279f73221
+(0x9b43a4 used only at 0x495240, inside 0x495200). The text of the
+0x9b43a4 string (".mp3") is [unconfirmed]: it is set at run time and REA
+found no `.mp3` literal in the exe (search_strings
+ev_f57960fcbe00605a3b7118e0773a99215f0b85d2da9a16745eb11cb5307252ec).
 
 ## Decoders
 
@@ -321,7 +475,7 @@ No MP3 frame failed to decode.
 
 **Tests:**
 
-- `cargo test -p m2-audio`: 40 unit tests that need no game data. They pin:
+- `cargo test -p m2-audio`: 42 unit tests that need no game data. They pin:
   - the falloff formula and the pan law;
   - the gain steps;
   - the virtual rear speaker;

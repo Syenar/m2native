@@ -1553,6 +1553,11 @@ mod tests {
         assert_eq!((d.flags & flags::TEST != 0, d.alpharef), (true, 200));
         d.set_blend(Blend::Blend, 200);
         assert_eq!((d.flags & flags::TEST != 0, d.alpharef), (true, 0));
+        // SetupBlend (render.dll 0x10019e10): modes 3..5 test GREATER 0, MOD2X does not.
+        d.set_blend(Blend::Add, 200);
+        assert_eq!((d.flags & flags::TEST != 0, d.alpharef), (true, 0));
+        d.set_blend(Blend::Sub, 200);
+        assert_eq!((d.flags & flags::TEST != 0, d.alpharef), (true, 0));
         d.set_blend(Blend::Mod2x, 200);
         assert_eq!(d.flags & (flags::TEST | flags::HAZE_BLACK), flags::HAZE_BLACK);
     }

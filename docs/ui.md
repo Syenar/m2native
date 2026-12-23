@@ -11,15 +11,29 @@ The crate does not depend on `m2-render`.
 Addresses are virtual addresses in the Steam build of `Majesty2.exe`
 (image base 0x400000).
 
+All addresses were checked with REA. `REA evidence` lines cite the
+decompile-all output by short name (`<module>-decomp`, file `<addr>.c`) and
+MCP results by their full evidence id:
+
+| short name | file | manifest evidence id |
+|---|---|---|
+| exe-decomp | Majesty2.exe | ev_9aafb6b411f7bd09c1e4f4b31e51c855a5c83c6e4214b91b5f92cf9f66ac2f97 |
+| ui-decomp | ui.dll | ev_91d084dc864750a9615d37dd35693517765a2c3b60505a57a11eb0297e9371cb |
+
 ## Where the interface lives
 
 The game's GUI library ("enGUIne", C++ namespace `GUI::`) is linked
 statically into `Majesty2.exe`. `ui.dll` is something else: the `xUi`
 toolkit used by the developer tools (the editor and the console skins under
-`interface/skin`). The game does not use it for its menus or the HUD.
+`interface/skin`). The game does not use it for its menus or the HUD
+[unconfirmed]. (The exe itself also links `xUi` classes, such as
+`xUi::eDialog` and `xUi::eDDAEditor`, for its editor dialogs.)
 
 Folders come from `/folders.xml` (windows-1251), platform `Platform_PC`,
-section `GUI` (loader around 0x800057, `GuiPlatforms.cpp`):
+section `GUI`. `GUI::Platform::Init` (0x7c38f0, `GuiPlatforms.cpp`) runs
+0x7c3a20 for each platform; it reads `rootPath`, `locPath`,
+`editorRootPath`, `editorLocPath`, `texturesPath`, `fontsPath` and
+`commonPath` from section `GUI`:
 
 | key | value |
 |---|---|
@@ -31,6 +45,14 @@ A resource path is looked up in the localized folder first, then under the
 root. `settings.xml` names the current skin (`GENERAL`); `skins.xml` gives
 the skin's folder, its `TEMPLATES\` and `WINDOWS\` folders and the window
 registry `WINDOWS.XML` (`<s_NAME>file.xml</s_NAME>`).
+
+REA evidence: exe-decomp 0x7c38f0.c, 0x7c3a20.c, 0x7c3880.c; ui-decomp
+(`xUi::` classes throughout); MCP search_strings
+ev_9c0fed23f9a36b61b2f967afd39297cfd5c4e3fc63cf66024dad34ea7b553b0e
+(`Platform_PC` at 0x8ce8a4); read_bytes
+ev_ecefaa195efdbe389be12170af58e2eeb9abe77bd6704640d3d808971c9d9546
+(section name `GUI` at 0x8807e4). The earlier "loader around 0x800057" was
+wrong: 0x800057 is inside 0x7fff90, an activation dialog.
 
 ## Data files
 
@@ -53,12 +75,22 @@ expansion 2 pak ships `textures.xml` in that form.
 
 `textures.xml` and `texture_units.xml` exist in several paks. They are in
 `FileSystem::XMLFileMerger`'s table at 0x8c1b58 with the generic merge
-(0x730330), which appends the children of every copy in mount order. With a
+(0x730330), which appends the children of every copy in mount order
+[unconfirmed: REA has no function at 0x730330, so its body was not read]. With a
 last-copy-wins reading, 239 texture names used by the base game's windows are
 undefined; after merging, 20 remain (below).
 
 A `.tuv` file is text: `TUVTXT`, `TUVCOUNT n`, `TUVBASE w h`, then `n` lines
 `x0 y0 x1 y1` in pixels of a `w`×`h` page.
+
+REA evidence: exe-decomp 0x7309c0.c (`XMLFileMerger::NeedFileMerge`, 16
+entries of {name, function}); read_bytes
+ev_4b7679507f15b1058c0ab4bb7264e911c4669adda92e0924e0f8fb82272851ca (table)
+and ev_9a6a76c1df75ee5cf270a4c8788971b84449feb696831e061376660c1e0eff3b
+(names: `/textures.xml` and `/texture_units.xml` both map to 0x730330);
+inspect_native_instruction
+ev_8b820af57cdce2d4d64d3dd054ffd4bf3e2d20a5f01d0c0891ddab6fdc38d72c (0x730330
+is code, reached only through the table).
 
 ## Components
 
@@ -85,6 +117,14 @@ a child property (`s_child_name`, `s_child_property_name`); setting the
 alias sets the child's property. `<regions>` (`RectRegion`) hold rectangles
 cached by the editor; the game does not need them, and `m2-ui` uses them only
 to check its layout (below).
+
+REA evidence: exe-decomp 0x7815b0.c, 0x789ad0.c, 0x786320.c, 0x78d5b0.c,
+0x78d8b0.c (calls 0x78d5b0 first, then reads `DefaultPropertyList.xml` only
+if +0x41), 0x7bc1b0.c, 0x78d6b0.c (+0x41 = 0), 0x78a820.c, 0x78dad0.c (binary
+skin 0x78d470 only when the flag at +0x155de is set), 0x78d470.c,
+0x7ba6d0.c, 0x7b6030.c, 0x7c5110.c; MCP xrefs
+ev_90693dc911beca1eac9c6fb35e87bdf9950e62e48e2355d46dfd81aa1a9e026d (no
+references to 0x78a820).
 
 ## Layout
 
@@ -115,7 +155,7 @@ bottom with their centring modifiers. Right and bottom use the component's
 3. The absolute position is the sum of the ancestors' left/top. The client
    rectangle is (left + x, top + y, width, height). The outer rectangle
    subtracts `left_border`/`top_border`. In `m2-ui` the right and bottom
-   borders grow it (inferred from the property names).
+   borders grow it (inferred from the property names) [unconfirmed].
 
 **Check against the editor.** `m2tool ui regions` lays out every window at
 the size its root was saved at and compares each component with the
@@ -128,6 +168,12 @@ match exactly. The 25 that differ:
 - 6 are in `TMP_LIST_CAMPAIGN` and `TMP_CAMPAIGN_SELECT`. Their children
   were saved while the template sat inside another window (a constant
   offset).
+
+REA evidence: exe-decomp 0x7ba570.c (names and values), 0x7bbe50.c (ORs 12
+calls of 0x7bb910), 0x7bb910.c (markers, `std::string::find`), 0x7be280.c
+(calls 0x797780), 0x797780.c, 0x7bd220.c (percent of parent with integer
+`/ 100`; clamp to parent size minus own size, then to 0, when the
+`can_be_outside` value is false).
 
 ## Drawing
 
@@ -145,7 +191,8 @@ match exactly. The 25 that differ:
 
   A cell with tuv index -1 is built but flagged (+0x40), and the submit loop
   (0x799ea0) skips it. `BG_GRAD_FR` uses this for an empty centre.
-- **Loaders.** Set XML: 0x79a470. Unit XML: near 0x7988f0.
+- **Loaders.** Set XML: 0x79a470. Unit XML: 0x798ad0 (reads `mirror`,
+  `stretch`, `filtering`).
 - **Buttons** pick their state texture (normal, highlight, down, disabled)
   and the matching label font and colour.
 - **Children** are clipped to the parent when `b_clip` is set.
@@ -155,10 +202,16 @@ reads `baseline`. A font page has 224 glyphs, for code page 1252 bytes
 32–255. Glyph lookup and width (0x7e19f0):
 
 - The index is the byte minus 32. Control bytes use glyph 0 (the space).
+  Bytes 0x80–0xff (negative as `char`) take byte − 32 the same way.
 - The width is the rectangle's width in texture coordinates times the page
-  width, truncated.
+  width, truncated (the x87 control word is set to round toward zero).
+- An index past the glyph table uses a default rectangle (0xa0d7f8: u 0 to
+  1), so its width is the page width. With 224-glyph fonts only byte 0 gets
+  there.
+- Widths are cached per glyph at +0x34.
 
-A string's width (0x7e1ae0) is the sum of glyph width plus `kerning`.
+A string's width (0x7e1ae0) is the sum of glyph width plus `kerning`. In
+password mode it is n × (width of `*` + kerning).
 
 **Text alignment.** The names are at 0x7c5010: `TAL_LEFT` 0, `TAL_RIGHT` 1,
 `TAL_CENTER` 2, `TAL_WIDTH` 3, `TAL_TOP` 4, `TAL_BOTTOM` 5, `TAL_VCENTER` 6,
@@ -171,7 +224,19 @@ A string's width (0x7e1ae0) is the sum of glyph width plus `kerning`.
 
 `m2-ui` justifies only lines that wrapped. The flag that disables
 justification (the function's second argument) is taken to mean "last line
-of a paragraph"; that is inferred.
+of a paragraph"; that is inferred [unconfirmed].
+
+REA evidence: exe-decomp 0x7982d0.c (mirror bits 1 and 2 of +0x60; byte
++0x65 passed to the driver's +0x20 call), 0x799520.c, 0x799ea0.c (0x44-byte
+cells, skipped when +0x40 is set), 0x79a470.c, 0x798ad0.c, 0x7d5ae0.c
+(`toupper`, `baseline`), 0x7e1ae0.c, 0x7c5010.c, 0x7c5e70.c (right: box −
+text; centre: `/ 2`; justify only when the second argument is 0); MCP
+procedure_assembly
+ev_58422326c147bc31bb750abcf4da951dbf752a8fe78cb52fecd20acb86d2b733
+(0x7e19f0: `SUB EAX,0x20`, `OR EAX,0xc00` before `FISTP`); read_bytes
+ev_8ac50859522d3fa3c765232521cc66e4365303ef22c191ac8c6f1fe3d755a41e
+(0xa0d7f8). The earlier "unit XML near 0x7988f0" was wrong: 0x7988f0 is a
+small helper, the unit loader is 0x798ad0.
 
 **Tags.** Localized strings use only two tags: `<font face color>` and
 `<block align indent bottommargin>`. `text.rs` parses both and wraps words
@@ -207,6 +272,12 @@ text to its value and leaves other text as it is.
 the same strings. `loccolumns.xml` gives the key column (1), the value
 column (5) and the code page. `m2-ui` loads them after `locdata.md`, so mod
 tables (`m2_mod.loctable.xml`) add keys.
+
+REA evidence: exe-decomp 0x774e10.c (signature 0x706d646d `mdmp`, version
+0xffa07, read of 0x2d3810 bytes to +4, then 0x774950 with +0x3c00c),
+0x774950.c (16-byte rows from +0xc; count at +8; fields +4 and +0xc
+relocated), 0x777a60.c (0x16-dword buckets, 3-dword items). The table
+offsets, counts and code page come from the shipped file.
 
 ## Input
 

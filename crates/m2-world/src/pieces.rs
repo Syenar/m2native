@@ -140,7 +140,8 @@ pub struct BuildingState {
     /// at map load or when a bought building spawns) sets it, when
     /// `95 <= pct` (NaN too) and `has_static`; the quant (0x549d49) clears
     /// it when health falls below 95 %. Nothing in play sets it again (the
-    /// one other caller of 0x5446b0 is the console command at 0x416a30), so
+    /// one other caller of 0x5446b0 is the nationality entity replacement
+    /// at 0x416a30), so
     /// a building built or repaired in a session keeps showing its parts.
     pub static_mode: bool,
 }

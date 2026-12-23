@@ -31,6 +31,25 @@ The traced behaviour, with addresses, is in `docs/render/`:
   never sRGB.
 * The game's fixed constants (vertical field of view, haze boundary width, depth bias
   scale, wind direction) are quoted with their addresses where they are used.
+* Game facts are checked with REA. Each section of the `render/` documents ends with a
+  "REA evidence" line. Its short names are REA decompile-all outputs, one per module:
+
+  | Short name | Module | REA evidence id |
+  |---|---|---|
+  | exe-decomp | Majesty2.exe | ev_9aafb6b411f7bd09c1e4f4b31e51c855a5c83c6e4214b91b5f92cf9f66ac2f97 |
+  | render-decomp | render.dll | ev_a9ab26d825ee914ec81e7aa6fe8d9efafaa2196c1e3aa9be0c96b2954f2e9b69 |
+  | scene-decomp | scene.dll | ev_8570f4d5734f65091e4a56311f34f23fad6d754f0884abd8d885754bd2ef4196 |
+  | pf-decomp | pf.dll | ev_c77b84b247740463af303d3588d908b72ef5826dbdfc3433c1db8b440870229f |
+  | app-decomp | app.dll | ev_a07a568aba572cda792623d28e86e3e34dd8c21e59063aa902d0868b806b990b |
+  | features-decomp | features.dll | ev_d0b0cc05a2961dd837f4977caa7869f3d431c395749aad52e6fd3bb54a85c894 |
+  | geometry-decomp | geometry.dll | ev_b27077df3d9f06763cd45942c939577661b858794494267e749138783aa8a678 |
+
+  `0x1008b9f0.c` after a short name is that function's file in the output. Other ids
+  (MCP or CLI reads, xrefs) are written in full. Shader files (`shader/*.hlsl`) and set
+  files are shipped data, not RE claims.
+
+REA evidence: scene-decomp 0x1008b9f0.c (`xEntity::eLinker::UpdatePosition` copies the
+bone's world rows and negates row 1).
 
 ## Frame
 
