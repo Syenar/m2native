@@ -236,6 +236,10 @@ pub enum Command {
     DisbandParty { kingdom: u8, party: u32 },
     /// SummonSelectedLord: the lord of `mission` comes out of `hall`.
     SummonLord { hall: Id, mission: String },
+    /// DeleteProductionRequestUserAction (ctor 0x636060): drop entry
+    /// `index` of `building`'s production list (the hires, then the
+    /// research) and refund what was paid for it.
+    CancelProduction { building: Id, index: u8 },
 }
 
 /// Little-endian reader of a command's bytes.
@@ -372,6 +376,11 @@ impl Command {
                 v.extend_from_slice(&hall.to_le_bytes());
                 s(&mut v, mission);
             }
+            Command::CancelProduction { building, index } => {
+                v.push(60);
+                v.extend_from_slice(&building.to_le_bytes());
+                v.push(*index);
+            }
         }
         v
     }
@@ -401,6 +410,7 @@ impl Command {
             46 => Command::ApproveParty { tavern: r.u32()?, ok: r.u8()? != 0 },
             47 => Command::DisbandParty { kingdom: r.u8()?, party: r.u32()? },
             48 => Command::SummonLord { hall: r.u32()?, mission: r.str()? },
+            60 => Command::CancelProduction { building: r.u32()?, index: r.u8()? },
             _ => return None,
         };
         r.end(c)
@@ -1054,6 +1064,9 @@ impl World {
                 }
             }
             Command::SkipCinematic => self.skip_cinematic(),
+            Command::CancelProduction { building, index } => {
+                self.cancel_production(*building, *index as usize);
+            }
             c => self.hero_command(c),
         }
     }

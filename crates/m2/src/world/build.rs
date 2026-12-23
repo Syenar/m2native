@@ -274,6 +274,52 @@ impl World {
         true
     }
 
+    /// A building's production list as ProductionPanel shows it (0x5af5a0
+    /// lists the ProductionManager's requests of the building): its hire
+    /// orders, then its research, front first. Each is (name, research,
+    /// progress 0..1).
+    pub fn production_list(&self, building: Id) -> Vec<(String, bool, f32)> {
+        let Some(e) = self.ents.get(&building) else { return Vec::new() };
+        let mut v: Vec<(String, bool, f32)> = e.hire.iter().map(|o| (o.name.clone(), false, o.progress)).collect();
+        if let Some(q) = self.magic.labs.get(&building) {
+            v.extend(q.iter().map(|r| (r.invention.clone(), true, r.progress)));
+        }
+        v
+    }
+
+    /// DeleteProductionRequestUserAction (ctor 0x636060): the request is
+    /// found by its tag (0x5af970), its kingdom is refunded the price the
+    /// request holds (+0x54, through 0x656080) and the request is erased
+    /// (0x5b0a30) [R]. The port refunds the shop's price of the hero or the
+    /// invention [I: the request's stored price is that price unless the
+    /// shop changed it meanwhile].
+    pub fn cancel_production(&mut self, building: Id, index: usize) -> bool {
+        let Some(e) = self.ents.get(&building).filter(|e| e.alive) else { return false };
+        let Some(k) = e.kingdom else { return false };
+        let hires = e.hire.len();
+        let refund = if index < hires {
+            let raw = e.hire[index].name.clone();
+            let price = self
+                .seller_commodity(building, CommodityType::Units, |c| matches!(&c.kind, CommodityKind::Unit { entity, .. } if entity.eq_ignore_ascii_case(&raw)))
+                .map(|c| c.money())
+                .or_else(|| self.hire_price(&raw))
+                .unwrap_or(0.0);
+            self.ents.get_mut(&building).unwrap().hire.remove(index);
+            price
+        } else {
+            let Some(q) = self.magic.labs.get_mut(&building) else { return false };
+            let Some(r) = (index - hires < q.len()).then(|| q.remove(index - hires)) else { return false };
+            if q.is_empty() {
+                self.magic.labs.remove(&building);
+            }
+            self.invention_db.find(&r.invention).map_or(0.0, |i| self.invention_db.items[i].price)
+        };
+        if refund.abs() >= 1e-5 {
+            let _ = self.kingdoms.list[k].add(Treasure::Money, refund);
+        }
+        true
+    }
+
     /// The seller quant (0x589810) for hire queues: the front order moves
     /// by `dt / time`; at 1 the hero steps out.
     pub(super) fn production(&mut self, delta: f32) {

@@ -20,6 +20,18 @@ use crate::world::{ai, Command, Id, Kind, World};
 /// entity card and the hint panel are shown by `panels` when wanted.
 const HIDDEN: [&str; 6] = ["ENTITY_CARD", "PANEL_hint", "GRAVEYARD", "FLAG_LIST", "panel_party_manager", "Lord_selection"];
 
+/// The lists of the building windows (`bpanels`) and the action a row
+/// click stands for.
+const PANEL_LISTS: [(&str, &str); 7] = [
+    ("greveyard_LIST", "GraveyardSelectItem"),
+    ("party_pool_LIST", "PartyPanel_ListItemClick"),
+    ("party_selected_LIST2", "PartyPanel_ListItemClick"),
+    ("comander_party_selected_LIST", "PartyPanel_ListItemClick"),
+    ("select_lord_LIST", "LordsListSelectItem"),
+    ("FLAG_LIST_heroes", "FlagListHero"),
+    ("LIST_production", "ProductionListItemDbClickAction"),
+];
+
 pub struct Hud {
     pub win: Window,
     size: (i32, i32),
@@ -51,6 +63,8 @@ pub struct Hud {
     sel: Option<Id>,
     /// The card was opened by a key or button: pick its default tab.
     card_default: bool,
+    /// The graveyard, party, lords, flag-list and production windows.
+    pub bp: crate::bpanels::BuildingPanels,
 }
 
 /// What a click on the HUD asks for.
@@ -86,6 +100,9 @@ pub enum HudAction {
     LookAt(f32, f32),
     /// QuestlogOpenAction: the quest log window.
     QuestLog,
+    /// A button or row of a building window (`bpanels`): its action, the
+    /// component and the row.
+    Panel { action: String, component: String, row: Option<usize> },
     None,
 }
 
@@ -145,7 +162,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, size: (w, h), message: None, minimap: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false })
+        Ok(Hud { win, size: (w, h), message: None, minimap: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -415,6 +432,11 @@ impl Hud {
         // Hero list, event log and card lists: rows by position.
         if let Input::Down { x, y, button } = input {
             let right = button == m2_ui::MouseButton::Right;
+            for (l, a) in PANEL_LISTS {
+                if let Some(i) = self.win.list_item_at(l, x, y) {
+                    ev.push(UiEvent::Message { action: Some(format!("PanelRow:{a}")), message: "MT_MOUSELCLICK".into(), component: format!("{l}#{i}") });
+                }
+            }
             for l in ["allheroes_LIST", "EVENT_LOG_LIST", "visitors_LIST", "tenants_LIST"] {
                 if let Some(i) = self.win.list_item_at(l, x, y) {
                     let msg = if right { "MT_MOUSERCLICK" } else { "MT_MOUSELCLICK" };
@@ -436,6 +458,10 @@ impl Hud {
         let UiEvent::Message { action: Some(a), message, component } = ev else { return HudAction::None };
         if a == "ListRow" {
             return self.row_click(component, message.eq_ignore_ascii_case("MT_MOUSERCLICK"));
+        }
+        if let Some(act) = a.strip_prefix("PanelRow:") {
+            let (list, i) = component.split_once('#').unwrap_or((component.as_str(), ""));
+            return HudAction::Panel { action: act.to_owned(), component: list.to_owned(), row: i.parse().ok() };
         }
         if !message.eq_ignore_ascii_case("MT_MOUSELCLICK") {
             return HudAction::None;
@@ -475,6 +501,9 @@ impl Hud {
                 HudAction::None
             }
             "QuestlogOpenAction" => HudAction::QuestLog,
+            "GraveyardClose" | "LordsPanelClose" | "FlagListPanel_Close" | "GraveyardSortByRawId" | "GraveyardSortByCost" | "GraveyardResurrectHero" | "SummonSelectedLord" | "PartyPanel_Ok" | "PartyPanel_Rnd" | "PartyPanel_Clear" | "PartyPanel_Cancel" => {
+                HudAction::Panel { action: a.clone(), component: component.clone(), row: None }
+            }
             // BUT_hero_info: the card of the selection, or closed again.
             "EntityCardPanel_Open" => {
                 self.toggle_card();
@@ -575,6 +604,7 @@ impl Hud {
             let name = strip_tags(&crate::panels::entity_name(gui, &e.def.name));
             self.win.set_var("select_obj_name", Value::Str(name));
         }
+        self.bp.update(&mut self.win, gui, vfs, w, self.sel);
         self.fill_hint_panel(gui, w);
         self.win.layout(self.size.0, self.size.1);
         if self.aftermath.is_none() {
@@ -744,21 +774,18 @@ pub fn control_state(w: &World, owner: Id, c: &ControlDef) -> OfferState {
         Some("CheckRecruitAction") => w.hire_offer(owner, &c.userdata),
         Some("CheckInventionAction") => w.invent_offer(owner, c.userdata.trim()),
         Some("CheckGatherPartyAction") => {
-            // [I] the party window is not drawn: a first click starts the
-            // casting, a second fills the party and approves it.
+            // 0x4f6800 → 0x4f64e0: the tavern can start a casting (the
+            // party window, `bpanels`, then takes over); while it casts the
+            // button reopens the window [I].
             let mine = w.ents.get(&owner).is_some_and(|t| t.kingdom.is_some() && t.kingdom == w.player);
             let casting = w.builder(owner).is_some_and(|b| b.casting);
-            let room = w.builder(owner).map_or(0, |b| b.slots.iter().filter(|s| s.hero.is_some()).count()) + w.party_candidates(owner).len();
-            let cost = w.heroes.c.party_cost;
-            let ok = mine && if casting { room >= 2 && w.treasury(w.player) >= cost } else { w.can_gather(owner) };
-            OfferState::of(ok, if casting { cost } else { 0.0 })
+            OfferState { offer: if mine && (casting || w.can_gather(owner)) { Offer::Active } else { Offer::Inactive }, cost: None }
         }
         Some("CheckGraveyardResurrectAction") => {
-            // 0x620380: active iff the player has a dead hero.
-            match w.player.and_then(|k| w.cheapest_dead(k)) {
-                Some((_, price)) => OfferState::of(true, price),
-                None => OfferState { offer: Offer::Inactive, cost: None },
-            }
+            // 0x620380: active iff the player has a dead hero; the price
+            // is the window's (`bpanels`).
+            let any = w.player.is_some_and(|k| !w.dead_heroes(k).is_empty());
+            OfferState { offer: if any { Offer::Active } else { Offer::Inactive }, cost: None }
         }
         Some("CheckHallOfLordsOpenLordListAction") => {
             let k = w.ents.get(&owner).and_then(|h| h.kingdom).filter(|k| Some(*k) == w.player);

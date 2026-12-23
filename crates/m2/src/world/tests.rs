@@ -1544,7 +1544,8 @@ fn install_dead_hero_is_resurrected() {
     assert_eq!(b.dead_heroes(k).len(), 1);
     let _ = w.kingdoms.list[k].add(Treasure::Money, 10_000.0);
     let gold = w.treasury(Some(k));
-    let cmds = crate::game::building_commands(&w, "GraveyardResurrectAction", gy);
+    // The graveyard window's first row (sorted by price) and its button.
+    let cmds: Vec<Command> = w.cheapest_dead(k).into_iter().map(|(h, _)| Command::Resurrect { graveyard: gy, hero: h, kingdom: k as u8 }).collect();
     assert_eq!(cmds, vec![Command::Resurrect { graveyard: gy, hero, kingdom: k as u8 }]);
     w.command(&cmds[0]);
     let e = &w.ents[&hero];
@@ -1595,7 +1596,8 @@ fn install_tavern_party() {
     assert_eq!(registered, heroes.len(), "the heroes registered with the casting");
     assert_eq!(w.party_candidates(tavern).len(), heroes.len(), "the heroes came within the gather radius");
     let gold = w.treasury(Some(k));
-    for c in crate::game::building_commands(&w, "GatherPartyAction", tavern) {
+    // The party window's Rnd and Ok.
+    for c in [Command::RandomFillParty { tavern }, Command::ApproveParty { tavern, ok: true }] {
         w.command(&c);
     }
     assert_eq!(w.treasury(Some(k)), gold - 500.0, "the party cost m2PartyGatherCost");
@@ -1613,7 +1615,7 @@ fn install_tavern_party() {
     assert!(!w.builder(tavern).unwrap().casting);
     // The same seed makes the same party.
     let (mut w2, t2, _) = run(9).unwrap();
-    for c in crate::game::building_commands(&w2, "GatherPartyAction", t2) {
+    for c in [Command::RandomFillParty { tavern: t2 }, Command::ApproveParty { tavern: t2, ok: true }] {
         w2.command(&c);
     }
     assert_eq!(w2.heroes.parties[0].slots, p.slots);
@@ -1678,7 +1680,8 @@ fn install_hall_of_lords() {
     assert_eq!(offers, vec![("single_01".to_owned(), hire * 3.0)], "a level-5 lord costs 3 hire prices");
     assert!(n.can_summon(hall));
     let gold = n.treasury(Some(k));
-    let cmds = crate::game::building_commands(&n, "HallOfLordsOpenLordListAction", hall);
+    // The lords window's first affordable row and its button.
+    let cmds: Vec<Command> = n.lord_offers(k).into_iter().find(|(_, p)| *p <= gold).map(|(mission, _)| Command::SummonLord { hall, mission }).into_iter().collect();
     assert_eq!(cmds, vec![Command::SummonLord { hall, mission: "single_01".into() }]);
     n.command(&cmds[0]);
     let lord = n.ents.values().find(|e| n.lord_id(e.id) == Some("single_01")).map(|e| e.id).expect("the lord came");

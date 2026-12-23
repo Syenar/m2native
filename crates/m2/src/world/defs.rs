@@ -86,6 +86,9 @@ pub struct DefData {
     pub parts_builder: bool,
     /// A `GraveExtender` (the graveyard).
     pub grave: bool,
+    /// `.citizen_options` (reader 0x63ff30): the castle and market panels'
+    /// citizen rows (`LIST_sitizens`, 0x5d6520).
+    pub citizens: Vec<m2_game::behaviour::data::CitizenInfo>,
 }
 
 impl DefData {
@@ -292,6 +295,7 @@ impl Defs {
             loot_pickup: def.component("LootPickup").is_some(),
             parts_builder: def.component("parts_builder").is_some(),
             grave: def.component("grave_extender").is_some(),
+            citizens: find_node(&def.nodes, ".citizen_options").map(|n| m2_game::behaviour::data::CitizenOptionsDef::parse(n).infos).unwrap_or_default(),
         })
     }
 }
