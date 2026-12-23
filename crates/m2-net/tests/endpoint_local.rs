@@ -16,13 +16,16 @@ use m2_net::stun::StunServer;
 use m2_net::util::no_log;
 use m2_net::{Config, Endpoint, Event, GameInfo, Namespace, PeerId, ServerBrowser, Session, SessionConfig, SessionEvent, Simulation, StateHasher};
 
+// Timeouts are a few times the real-time needs: the full workspace suite runs
+// many test binaries at once, and a starved thread once let a direct link time
+// out mid-test.
 fn timing() -> Timing {
     Timing {
         tick: Duration::from_millis(50),
-        direct_timeout: Duration::from_secs(2),
-        member_timeout: Duration::from_secs(4),
-        link_timeout: Duration::from_secs(5),
-        relay_silence: Duration::from_secs(5),
+        direct_timeout: Duration::from_secs(6),
+        member_timeout: Duration::from_secs(12),
+        link_timeout: Duration::from_secs(15),
+        relay_silence: Duration::from_secs(15),
         stun_retry: Duration::from_millis(200),
         stun_refresh: Duration::from_secs(3),
         announce_every: Duration::from_millis(150),
