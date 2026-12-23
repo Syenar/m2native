@@ -354,6 +354,9 @@ impl World {
     /// flags on explored land. The reward is withdrawn (AddOrder 0x598160).
     pub fn place_flag(&mut self, kind: FlagKind, pos: V2, target: Option<Id>, reward: f32) -> Option<Id> {
         let k = self.player?;
+        if !self.flag_room(k) {
+            return None;
+        }
         let reward = reward.trunc();
         let money = self.treasury(Some(k));
         let ok = match kind {

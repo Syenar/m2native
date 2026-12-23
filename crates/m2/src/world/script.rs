@@ -77,7 +77,7 @@ impl Adapter<'_> {
     fn kingdom(&self, name: &str) -> Option<usize> {
         let name = name.trim();
         if name.eq_ignore_ascii_case("player") {
-            return self.w.player.or_else(|| self.w.kingdoms.find("player"));
+            return self.w.script_player().or_else(|| self.w.kingdoms.find("player"));
         }
         self.w.kingdoms.find(name)
     }
@@ -294,7 +294,7 @@ impl MissionWorld for Adapter<'_> {
                 let inside = |e: &&super::Ent| e.alive && e.visible() && in_zone(e.pos, zone);
                 let n = match observe.as_str() {
                     "player unit" => {
-                        let k = kingdom.or(w.player);
+                        let k = kingdom.or(w.script_player());
                         w.ents.values().filter(inside).filter(|e| e.is_unit() && e.kingdom.is_some() && e.kingdom == k).count()
                     }
                     "tagged entity" => {
@@ -372,7 +372,7 @@ impl MissionWorld for Adapter<'_> {
                 r
             }
             "check player gold" => {
-                let k = p.str("kingdom").and_then(|k| self.kingdom(&k)).or(w.player);
+                let k = p.str("kingdom").and_then(|k| self.kingdom(&k)).or(w.script_player());
                 compare(&op, w.treasury(k) as f64, p.num("value").unwrap_or(0.0))
             }
             // raw_counter (0x7071f0 / 0x706bf0): the kingdom's living
@@ -500,7 +500,7 @@ impl MissionWorld for Adapter<'_> {
             }
             "change player gold" | "player.change_gold" | "add gold" => {
                 let gold = p.num("gold").or_else(|| p.num("value")).unwrap_or(0.0) as f32;
-                let k = p.str("kingdom").and_then(|k| self.kingdom(&k)).or(self.w.player);
+                let k = p.str("kingdom").and_then(|k| self.kingdom(&k)).or(self.w.script_player());
                 if let Some(k) = k.and_then(|k| self.w.kingdoms.list.get_mut(k)) {
                     let _ = m2_game::economy::treasure::Keeper::add(k, m2_game::economy::treasure::Kind::Money, gold);
                 }
@@ -644,7 +644,7 @@ impl MissionWorld for Adapter<'_> {
             // list, or the script entity; no mana or gold [O].
             "cast spell" => {
                 let Some(s) = p.str("spell").and_then(|n| self.w.spells.get(&n).cloned()) else { return true };
-                let Some(k) = self.w.player else { return true };
+                let Some(k) = self.w.script_player() else { return true };
                 let ty = p.str("type").unwrap_or_default().to_ascii_lowercase();
                 let at: Vec<(V2, Option<Id>)> = match ty.as_str() {
                     "zone" | "zones" => {
@@ -709,7 +709,7 @@ impl MissionWorld for Adapter<'_> {
             // entity.spawn "name": an effect entity at the script entity.
             "entity.spawn" => {
                 let name = a.args.first().and_then(|v| v.as_str()).map(str::to_owned).or_else(|| p.str("name")).unwrap_or_default();
-                let at = subject.and_then(|s| self.w.ents.get(&s)).map(|e| e.pos).or_else(|| self.w.player.map(|k| self.w.caster_point(k))).unwrap_or(V2::new(0.0, 0.0));
+                let at = subject.and_then(|s| self.w.ents.get(&s)).map(|e| e.pos).or_else(|| self.w.script_player().map(|k| self.w.caster_point(k))).unwrap_or(V2::new(0.0, 0.0));
                 self.w.events.push(Event::Script(ScriptFx::SpawnFx { name, at }));
             }
             // entity.delete: xEntity::Delete of the script entity [O].

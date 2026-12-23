@@ -215,7 +215,7 @@ impl World {
     /// (OpenFogOfWarUserAction 0x533cb0 → OpenZone 0x59c920) together with
     /// every not-opened zone that intersects it, transitively (0x534560).
     fn autofog_quant(&mut self) {
-        let Some(player) = self.player else { return };
+        let Some(player) = self.script_player() else { return };
         if self.script.autofog_closed.is_empty() {
             return;
         }

@@ -22,6 +22,7 @@ pub mod fog;
 pub mod fight;
 pub mod items;
 pub mod magic;
+pub mod mp;
 pub mod mstate;
 pub mod nav;
 pub mod orders;
@@ -377,6 +378,8 @@ pub enum Event {
     Hit { target: Id, attacker: Id },
     /// A unit voices an `ask.xml` event (Ask 0x680820), e.g. `level_up`.
     Ask { unit: Id, event: &'static str },
+    /// A multiplayer player left or dropped (`#uiMultDisconected`).
+    PlayerLeft { slot: u8, kingdom: usize },
 }
 
 /// A circle zone of the mission (`helper/zones`).
@@ -424,6 +427,8 @@ pub struct World {
     /// (target, attacker, damage).
     pub hits: Vec<(Id, Id, f32)>,
     pub mission: m2_game::mission::run::Mission,
+    /// A multiplayer game's places and players (None: single play).
+    pub mp: Option<mp::MpState>,
     /// The mission's result for the local player (true: victory).
     pub outcome: Option<bool>,
     /// Missiles in flight.
@@ -485,6 +490,13 @@ impl World {
     /// Load the mission in map folder `dir` (`map/single_missions/single_01`).
     /// `water` is the map's water altitude.
     pub fn load(vfs: std::sync::Arc<Vfs>, dir: &str, water: f32, seed: u32) -> Result<World> {
+        Self::load_with(vfs, dir, water, seed, None)
+    }
+
+    /// [`World::load`] for a new multiplayer game: every kingdom's treasury
+    /// starts with `mp_start_gold` (Kingdom::Load 0x6568b0 sets the game
+    /// option 0x9b40e4 when `Multiplayer::CanSetupMultiplayerOptions`) [O].
+    pub fn load_with(vfs: std::sync::Arc<Vfs>, dir: &str, water: f32, seed: u32, mp_start_gold: Option<f32>) -> Result<World> {
         let dir = m2_vfs::normalize(dir).trim_end_matches('/').to_owned();
         let mi = mission_file(&vfs, &dir);
         let mut docs = Vec::new();
@@ -493,7 +505,7 @@ impl World {
                 docs.push(m2_sdl::parse(&vfs.read(&f)?).map_err(|e| anyhow::anyhow!("{f}: {e:?}"))?);
             }
         }
-        World::load_docs(vfs, &dir, &docs, water, seed)
+        World::load_docs_with(vfs, &dir, &docs, water, seed, mp_start_gold)
     }
 
     /// Load a mission from its map and mission documents: the map folder's
@@ -501,6 +513,10 @@ impl World {
     /// which have the same form (docs/saves.md §7). The terrain comes from
     /// the map folder `dir`.
     pub fn load_docs(vfs: std::sync::Arc<Vfs>, dir: &str, docs: &[m2_sdl::Document], water: f32, seed: u32) -> Result<World> {
+        Self::load_docs_with(vfs, dir, docs, water, seed, None)
+    }
+
+    fn load_docs_with(vfs: std::sync::Arc<Vfs>, dir: &str, docs: &[m2_sdl::Document], water: f32, seed: u32, mp_start_gold: Option<f32>) -> Result<World> {
         let dir = m2_vfs::normalize(dir).trim_end_matches('/').to_owned();
         let heightmap = m2_terrain::parse_heightmap(&vfs.read(&format!("{dir}/.heightmap"))?).context("heightmap")?;
         let (mut clip_world, mut clip_pather, mut clip_haze) = (None, None, None);
@@ -523,7 +539,7 @@ impl World {
                         }
                     }
                     "kingdoms" if kingdoms.list.is_empty() => {
-                        kingdoms = Kingdoms::load(n, &LoadContext::default()).map_err(|e| anyhow::anyhow!("kingdoms: {e:?}"))?;
+                        kingdoms = Kingdoms::load(n, &LoadContext { mp_start_gold, ..LoadContext::default() }).map_err(|e| anyhow::anyhow!("kingdoms: {e:?}"))?;
                     }
                     "days_counter" => days.load(n, 0),
                     "diplomacy" => {
@@ -771,6 +787,7 @@ impl World {
             hits: Vec::new(),
             mission: m2_game::mission::run::Mission::new(script),
             outcome: None,
+            mp: None,
             missiles: Vec::new(),
             events: Vec::new(),
             quants: 0,
@@ -1373,6 +1390,18 @@ impl World {
             h.u32(*id);
             h.u32(*until as u32);
         }
+        if let Some(mp) = &self.mp {
+            for (s, k) in &mp.places {
+                h.u8(*s);
+                h.u32(*k as u32);
+            }
+            for s in &mp.gone {
+                h.u8(*s);
+            }
+            for k in 0..self.kingdoms.list.len() {
+                h.u32(self.flags_of(k) as u32);
+            }
+        }
         if let Some(net) = &self.nav.net {
             h.u32(net.obstacles.len() as u32);
             h.u32(net.obstacle_free.len() as u32);
@@ -1452,6 +1481,11 @@ fn new_unit(d: &DefData, _home: Option<Id>) -> Unit {
 /// for one tick, applied in slot order, then one quant of [`TICK_MS`].
 impl m2_net::lockstep::Simulation for World {
     fn run_tick(&mut self, frame: &m2_net::lockstep::Frame) {
+        if self.mp.is_some() {
+            self.mp_frame(frame);
+            self.quant(TICK_MS);
+            return;
+        }
         for (_, inputs) in &frame.inputs {
             for b in inputs {
                 if let Some(c) = Command::decode(b) {

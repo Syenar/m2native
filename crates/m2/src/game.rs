@@ -139,7 +139,7 @@ pub fn orig_key(vfs: &Vfs) -> Result<m2_origsave::cipher::KeySeed> {
 /// `single_01` → `map/single_missions/single_01`; a path stays a path.
 pub fn map_dir(vfs: &Vfs, name: &str) -> Result<String> {
     let n = m2_vfs::normalize(name).trim_end_matches('/').to_owned();
-    for d in [n.clone(), format!("map/single_missions/{n}"), format!("map/{n}"), format!("map/multiplayer/{n}")] {
+    for d in [n.clone(), format!("map/single_missions/{n}"), format!("map/{n}"), format!("map/multiplayer/{n}"), format!("map/multiplayer_missions/{n}")] {
         if vfs.exists(&format!("{d}/.heightmap")) {
             return Ok(d);
         }

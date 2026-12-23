@@ -97,6 +97,72 @@ pub fn single_missions(vfs: &Vfs, loc: &m2_ui::Localization) -> Vec<MissionEntry
     out
 }
 
+/// A mission of the multiplayer list (`LIST_mp_mission` of
+/// MPLAYER_LOBBY_NEW): every `.mi` under `map/multiplayer_missions`, with
+/// `#<mission>_name` as the title, `#<mission>_players` as the type
+/// ("1 vs. 1", "3 FFA") and `#<mission>_briefing` for MULT_FRACTION_NEW's
+/// description [I: the keys the install ships for each mp mission; the
+/// list scan as the single list's].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MpMission {
+    pub dir: String,
+    pub name: String,
+    pub title: String,
+    pub players: String,
+    pub briefing: String,
+    /// The places: (kingdom name, colour 0xAARRGGBB) of each human kingdom,
+    /// in the order of the `kingdoms` block, at most four.
+    pub places: Vec<(String, u32)>,
+}
+
+/// The `kingdoms` block's human kingdoms of mission file `mi`.
+pub fn mp_places(vfs: &Vfs, mi: &str) -> Vec<(String, u32)> {
+    let Ok(doc) = vfs.read(mi).map_err(|_| ()).and_then(|d| m2_sdl::parse(&d).map_err(|_| ())) else { return Vec::new() };
+    let nodes: Vec<m2_sdl::Node> = doc.nodes().cloned().collect();
+    let Some(block) = m2_game::economy::kingdom::Kingdoms::find_block(&nodes) else { return Vec::new() };
+    let Ok(ks) = m2_game::economy::kingdom::Kingdoms::load(block, &Default::default()) else { return Vec::new() };
+    ks.list.iter().filter(|k| k.human).take(crate::world::mp::MAX_PLACES).map(|k| (k.name.clone(), k.color)).collect()
+}
+
+/// Text without its markup tags (`<font ...>1 vs. 1</font>` -> `1 vs. 1`).
+pub fn plain(s: &str) -> String {
+    let mut out = String::new();
+    let mut tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => tag = true,
+            '>' => tag = false,
+            c if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// The multiplayer missions of the install, by folder name.
+pub fn mp_missions(vfs: &Vfs, loc: &m2_ui::Localization) -> Vec<MpMission> {
+    let mut mis: Vec<&str> = vfs.names().into_iter().filter(|n| n.starts_with("map/multiplayer_missions/") && n.ends_with(".mi")).collect();
+    mis.sort();
+    mis.iter()
+        .filter_map(|mi| {
+            let (dir, file) = mi.rsplit_once('/')?;
+            let name = file.strip_suffix(".mi")?.to_owned();
+            let key = |suffix: &str| {
+                let k = format!("#{name}_{suffix}");
+                loc.get(&k).map(|_| k)
+            };
+            Some(MpMission {
+                dir: dir.to_owned(),
+                title: key("name").unwrap_or_else(|| name.clone()),
+                players: key("players").map(|k| plain(loc.resolve(&k))).unwrap_or_default(),
+                briefing: key("briefing").unwrap_or_default(),
+                places: mp_places(vfs, mi),
+                name,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +185,23 @@ mod tests {
         assert_eq!(s1.location(), "single_missions/single_01:single_01");
         assert!(l.iter().all(|e| vfs.exists(&format!("{}/.heightmap", e.dir))), "every listed mission has a map");
         eprintln!("{names:?}");
+    }
+
+    /// The twelve multiplayer missions with their titles, types and places.
+    #[test]
+    fn install_mp_missions() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = m2_ui::Gui::load(&vfs).unwrap();
+        let l = mp_missions(&vfs, &gui.loc);
+        assert_eq!(l.len(), 12, "{:?}", l.iter().map(|m| &m.name).collect::<Vec<_>>());
+        let m1 = &l[0];
+        assert_eq!(m1.dir, "map/multiplayer_missions/mp_01");
+        assert_eq!(gui.loc.resolve(&m1.title), "Battle For the Waterfall");
+        assert_eq!(m1.players, "1 vs. 1");
+        assert_eq!(m1.places.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["player", "red_player"]);
+        for m in &l {
+            assert!((2..=4).contains(&m.places.len()), "{} {:?}", m.name, m.places);
+            eprintln!("{} {} [{}] {:?}", m.name, gui.loc.resolve(&m.title), m.players, m.places);
+        }
     }
 }

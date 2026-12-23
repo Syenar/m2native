@@ -29,6 +29,8 @@ mod game;
 mod hud;
 mod menu;
 mod missions;
+mod mpnet;
+mod mprun;
 mod models;
 mod options;
 mod optionswin;
@@ -64,7 +66,9 @@ use world::{Command, Event};
 
 const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]\n       \
                      m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y]] [--menu NAME] [--size WxH]\n       \
-                     m2 --map NAME --ticks N --headless";
+                     m2 --map NAME --ticks N --headless\n       \
+                     m2 --headless --mp host|join [--map MP] [--players N] [--seconds S] [--leave-at T | --crash-at T] [--save-at T]\n       \
+                        [--room CODE] [--name N] [--brokers A,B] [--stun A,B] [--relay H:P] [--net-fast] [--tick-ms MS] [--stall-secs S]";
 
 struct Opts {
     game: Option<PathBuf>,
@@ -98,6 +102,19 @@ struct Opts {
     card: bool,
     /// Shots: the cursor here (tool tips, hint panel).
     cursor: Option<(i32, i32)>,
+    /// `--mp host|join` (with `--headless`): play a multiplayer game.
+    mp: Option<String>,
+    mp_players: usize,
+    mp_seconds: Option<u32>,
+    mp_leave_at: Option<u32>,
+    mp_crash: bool,
+    mp_save_at: Option<u32>,
+    mp_bot_every: u32,
+    mp_desync_at: Option<u32>,
+    /// The network: `--room`, `--name`, `--brokers A,B`, `--stun A,B`,
+    /// `--relay H:P`, `--bind`, `--net-fast`, `--tick-ms`, `--stall-secs`
+    /// (else m2native.ini).
+    net: mpnet::NetOpts,
 }
 
 fn parse() -> Result<Opts> {
@@ -123,6 +140,15 @@ fn parse() -> Result<Opts> {
         bars: false,
         card: false,
         cursor: None,
+        mp: None,
+        mp_players: 2,
+        mp_seconds: None,
+        mp_leave_at: None,
+        mp_crash: false,
+        mp_save_at: None,
+        mp_bot_every: 20,
+        mp_desync_at: None,
+        net: mpnet::NetOpts::from_config(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -157,6 +183,26 @@ fn parse() -> Result<Opts> {
             "--mute" => o.mute = true,
             "--headless" => o.headless = true,
             "--fxdemo" => o.fxdemo = true,
+            "--mp" => o.mp = Some(args.next().context("--mp host|join")?),
+            "--players" => o.mp_players = args.next().context("--players N")?.parse()?,
+            "--seconds" => o.mp_seconds = Some(args.next().context("--seconds S")?.parse()?),
+            "--leave-at" => o.mp_leave_at = Some(args.next().context("--leave-at TICK")?.parse()?),
+            "--crash-at" => {
+                o.mp_leave_at = Some(args.next().context("--crash-at TICK")?.parse()?);
+                o.mp_crash = true;
+            }
+            "--save-at" => o.mp_save_at = Some(args.next().context("--save-at TICK")?.parse()?),
+            "--desync-at" => o.mp_desync_at = Some(args.next().context("--desync-at TICK")?.parse()?),
+            "--bot-every" => o.mp_bot_every = args.next().context("--bot-every TICKS")?.parse()?,
+            "--room" => o.net.room = args.next().context("--room CODE")?,
+            "--name" => o.net.name = args.next().context("--name NAME")?,
+            "--brokers" => o.net.brokers = args.next().context("--brokers A,B")?.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect(),
+            "--stun" => o.net.stun = args.next().context("--stun A,B")?.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect(),
+            "--relay" => o.net.relay = Some(args.next().context("--relay HOST:PORT")?),
+            "--bind" => o.net.bind = args.next().context("--bind ADDR")?,
+            "--net-fast" => o.net.fast = true,
+            "--tick-ms" => o.net.tick = std::time::Duration::from_millis(args.next().context("--tick-ms MS")?.parse()?),
+            "--stall-secs" => o.net.stall = std::time::Duration::from_secs(args.next().context("--stall-secs S")?.parse()?),
             "--help" | "-h" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -179,6 +225,22 @@ fn main() -> Result<()> {
     let o = parse()?;
     let game = o.game.clone().or_else(default_install).context("Majesty 2 install not found; pass --game DIR")?;
     let vfs = Arc::new(Vfs::mount_install(&game, o.edition)?);
+    if let (true, Some(role)) = (o.headless, &o.mp) {
+        let net = mpnet::MpNet::connect(o.net.clone())?;
+        let h = mprun::HeadlessMp {
+            host: role == "host",
+            map: o.map.clone().unwrap_or_else(|| "mp_01".into()),
+            players: o.mp_players,
+            seconds: o.mp_seconds.or((role == "host").then_some(60)),
+            leave_at: o.mp_leave_at,
+            crash: o.mp_crash,
+            save_at: o.mp_save_at,
+            bot_every: o.mp_bot_every,
+            seed: o.seed as u64,
+            desync_at: o.mp_desync_at,
+        };
+        return mprun::headless(vfs, net, &h);
+    }
     if o.headless {
         return headless(vfs, &o);
     }
