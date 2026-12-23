@@ -47,6 +47,7 @@ impl MsgBoxes {
         !self.queue.is_empty()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn current(&self) -> Option<&Message> {
         self.queue.front()
     }

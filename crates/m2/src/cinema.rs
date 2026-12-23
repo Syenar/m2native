@@ -73,11 +73,6 @@ impl Trajectory {
         t
     }
 
-    /// The last key time (seconds).
-    pub fn length(&self) -> f32 {
-        self.keys.iter().map(|k| k.time).fold(0.0, f32::max)
-    }
-
     /// `eTrajectory::CalcFrame` (0x100e95b0) at `time` seconds: the segment
     /// whose start key is the last one before `time`, eased and Hermite
     /// interpolated; past the last key, the last key and `false` (the player
@@ -200,9 +195,12 @@ impl Fader {
     pub fn fade_out(&mut self, secs: f32) {
         *self = Fader { alpha: 1.0, dir: -1, secs };
     }
+    /// m2FadeIn (atom 0x5513d0: alpha 0, rising) [I: which atom is which].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn fade_in(&mut self, secs: f32) {
         *self = Fader { alpha: 0.0, dir: 1, secs };
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn active(&self) -> bool {
         self.dir != 0
     }
@@ -226,6 +224,7 @@ impl Fader {
 /// A camera trajectory being shown.
 #[derive(Debug, Clone)]
 pub struct Playing {
+    #[allow(dead_code)]
     pub name: String,
     pub traj: Trajectory,
     /// The linked entity (LinkedCameraPlayer +0x20); None: world keys.

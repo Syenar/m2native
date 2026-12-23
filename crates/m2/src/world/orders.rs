@@ -172,6 +172,18 @@ pub enum Run {
 /// Give `id` an order (0x4b6100(0) + ExecuteOrder 0x4b4e40). Units
 /// without a behaviour ignore it.
 pub fn give(w: &mut World, id: Id, order: Order) -> bool {
+    // `M2_TRACE_ORDERS`: print each script order with the game time, as
+    // tools/oracle/record_quests.js records the game's (output only).
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TRACE.get_or_init(|| std::env::var_os("M2_TRACE_ORDERS").is_some()) {
+        let kind = match &order {
+            Order::Waypoint { .. } => "waypoint",
+            Order::AttackZone { .. } => "attack_zone",
+            Order::Protect { .. } => "protect",
+            Order::Attack { .. } => "attack",
+        };
+        eprintln!("order {kind} at {} ms", w.now());
+    }
     let Some(u) = w.ents.get_mut(&id).filter(|e| e.alive).and_then(|e| e.unit.as_deref_mut()) else { return false };
     let Some(b) = u.behaviour.as_mut() else { return false };
     if !b.is_start {

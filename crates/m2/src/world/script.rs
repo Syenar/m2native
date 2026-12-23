@@ -493,13 +493,22 @@ impl MissionWorld for Adapter<'_> {
                     self.w.events.push(Event::MessageBox { title, message, picture, waits });
                 }
             }
+            // eAtom_show_advisor 0x6e73c0 → 0x6e6da0: the same GAME_MSG box
+            // as Message box (0x5de4d0 → queue 0x5de410), shown unless the
+            // kingdom is found and is not the local player's; with
+            // `pause_script` the script is suspended until the box's close
+            // event 0x6ddd35 names it (0x6e7010 sets +0x2d) [O].
             "show advisor" => {
-                // Messages for another kingdom are not the local player's.
                 let k = p.str("kingdom").and_then(|k| self.kingdom(&k));
                 if k.is_none() || k == self.w.player {
-                    if let Some(m) = p.str("message") {
-                        self.w.events.push(Event::Message(m));
+                    let message = p.str("message").unwrap_or_default();
+                    let title = p.str("title").unwrap_or_default();
+                    let picture = p.str("picture").unwrap_or_default();
+                    let waits = p.flag("pause_script") && !self.w.script.multiplayer;
+                    if waits {
+                        self.w.script.boxes.push((title.clone(), message.clone(), picture.clone()));
                     }
+                    self.w.events.push(Event::MessageBox { title, message, picture, waits });
                 }
             }
             "spawn" => return self.spawn(p),
@@ -850,7 +859,14 @@ impl MissionWorld for Adapter<'_> {
     /// player closes it, outside multiplayer; a box for another kingdom
     /// shows nothing and goes on [O].
     fn waits_for_player(&mut self, a: &Action) -> bool {
-        if a.name != "message box" || self.w.script.multiplayer {
+        if self.w.script.multiplayer {
+            return false;
+        }
+        if a.name == "show advisor" {
+            let k = a.props.str("kingdom").and_then(|k| self.kingdom(&k));
+            return a.props.flag("pause_script") && (k.is_none() || k == self.w.player);
+        }
+        if a.name != "message box" {
             return false;
         }
         // No kingdom: the box is not shown and nothing waits (0x654bb0

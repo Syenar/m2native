@@ -189,11 +189,6 @@ impl Hud {
         Ok(())
     }
 
-    /// An advisor message is on screen.
-    pub fn showing_message(&self) -> bool {
-        self.message.is_some()
-    }
-
     /// Show an advisor message (a loc key such as `#sg01_D1_Hero_text1`).
     pub fn advise(&mut self, gui: &Gui, key: &str, now: i64) {
         let text = gui.loc.resolve(key).to_owned();

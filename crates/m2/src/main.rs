@@ -28,6 +28,7 @@ mod cinema;
 mod dialogs;
 mod game;
 mod hud;
+mod lords;
 mod menu;
 mod missions;
 mod models;

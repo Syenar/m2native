@@ -11,8 +11,22 @@
 //      it dereferences an empty location and the game crashes.
 // Each step runs on the main thread from the message loop, some frames
 // after the previous one. Log: <tmp>/m2oracle-<pid>-start.log.
+//
+// The mission is single_01 unless <tmp>/m2oracle-<pid>-location.txt names
+// another location `dir:mission` under map/, for example
+// `single_missions/single_02:single_02` or a campaign level such as
+// `campaign_01/12_trade_posts:12_tradepost`. A campaign level started this
+// way runs as a single mission (its script, map and kingdoms; no campaign
+// state such as carried lords or the briefing): the campaign menus go
+// through GameStateBriefing (0x4587d0, its own eLocation at +0x24), which
+// this script does not drive.
 'use strict';
-const LOCATION = 'single_missions/single_01:single_01';
+const tmp = Process.getTmpDir ? Process.getTmpDir() : '.';
+let LOCATION = 'single_missions/single_01:single_01';
+try {
+  const t = File.readAllText(tmp + '/m2oracle-' + Process.id + '-location.txt').trim();
+  if (t) LOCATION = t;
+} catch (e) { }
 
 const log = [];
 const scn = Process.getModuleByName('scene.dll');
@@ -58,5 +72,6 @@ Interceptor.replace(gm, new NativeCallback(function (msg, hwnd, lo, hi) {
   }
   return gmOrig(msg, hwnd, lo, hi);
 }, 'int', ['pointer', 'pointer', 'uint', 'uint'], 'stdcall'));
-const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-' + Process.id + '-start.log', 'w');
+const f = new File(tmp + '/m2oracle-' + Process.id + '-start.log', 'w');
+log.push('location ' + LOCATION);
 setInterval(() => { if (log.length) { f.write(log.splice(0).join('\n') + '\n'); f.flush(); } }, 1000);
