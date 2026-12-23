@@ -1,0 +1,283 @@
+//! Fighting: action choice, swings timed by the attack clips, ComputeHit /
+//! ApplyHit with defence, experience and level ups, missiles, perks and
+//! healing at rest. The formulas are m2_sim::combat and m2_game::combat
+//! (docs/simulation.md §4); this module only sequences them.
+
+use m2_game::combat::{choose, rest_heal, score, Alignment, Effect, Perks};
+use m2_sim::combat::{compute_hit, Health, Level, Rpg, Stats};
+
+use super::defs::DefData;
+use super::{Event, Id, World};
+
+/// `m2LevelUpSpeed` as the shipped interface/cs/m2gameconst.con sets it
+/// (the code default at 0xac05cc is 1).
+pub const LEVEL_UP_SPEED: f32 = 6.0;
+
+/// `m2Building_CanBeAttacked` (0xacb1cc; 30 in code, 12 in the shipped .con).
+pub const BUILDING_CAN_BE_ATTACKED: f32 = 12.0;
+
+/// A swing in progress: the action, when its `ATTACK` frame comes and when
+/// the clip ends.
+#[derive(Debug, Clone)]
+pub struct Swing {
+    pub action: usize,
+    pub target: Id,
+    pub hit_at: i64,
+    pub end_at: i64,
+    /// The clip duration ComputeHit reads for the experience.
+    pub duration: f64,
+    pub hit_done: bool,
+}
+
+/// A missile in flight: the hit is applied when it lands.
+#[derive(Debug, Clone)]
+pub struct Missile {
+    pub attacker: Id,
+    pub target: Id,
+    pub action: usize,
+    pub lands: i64,
+    pub duration: f64,
+}
+
+/// The fighting state of an entity.
+#[derive(Debug, Clone)]
+pub struct Fighter {
+    pub rpg: Option<Rpg>,
+    pub level: Level,
+    pub perks: Perks,
+    /// Per action of the def: the game ms it can be used again.
+    pub ready: Vec<i64>,
+    pub swing: Option<Swing>,
+    pub swings: u32,
+    /// Buildings: the Building extender's `can_attack` (+0x75), set once
+    /// the health percent is above m2Building_CanBeAttacked and never
+    /// cleared (notify 9, 0x54b0f4).
+    pub can_attack: bool,
+}
+
+impl Fighter {
+    pub fn new(d: &DefData) -> Fighter {
+        Fighter { rpg: d.rpg_at(d.level.level), level: d.level, perks: Perks::default(), ready: vec![0; d.actions.len()], swing: None, swings: 0, can_attack: false }
+    }
+}
+
+/// RPG blocks of something without an RPG module (buildings): no defence.
+fn no_rpg() -> Rpg {
+    Rpg::new(Stats { movement: 1.0, frequency_factor: 1.0, ..Stats::ZERO_ADD }, false, 1)
+}
+
+/// What one strike step did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Strike {
+    /// Swinging or waiting for the clip to end.
+    Busy,
+    /// No usable action.
+    Idle,
+    /// The target died.
+    Killed,
+}
+
+impl World {
+    /// The best usable harmful action against `target` (0x52bbc0 with the
+    /// CanUse subset of 0x4a2780 that the world models: cooldown, minimum
+    /// unit level, no mana cost, melee/ranged by reach).
+    fn choose_action(&self, id: Id, dist: f32, reach: (f32, f32)) -> Option<usize> {
+        let e = self.ents.get(&id)?;
+        let rpg = e.fighter.rpg.as_ref()?;
+        let now = self.now();
+        let list = e.def.actions.iter().enumerate().filter_map(|(i, a)| {
+            let usable = a.alignment == Alignment::Harm
+                && a.hits_enemies()
+                && a.kind != "summon"
+                && e.fighter.ready.get(i).is_none_or(|&t| now >= t)
+                && a.min_unit_level <= e.fighter.level.level
+                && a.mana_cost <= 1e-6
+                && dist <= if a.ranged { reach.1 } else { reach.0 };
+            usable.then(|| (i, score(a, rpg)))
+        });
+        choose(list)
+    }
+
+    /// Melee and ranged reach of a unit (rpg_params `Distance` h2hDa /
+    /// dstDa; reach is measured edge to edge, 0x4f7c60).
+    pub fn reach(&self, id: Id) -> (f32, f32) {
+        let e = &self.ents[&id];
+        let r = e.def.rpg.as_ref().map(m2_game::combat::reach_of).unwrap_or(m2_def::Reach { h2h_da: 1.0, h2h_de: 2.0, dst_da: 10.0, dst_de: 15.0 });
+        let ranged = e.def.actions.iter().any(|a| a.ranged);
+        (r.h2h_da.max(1.0), if ranged { r.dst_da.max(r.h2h_da) } else { 0.0 })
+    }
+
+    /// One step of attacking `target` from `dist` (edge to edge). Starts a
+    /// swing when idle; applies its hit at the clip's `ATTACK` frame and
+    /// frees the unit at the clip's end, so the cadence is the clip.
+    pub fn strike(&mut self, id: Id, target: Id, dist: f32) -> Strike {
+        let now = self.now();
+        let Some(e) = self.ents.get(&id) else { return Strike::Idle };
+        if let Some(sw) = e.fighter.swing.clone() {
+            if !sw.hit_done && now >= sw.hit_at {
+                if let Some(s) = self.ents.get_mut(&id).and_then(|e| e.fighter.swing.as_mut()) {
+                    s.hit_done = true;
+                }
+                if self.release(id, sw.target, sw.action, sw.duration) {
+                    self.ents.get_mut(&id).unwrap().fighter.swing = None;
+                    return Strike::Killed;
+                }
+            }
+            if now >= sw.end_at {
+                self.ents.get_mut(&id).unwrap().fighter.swing = None;
+            }
+            return Strike::Busy;
+        }
+        let reach = self.reach(id);
+        let Some(i) = self.choose_action(id, dist, reach) else { return Strike::Idle };
+        let e = &self.ents[&id];
+        let a = &e.def.actions[i];
+        let clips = e.def.anims.by_tag.get(&a.animation.to_ascii_lowercase()).or_else(|| e.def.anims.by_tag.get("attack"));
+        let (hit, dur) = match clips {
+            Some(c) if !c.is_empty() => {
+                let c = &c[e.fighter.swings as usize % c.len()];
+                (c.hit as f64, c.duration)
+            }
+            // [I] no clip: one hit a second.
+            _ => (0.5, 1.0),
+        };
+        let cd = (a.cool_down as f64 * 1000.0) as i64;
+        let f = &mut self.ents.get_mut(&id).unwrap().fighter;
+        f.ready[i] = now + cd;
+        f.swings = f.swings.wrapping_add(1);
+        f.swing = Some(Swing { action: i, target, hit_at: now + (hit * 1000.0) as i64, end_at: now + (dur * 1000.0).max(100.0) as i64, duration: dur, hit_done: false });
+        Strike::Busy
+    }
+
+    /// The `ATTACK` frame: a missile for ranged actions, else the hit.
+    /// Returns true when the target died.
+    fn release(&mut self, id: Id, target: Id, action: usize, duration: f64) -> bool {
+        let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) else { return false };
+        if !t.alive {
+            return false;
+        }
+        let act = &a.def.actions[action];
+        if act.ranged {
+            let d = super::nav::dist(a.pos, t.pos);
+            let v = act.missile_velocity.max(1.0);
+            let lands = self.now() + (d / v * 1000.0) as i64;
+            self.missiles.push(Missile { attacker: id, target, action, lands, duration });
+            return false;
+        }
+        self.apply_hit(id, target, action, duration)
+    }
+
+    /// ComputeHit (0x4d2730) and ApplyHit (0x4d2d80): the attacker gains the
+    /// experience first, then the target loses the damage; effects follow.
+    /// Returns true when the target died.
+    pub fn apply_hit(&mut self, id: Id, target: Id, action: usize, duration: f64) -> bool {
+        let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) else { return false };
+        if !t.alive || !a.alive {
+            return false;
+        }
+        let act = a.def.actions[action].clone();
+        let Some(att) = a.fighter.rpg.clone() else { return false };
+        let tgt = t.fighter.rpg.clone().unwrap_or_else(no_rpg);
+        let mut tgt_l = tgt.clone();
+        tgt_l.level = t.fighter.level.level;
+        let mut att_l = att.clone();
+        att_l.level = a.fighter.level.level;
+        let h = compute_hit(&att_l, &tgt_l, act.channel, act.skill_mod, 1.0, duration, LEVEL_UP_SPEED);
+        self.add_experience(id, h.exp);
+        let now = self.now();
+        let killed = {
+            let t = self.ents.get_mut(&target).unwrap();
+            let mut hp = Health { value: t.hp, min: 0.0, max: t.max_hp, locked: false };
+            hp.add(-h.dmg);
+            t.hp = hp.value;
+            for e in &act.effects {
+                if let Effect::AddPerk(p) = e {
+                    let db = self.defs.perks.clone();
+                    t.fighter.perks.add(&db, p, now);
+                }
+            }
+            t.hp <= 0.0
+        };
+        for e in &act.effects {
+            // HealSelf: the hit retargeted to the attacker with dmg = -|v * raw|.
+            if let Effect::HealSelf(v) = e {
+                let raw = m2_sim::num::st(att_l.frequency_factor() as f64 * att_l.dps(act.channel) as f64 * act.skill_mod as f64 / att_l.frequency_factor() as f64);
+                if let Some(a) = self.ents.get_mut(&id) {
+                    let mut hp = Health { value: a.hp, min: 0.0, max: a.max_hp, locked: false };
+                    hp.add(m2_sim::num::st(*v as f64 * raw as f64).abs());
+                    a.hp = hp.value;
+                }
+            }
+        }
+        self.hits.push((target, id, h.dmg));
+        if killed {
+            self.kill(target, Some(id));
+        }
+        killed
+    }
+
+    /// AddExperience (0x56a460); a level up re-reads the RPG blocks at the
+    /// new level and sets the maximum health keeping the ratio (Health
+    /// OnNotify 0x56d7a0 -> SetMax 0x56d5b0).
+    pub fn add_experience(&mut self, id: Id, exp: f32) {
+        let Some(e) = self.ents.get_mut(&id) else { return };
+        let Some(lvl) = e.fighter.level.add_experience(exp) else { return };
+        e.level = lvl as i64;
+        if let Some(r) = e.fighter.rpg.as_mut() {
+            r.level = lvl;
+            let mut hp = Health { value: e.hp, min: 0.0, max: e.max_hp, locked: false };
+            hp.set_max(r.max_health());
+            e.hp = hp.value;
+            e.max_hp = hp.max;
+        }
+        self.events.push(Event::LevelUp(id, lvl));
+    }
+
+    /// Per quant: missiles that land, perks (periodic health changes, skill
+    /// and resistance in the cache block) and healing inside buildings.
+    pub fn combat_quant(&mut self, now: i64, delta: f32) {
+        let (landed, flying): (Vec<Missile>, Vec<Missile>) = std::mem::take(&mut self.missiles).into_iter().partition(|m| now >= m.lands);
+        self.missiles = flying;
+        for m in landed {
+            self.apply_hit(m.attacker, m.target, m.action, m.duration);
+        }
+        // Building notify 9 (0x54b0f4): attackable once above 12 %.
+        for e in self.ents.values_mut() {
+            if e.alive && !e.fighter.can_attack && e.kind == super::Kind::Building && e.hp / e.max_hp.max(1e-6) * 100.0 > BUILDING_CAN_BE_ATTACKED {
+                e.fighter.can_attack = true;
+            }
+        }
+        let db = self.defs.perks.clone();
+        let rest = self.defs.rest_healing_time;
+        let ids: Vec<Id> = self.ents.iter().filter(|(_, e)| e.alive && e.unit.is_some()).map(|(i, _)| *i).collect();
+        let mut dead = Vec::new();
+        for id in ids {
+            let e = self.ents.get_mut(&id).unwrap();
+            if !e.fighter.perks.list.is_empty() {
+                let (hp, _mana) = e.fighter.perks.quant(&db, now);
+                let (dps, def, _stun) = e.fighter.perks.cache(&db);
+                if let Some(r) = e.fighter.rpg.as_mut() {
+                    r.cache.dps = dps;
+                    r.cache.defence = def;
+                }
+                if hp != 0.0 {
+                    let mut h = Health { value: e.hp, min: 0.0, max: e.max_hp, locked: false };
+                    h.add(hp);
+                    e.hp = h.value;
+                    if e.hp <= 0.0 {
+                        dead.push(id);
+                    }
+                }
+            }
+            // Resting inside a building: CommodityRest (0x442bd0).
+            if e.inside.is_some() && e.hp < e.max_hp {
+                let mut h = Health { value: e.hp, min: 0.0, max: e.max_hp, locked: false };
+                h.add(rest_heal(e.max_hp, rest, delta));
+                e.hp = h.value;
+            }
+        }
+        for id in dead {
+            self.kill(id, None);
+        }
+    }
+}

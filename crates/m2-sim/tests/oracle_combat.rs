@@ -25,7 +25,7 @@ fn rat_hit_matches_recorded_damage_and_experience() {
     let target = Rpg::new(stats(0.0, g("target_defence_hth")), false, 1);
     let fps = clip_fps(g("clip_speed"));
     let anim = duration(i["blow_frames"].as_u64().unwrap() as u32 - 1, fps, g("entry_speed"));
-    let hit = compute_hit(&rat, &target, Channel::Melee, 1.0, 1.0, anim, g("level_up_speed"));
+    let hit = compute_hit(&rat, &target, Channel::Melee, 1.0, 1.0, anim as f64, g("level_up_speed"));
     let hits = d["hits"].as_array().unwrap();
     assert!(!hits.is_empty());
     for h in hits {

@@ -1198,6 +1198,7 @@ dependencies = [
 name = "m2-game"
 version = "0.1.0"
 dependencies = [
+ "m2-anim",
  "m2-def",
  "m2-sdl",
  "m2-sim",

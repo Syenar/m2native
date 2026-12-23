@@ -18,6 +18,7 @@
 
 pub mod behaviour;
 pub mod buildings;
+pub mod combat;
 pub mod consts;
 pub mod defs;
 pub mod economy;

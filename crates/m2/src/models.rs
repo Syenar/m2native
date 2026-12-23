@@ -66,7 +66,7 @@ impl Models {
                 continue;
             }
             if !e.is_unit() {
-                if e.spawned {
+                if e.spawned && e.alive {
                     self.building(vfs, r, e, d);
                 }
                 continue;

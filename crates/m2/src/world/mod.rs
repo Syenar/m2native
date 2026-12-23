@@ -17,6 +17,7 @@
 pub mod ai;
 pub mod defs;
 pub mod fog;
+pub mod fight;
 pub mod nav;
 pub mod script;
 pub mod spawn;
@@ -48,6 +49,7 @@ use m2_sim::num::Lcg;
 use m2_vfs::Vfs;
 
 use defs::{DefData, Defs};
+pub use fight::Fighter;
 use nav::{Motion, Nav, Outline};
 
 pub type Id = u32;
@@ -103,6 +105,8 @@ pub struct Ent {
     pub alive: bool,
     pub hp: f32,
     pub max_hp: f32,
+    /// RPG blocks, level, perks and action cooldowns.
+    pub fighter: Fighter,
     /// Gold carried (units) or held in the building's account.
     pub gold: f32,
     pub tags: Vec<String>,
@@ -182,6 +186,8 @@ pub enum Event {
     Ambient(String),
     Spawned(Id),
     Died(Id),
+    /// A unit went up to this level.
+    LevelUp(Id, u32),
     NewDay(i32),
     Message(String),
     /// A quest launched (`state` None) or ended (true: won).
@@ -237,6 +243,8 @@ pub struct World {
     pub mission: m2_game::mission::run::Mission,
     /// The mission's result for the local player (true: victory).
     pub outcome: Option<bool>,
+    /// Missiles in flight.
+    pub missiles: Vec<fight::Missile>,
     pub events: Vec<Event>,
     /// Quants run.
     pub quants: u64,
@@ -423,6 +431,7 @@ impl World {
                 alive: true,
                 hp: d.max_health,
                 max_hp: d.max_health,
+                fighter: Fighter::new(&d),
                 gold: 0.0,
                 tags: x0.tags.clone(),
                 level: 1,
@@ -509,6 +518,7 @@ impl World {
             hits: Vec::new(),
             mission: m2_game::mission::run::Mission::new(script),
             outcome: None,
+            missiles: Vec::new(),
             events: Vec::new(),
             quants: 0,
             fog,
@@ -603,6 +613,7 @@ impl World {
             alive: true,
             hp: d.max_health,
             max_hp: d.max_health,
+            fighter: Fighter::new(&d),
             gold: 0.0,
             tags: Vec::new(),
             level: 1,
@@ -687,6 +698,7 @@ impl World {
         }
         script::run(self, now);
         self.spawners(delta);
+        self.combat_quant(now, delta);
         self.units(now, delta);
         self.reap(now);
         self.update_fog();
@@ -793,7 +805,7 @@ impl World {
             if let Some(b) = b.as_mut() {
                 // What the unit's sensor and the safety field would report.
                 let sense = self.sensor_due(id, now);
-                let enemy = if sense { ai::find_enemy(self, id, ai::SIGHT) } else { None };
+                let enemy = if sense { ai::find_enemy(self, id, ai::sight(self, id)) } else { None };
                 let danger = sense && ai::find_enemy(self, id, ai::DANGER).is_some();
                 let fights = matches!(
                     self.ents[&id].unit.as_ref().and_then(|u| u.class),
@@ -924,7 +936,15 @@ impl World {
             u.motion.cur = None;
             u.anim_ms = 0;
         }
+        let building = e.kind == Kind::Building;
         self.events.push(Event::Died(id));
+        if building {
+            // Destroyed (BuildingDeath vt 0x8988d0): the units inside come out.
+            let inside: Vec<Id> = self.ents.values().filter(|u| u.inside == Some(id)).map(|u| u.id).collect();
+            for u in inside {
+                ai::leave(self, u);
+            }
+        }
         if let Some(k) = killer.and_then(|k| self.ents.get_mut(&k)) {
             if k.has_class("hero") {
                 k.gold += loot;

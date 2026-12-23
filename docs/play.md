@@ -86,6 +86,15 @@ Health follows the game's unit class (Majesty2.exe 0x66ca40): stamina plus
 factor a static initialiser stores at 0xad0510; the class tag is `hero`),
 times 1 for everyone else.
 
+Fights (`world/fight.rs`, simulation.md §4.10): units pick their def's
+actions by the game's score, swing with the attack clip's timing (hit at the
+`ATTACK` frame), shoot missiles for ranged actions, and resolve hits with the
+game's ComputeHit/ApplyHit (defence, experience, level ups with the health
+ratio kept), bit for bit against recorded hits. Heroes, monsters and guards
+also attack enemy buildings (which have `rpg_params` rows); a building at 0
+health is destroyed and its occupants come out. Annihilation quests such as
+single_01's `destroy_roug_houses` are won when every tagged entity is gone.
+
 The world changes only through its clock and `Command`s (pause, speed,
 recruit). The program queues the player's commands as encoded lockstep
 inputs and applies them at the next quant; `World` implements
@@ -106,12 +115,13 @@ every 100 ticks.
   camera scripts, cut-scenes and fog reveals are not carried out. `Set spawn
   prog` on a building without a spawner gives it one ([I]: the rogue houses'
   hunters need it).
-* Sight (18 m) and danger (12 m) are fixed distances, checked every half
-  second per unit, in place of the Sensor extender and the safety field.
-  Peasants roam within 35 m of home.
-* Fights: walk into the def's reach and deal its `rpg_params` damage per
-  second; no attack animation timing, projectiles, defence, spells, levels or
-  experience. Buildings cannot be damaged.
+* Sight is the def's `m2sensor` ViewRadius (18 m without one) and danger a
+  fixed 12 m, checked every half second per unit, in place of the Sensor
+  lists and the safety field. Peasants roam within 35 m of home.
+* Fights take the nearest attackable enemy, not the allure order; actions
+  with a mana cost, buffs, heals and summons are not used; units carry no
+  items and no random stat block. Destroyed map buildings keep their model
+  (the static scene is not rebuilt); buildings raised in the game vanish.
 * Tasks the world cannot run (quests, spells, buffs, healing, repairs,
   waypoints) never evaluate, so the behaviour picks among the others.
 * Task internals draw from a generator of their own (`World::task_rng`); the

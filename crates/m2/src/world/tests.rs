@@ -204,3 +204,51 @@ fn install_unit_visors() {
     let d = defs.get(&vfs, "beast_rat").expect("beast_rat");
     assert_eq!(d.fog.visor(None, 1.0), None, "monsters do not explore for anyone");
 }
+
+/// Heroes next to the rogue houses (guild_hunter, kingdom bad_rough,
+/// tagged rouge_house) attack them: the houses lose health and fall, the
+/// heroes gain experience, and the "destroy_roug_houses" quest is won once
+/// every tagged house is gone.
+#[test]
+fn install_heroes_destroy_rogue_houses() {
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let houses: Vec<Id> = w.ents.values().filter(|e| e.tags.iter().any(|t| t == "rouge_house")).map(|e| e.id).collect();
+    assert_eq!(houses.len(), 6);
+    let h0 = houses[0];
+    assert!(w.ents[&h0].fighter.can_attack, "a full house is attackable");
+    assert_eq!(w.ents[&h0].max_hp, 450.0, "guild_hunter maxHealth");
+    let mut heroes = Vec::new();
+    for &h in &houses {
+        let p = w.ents[&h].pos;
+        let r = w.ents[&h].def.radius + 3.0;
+        for k in 0..3 {
+            let a = k as f32 * 2.1;
+            if let Some(id) = w.spawn_unit_at("hero_warrior", V2::new(p.x + r * a.cos(), p.y + r * a.sin()), w.player, None) {
+                heroes.push(id);
+            }
+        }
+    }
+    assert!(!heroes.is_empty());
+    let mut damaged = false;
+    for _ in 0..30_000 {
+        w.quant(TICK_MS);
+        damaged |= houses.iter().any(|h| w.ents.get(h).is_some_and(|e| e.hp < e.max_hp));
+        if houses.iter().all(|h| w.ents.get(h).is_none_or(|e| !e.alive)) {
+            break;
+        }
+    }
+    // The quest is checked on the next quant.
+    w.quant(TICK_MS);
+    assert!(damaged, "nobody hit a rogue house");
+    let fallen = houses.iter().filter(|h| w.ents.get(h).is_none_or(|e| !e.alive)).count();
+    assert!(heroes.iter().filter_map(|h| w.ents.get(h)).any(|e| e.fighter.level.level > 1), "the heroes levelled up");
+    assert_eq!(fallen, houses.len(), "{fallen} of {} houses fell", houses.len());
+    let mut won = false;
+    for _ in 0..40 {
+        won |= w.events.iter().any(|e| matches!(e, Event::Quest { name, state: Some(true), .. } if name == "destroy_roug_houses"));
+        w.events.clear();
+        w.quant(TICK_MS);
+    }
+    assert!(won, "the quest is won");
+}

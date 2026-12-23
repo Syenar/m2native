@@ -111,6 +111,17 @@ fn main() -> Result<()> {
         "terrain" => terrain(&vfs),
         "extenders" => extenders(&vfs),
         "defs" => defs(&vfs, args.get(1).map(String::as_str)),
+        "txml" if args.get(2).is_some_and(|a| a == "--all") => {
+            // Every mounted copy, in mount order (the game merges them).
+            let n = &args[1];
+            for (i, d) in vfs.read_all(n)?.iter().enumerate() {
+                let mut out = String::new();
+                m2_txml::parse_any(d)?.dump(0, &mut out);
+                println!("== copy {i}");
+                print!("{out}");
+            }
+            Ok(())
+        }
         "txml" => match args.get(1) {
             Some(n) => {
                 let mut out = String::new();
