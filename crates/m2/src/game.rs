@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use glam::{Vec3, Vec4};
 use m2_render::camera::{CameraConfig, GameCamera, ZRange};
 use m2_render::effects::{Effects, SceneWorld};
+use m2_render::fog::FogOfWar;
 use m2_render::gpu::Dynamic;
 use m2_render::{Renderer, Scene, View};
 use m2_ui::Gui;
@@ -95,6 +96,12 @@ pub struct Game {
     /// Player commands for the next quant, encoded as lockstep inputs: the
     /// world changes only through these and the clock.
     inputs: Vec<Vec<u8>>,
+    /// The render fog map (discs of the visors the player sees, blurred and
+    /// accumulated every frame); None without a fog of war.
+    fog_map: Option<FogOfWar>,
+    /// Explored cells of the player's kingdom when the hidden draws were last
+    /// worked out.
+    fog_seen: Option<u32>,
 }
 
 /// `single_01` → `map/single_missions/single_01`; a path stays a path.
@@ -111,9 +118,9 @@ pub fn map_dir(vfs: &Vfs, name: &str) -> Result<String> {
 impl Game {
     pub fn load(vfs: Arc<Vfs>, gui: &Gui, map: &str, seed: u32, size: (u32, u32)) -> Result<Game> {
         let dir = map_dir(&vfs, map)?;
-        // The fog of war is off: m2-render bakes the mission-start fog into
-        // which entities it draws, and does not yet reveal them as units explore.
-        let opts = m2_render::LoadOptions { fog: false, ..Default::default() };
+        // The fog of war is played: the scene lists the entities the fog
+        // hides, the world explores, and each frame redraws the fog map.
+        let opts = m2_render::LoadOptions { fog_dynamic: true, ..Default::default() };
         let scene = m2_render::load(&vfs, &dir, None, &opts).with_context(|| format!("loading {dir}"))?;
         let world = World::load(vfs.clone(), &dir, scene.water_altitude, seed)?;
         let cam = Cam::new(&scene, CameraConfig::load(&vfs));
@@ -124,7 +131,25 @@ impl Game {
             let (x0, y0) = (-h.params[0], -h.params[1]);
             hud.load_minimap(&vfs, &dir, [x0, y0, x0 + h.width as f32 * cell, y0 + h.height as f32 * cell]);
         }
-        Ok(Game { vfs, scene, cam, fx, world, models: Models::default(), hud, sel: None, time: 0.0, events: Vec::new(), inputs: Vec::new() })
+        let fog_map = world.fog.as_ref().filter(|_| world.player.is_some()).map(|f| {
+            // Visors are filtered by the world's diplomacy, so this one is empty.
+            FogOfWar::new(f.rect, m2_render::fog::Diplomacy { kingdoms: Vec::new(), relations: Vec::new() }, 0)
+        });
+        Ok(Game {
+            vfs,
+            scene,
+            cam,
+            fx,
+            world,
+            models: Models::default(),
+            hud,
+            sel: None,
+            time: 0.0,
+            events: Vec::new(),
+            inputs: Vec::new(),
+            fog_map,
+            fog_seen: None,
+        })
     }
 
     /// One rendered frame of `ms` real milliseconds: one world quant (the
@@ -165,6 +190,27 @@ impl Game {
         };
         self.models.build(&self.vfs, r, &self.world, &mut d);
         r.set_dynamic(&d);
+        self.upload_fog(r);
+    }
+
+    /// The fog of war of this frame: the visors' discs into the render map
+    /// (render.dll eLayerFogmap 0x1003f120) and, when the player's explored
+    /// map has grown, which map entities stay hidden.
+    fn upload_fog(&mut self, r: &mut Renderer) {
+        let (Some(map), Some(fog), Some(player)) = (&mut self.fog_map, &self.world.fog, self.world.player) else {
+            r.set_fog(None);
+            return;
+        };
+        for [x, y, rad] in fog.discs(&self.world.ents, player) {
+            map.disc(x, y, rad);
+        }
+        map.frame();
+        r.set_fog(Some((map.texture(), map.uv_transform())));
+        let seen = fog.map(player).map(|m| m.count());
+        if seen != self.fog_seen {
+            self.fog_seen = seen;
+            r.set_hidden(&fog_hidden(&self.scene, |x, y| fog.fogged(player, x, y)));
+        }
     }
 
     pub fn view(&self, w: u32, h: u32) -> View {
@@ -186,7 +232,7 @@ impl Game {
         let v = self.view(w, h);
         let mut best: Option<(f32, Id)> = None;
         for e in self.world.ents.values() {
-            if !e.visible() {
+            if !e.visible() || !self.world.seen(e) {
                 continue;
             }
             let (lift, reach) = match e.kind {
@@ -233,5 +279,46 @@ impl Game {
         let g = self.sel?;
         let e = self.world.ents.get(&g)?;
         (e.kingdom == self.world.player && self.world.guild_hero(g).is_some()).then_some(Command::Recruit { guild: g })
+    }
+}
+
+/// Per static draw of `scene`, whether the fog hides it: the draws of each
+/// ordinary map entity whose position is `fogged`.
+pub fn fog_hidden(scene: &Scene, fogged: impl Fn(f32, f32) -> bool) -> Vec<bool> {
+    let mut hidden = vec![false; scene.draws.len()];
+    for e in &scene.fog_entities {
+        if fogged(e.pos[0], e.pos[1]) {
+            for h in &mut hidden[e.draws.clone()] {
+                *h = true;
+            }
+        }
+    }
+    hidden
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fog_hides_listed_entities_only() {
+        let mut scene = m2_render::scene::Scene::new("t".into());
+        scene.draws.resize(5, scene_draw());
+        scene.fog_entities.push(m2_render::scene::FogEntity { draws: 1..3, pos: [10.0, 0.0] });
+        scene.fog_entities.push(m2_render::scene::FogEntity { draws: 3..4, pos: [-10.0, 0.0] });
+        let hidden = fog_hidden(&scene, |x, _| x > 0.0);
+        assert_eq!(hidden, vec![false, true, true, false, false]);
+        assert_eq!(fog_hidden(&scene, |_, _| false), vec![false; 5]);
+    }
+
+    fn scene_draw() -> m2_render::scene::Draw {
+        m2_render::scene::Draw {
+            first_index: 0,
+            index_count: 0,
+            layer: m2_render::scene::Layer::Ground,
+            cull: m2_render::scene::Cull::None,
+            material: m2_render::scene::DrawMaterial::simple(None),
+            center: [0.0; 3],
+        }
     }
 }

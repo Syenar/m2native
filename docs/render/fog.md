@@ -121,6 +121,62 @@ mp_03 (once) and mp_04 (twice).
   patches, rock cracks, the lava plane) and the land are drawn with it; not_fogable (only
   `entity/items/flags/flag_explore{,_multi}`) is drawn without it.
 
+## Who carries a FogVisor (seen in the shipped defs)
+
+Sight is data, not code: an entity explores only with a `{"FogVisor" ...}` extender,
+usually from an `extenders/fog_visor.inc` include. Without `{radius}` the constructor's 15
+applies (buildings with a `build_area` zone take it from the zone instead).
+
+* Units: peasants (`peasant_male`, `peasant_female`), guards, taxers, caravans, gnomes,
+  `warrior_student`: no radius, so 15. Heroes (`hero_*`): `{radius 17}`. Summons and the
+  goblin units and bosses of the expansions carry one too; ordinary monsters (rats, wolves,
+  ogres) do not, so they explore for nobody.
+* Buildings: castle 50 (and its expansion variants), guilds 30 or 35 or a build area, gnome
+  houses and graveyard 20, cheese trap 25; towers and houses set theirs per entity in the
+  mission (`{"fogvisor" {radius R}}` inline in the `.mi`).
+
+## Exploring while playing (traced, REA)
+
+* FogVisor's notify handler (0x59b630, REA decompile-all of Majesty2.exe, evidence
+  `ev_9aafb6b4...`): on attach (0x7ffffff0) it subscribes to NC_Placement, 0x33, NC_Quant
+  and NC_Dda; notify 0x1c runs Explore (0x59b090); 9 (first NC_Quant) and 0x33 recompute
+  the build-area radius (0x59b310) once.
+* `xEntity::eEntity::OnPlacementChange` (scene.dll 0x10003940, REA `procedure_pseudo_code`,
+  evidence `ev_7934b0ba...`) sends notify 0x1c after every placement change (and 0x1f
+  when the land type under the entity changes). So a visor explores on every step its
+  owner takes, every quant it moves.
+* Explore (0x59b090, same decompile) also copies the owner's position into the visor's
+  render disc (+0x20 node, +0xc..+0x14), so the disc follows the unit.
+* Resolution: the explored map is 512 x 512 over the haze box (single_01: -150..150 by
+  -199.75..200, so 0.59 by 0.78 m a cell; the bounds at +0x40428 are min x, min y, max x,
+  max y, as the recording shows), the render map 256 x 256.
+* What stays revealed: explored cells never clear, and with `r_fogHalfBrightness 1` the
+  accumulated render map makes explored ground look exactly like ground in sight. There
+  is no darker "explored but not in sight" state in the shipped settings (with the cvar
+  default 0.5 it would be half bright). Buildings and enemies on explored ground stay
+  visible, since VisibleByUser asks the explored map, not the discs.
+
+`tools/oracle/record_fog.js` records calls of 0x4d14a0 (window of cells and block counters
+before and after); `crates/m2-render/tests/oracle_fog.rs` replays each call on
+`ExploredMap::explore` (`M2_FOG_RECORDING`). On single_01 all 3,000 recorded calls match
+bit for bit.
+
+## In m2native
+
+* `m2-render` `fog.rs`: `ExploredMap` (0x4d14a0, 0x59bda0), `FogDef`/`VisorDef` (def and
+  inline FogVisor), `FogOfWar` (render map; `disc` queues a disc without diplomacy).
+* `m2` `world/fog.rs`: `WorldFog`, one `ExploredMap` per kingdom of the world, the
+  diplomacy relations and each visor's last explored position. `World::quant` ends with
+  `update_fog`: every enabled visor whose entity is new or has moved explores for all
+  kingdoms sharing vision (Same or Ally). The world also explores once at load (the
+  visors' first quant). `World::seen` is VisibleByUser for the local player; the explored
+  cell counts are part of the state hash.
+* `m2` `game.rs`: each frame queues the discs of the visors the player shares vision with,
+  runs `FogOfWar::frame` and uploads the map (`Renderer::set_fog`); when the player's
+  explored count changes it hides the map entities in fog (`LoadOptions::fog_dynamic`
+  makes `Scene::fog_entities` list their draws; `Renderer::set_hidden`). Units and
+  buildings raised in the game, their minimap dots and clicks are hidden the same way.
+
 ## Mission start (seen)
 
 * `.mi` `{"fog" 0}` everywhere; GameStateForOfWarInitHelper (0x452c20) turns fog on anyway
@@ -134,7 +190,8 @@ mp_03 (once) and mp_04 (twice).
 
 ## fog.rs approximations
 
-No fades (state at a given moment). Openers last one frame. Disc edges are inclusive
+No fades (state at a given moment): entities pop in instead of fading over a second.
+Openers last one frame. Disc edges are inclusive
 instead of D3D9's top-left rule. The blur sums in f32 in a fixed order, so a value can
 differ by 1 where the GPU rounds the other way. The save-load rebuild, unclosed rings
 (r > 84), runtime diplomacy changes and script-spawned visors are not modelled. The mesh

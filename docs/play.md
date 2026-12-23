@@ -97,8 +97,10 @@ every 100 ticks.
 ## Not yet, or simplified
 
 * No mission list, campaign, save or load; Single Mission plays `single_01`.
-* Fog of war is off: `m2-render` decides at load which entities the
-  mission-start fog hides and does not reveal them as units explore.
+* Fog of war ([render/fog.md](render/fog.md)): the units' and buildings'
+  FogVisors explore as they move and the fog map is redrawn every frame;
+  hidden entities pop in without the game's one-second fade, and autofog
+  zones, spell openers and the minimap's fog shading are not done.
 * Only the `Mission start` trigger runs; later triggers, quests, waypoints
   and victory conditions do not. `Set spawn prog` on a building without a
   spawner gives it one ([I]: the rogue houses' hunters need it).

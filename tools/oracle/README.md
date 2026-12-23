@@ -61,6 +61,7 @@ other windows.
     | `record_buildings.js` | building health-percent hook 0x542f80 (piece direction and its draws) | `oracle_buildings` (`M2_BUILDINGS_RECORDING`) |
     | `record_finder.js` | building place finder requests, reshuffles, place tests, deliveries | `oracle_finder` (`M2_FINDER_RECORDING`) |
     | `record_economy.js` | Pay and building prices | `oracle_economy` (`M2_ECONOMY_RECORDING`) |
+    | `record_fog.js` | fog of war explores (0x4d14a0): position, radius, bounds, cells and block counters before and after | `crates/m2-render/tests/oracle_fog` (`M2_FOG_RECORDING`) |
 
     `M2_TARGETS_RECORDING` and `M2_BUILDINGS_RECORDING` take several files
     joined by `;`. The recordings are large and are not committed.

@@ -14,7 +14,7 @@ The traced behaviour, with addresses, is in `docs/render/`:
 | Layers, blend states, materials, haze, lights, water and sky shading, wind, sampling, post-processing | [render/materials.md](render/materials.md) | `material.rs`, `scene.rs`, `shader.wgsl`, `gpu.rs`, `env.rs` |
 | Land, grass, ground decals, water and sky geometry | [render/land.md](render/land.md) | `scene.rs`, `grass.rs`, `decal.rs` |
 | Game camera: controller, projection, z range, reflection camera | [render/camera.md](render/camera.md) | `camera.rs` |
-| Fog of war | [render/fog.md](render/fog.md) | `fog.rs` |
+| Fog of war: maps, visors, exploring while playing | [render/fog.md](render/fog.md) | `fog.rs`, `crates/m2/src/world/fog.rs`, `crates/m2/src/game.rs` |
 | Sun shadows | [render/shadows.md](render/shadows.md) | `shadow.rs`, `gpu.rs`, `shader.wgsl` |
 | Effects: particle flows, sprites, decals, lights | [render/effects.md](render/effects.md) | `crates/m2-fx`, `effects.rs` |
 | Building pieces: which parts show at load, under construction and when damaged; bone link placement | [render/buildings.md](render/buildings.md) | `crates/m2-world/src/pieces.rs`, `buildings.rs`, `scene.rs` |

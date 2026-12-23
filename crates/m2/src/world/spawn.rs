@@ -184,6 +184,7 @@ impl SpawnWorld for SpawnAdapter<'_> {
             unit: None,
             inside: None,
             spawned: true,
+            visor: d.fog.visor(None, 1.0),
         };
         self.w.ents.insert(id, e);
         self.w.events.push(Event::Spawned(id));

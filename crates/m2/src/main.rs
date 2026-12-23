@@ -9,7 +9,7 @@
 //! ```text
 //! m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]
 //! m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]] [--menu NAME] [--size WxH]
-//! m2 --map NAME --ticks N --headless      (the world tick alone; prints its state hash)
+//! m2 --map NAME --ticks N --headless      (the world tick alone; prints its state hash and explored share)
 //! ```
 //!
 //! Window: borderless fullscreen by default, Alt+Enter toggles windowed.
@@ -177,6 +177,11 @@ fn headless(vfs: Arc<Vfs>, o: &Opts) -> Result<()> {
         w.treasury(w.player),
         w.hash()
     );
+    if let (Some(f), Some(p)) = (&w.fog, w.player) {
+        let n = f.map(p).map_or(0, |m| m.count());
+        let all = m2_render::fog::CELLS * m2_render::fog::CELLS;
+        println!("  fog of war: {n} of {all} cells explored ({:.1}%)", n as f64 * 100.0 / all as f64);
+    }
     let mut by: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for e in w.ents.values().filter(|e| e.is_unit() && e.alive) {
         let t = e.unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| world::ai::label(t.kind)).unwrap_or("-");
