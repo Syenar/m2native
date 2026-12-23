@@ -13,6 +13,7 @@
 //! m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]
 //!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y]] [--menu NAME] [--size WxH]
 //! m2 --map NAME --ticks N --headless      (the world tick alone; prints its state hash and explored share)
+//! m2 --headless --mp host|join [--map MP] ...  (a multiplayer player without a screen; docs/net.md)
 //! ```
 //!
 //! Window: borderless fullscreen by default, Alt+Enter toggles windowed.
@@ -29,6 +30,7 @@ mod game;
 mod hud;
 mod menu;
 mod missions;
+mod mpmenu;
 mod mpnet;
 mod mprun;
 mod models;
@@ -280,6 +282,8 @@ fn main() -> Result<()> {
         frame_at: std::time::Instant::now(),
         store,
         current: None,
+        mp_net: None,
+        mp_back: None,
     };
     el.run_app(&mut app)?;
     Ok(())
@@ -420,7 +424,7 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
     let view = tex.create_view(&Default::default());
     let mut painter = UiPainter::new(device.clone(), queue.clone());
     painter.size = (w, h);
-    if let Some(map) = &o.map {
+    if let (Some(map), None) = (&o.map, &o.mp) {
         let t0 = std::time::Instant::now();
         let mut game = Game::load(vfs.clone(), &gui, map, o.seed, (w, h))?;
         println!("loaded {} in {:.1} s", game.scene.title, t0.elapsed().as_secs_f32());
@@ -486,7 +490,7 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                     }),
                     Event::MissionEnd { victory } => {
                         println!("mission {}", if victory { "won" } else { "lost" });
-                        game.hud.finish(&gui, &vfs, victory)?;
+                        game.hud.finish(&gui, &vfs, victory, false)?;
                     }
                     _ => {}
                 }
@@ -620,7 +624,14 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             game.world.hash()
         );
     } else {
-        let mut menu = Menu::new(&mut gui, &vfs, &o.menu, w as i32, h as i32, SaveStore::default_profile())?;
+        let first = if o.mp.is_some() { "MENU_MULTIPLAYER" } else { &o.menu };
+        let mut menu = Menu::new(&mut gui, &vfs, first, w as i32, h as i32, SaveStore::default_profile())?;
+        // `--mp host --menu MPLAYER_LOBBY_NEW | MULT_FRACTION_NEW [--map MP]`:
+        // the multiplayer windows, in the room of the network options.
+        if o.mp.is_some() {
+            let host = o.menu.eq_ignore_ascii_case("MULT_FRACTION_NEW").then(|| o.map.clone().unwrap_or_else(|| "mp_01".into()));
+            menu.shot_mp(&mut gui, &vfs, o.net.clone(), host.as_deref())?;
+        }
         for _ in 0..o.ticks.max(1) {
             menu.advance(0.04);
         }
@@ -702,6 +713,10 @@ struct App {
     store: SaveStore,
     /// What the mission played was started from (Restart starts it again).
     current: Option<Launch>,
+    /// The network of the multiplayer game being loaded.
+    mp_net: Option<mpnet::MpNet>,
+    /// The network to show the room over after a failed load.
+    mp_back: Option<mpnet::MpNet>,
 }
 
 fn ui_button(b: MouseButton) -> Option<UiButton> {
@@ -757,7 +772,20 @@ impl App {
             }),
             Launch::Save(e) if e.orig => Game::load_orig(self.vfs.clone(), &self.gui, &e.dir, self.opts.seed, (w, h)),
             Launch::Save(e) => self.store.read_state(e).and_then(|st| Game::load_save(self.vfs.clone(), &self.gui, &st, &e.info, (w, h))),
+            Launch::Multiplayer { setup, seed, slot } => match self.mp_net.take() {
+                Some(net) => Game::load_mp(self.vfs.clone(), &self.gui, setup, *seed, *slot, (w, h)).map(|mut g| {
+                    g.start_mp(&self.gui, net);
+                    g
+                }),
+                None => Err(anyhow::anyhow!("no network for the multiplayer game")),
+            },
         };
+        if loaded.is_err() {
+            if let Some(mut n) = self.mp_net.take() {
+                n.leave();
+                self.mp_back = Some(n);
+            }
+        }
         match loaded {
             Ok(game) => {
                 let mut r = Renderer::new(g.device.clone(), g.queue.clone(), &game.scene);
@@ -846,6 +874,24 @@ impl App {
                             d.sel = (!d.saves.is_empty()).then_some(0);
                         }
                     }
+                    // 0x61eb70: in a multiplayer game Save and Load are
+                    // off, Restart hidden, "back to server select" shown.
+                    Kind::InGame if g.mp.is_some() => {
+                        for (n, on) in [("but_save_game", false), ("but_load_game", false)] {
+                            if let Some(c) = d.win.root.find_mut(n) {
+                                c.props.set("active", m2_ui::Value::Bool(on));
+                            }
+                        }
+                        if let Some(c) = d.win.root.find_mut("but_restart_mission") {
+                            c.props.set("visible", m2_ui::Value::Bool(false));
+                        }
+                        d.win.set_var("b_but_back2serverselect_vis", m2_ui::Value::Bool(true));
+                        d.win.set_var("b_but_back2serverselect_act", m2_ui::Value::Bool(true));
+                        if let Some(c) = d.win.root.find_mut("but_back2serverselect") {
+                            c.props.set("visible", m2_ui::Value::Bool(true));
+                            c.props.set("active", m2_ui::Value::Bool(true));
+                        }
+                    }
                     Kind::QuestLog => d.quests = Some(questlog::QuestLog::new(&g.world)),
                     Kind::Options => d.options = Some(optionswin::OptionsWin::new(&self.vfs, self.settings.clone(), &modes)),
                     _ => {}
@@ -859,6 +905,17 @@ impl App {
 
     /// Follow what an in-game window asks.
     fn overlay_act(&mut self, act: Act) {
+        let mp = matches!(&self.screen, Screen::Game(g, _) if g.mp.is_some());
+        if mp {
+            match act {
+                Act::OpenSave | Act::OpenLoad | Act::SaveAs(_) | Act::LoadSave(_) => return,
+                // but_back2serverselect sends MissionRestartAction too.
+                Act::Restart => return self.leave_mp(true),
+                Act::MainMenu => return self.leave_mp(false),
+                Act::Exit => return self.exit(),
+                _ => {}
+            }
+        }
         match act {
             Act::None => {}
             Act::Close => {
@@ -887,7 +944,7 @@ impl App {
                 }
             }
             Act::MainMenu => self.leave_mission(),
-            Act::Exit => self.screen = Screen::Start,
+            Act::Exit => self.exit(),
             Act::Options(o) => self.options_act(o),
             Act::Open(name) => {
                 if let Screen::Game(g, _) = &mut self.screen {
@@ -904,6 +961,11 @@ impl App {
     fn game_key(&mut self, k: &Key) {
         use options::Bind as B;
         let Some(bind) = key_name(k).and_then(|n| self.settings.keys.bind_of(&n)) else { return };
+        // 0x5cb380 / 0x5cb3c0 / 0x5cb440: no pause, speed, quick save or
+        // load in a multiplayer game.
+        if matches!(&self.screen, Screen::Game(g, _) if g.mp.is_some()) && matches!(bind, options::Bind::QuickSave | options::Bind::QuickLoad | options::Bind::Pause | options::Bind::SpeedUp | options::Bind::SpeedDown) {
+            return;
+        }
         match bind {
             // 0x626b30: F5 quick save (0x4ac480), F9 quick load (0x4abfb0).
             B::QuickSave => {
@@ -1057,6 +1119,9 @@ impl App {
     /// to the menu.
     fn proceed(&mut self) {
         let Screen::Game(g, _) = &self.screen else { return };
+        if g.mp.is_some() {
+            return self.leave_mp(true);
+        }
         let won = g.world.outcome == Some(true);
         let campaign = g.campaign.clone();
         let Some((cname, level)) = campaign else {
@@ -1091,15 +1156,7 @@ impl App {
             Screen::Menu(m) => {
                 let (evs, act) = m.input(&mut self.gui, &self.vfs, input);
                 self.sounds(&evs);
-                match act {
-                    MenuAction::Launch(l) => {
-                        let Screen::Menu(m) = std::mem::replace(&mut self.screen, Screen::Start) else { unreachable!() };
-                        self.screen = Screen::Loading(m, l);
-                    }
-                    MenuAction::Exit => self.screen = Screen::Start,
-                    MenuAction::Options(o) => self.options_act(o),
-                    MenuAction::None => {}
-                }
+                self.menu_act(act);
             }
             Screen::Game(g, _) if g.overlay.is_some() => {
                 let store = self.store.clone();
@@ -1175,6 +1232,60 @@ impl App {
         }
     }
 
+    /// Follow what the menu asks.
+    fn menu_act(&mut self, act: MenuAction) {
+        match act {
+            MenuAction::Launch(l) => {
+                let Screen::Menu(m) = std::mem::replace(&mut self.screen, Screen::Start) else { return };
+                self.screen = Screen::Loading(m, l);
+            }
+            MenuAction::Exit => self.exit(),
+            MenuAction::Options(o) => self.options_act(o),
+            MenuAction::None => {}
+        }
+    }
+
+    /// Leave the program; a multiplayer game or room is left first (BYE).
+    fn exit(&mut self) {
+        match &mut self.screen {
+            Screen::Game(g, _) => {
+                if let Some(n) = &mut g.mp {
+                    n.close();
+                }
+            }
+            Screen::Menu(m) | Screen::Loading(m, _) => {
+                if let Some(mut n) = m.take_net() {
+                    n.close();
+                }
+            }
+            Screen::Start => {}
+        }
+        self.screen = Screen::Start;
+    }
+
+    /// Leave a multiplayer game: back to the room (`room`), else to the
+    /// main menu with the network closed.
+    fn leave_mp(&mut self, room: bool) {
+        let net = match &mut self.screen {
+            Screen::Game(g, _) => g.mp.take(),
+            _ => None,
+        };
+        let Some(mut net) = net else {
+            self.leave_mission();
+            return;
+        };
+        if !room {
+            net.close();
+            self.leave_mission();
+            return;
+        }
+        net.leave();
+        self.leave_mission();
+        if let Screen::Menu(m) = &mut self.screen {
+            m.open_room(&mut self.gui, &self.vfs, net);
+        }
+    }
+
     /// Drop the mission and show the main menu, with a fresh sound engine so
     /// the mission's music and ambience stop.
     fn leave_mission(&mut self) {
@@ -1191,12 +1302,31 @@ impl App {
 
     fn redraw(&mut self) {
         if let Screen::Loading(..) = &self.screen {
-            let Screen::Loading(m, launch) = std::mem::replace(&mut self.screen, Screen::Start) else { unreachable!() };
+            let Screen::Loading(mut m, launch) = std::mem::replace(&mut self.screen, Screen::Start) else { unreachable!() };
+            if let Launch::Multiplayer { .. } = launch {
+                self.mp_net = m.take_net();
+            }
             self.screen = match self.load_game(&launch) {
                 Some(s) => s,
-                None => Screen::Menu(m),
+                None => {
+                    if let Some(n) = self.mp_back.take() {
+                        m.open_room(&mut self.gui, &self.vfs, n);
+                    }
+                    Screen::Menu(m)
+                }
             };
             self.frame_at = std::time::Instant::now();
+        }
+        // The multiplayer room: the network, and a game starting.
+        if let Screen::Menu(m) = &mut self.screen {
+            let act = m.poll(&mut self.gui, &self.vfs);
+            if act != MenuAction::None {
+                self.menu_act(act);
+            }
+        }
+        // A multiplayer game: what the network said.
+        if let Screen::Game(g, _) = &mut self.screen {
+            g.mp_notes(&self.gui);
         }
         let now = std::time::Instant::now();
         let ms = now.duration_since(self.frame_at).as_millis().min(1000) as u32;
@@ -1256,9 +1386,13 @@ impl App {
                             }
                         }
                         Event::MissionEnd { victory } => {
-                            // The game pauses under the aftermath window.
-                            gm.command(Command::Pause(true));
-                            if let Err(e) = gm.hud.finish(&self.gui, &self.vfs, victory) {
+                            // The game pauses under the aftermath window;
+                            // a multiplayer game goes on (0x62e980 hides
+                            // Replay there).
+                            if gm.mp.is_none() {
+                                gm.command(Command::Pause(true));
+                            }
+                            if let Err(e) = gm.hud.finish(&self.gui, &self.vfs, victory, gm.mp.is_some()) {
                                 eprintln!("aftermath: {e:#}");
                             }
                         }
@@ -1447,7 +1581,11 @@ impl ApplicationHandler for App {
                             self.overlay_act(act);
                             return;
                         }
-                        Screen::Menu(m) => m.text(&mut self.gui, &self.vfs, &t),
+                        Screen::Menu(m) => {
+                            let a = m.text(&mut self.gui, &self.vfs, &t);
+                            self.menu_act(a);
+                            return;
+                        }
                         _ => {}
                     }
                 }

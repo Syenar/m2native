@@ -174,7 +174,7 @@ impl Hud {
     /// Show the end of the mission: the `AFTERMATH` window as the game's
     /// 0x62e980 fills it (title `#uiPlayerVictoryTitle` /
     /// `#uiPlayerDefeatTitle`, banner `aftermath_win` / `aftermath_lose`).
-    pub fn finish(&mut self, gui: &Gui, vfs: &Vfs, victory: bool) -> Result<()> {
+    pub fn finish(&mut self, gui: &Gui, vfs: &Vfs, victory: bool, multiplayer: bool) -> Result<()> {
         let mut win = gui.window(vfs, "AFTERMATH")?;
         let (title, banner) = if victory { ("#uiPlayerVictoryTitle", "aftermath_win") } else { ("#uiPlayerDefeatTitle", "aftermath_lose") };
         set_caption(&mut win, "win_title_text", gui.loc.resolve(title));
@@ -183,10 +183,31 @@ impl Hud {
         }
         // The statistics table is filled from systems this build does not keep.
         set_visible(&mut win, "panel_list_stats", false);
+        // 0x62e980: no Replay in a multiplayer game.
+        if multiplayer {
+            set_visible(&mut win, "but_replay", false);
+        }
         win.layout(self.size.0, self.size.1);
         self.message = None;
         self.aftermath = Some(win);
         Ok(())
+    }
+
+    /// A multiplayer game (0x627f40: no big pause button; 0x623090: the
+    /// flag counter `<colour>n</>` of the player's flags, green to orange
+    /// as they near the limit [I: the colour blend]).
+    pub fn multiplayer(&mut self, flags: Option<(u32, u32)>) {
+        set_visible(&mut self.win, "BUT_pause_big", false);
+        let Some((n, limit)) = flags else { return };
+        let t = (n as f32 / limit.max(1) as f32).clamp(0.0, 1.0);
+        let lerp = |a: u32, b: u32| (a as f32 + (b as f32 - a as f32) * t) as u32;
+        let (g, o) = ((0x00u32, 0xFFu32, 0x00u32), (0xFFu32, 0x80u32, 0x00u32));
+        let c = 0xFF00_0000 | lerp(g.0, o.0) << 16 | lerp(g.1, o.1) << 8 | lerp(g.2, o.2);
+        self.win.set_var("LABEL_flags_counter_vis", Value::Bool(true));
+        let text = format!("<font color=\"0x{c:08X}\">{n}</font>");
+        if !self.win.set_var("LABEL_flags_counter_caption", Value::Str(text.clone())) {
+            set_caption(&mut self.win, "LABEL_flags_counter", &text);
+        }
     }
 
     /// An advisor message is on screen.

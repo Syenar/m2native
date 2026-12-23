@@ -18,6 +18,8 @@ pub enum Launch {
     Map { map: String, campaign: Option<(String, String)> },
     /// A save game.
     Save(SaveEntry),
+    /// A multiplayer game: the network is the menu's (`Menu::take_net`).
+    Multiplayer { setup: crate::mpnet::Setup, seed: u64, slot: Option<u8> },
 }
 
 /// What a menu click asks the program to do.
@@ -45,6 +47,9 @@ pub struct Menu {
     after: Option<String>,
     /// The monitor's display modes, for the options window.
     pub modes: Vec<(u32, u32)>,
+    /// The multiplayer windows, over the menu while the player is in the
+    /// room or a game's lobby.
+    pub mp: Option<crate::mpmenu::MpMenu>,
 }
 
 /// A movie of `video/`, playing.
@@ -75,7 +80,7 @@ impl Menu {
                 None
             }
         };
-        let mut m = Menu { dlg, size: (w, h), movie, frame: None, store, campaigns: None, movie_file: String::new(), after: None, modes: Vec::new() };
+        let mut m = Menu { dlg, size: (w, h), movie, frame: None, store, campaigns: None, movie_file: String::new(), after: None, modes: Vec::new(), mp: None };
         m.open(gui, vfs, name)?;
         Ok(m)
     }
@@ -215,6 +220,9 @@ impl Menu {
         if self.size != (w, h) {
             self.size = (w, h);
             self.dlg.resize(w, h);
+            if let Some(mp) = &mut self.mp {
+                mp.resize(w, h);
+            }
         }
     }
     /// Show movie `file` of `video/` (empty: the main menu movie); false
@@ -277,7 +285,13 @@ impl Menu {
         }
         let (w, h) = self.size;
         // The intro plays alone, full screen.
-        let mut list = if self.intro_playing() { DrawList::default() } else { self.dlg.draw(gui, vfs) };
+        let mut list = if self.intro_playing() {
+            DrawList::default()
+        } else if let Some(mp) = &self.mp {
+            mp.draw(gui, vfs)
+        } else {
+            self.dlg.draw(gui, vfs)
+        };
         if let Some(f) = &self.frame {
             let r = m2_video::letterbox(f.width, f.height, w as u32, h as u32);
             let dst = [r.x as f32, r.y as f32, (r.x + r.width) as f32, (r.y + r.height) as f32];
@@ -294,6 +308,10 @@ impl Menu {
                 self.skip_intro(vfs);
                 return (Vec::new(), MenuAction::None);
             }
+        }
+        if let Some(mp) = &mut self.mp {
+            let (evs, act) = mp.input(gui, vfs, input);
+            return (evs, self.follow_mp(gui, vfs, act));
         }
         let (evs, act) = self.dlg.input(gui, vfs, &self.store.clone(), input);
         // The window's own answer, else the plain menu buttons.
@@ -312,16 +330,78 @@ impl Menu {
     }
 
     /// Typed text and the wheel go to the window shown.
-    pub fn text(&mut self, gui: &mut Gui, vfs: &Vfs, t: &str) {
+    pub fn text(&mut self, gui: &mut Gui, vfs: &Vfs, t: &str) -> MenuAction {
+        if let Some(mp) = &mut self.mp {
+            let a = mp.text(gui, vfs, t);
+            return self.follow_mp(gui, vfs, a);
+        }
         let _ = self.dlg.key_text(gui, vfs, t);
+        MenuAction::None
     }
 
     pub fn wheel(&mut self, gui: &mut Gui, vfs: &Vfs, notches: i32) {
+        if let Some(mp) = &mut self.mp {
+            mp.wheel(gui, vfs, notches);
+            return;
+        }
         self.dlg.wheel(gui, vfs, notches);
+    }
+
+    /// Every frame: the multiplayer network.
+    pub fn poll(&mut self, gui: &mut Gui, vfs: &Vfs) -> MenuAction {
+        let Some(mp) = &mut self.mp else { return MenuAction::None };
+        let a = mp.poll(gui, vfs);
+        self.follow_mp(gui, vfs, a)
+    }
+
+    /// Shots: the room, or (`host`: a mission name) a game hosted on it.
+    pub fn shot_mp(&mut self, gui: &mut Gui, vfs: &Vfs, opts: crate::mpnet::NetOpts, host: Option<&str>) -> Result<()> {
+        let mut m = crate::mpmenu::MpMenu::open(gui, vfs, self.size, opts)?;
+        if let Some(h) = host {
+            m.host_now(gui, vfs, h);
+        }
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_millis(1500) {
+            m.poll(gui, vfs);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        self.mp = Some(m);
+        Ok(())
+    }
+
+    /// The network of the multiplayer game being launched.
+    pub fn take_net(&mut self) -> Option<crate::mpnet::MpNet> {
+        self.mp.as_mut().and_then(|m| m.take_net())
+    }
+
+    /// Show the room again over `net` (back from a multiplayer game).
+    pub fn open_room(&mut self, gui: &mut Gui, vfs: &Vfs, net: crate::mpnet::MpNet) {
+        match crate::mpmenu::MpMenu::with_net(gui, vfs, self.size, net) {
+            Ok(m) => self.mp = Some(m),
+            Err(e) => eprintln!("MPLAYER_LOBBY_NEW: {e:#}"),
+        }
+    }
+
+    fn follow_mp(&mut self, gui: &mut Gui, vfs: &Vfs, a: crate::mpmenu::MpAct) -> MenuAction {
+        use crate::mpmenu::MpAct;
+        match a {
+            MpAct::None => MenuAction::None,
+            MpAct::Back => {
+                self.mp = None;
+                self.go(gui, vfs, "MENU_MULTIPLAYER");
+                MenuAction::None
+            }
+            MpAct::Launch { setup, seed, slot } => MenuAction::Launch(Launch::Multiplayer { setup, seed, slot }),
+        }
     }
 
     /// Escape: back one window, or `true` to leave from the main menu.
     pub fn back(&mut self, gui: &mut Gui, vfs: &Vfs) -> bool {
+        if let Some(mp) = &mut self.mp {
+            let a = mp.back(gui, vfs);
+            self.follow_mp(gui, vfs, a);
+            return false;
+        }
         let to = match self.dlg.kind {
             Kind::Missions => "MENU_SINGLE",
             Kind::Load { campaign: false } => "MENU_SINGLE",
@@ -440,6 +520,18 @@ impl Menu {
                 }
             }
             ("ExitGameAction", _) => return MenuAction::Exit,
+            ("OpenMultiplayerMenuAction", _) => self.go(gui, vfs, "MENU_MULTIPLAYER"),
+            // LAN and Internet both join the room of m2native.ini through
+            // m2-net (docs/net.md) [I: the original's LAN broadcast and
+            // GameSpy have no counterpart].
+            ("StartLANAction" | "StartGameSpyAction", _) => {
+                let opts = crate::mpnet::NetOpts::from_config();
+                match crate::mpmenu::MpMenu::open(gui, vfs, self.size, opts) {
+                    Ok(m) => self.mp = Some(m),
+                    Err(e) => eprintln!("multiplayer: {e:#}"),
+                }
+            }
+            ("BackToMainMenuAction", _) => self.go(gui, vfs, "MENU_MAIN"),
             ("CloseWindow", _) if self.dlg.kind == Kind::Plain => self.go(gui, vfs, "MENU_MAIN"),
             (_, c) if c.eq_ignore_ascii_case("but_back") && self.dlg.kind == Kind::Plain => self.go(gui, vfs, "MENU_MAIN"),
             _ => {}

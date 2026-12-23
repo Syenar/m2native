@@ -220,9 +220,9 @@ Script command use counts are over all `.mi` scripts. The handled set is in
 |---|---|---|---|
 | Rooms on MQTT, STUN, hole punching, relay, server browser (m2online-compatible) | done-unverified | net.md; loopback tests | – |
 | Lockstep session, state-hash desync detection; World implements `Simulation` | done-unverified | net.md; world tests compare hashes | – |
-| **Driving the world tick through a session from the game** | missing | MILESTONES M7 [ ] | L |
-| **Lobby, room, server-list, faction-select and wait screens** (`menu_multiplayer`, `mplayer_lobby_new`, `mult_fraction_new`, `tmp_list_server` …) | missing | exe@0x5e8620 MultiplayerLobbyWindow; no layout handled | L |
-| Multiplayer missions (12) and MP aftermath and statistics (AfterMatchMultiplayerManager) | missing | data; exe Game::AfterMatchMultiplayerManager | M |
+| Driving the world tick through a session from the game | done-unverified | net.md "Playing from the game"; game.rs, mprun.rs; mp_local.rs (3 processes, 3600 ticks, same hashes) | – |
+| Lobby, room, server-list, faction-select and wait screens (`menu_multiplayer`, `mplayer_lobby_new`, `server_name_popup`, `mult_fraction_new`) | done-unverified | mpmenu.rs; exe@0x5e8620, 0x5ee5d0, 0x5edb90, 0x5f0540; no recording of the original's MP | – |
+| Multiplayer missions (12), MP rules (places, flag limit, start gold, no pause, MENU_INGAME and aftermath variants) | partial | world/mp.rs; races, teams and MP statistics (AfterMatchMultiplayerManager) not done | M |
 | Original LAN and GameSpy states (GameStateLan*, GameStateGameSpy*) | missing (GameSpy dead; replaced by m2-net) | exe@0x456360, @0x456ad0 | – |
 | Hot-join, reconnect, host migration, sync-restore dialog | missing | net.md; exe GameStateConfirmSyncRestore | L |
 | Encrypted traffic, rate limits | missing | net.md | M |
@@ -337,17 +337,13 @@ player can see or hear.
      * Bind them to `m2native.ini` and the renderer and mixer settings, and
        handle the `options` layout.
    * **Effort:** M.
-7. **Multiplayer is not playable from the game.** The network layer and
-   lockstep exist, but there is no lobby, room list, faction select or wait
-   screen, and the world is not driven by a session.
-   * **Plan:**
-     * Wire `m2_net::lockstep` into the game loop: commands become inputs, and
-       the desync report goes on screen.
-     * Implement the `menu_multiplayer`, `mplayer_lobby_new`,
-       `mult_fraction_new` and list templates over `m2-net`'s ServerBrowser and
-       rooms.
-     * Add the MP aftermath and statistics, and test with two local copies.
-   * **Effort:** L.
+7. **Multiplayer: what is left.** The game's windows host, list, join and
+   start games, and the world runs on lockstep (net.md "Playing from the
+   game").
+   * **Gap:** races and teams are not applied; MP statistics in the
+     aftermath; no kick or in-game chat; hot-join and host migration; not
+     compared with the original's MP (no recording).
+   * **Effort:** M.
 8. **Parties, graveyard and resurrection, and Hall of Lords and lords
    (Kingmaker).** These are core building functions from the base game and
    expansion 2. All of them show greyed or do nothing.

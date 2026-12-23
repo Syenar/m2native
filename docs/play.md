@@ -118,6 +118,14 @@ hash over the clock, the generators, the treasuries and every entity), and a
 test runs two worlds from the same seed and inputs and compares their hashes
 every 100 ticks.
 
+## Multiplayer
+
+Main menu → Multiplayer → LAN or Internet joins the room of `m2native.ini`;
+host a mission from "New server" or join one from the list, pick a place,
+Ready / Start. The game runs in lockstep with the others (no pause, speed or
+saves, as the original); Escape → "back to server select" leaves it. See
+[net.md](net.md) "Playing from the game".
+
 ## Building, hiring and flags
 
 Selecting one of the player's buildings fills the action panel with the

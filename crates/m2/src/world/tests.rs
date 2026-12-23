@@ -1219,3 +1219,92 @@ fn install_single_01_ogre_walks_its_waypoints() {
     assert!(ordered.is_some_and(|t| (134_000..=137_000).contains(&t)), "the ogre took its waypoint order at {ordered:?}");
     assert!(launched.is_some(), "destroy_ogre_logo never launched");
 }
+
+/// mp_01 with Alice (slot 0) on the first place and Bob (slot 1) on the
+/// second, seen from `local`.
+fn mp_01(local: u8) -> Option<World> {
+    let vfs = m2_game::install::vfs()?;
+    let mut w = World::load_with(Arc::new(vfs), "map/multiplayer_missions/mp_01", 0.0, 5, Some(mp::START_GOLD)).expect("mp_01 loads");
+    w.script.auto_close = true;
+    w.start_mp(&[(0u8, 0u8), (1, 1)].into_iter().collect(), Some(local), 3);
+    Some(w)
+}
+
+fn mp_frame(tick: u32, inputs: &[(u8, Command)], left: &[u8]) -> Frame {
+    let mut by: Vec<(u8, Vec<Vec<u8>>)> = Vec::new();
+    for (s, c) in inputs {
+        match by.iter_mut().find(|(x, _)| x == s) {
+            Some((_, v)) => v.push(c.encode()),
+            None => by.push((*s, vec![c.encode()])),
+        }
+    }
+    Frame { tick, inputs: by, left: left.iter().map(|s| (*s, "gone".to_owned())).collect() }
+}
+
+/// Each slot's commands act for its own kingdom only; pause and speed do
+/// nothing; the flag limit holds; a player who left gives no more
+/// commands; the state is the same on both machines and survives a save.
+#[test]
+fn install_mp_commands_and_limits() {
+    let (Some(mut a), Some(mut b)) = (mp_01(0), mp_01(1)) else { return };
+    let (ka, kb) = (a.player.unwrap(), b.player.unwrap());
+    assert_ne!(ka, kb);
+    assert_eq!(a.kingdoms.list[ka].name, "player");
+    assert_eq!(b.kingdoms.list[kb].name, "red_player");
+    // The multiplayer start gold (0x9b40e4).
+    assert_eq!(a.treasury(Some(ka)), mp::START_GOLD);
+    let castle = |w: &World, k: usize| w.ents.values().find(|e| e.alive && e.kingdom == Some(k) && e.has_class("castle")).map(|e| (e.id, e.pos)).unwrap();
+    let (ca, pa) = castle(&a, ka);
+    let (cb, _) = castle(&a, kb);
+    let (up_a, up_b) = (a.ents[&ca].upgrade, a.ents[&cb].upgrade);
+    let mut flags = Vec::new();
+    for i in 0..5 {
+        flags.push((1u8, Command::Flag { kind: 3, x: pa.x + 10.0 + i as f32 * 6.0, y: pa.y + 12.0, target: None, reward: 50.0 }));
+    }
+    let script = |t: u32| -> (Vec<(u8, Command)>, Vec<u8>) {
+        match t {
+            10 => (vec![(0, Command::Pause(true)), (0, Command::Speed(4.0))], vec![]),
+            // Bob upgrades Alice's castle: refused. Alice upgrades her own.
+            20 => (vec![(1, Command::Upgrade { building: ca }), (0, Command::Upgrade { building: ca })], vec![]),
+            30 => (flags.clone(), vec![]),
+            40 => (vec![], vec![1]),
+            50 => (vec![(1, Command::Upgrade { building: cb })], vec![]),
+            _ => (vec![], vec![]),
+        }
+    };
+    let mut saved = None;
+    for t in 0..120 {
+        let (inp, left) = script(t);
+        let f = mp_frame(t, &inp, &left);
+        a.run_tick(&f);
+        b.run_tick(&f);
+        if t == 60 {
+            saved = Some(a.state().unwrap());
+        }
+        assert_eq!(a.state_hash(), b.state_hash(), "tick {t}");
+    }
+    assert!(!a.clock.paused());
+    assert_eq!(a.clock.speed, 1.0);
+    assert_ne!(a.ents[&ca].upgrade, up_a, "Alice's own upgrade");
+    assert_eq!(a.flags_of(kb), 3, "Bob's flags stop at the limit");
+    assert_eq!(a.ents[&cb].upgrade, up_b, "Bob left before his upgrade");
+    assert_eq!(a.mp.as_ref().unwrap().gone, [1u8].into_iter().collect());
+    // A multiplayer world saved and loaded is the same world.
+    let st = saved.unwrap();
+    let mut c = World::restore(a.vfs.clone(), 0.0, &st).unwrap();
+    c.set_local_slot(Some(0));
+    let mut d = mp_01(0).unwrap();
+    for t in 0..=60 {
+        let (inp, left) = script(t);
+        d.run_tick(&mp_frame(t, &inp, &left));
+    }
+    assert_eq!(c.state_hash(), d.state_hash());
+    for t in 61..120 {
+        let (inp, left) = script(t);
+        let f = mp_frame(t, &inp, &left);
+        c.run_tick(&f);
+        d.run_tick(&f);
+    }
+    assert_eq!(c.state_hash(), a.state_hash());
+    assert_eq!(c.mp, a.mp);
+}

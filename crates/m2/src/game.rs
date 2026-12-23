@@ -126,6 +126,13 @@ pub struct Game {
     marker: crate::selection::Marker,
     /// The entity under the cursor.
     pub hovered: Option<Id>,
+    /// A multiplayer game: the network, whose lockstep ticks drive the
+    /// world (docs/net.md "Playing from the game").
+    pub mp: Option<crate::mpnet::MpNet>,
+    /// The last lockstep tick run.
+    mp_last: Option<u32>,
+    /// `#uiOutOfSync` was shown.
+    mp_desync_shown: bool,
 }
 
 /// The `.sav` key seed of the install's Majesty2.exe, found once.
@@ -151,6 +158,53 @@ impl Game {
     pub fn load(vfs: Arc<Vfs>, gui: &Gui, map: &str, seed: u32, size: (u32, u32)) -> Result<Game> {
         let dir = map_dir(&vfs, map)?;
         Game::build(vfs, gui, &dir, size, |vfs, water| World::load(vfs, &dir, water, seed))
+    }
+
+    /// A multiplayer game: the setup's mission, the same on every machine
+    /// (`seed`, start gold, places), seen from `slot`'s kingdom.
+    pub fn load_mp(vfs: Arc<Vfs>, gui: &Gui, setup: &crate::mpnet::Setup, seed: u64, slot: Option<u8>, size: (u32, u32)) -> Result<Game> {
+        let mut g = Game::build(vfs, gui, &setup.map, size, |vfs, water| crate::mprun::load_world(vfs, setup, seed, slot, water))?;
+        let c = g.castle();
+        g.sel = c;
+        g.focus(c);
+        Ok(g)
+    }
+
+    /// The mission is loaded: tell the others, wait for them
+    /// (`#uiLoadWait4Players`).
+    pub fn start_mp(&mut self, gui: &Gui, mut net: crate::mpnet::MpNet) {
+        net.loaded();
+        let now = self.world.now();
+        self.hud.advise(gui, "#uiLoadWait4Players", now);
+        self.mp = Some(net);
+    }
+
+    /// What the network said, for the player: chat, players leaving, the
+    /// state out of step (`#uiOutOfSync`, 0x726c70), the game ending.
+    pub fn mp_notes(&mut self, gui: &Gui) {
+        let Some(net) = &mut self.mp else { return };
+        let notes = std::mem::take(&mut net.notes);
+        let now = self.world.now();
+        for n in notes {
+            let text = match n {
+                crate::mpnet::Note::Chat { name, text } => format!("{name}: {text}"),
+                crate::mpnet::Note::Left(name) => format!("{name} {}", gui.loc.resolve("#uiMultDisconected")),
+                crate::mpnet::Note::Desync { tick, slots } => {
+                    eprintln!("multiplayer: state out of step at tick {tick} (slots {slots:?})");
+                    if std::mem::replace(&mut self.mp_desync_shown, true) {
+                        continue;
+                    }
+                    gui.loc.resolve("#uiOutOfSync").to_owned()
+                }
+                crate::mpnet::Note::Ended(why) => format!("{} ({why})", gui.loc.resolve("#uiServerDisconnect")),
+                _ => continue,
+            };
+            self.hud.advise(gui, &text, now);
+        }
+        if self.mp.as_ref().is_some_and(|n| n.phase == crate::mpnet::Phase::Running) && self.hud.showing_message() && self.mp_last.is_none() {
+            // The start: the waiting message goes.
+            self.hud.advise(gui, "", -20_000);
+        }
     }
 
     /// A saved mission: the map of the save, then its world state, the
@@ -263,13 +317,38 @@ impl Game {
             bars_alt: false,
             marker: Default::default(),
             hovered: None,
+            mp: None,
+            mp_last: None,
+            mp_desync_shown: false,
         })
     }
 
     /// One rendered frame of `ms` real milliseconds: one world quant (the
     /// game's QuantControl clamps the frame), the camera and the effects.
     pub fn frame(&mut self, ms: u32) {
-        if self.overlay.is_none() {
+        if let Some(net) = &mut self.mp {
+            // The lockstep game: commands go to the session, the world runs
+            // the ticks every player sealed; no pause, speed or modal
+            // message (0x5cb380, 0x627f40).
+            net.poll(std::time::Instant::now());
+            for b in std::mem::take(&mut self.inputs) {
+                match Command::decode(&b) {
+                    Some(Command::Pause(_) | Command::Speed(_) | Command::CloseMessage) | None => {}
+                    Some(_) => net.submit(b),
+                }
+            }
+            let frames = crate::mprun::step(net, &mut self.world, &mut self.mp_last, None);
+            net.hashes.clear();
+            if !frames.is_empty() {
+                let from = self.events.len();
+                self.after_quant();
+                if let Some(fx) = &mut self.fx {
+                    self.visuals.update(&self.world, &self.events[from..], &mut self.models, fx, &self.vfs);
+                }
+            }
+            let flags = self.world.player.and_then(|k| self.world.mp.as_ref().map(|m| (self.world.flags_of(k) as u32, m.flag_limit)));
+            self.hud.multiplayer(flags);
+        } else if self.overlay.is_none() {
             for b in std::mem::take(&mut self.inputs) {
                 if let Some(c) = Command::decode(&b) {
                     self.world.command(&c);

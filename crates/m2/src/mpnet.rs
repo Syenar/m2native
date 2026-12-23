@@ -400,13 +400,6 @@ impl MpNet {
         }
     }
 
-    /// Host: kick a player (`but_kick_player`).
-    pub fn kick(&mut self, slot: Slot) {
-        if let Some(s) = &mut self.session {
-            s.kick(slot, "kicked");
-        }
-    }
-
     /// Host, StartMultiplayerGameAction: every machine loads the mission
     /// with `seed`.
     pub fn launch(&mut self, seed: u64) -> bool {
@@ -586,4 +579,31 @@ impl MpNet {
 /// version and the state format.
 pub fn build_string() -> String {
     format!("m2native {} state {}", env!("CARGO_PKG_VERSION"), crate::world::save::STATE_VERSION)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seat(slot: u8, place: Option<u8>, ready: bool) -> Seat {
+        Seat { slot, name: format!("p{slot}"), place, ready, race: 0, loaded: false }
+    }
+
+    #[test]
+    fn setup_rules_and_encoding() {
+        let mut s = Setup { map: "map/multiplayer_missions/mp_02".into(), title: "t".into(), places: 3, flag_limit: 20, zero_flags: false, seats: vec![seat(0, Some(0), false), seat(1, Some(2), false)], launch: None };
+        // The host needs no Ready; clients do.
+        assert!(!s.all_ready());
+        s.seats[1].ready = true;
+        assert!(s.all_ready());
+        assert_eq!(s.free_place(), Some(1));
+        assert_eq!(s.taken(2).map(|x| x.slot), Some(1));
+        assert_eq!(s.assignment(), [(0, 0), (1, 2)].into_iter().collect());
+        s.seats.push(seat(2, None, true));
+        assert!(!s.all_ready(), "everyone needs a place");
+        assert_eq!(Setup::decode(&s.encode()), Some(s.clone()));
+        let m = Msg::Chat { team: false, text: "hi".into() };
+        assert_eq!(decode(&encode(&m)), Some(m));
+        assert_eq!(decode(b"xyz"), None);
+    }
 }

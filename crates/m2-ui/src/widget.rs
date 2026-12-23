@@ -271,8 +271,11 @@ impl Component {
     fn build_depth(e: &Element, skin: &Skin, report: &mut BuildReport, depth: usize) -> Component {
         report.components += 1;
         let diff = e.child("difference_list");
-        let is_instance = diff.and_then(|d| d.text_of("b_is_template_instance")).is_some_and(|v| v.eq_ignore_ascii_case("true"));
-        let tname = diff.and_then(|d| d.text_of("s_template_name")).filter(|t| !t.is_empty()).map(str::to_owned);
+        // Both marks sit in the difference list or, in some layouts
+        // (MULT_FRACTION_NEW), on the element itself.
+        let mark = |n: &str| diff.and_then(|d| d.text_of(n)).or_else(|| e.text_of(n));
+        let is_instance = mark("b_is_template_instance").is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        let tname = mark("s_template_name").filter(|t| !t.is_empty()).map(str::to_owned);
         let mut c = match (&tname, is_instance) {
             (Some(t), true) if depth < 32 => match skin.templates.get(&t.to_ascii_uppercase()) {
                 Some(te) => Self::build_depth(te, skin, report, depth + 1),

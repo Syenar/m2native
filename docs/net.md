@@ -211,6 +211,79 @@ game loop: `session.pump(&mut endpoint, now)`, `session.submit(command)` for the
 player's orders, and `lockstep::run_ready(&mut session, &mut world, hash_every)`.
 `m2_net::mem::MemNet` runs sessions without sockets for simulation tests.
 
+## Playing from the game
+
+`m2` drives all of this from the game's own multiplayer windows
+(crates/m2/src/mpnet.rs, mpmenu.rs, mprun.rs, world/mp.rs). Evidence: REA
+batch decompiles `ev_d7dc666b7472a6d4716b8932452beee062b8444ac939be673628c66488d7d168`
+(0x5f0540, 0x61eb70, 0x627f40, 0x726c70, 0x5cb380, 0x623090, 0x5ee300,
+0x62e980) and `ev_9ff098b07f5a9bc750c7f00f472c2f64a4e8159df6f21788250ba6c49317f567`
+(0x5edb90, 0x6568b0, 0x5c1550, 0x5ee5d0, 0x5e8620); `read_bytes` 0x9b40e0
+`ev_29cb95e8275b3f9b369ce0b4b1f707197731bfc9c9d46bf7ed2b45c2fb74909b`.
+
+**The windows** (layouts as the install ships them; a `menu_multiplayer.xml`
+that m2online generated into `resource.mod` is skipped for the pak's own):
+
+* MENU_MAIN `OpenMultiplayerMenuAction` → MENU_MULTIPLAYER. Its LAN and
+  Internet buttons (`StartLANAction`, `StartGameSpyAction`) both join the room
+  of `m2native.ini` [I: LAN broadcast and GameSpy have no counterpart].
+* MPLAYER_LOBBY_NEW [O, layout]: the server list (`LIST_server`, rows
+  TMP_LIST_SERVER: name, mission, ping, players, private icon) is the room's
+  hosted games; `LobbyCreateModeAction` shows `LIST_mp_mission` (the 12
+  `map/multiplayer_missions`, title `#mp_XX_name`, type `#mp_XX_players`,
+  places); `LIST_players` everyone in the room; the chat is the room chat
+  (channel 2, as `m2net room`). `JoinSessionAction` joins (a private game asks
+  its password in SERVER_NAME_POPUP); `CreateSessionAction` opens
+  SERVER_NAME_POPUP and `Server_CreateSessionAction` hosts.
+* MULT_FRACTION_NEW [O, 0x5edb90 / 0x5ee5d0]: up to four places, the
+  mission's human kingdoms in file order, each with its colour; markers
+  TMP_FRACTION_PLACE1-4 on the minimap at `pos × (panel − 50) + 10`
+  (`pos` [I]: the place's castle on the minimap); `FractionItemClickAction`
+  takes a free place; clients press Ready, the host's Start needs every client
+  ready (`#uiStartMissionMP_inactivehint`); with places left empty the host is
+  asked `#uiBotMissionStart` first (0x5f0540) — empty places stay idle
+  kingdoms. Chat lines, the flag limit (COUNTER_flag_count, 20 =
+  0x9b40e0 [O]) and "hide zero-reward flags" are shown.
+
+**The lobby protocol** rides on session CUSTOM data: tag `0x4c` then a
+postcard `Msg` — `Setup` (host → all: map, title, places, flag limit, seats
+`{slot, name, place, ready, race, loaded}`, launch seed), `Pick(place)`,
+`Ready(bool)`, `Race`, `Chat{team,text}`, `Loaded`. The host owns the setup
+and resends it after every change; its GameInfo (name, map, players/places,
+password) is withdrawn once the game is launched. Start sets the launch
+seed; every machine loads the mission ("Waiting for rival Kings",
+`#uiLoadWait4Players`) and sends `Loaded`; when all have, the host starts the
+session (START carries the setup). The build string is `m2native <version>
+state <STATE_VERSION>`.
+
+**The game.** `World::start_mp` maps slots to places; World.player is the
+local kingdom (view, HUD, victory: each machine shows its own aftermath),
+while script `player` references stay the mission's first place. Each
+frame's commands run as the slot's kingdom (`command_as`): commands on
+another kingdom's guilds, buildings, flags or spells are dropped, as are
+Pause, Speed and CloseMessage (no pause in MP: 0x5cb380, BUT_pause_big hidden
+0x627f40). A kingdom holds at most `flag_limit` flags (0x6560e0; the HUD's
+`LABEL_flags_counter` shows the count, 0x623090). Every kingdom starts with
+10000 gold (0x9b40e4 via Kingdom::Load 0x6568b0). A player who leaves or
+stalls is in `frame.left`: their kingdom stays and idles. Hashes go every 20
+ticks; a DESYNC shows `#uiOutOfSync` (0x726c70) once. MENU_INGAME in MP: Save
+and Load off, Restart hidden, "back to server select" shown (0x61eb70);
+the aftermath has no Replay (0x62e980). Leaving goes back to the room.
+
+**Saves.** The original has no multiplayer save (0x61eb70 disables both
+buttons) and neither has `m2`'s menu; the world state does carry the MP
+state (STATE_VERSION 10), and a saved MP world loaded again runs on with the
+same hashes (tests).
+
+**Headless players.** `m2 --headless --mp host|join [--map mp_02]
+[--players N] [--seconds S] [--leave-at T | --crash-at T] [--save-at T]
+[--desync-at T] [--room R --name N --brokers A,B --stun A,B --relay H:P
+--bind ADDR --net-fast --tick-ms MS --stall-secs S]` goes through the same
+lobby and plays with a small bot (recruit, buy buildings around the castle,
+upgrade, explore flags), printing `tick N hash H` every 200 ticks.
+`m2 --shot out.png --mp host --menu MPLAYER_LOBBY_NEW|MULT_FRACTION_NEW
+[--map mp_04]` draws the windows.
+
 ## Compatibility with m2online
 
 | Part | Same as m2online? | Notes |
@@ -265,6 +338,17 @@ Nothing leaves 127.0.0.1: the tests start a local MQTT broker
   at the same tick everywhere; admission rules; lobby chat, kick and
   disconnects; the host leaving; no catch-up burst after a slow start.
 * `tests/cli.rs`: `m2relay`, `m2net stun` and two `m2net room` chatting.
+* `crates/m2/tests/mp_local.rs` (install): three `m2 --headless --mp`
+  processes on mp_02 over a local broker and STUN for three game minutes
+  (3600 ticks); one drops out without a word at tick 1200, the other two go on
+  with identical hashes at every 200 ticks; one saves and loads the world at
+  tick 1600 and the loaded copy runs to the same final hash. A second test
+  changes one machine's state and sees DESYNC on both.
+* `mpmenu` test (install): two players click through MPLAYER_LOBBY_NEW,
+  SERVER_NAME_POPUP and MULT_FRACTION_NEW (create, join from the list, chat,
+  Ready, Start), load mp_01 and play 300 ticks to the same hash.
+  `world::tests::install_mp_commands_and_limits`: ownership, no pause, the
+  flag limit, a leaver, MP save/load.
 
 ## Not done yet
 
@@ -276,5 +360,7 @@ Nothing leaves 127.0.0.1: the tests start a local MQTT broker
   key agreed per link, would fix that.
 * **No rate limits** on what a player or a relay client may send.
 * IPv4 only (as m2online).
-* The game's own lobby screens (M5) and the simulation's world tick (M4) do not
-  exist yet; `m2net` and the tests stand in for them.
+* From the game: races (SelectRaceMonster) and teams (BUTTON_sendTEAM, 2 vs. 2
+  alliances) are carried in the lobby but not applied; no kick button
+  (the row's `but_kick_player` has no action); the flag counter is shown, not
+  edited; MP statistics in the aftermath are not filled; no in-game chat line.

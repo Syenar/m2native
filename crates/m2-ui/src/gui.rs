@@ -338,7 +338,15 @@ impl Gui {
             Some(p) => p.to_owned(),
             None => m2_vfs::normalize(name),
         };
-        let data = vfs.read(&path).map_err(|e| SkinError::Vfs(path.clone(), e))?;
+        let mut data = vfs.read(&path).map_err(|e| SkinError::Vfs(path.clone(), e))?;
+        // m2online (the original's online patch) writes generated layouts
+        // over the game's into resource.mod, marked on their first lines:
+        // the game's own layout is the last version without the mark.
+        if is_generated(&data) {
+            if let Some(own) = vfs.read_all(&path).ok().and_then(|v| v.into_iter().rev().find(|d| !is_generated(d))) {
+                data = own;
+            }
+        }
         let doc = xml::parse(&data).map_err(|e| SkinError::Xml(path.clone(), e))?;
         let top = if doc.name.eq_ignore_ascii_case("Root") { doc.children.first().cloned().unwrap_or_default() } else { doc };
         let mut report = BuildReport::default();
@@ -777,4 +785,10 @@ mod tests {
         assert_eq!(f.glyph_width('B'), 2);
         assert_eq!(f.advance('B', 1), 3.0);
     }
+}
+
+/// A layout m2online generated (`<!-- m2online: generated ... -->` near the top).
+fn is_generated(data: &[u8]) -> bool {
+    let head = &data[..data.len().min(256)];
+    head.windows(19).any(|w| w == b"<!-- m2online: gene")
 }
