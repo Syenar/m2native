@@ -31,6 +31,7 @@ mod missions;
 mod models;
 mod painter;
 mod saves;
+mod sound;
 mod world;
 
 use std::path::PathBuf;
@@ -853,7 +854,17 @@ impl App {
             }
             Screen::Game(gm, r) => {
                 gm.frame(ms.max(1));
-                for ev in std::mem::take(&mut gm.events) {
+                let events = std::mem::take(&mut gm.events);
+                if let Some(a) = &self.audio {
+                    // The listener first: 3-D sounds beyond their folder's
+                    // range from it do not start.
+                    a.listener(gm.cam.cam.eye(), gm.cam.cam.target);
+                    let eye = gm.cam.cam.eye().to_array();
+                    let view = sound::View { world: &gm.world, models: &gm.models, eye, selected: gm.sel };
+                    let ws = &mut gm.sound;
+                    a.engine(|e| ws.frame(e, &view, &events));
+                }
+                for ev in events {
                     match ev {
                         Event::Message(key) => {
                             let now = gm.world.now();
@@ -887,9 +898,6 @@ impl App {
                         Event::Unsupported(what) => eprintln!("mission script: {what} is not carried out yet"),
                         _ => {}
                     }
-                }
-                if let Some(a) = &self.audio {
-                    a.listener(gm.cam.cam.eye(), gm.cam.cam.target);
                 }
                 gm.hud.update(&gm.world, gm.sel);
                 gm.upload(r);

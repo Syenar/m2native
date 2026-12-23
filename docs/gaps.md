@@ -175,9 +175,10 @@ Script command use counts are over all `.mi` scripts. The handled set is in
 |---|---|---|---|
 | Sound defs, decoders (WAV bit-exact), Miles 3-D falloff, mixer, music playlists | done-verified (decode) / done-unverified (mix) | audio.md Validation and Gaps | – |
 | Menu and UI sounds, menu music, mission music and ambient from script | done-unverified | crates/m2/src/audio.rs | – |
-| **3-D world sounds**: combat hits (121 files), spells (237), buildings (59), environment (59), `snd_props` on 337 defs | missing | crates/m2/src/audio.rs has no 3-D play call; Game::Sound::SoundGroup exe@0x491030 | L |
-| **Unit voice acknowledgements** (`sound/asks`, 429 files; VoiceNotifier) | missing | exe@0x49c4d0 | M |
-| **Advisor speech** (`music/voice`, 698 files) | missing | advisor messages are text only (script.rs:284) | S–M |
+| 3-D world sounds: weapon-on-armour hits and hit cries, animation frame sounds, building construction/fire/crash/people/selection, timed entity sounds (`generic`), player spell sounds | done-unverified | audio.md "World sound"; crates/m2/src/sound.rs | – |
+| Unit voices (`ask.xml` through the ask manager: range, skip counter, queue, delay) | done-unverified | audio.md "World sound"; exe@0x680390, @0x67d810 | – |
+| Advisor speech for `#id` messages (`music/voice/#id.mp3`) | done-unverified | audio.md "World sound"; exe@0x49cdc0 | – |
+| World sound left out: chest opening and caravan events, building door sounds, event-log voices (`VoiceNotifier` beyond `#id`), unit fx sounds (`snd_effect.xml` for hero skills), frame sounds without loaded models; only map emitters and their timers are checked against a recording | missing | audio.md "World sound" gaps | M |
 | Music driver per frame (action and fallback music: `sc_play_action_music`, `sc_play_fallback_music`) | partial | audio.md Gaps; exe SC_Play_ActionMusic_Params | S |
 | Miles inner mix loop, ramps, resampler | partial | audio.md Gaps (approximated) | M |
 | Theora video, bit-exact on all 37 movies | done-verified | video.md Validation | – |
@@ -264,20 +265,16 @@ player can see or hear.
      * Record each task with Frida recorders built on tools/oracle
        (record_tasks.js) and replay them in `oracle_tasks`.
    * **Effort:** L.
-2. **No sound in the world.** Battles, spells, buildings and the environment
-   are silent. Units don't answer clicks, and the advisor's voice never plays
-   (429 ask files, 698 voice files).
-   * **Gap:** m2-audio already has the 3-D voices and Miles falloff.
-     `crates/m2` only calls UI sounds and music.
-   * **Plan:**
-     * Trace `Game::Sound::SoundGroup`/`EntitySoundProp` (exe@0x491030) and
-       `VoiceNotifier` (exe@0x49c4d0) for when a sound fires: animation
-       notifies, hits, selection.
-     * Map `snd_props` and `.audible` of the defs.
-     * Raise world events (hit, cast, built, selected), turn them into
-       `Engine::play_3d` calls, and add the advisor voice lookup by message
-       key.
-   * **Effort:** L.
+2. **World sound (rest).** Hits, frame sounds, buildings, timed entity
+   sounds, unit voices, the advisor's voice and player spells play
+   (crates/m2/src/sound.rs, audio.md "World sound").
+   * **Gap:** chest and caravan events, building door sounds, event-log
+     voices, hero skill effect sounds. Only map emitters and their timers
+     are checked against a recording (tools/oracle/record_sound.js).
+   * **Plan:** record a fight with `record_sound.js`, with the camera on it,
+     and compare hits, asks and frame sounds. Trace the fx system's
+     `snd_effect.xml` lookup and the door animation sound (0x535d98).
+   * **Effort:** M.
 3. **No dynamic effects or equipment visuals.** There are no arrows or
    fireballs in flight, no hit sparks, no spell visuals, no building fires, and
    no level-up glow. Heroes look the same at every level and with every item.

@@ -354,6 +354,14 @@ pub enum Event {
     Invented { name: String, building: Id },
     /// A kingdom cast a spell (event 0x6ddd29).
     SpellCast { kingdom: usize, spell: String },
+    /// A player spell went off at a point (its `player_spell_gfx` effect
+    /// and that effect's sound play there).
+    CastAt { spell: String, at: V2 },
+    /// ApplyHit (0x4d2d80) hurt `target`: it raises sound event 8
+    /// (MATERIAL_HIT) through 0x679830 for the weapon x armour sound.
+    Hit { target: Id, attacker: Id },
+    /// A unit voices an `ask.xml` event (Ask 0x680820), e.g. `level_up`.
+    Ask { unit: Id, event: &'static str },
 }
 
 /// A circle zone of the mission (`helper/zones`).
@@ -913,8 +921,9 @@ impl World {
                 }
             }
             Command::Cast { kingdom, spell, x, y, target } => {
-                if let Err(e) = self.cast(*kingdom as usize, spell, V2::new(*x, *y), *target) {
-                    self.events.push(Event::Message(format!("cannot cast {spell}: {e:?}")));
+                match self.cast(*kingdom as usize, spell, V2::new(*x, *y), *target) {
+                    Ok(()) => self.events.push(Event::CastAt { spell: spell.clone(), at: V2::new(*x, *y) }),
+                    Err(e) => self.events.push(Event::Message(format!("cannot cast {spell}: {e:?}"))),
                 }
             }
         }

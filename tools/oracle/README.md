@@ -72,6 +72,7 @@ other windows.
     | `record_repair.js` | health adds (peasant repair, damage), magic construction regrowth, fire thresholds, upgrade start | `oracle_repair` (`M2_REPAIR_RECORDING`) |
     | `record_hire.js` | seller order payment, trade progress, hero hire completion, spawn placement and push-out | `oracle_hire` (`M2_HIRE_RECORDING`) |
     | `record_netedit.js` | path network edits: obstacle inserts and removals, the rebuild queue and its applies, block rebuilds, terrain changes, disables; every 5 s, walker probes (eHandle(entity) by caller, PassageCost with a walker, the walker IsPassable/Try paths) | `oracle_netedit` in m2-sim (`M2_NETEDIT_RECORDING`, `;`) |
+    | `record_sound.js` | every sound start (audio.dll `eManager::Alloc`: name, flags, position, handle, Majesty2.exe return addresses) and Ask calls; load it before the mission starts | `oracle_sound_emitters` in crates/m2 (`M2_ORACLE_SOUND`) |
 
     `record_areas.js` has a walker mode: create the empty file
     `<tmp>/m2oracle-<pid>-areas-walker` before loading it and it keeps only

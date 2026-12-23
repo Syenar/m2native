@@ -278,6 +278,10 @@ impl World {
             }
         }
         self.hits.push((target, id, h.dmg));
+        // 0x4d2d80 raises the hit sound (0x679830, event 8) once |dmg| >= 1e-5.
+        if h.dmg.abs() >= 1e-5 {
+            self.events.push(Event::Hit { target, attacker: id });
+        }
         if killed {
             self.kill(target, Some(id));
         }
