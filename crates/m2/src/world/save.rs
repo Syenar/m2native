@@ -5,8 +5,10 @@
 //! `xScene::eManager::Store`), plus the kingdoms' explored fog maps
 //! (`kingdoms.fogmap.tga`) and a header (`info.sav`). The port keeps the same
 //! information in its own format: everything the world tick changes is
-//! stored here, and what it only reads (the map, the definitions, the path
-//! network, the mission script) is read again from the install on load.
+//! stored here, and what it only reads (the map, the definitions, the
+//! mission script) is read again from the install on load. The path network
+//! is rebuilt from the map too, unless buildings were raised or destroyed:
+//! then it is stored whole (obstacles, free lists, queued rebuilds).
 //!
 //! [`World::state`] gives the bytes (postcard, so every float keeps its
 //! exact bits), [`World::restore`] loads the mission and puts them back.
@@ -34,7 +36,7 @@ use super::defs::{DefData, Defs};
 use super::{fight, fog, Ent, Id, World};
 
 /// Version of the state layout; a save of another version is refused.
-pub const STATE_VERSION: u32 = 3;
+pub const STATE_VERSION: u32 = 4;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -85,6 +87,9 @@ struct StateOut<'a> {
     fog: &'a Option<fog::WorldFog>,
     flags: &'a Vec<super::build::Flag>,
     inventions: &'a BTreeMap<usize, std::collections::BTreeSet<String>>,
+    /// The path network once buildings were raised or destroyed in play
+    /// (None: as the map load builds it).
+    nav: Option<&'a m2_sim::pnet::Network>,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +117,7 @@ struct StateIn {
     fog: Option<fog::WorldFog>,
     flags: Vec<super::build::Flag>,
     inventions: BTreeMap<usize, std::collections::BTreeSet<String>>,
+    nav: Option<m2_sim::pnet::Network>,
 }
 
 /// The map folder and seed a state was saved with, without loading it.
@@ -156,6 +162,7 @@ impl World {
             fog: &self.fog,
             flags: &self.flags,
             inventions: &self.inventions,
+            nav: if self.nav.edited { self.nav.net.as_ref() } else { None },
         };
         postcard::to_allocvec(&out).map_err(|e| anyhow!("save state: {e}"))
     }
@@ -204,6 +211,11 @@ impl World {
         self.fog = s.fog;
         self.flags = s.flags;
         self.inventions = s.inventions;
+        if let Some(net) = s.nav {
+            self.nav.obstacles = net.obstacles.iter().filter(|o| !o.verts.is_empty()).count();
+            self.nav.net = Some(net);
+            self.nav.edited = true;
+        }
         self.events.clear();
         Ok(())
     }

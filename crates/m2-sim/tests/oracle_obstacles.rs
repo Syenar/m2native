@@ -34,6 +34,7 @@ fn empty(q: &Value) -> Network {
         obstacle_free: Vec::new(),
         node_free: Vec::new(),
         portal_free: Vec::new(),
+        pending: Vec::new(),
     }
 }
 

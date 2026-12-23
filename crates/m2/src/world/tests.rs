@@ -563,3 +563,41 @@ fn install_upgrades_add_actions_and_income() {
         eprintln!("castle upgrade not offered: {:?}", w.upgrade_offer(castle));
     }
 }
+
+/// A bought building raises its zones as path obstacles at once (queued
+/// for the next quant's rebuild); a destroyed map building drops its
+/// obstacles, stands as a ruin for 6 s, and the network then lets a
+/// path through where it stood.
+#[test]
+fn install_buildings_block_and_ruins_do_not() {
+    let Some(mut w) = single_01(7) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    w.kingdoms.list[k].add(Treasure::Money, 5000.0).unwrap();
+    let cpos = w.ents[&castle].pos;
+    let at = free_spot(&mut w, "market", cpos).expect("room for a market");
+    assert!(!w.nav.blocked(at), "the spot is open before");
+    w.run_tick(&frame(1, &[Command::Build { seller: castle, raw: "market".into(), x: at.x, y: at.y, fx: 1.0, fy: 0.0 }]));
+    let m = w.owned(k, "market").next().expect("the market stands").id;
+    assert!(!w.ents[&m].obstacles.is_empty(), "the market's zones are obstacles");
+    assert!(w.nav.edited);
+    w.quant(TICK_MS);
+    assert!(w.nav.net.as_ref().unwrap().pending.is_empty(), "the queue is applied at the next quant");
+    assert!(w.nav.blocked(at), "the market's footprint blocks");
+
+    // A rogue house, a map building: its obstacles go when it dies.
+    let house = w.ents.values().find(|e| e.tags.iter().any(|t| t == "rouge_house") && !e.obstacles.is_empty()).map(|e| e.id).expect("a rogue house with zones");
+    let hpos = w.ents[&house].pos;
+    let obs = w.ents[&house].obstacles.clone();
+    w.kill(house, None);
+    let e = &w.ents[&house];
+    assert!(e.obstacles.is_empty() && e.ruined.is_some(), "the house is a ruin without obstacles");
+    let net = w.nav.net.as_ref().unwrap();
+    for o in &obs {
+        assert!(net.obstacle_free.contains(o), "obstacle {o} freed");
+        assert!(net.blocks.iter().all(|b| !b.obstacles.contains(&(*o as usize))), "obstacle {o} left in a block");
+    }
+    w.quant(TICK_MS);
+    assert!(!w.nav.blocked(hpos), "the ruin no longer blocks");
+}

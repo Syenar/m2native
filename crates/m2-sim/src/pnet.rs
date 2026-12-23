@@ -25,7 +25,7 @@ fn w(x: f32) -> f64 {
 }
 
 /// A directed segment (0x14 bytes): start, extent, owning obstacle.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Seg {
     pub p: V2,
     pub d: V2,
@@ -50,7 +50,7 @@ impl Seg {
 
 /// A BSP node (0x18 bytes). A child with bit 31 set is another tree node,
 /// otherwise it is a leaf holding a navigation node id.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TreeNode {
     pub a: f32,
     pub b: f32,
@@ -135,7 +135,7 @@ struct Interval {
     leaf: u32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Obstacle {
     pub costs: Vec<f32>,
     /// Inflated polygon, counter-clockwise.
@@ -174,7 +174,7 @@ impl Obstacle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Node {
     pub flags: u32,
     pub center: V2,
@@ -183,7 +183,7 @@ pub struct Node {
     pub portals: Vec<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Portal {
     pub a: u32,
     pub b: u32,
@@ -191,7 +191,7 @@ pub struct Portal {
     pub seg: Seg,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Block {
     pub obstacles: Vec<usize>,
     pub edges: Vec<Seg>,
@@ -201,13 +201,16 @@ pub struct Block {
 
 /// An obstacle shape as registered with a network (geometry.dll shapes
 /// inside `eBoundingTemplate`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Shape {
     /// `eBox2`: min and max corners.
     Box { min: V2, max: V2 },
     /// `ePolygon2`: radius, and per vertex its position and the unit
     /// direction stored at +0x30 of the 0x3c-byte vertex record.
     Polygon { radius: f32, verts: Vec<(V2, V2)> },
+    /// `eObb2`: centre, unit axis and half extents along the axis and its
+    /// left normal.
+    Obb { center: V2, axis: V2, extent: V2 },
 }
 
 impl Shape {
@@ -223,11 +226,18 @@ impl Shape {
                 }
                 (lo, hi)
             }
+            Shape::Obb { center, axis, extent } => {
+                // [I] the geometry.dll box of an OBB: centre -+ the
+                // projected half extents.
+                let hx = st(w(axis.x).abs() * w(extent.x) + w(axis.y).abs() * w(extent.y));
+                let hy = st(w(axis.y).abs() * w(extent.x) + w(axis.x).abs() * w(extent.y));
+                (V2::new(st(w(center.x) - w(hx)), st(w(center.y) - w(hy))), V2::new(st(w(center.x) + w(hx)), st(w(center.y) + w(hy))))
+            }
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Network {
     /// `g_pnetGridSize`.
     pub size: f32,
@@ -248,6 +258,10 @@ pub struct Network {
     /// Freed node and portal slots (+0x70, +0x94), reused last first.
     pub node_free: Vec<u32>,
     pub portal_free: Vec<u32>,
+    /// Block rectangles waiting for a rebuild (+0xe4): first x, first y,
+    /// last x, last y. Obstacle inserts and removals queue them; the next
+    /// query applies them ([`Network::apply_pending`]).
+    pub pending: Vec<[i64; 4]>,
 }
 
 impl Network {
@@ -408,6 +422,87 @@ impl Network {
         }
     }
 
+    /// `xNetwork::InsertObstacle` (0x100fab60) for one network: insert the
+    /// shape (0x100f9fa0 / 0x100f96f0) and queue the rebuild of the blocks
+    /// it covers. Returns the obstacle index.
+    pub fn insert_obstacle(&mut self, shape: &Shape, costs: &[f32; 8], owned: bool) -> Option<usize> {
+        let idx = self.insert_shape(shape, costs, owned)?;
+        let [x0, y0, x1, y1] = self.obstacles[idx].blocks;
+        self.pending.push([x0 as i64, y0 as i64, x1 as i64, y1 as i64]);
+        Some(idx)
+    }
+
+    /// `0x100f7c80` (per network, from `xNetwork::RemoveObstacle`
+    /// 0x100f7f80): take obstacle `oi` out of the lists of the blocks it
+    /// covers (rows outer, columns inner; the first matching entry), drop
+    /// its edges from those blocks' edge lists (order kept), queue the
+    /// rebuild of its block rectangle, clear the record (costs, vertices,
+    /// block range, the low flag bits; the bounding box stays) and put the
+    /// slot on the free list.
+    pub fn remove_obstacle(&mut self, oi: usize) {
+        let [x0, y0, x1, y1] = self.obstacles[oi].blocks;
+        for y in y0 as usize..=y1 as usize {
+            for x in x0 as usize..=x1 as usize {
+                let bi = self.block_index(x, y);
+                let b = &mut self.blocks[bi];
+                if let Some(k) = b.obstacles.iter().position(|&o| o == oi) {
+                    b.obstacles.remove(k);
+                }
+                if !b.edges.is_empty() {
+                    b.edges.retain(|e| e.owner != oi as i32);
+                }
+            }
+        }
+        self.pending.push([x0 as i64, y0 as i64, x1 as i64, y1 as i64]);
+        let o = &mut self.obstacles[oi];
+        o.verts.clear();
+        for c in o.costs.iter_mut() {
+            *c = 0.0;
+        }
+        o.flags &= 0xf0;
+        o.blocks = [0; 4];
+        self.obstacle_free.push(oi as u32);
+    }
+
+    /// `0x100f6860`, with more than one rectangle queued: drop every
+    /// rectangle another live one contains (of two equal ones the later
+    /// goes), keeping the order of the rest.
+    pub fn merge_pending(&mut self) {
+        let n = self.pending.len();
+        if n <= 1 {
+            return;
+        }
+        for i in 0..n {
+            if self.pending[i][0] < 0 {
+                continue;
+            }
+            for j in 0..n {
+                let (a, b) = (self.pending[i], self.pending[j]);
+                if i != j && b[0] >= 0 && a[0] <= b[0] && a[1] <= b[1] && b[2] <= a[2] && b[3] <= a[3] {
+                    self.pending[j][0] = -1;
+                }
+            }
+        }
+        self.pending.retain(|r| r[0] >= 0);
+    }
+
+    /// `0x100faa90`, run at the start of a network query: with more than
+    /// one queued rectangle, drop every rectangle another one contains
+    /// (0x100f6860; of two equal ones the later goes), then rebuild each
+    /// left in queue order (0x100f9210) and empty the queue. `rng` is the
+    /// synced randomizer the BSP draws from. Terrain changes (0x100fa1c0)
+    /// are not modelled.
+    pub fn apply_pending(&mut self, rng: &mut Lcg) {
+        if self.pending.is_empty() {
+            return;
+        }
+        self.merge_pending();
+        let rects = std::mem::take(&mut self.pending);
+        for r in rects {
+            self.rebuild((r[0], r[1]), (r[2], r[3]), rng);
+        }
+    }
+
     /// 0x100f3e40 then 0x100f3f40: the block holding `p`, clamped to the
     /// grid.
     fn block_of(&self, p: V2) -> (i64, i64) {
@@ -422,14 +517,23 @@ impl Network {
     /// in flag bits 0 and 3. Returns the obstacle index, or `None` when
     /// inflation gives no vertices.
     pub fn insert_shape(&mut self, shape: &Shape, costs: &[f32; 8], owned: bool) -> Option<usize> {
+        self.insert_shape_in(shape, costs, owned, None)
+    }
+
+    /// [`Self::insert_shape`] with the starting block range given instead
+    /// of taken from the shape's box (for shapes whose box the caller
+    /// knows better, such as a recorded game's cached one).
+    pub fn insert_shape_in(&mut self, shape: &Shape, costs: &[f32; 8], owned: bool, range: Option<[u16; 4]>) -> Option<usize> {
         let verts = self.inflate_shape(shape);
         if verts.is_empty() {
             return None;
         }
         let (lo, hi) = shape.bounds();
         let m = w(self.margin);
-        let b0 = self.block_of(V2::new(st(w(lo.x) - m), st(w(lo.y) - m)));
-        let b1 = self.block_of(V2::new(st(m + w(hi.x)), st(m + w(hi.y))));
+        let (b0, b1) = match range {
+            Some([x0, y0, x1, y1]) => ((x0 as i64, y0 as i64), (x1 as i64, y1 as i64)),
+            None => (self.block_of(V2::new(st(w(lo.x) - m), st(w(lo.y) - m))), self.block_of(V2::new(st(m + w(hi.x)), st(m + w(hi.y))))),
+        };
         let o = Obstacle {
             costs: costs[..self.slots].to_vec(),
             verts: verts.clone(),
@@ -534,6 +638,24 @@ impl Network {
                 vec![V2::new(x0, y0), V2::new(x1, y0), V2::new(x1, y1), V2::new(x0, y1)]
             }
             Shape::Polygon { radius, verts } => inflate_polygon(verts, st(r + w(*radius))),
+            Shape::Obb { center: c, axis: a, extent: e } => {
+                // 0x100f7170, eObb2 (asm 0x100f72c5..0x100f73e1): the
+                // extents grow by R (sums kept unrounded); the products
+                // are stored as f32 but the first corner is summed from
+                // the unrounded registers, the other three reload the
+                // stored values.
+                let (ea, eb) = (w(e.x) + r, w(e.y) + r);
+                let (a0, b0) = (w(a.x) * ea, w(a.y) * ea);
+                let (p0, q0) = (-w(a.y) * eb, w(a.x) * eb);
+                let (cx, cy) = (w(c.x), w(c.y));
+                let (ax, ay, px, py) = (w(st(a0)), w(st(b0)), w(st(p0)), w(st(q0)));
+                vec![
+                    V2::new(st((cx + a0) + p0), st((b0 + cy) + q0)),
+                    V2::new(st((cx - ax) + px), st((cy - ay) + py)),
+                    V2::new(st((cx - ax) - px), st((cy - ay) - py)),
+                    V2::new(st((cx + ax) - px), st((ay + cy) - py)),
+                ]
+            }
         }
     }
 
