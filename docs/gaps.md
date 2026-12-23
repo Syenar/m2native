@@ -1,0 +1,383 @@
+# What still separates m2native from Majesty 2
+
+A read-only survey of main at `ceaaa72` (2026-12-23) against the original
+Majesty 2 Collection (base game and the three expansions). It lists what the
+port does not do yet, ranked by how much a player would notice. Nothing here
+was run in the original game.
+
+## How this was made
+
+* **The original's features.** The inventory comes from REA's `decompile-all`
+  output of `Majesty2.exe`: 1,851 RTTI-named vftables, 174 `xConsole::eAtom_*`
+  console commands, and 321 `Game::TriggerSystem` classes. It also uses the
+  game data: 7,371 `.def` files (97 node types, from `m2tool extenders`), 103 UI
+  layouts, and the trigger scripts of all 58 `.mi` missions. The script commands
+  were counted over every mission of the base game and the three expansions.
+* **Evidence ids.** `exe@0xADDR` means the function in the REA decompile-all
+  output of Majesty2.exe that installs that class's vftable. That output has
+  evidence id `ev_9aafb6b411f7bd09c1e4f4b31e51c855a5c83c6e4214b91b5f92cf9f66ac2f97`,
+  and the decompile reported 0 failed functions. The other modules have their own
+  evidence ids:
+
+  | Module | Evidence id |
+  |---|---|
+  | ui.dll | `ev_91d084dc…71cb` |
+  | scene.dll | `ev_8570f4d5…4196` |
+  | audio.dll | `ev_f5a05236…b9f9db` |
+  | video.dll | `ev_30eab760…26cb` |
+
+  File paths point to the port.
+* **The port.** Sources checked: `crates/*`, the docs' "Not done" sections,
+  `Event::Unsupported` sites, the task evaluator in
+  `crates/m2/src/world/ai.rs::evaluate`, the menu dispatcher in
+  `crates/m2/src/menu.rs::action`, and which layouts or classes the code names.
+  `docs/play.md` is partly out of date: later merges added building obstacles,
+  spells, research, items and flag quests. The commits were taken over that page
+  where they disagree.
+* **Status.**
+  * **missing:** nothing in the port does it.
+  * **partial:** some of it works, or it is ported in `m2-game` but the running
+    world (`crates/m2`) does not use it.
+  * **done-unverified:** ported from the static trace only.
+  * **done-verified:** checked bit for bit against recordings of the running
+    game (`docs/gameplay.md` §8.0, `docs/simulation.md`), or against the
+    original decoder.
+* **Effort.** The estimate is in focused agent-days and includes the REA trace:
+  S ≤ 1, M 2–4, L 5–10, XL > 10.
+
+Some branches were still running when this survey was taken: `par/blocking`,
+`par/combat2`, `par/confirm`, `par/shop-oracle` and `par/spells-oracle`. Their
+results are not counted here.
+
+---
+
+## 1. Gameplay (world rules)
+
+The 33 `TaskKind`s are in `crates/m2-game/src/tasks/framework.rs`. Only 17 of
+them are evaluated by the running world (`world/ai.rs:235-318`, `_ => None`).
+
+| Feature | Status | Evidence | Effort |
+|---|---|---|---|
+| Clock, quant, path network, A*, curves, avoidance, obstacles, terrain cost | done-verified | docs/simulation.md; m2-sim oracle tests | – |
+| Behaviour cadence, motivation, task choice, target allure | done-verified | gameplay.md §8.0 (57k cadence draws, 2,242 sorts, 834 hero scores) | – |
+| Combat: ComputeHit/ApplyHit, levels, experience, item bonuses | done-verified | m2-game tests/oracle_combat.rs, oracle_items.rs (1,873 hits) | – |
+| Economy: duty, taxes, days, income, prices, hiring, repairs, fires, upgrades | done-verified | gameplay.md §8.0 (oracle_duty, oracle_hire, oracle_repair) | – |
+| Bounty flags: attack, protect and explore scores and payouts | done-verified | gameplay.md §8.0 (1,021 quest scores) | – |
+| Fear flag effect | partial | play.md: only its cost is charged | S |
+| Construction by peasants, building pieces as health rises | done-unverified | world/build.rs; m2-game building | – |
+| Kingdom spells (magic panel), research, hero mana | done-unverified | gameplay.md §6.19; world/magic.rs (BldMoneyPercentMulti → Unsupported, magic.rs:307) | – |
+| Hero shopping, potions, weapon and armour upgrades | done-unverified | gameplay.md §7.5.3–7.5.5 (no purchase recording) | M (verify) |
+| **Guard towers shooting (StationaryAttackTask)** | missing | exe@0x51f130; not evaluated in world/ai.rs; `tower_active() → true` stub ai.rs:1042 | M |
+| **Hero spell casting (CastingTask), buffs (BuffEntityTask), healing others (HealEntityTask)**: mages, clerics, healers | missing | exe@0x50ed50, @0x50d850, @0x508d00; play.md "buffs, heals and summons are not used" | L |
+| **Theft (rogues stealing, TheftTask)** | missing | exe@0x520020; no `theft` in crates/m2 | M |
+| **Loot and chests (CollectLootTask, LootPickupStrategy, random chests)** | missing | exe@0x5288f0, @0x415130; console `m2RandomChestGoldFX` | M |
+| **Caravans (CaravanBehaviour) and trading-post income** | missing | exe@0x4e8840; 5 defs; gameplay.md §7.4.3; no `caravan` in crates/m2 | M |
+| **Parties (PartsBuilder, party panel, Inn/Tavern)** | missing | exe@0x4619e0 (PartyControl); `PartyPort` stubs in ai.rs:1048-1053 | L |
+| **Graveyard and resurrection** | missing | exe@0x5c9320 (GraveyardPanel); gameplay.md §6.16 traced, no world code | M |
+| Guard points, ProtectEntity, AttackEntityInZone, Guard, UseBuilding, GoHome, Pursue tasks | missing / partial | exe@0x517330, @0x50a3e0, @0x527b50, @0x522550; not evaluated in ai.rs | M |
+| Waypoint tasks (WaypointBold/Timid): scripted unit movement | missing | exe@0x524a20; also script `Waypoint` (84 uses) | M |
+| Perks, elixirs, artefacts, enchants (hero items beyond weapon, armour and potions) | partial | gameplay.md §7.5.7 [U]; exe@0x66baf0 PerksStorage | L |
+| Hero abilities (`Ability`, `ShooterAbility`) and splash damage (`.splash_hit`, 14 defs) | missing | exe@0x44ebc0, @0x5664f0; no `splash` in crates | M |
+| Knockback (107 defs) | partial | m2-game/src/combat.rs reads it; world has no knockback | S |
+| Sensor lists and safety field instead of a fixed sight and 12 m danger | partial | play.md "Not yet"; m2-game targets/sensor.rs and safety.rs not wired | M |
+| Building attack by allure order (fights take the nearest enemy) | partial | play.md "Fights take the nearest attackable enemy" | S |
+| Single generator for behaviour and task draws (port uses `World::task_rng`) | partial | play.md; needed for exact replays | M |
+| Emotions and emoticons (EmotionsManager, `.emotiocons` 33 defs) | missing | exe@0x4ed860 | S |
+| Jailer and sewers (rat spawns) | partial | m2-game guards/jailer.rs, sewers.rs; world only spawns from sewers | S |
+| Terrain regions in the path network (water, steep slopes) | partial | play.md; water is kept out of destinations instead | M |
+| Commodity version and mission filters (0x4cf230); temple and market items in panels | partial | play.md: they show greyed | M |
+| Rebuilding the static scene when a map building is destroyed or upgraded (castle model) | partial | play.md | M |
+| Hall of Lords and lords (Kingmaker): summon a lord, lord commodity | missing | exe@0x619c90 (LordsTransferWindow); `SummonSelectedLord`; m2LordCostCoefficient in gameplay.md §1 | L |
+| Kingdom bot (`m2KingdomAI`, console only, off in normal play) | partial | m2-game guards/kingdom_ai.rs; not wired; never runs in shipped play (gameplay.md §6.16) | S |
+
+## 2. AI opponents and monsters
+
+| Feature | Status | Evidence | Effort |
+|---|---|---|---|
+| Lairs and monster spawning (lair and city executors, place finder) | done-verified | gameplay.md §8.0 oracle_finder | – |
+| Monster roaming, hunting, attacking units and buildings | done-unverified | play.md; world/fight.rs | – |
+| Scripted rival "castles": spawn programs, `Set spawn prog` (858 uses), `Update spawner` | done-unverified | world/script.rs | – |
+| Scripted attacks on the player (`Attack entity`, 34 uses; `Waypoint`, 84) | missing | Event::Unsupported (docs/missions.md §5) | M |
+| Scripted protection (`Protect entity`, 106 uses) | missing | same | M |
+| `Update behaviour` (everyday behaviour switch, 18 uses) | missing | exe TriggerSystem eAtom_sc_everyday_behaviour_* @0x6a0d80 | S |
+| Monster healers, casters and summons (CastingTask etc.) | missing | see §1 | (in §1) |
+
+## 3. UI / HUD
+
+Coverage: 13 of the 103 layouts are opened by `crates/m2` (`aftermath`,
+`briefing`, `game_window`, `profiles`, `campaign_map`, `campaign_select`,
+`menu_campaign`, `menu_ingame`, `menu_main`, `menu_single`, `mission_single`,
+`save_game`, `load_game`). Of the 362 `Game::Ui` classes, 60 are named anywhere
+in the crates.
+
+| Feature | Status | Evidence | Effort |
+|---|---|---|---|
+| Main, single-mission and campaign menus; save and load; aftermath | done-unverified | crates/m2/src/menu.rs, dialogs.rs | – |
+| Build, upgrade, hire and flag panels | done-unverified | hud.rs, world/build.rs | – |
+| Magic panel (kingdom spells) | done-unverified | hud.rs (GUIMagicPanel exe@0x5c45b0 not used as such) | – |
+| **Unit and building info card**: stats, backpack, merchandise, tenants, visitors | missing | exe@0x5d93a0 EntityCardPanel_* | L |
+| **Health and mana bars over units** (SceneBars, `tmp_ingame_healthbar`, `m2HpBarsMode`) | missing | exe@0x5ac920, @0x626b30 | M |
+| **Selection circle and hover highlight** | missing | play.md "without the selection circle"; layouts tmp_select_cir | S |
+| **Tooltips and hints** (HintPanel, GUIActionHint, GUIPerkHint, zone hints) | missing | exe@0x5c4100, @0x5c45b0, @0x5c5e80; ui.md "Not done" | M |
+| **Hero list panel (all heroes, parties)** | missing | exe@0x5d0440 EntityListPanel | M |
+| **Quest log** (`quest_log`, QuestlogWindow) | missing | exe@0x609ac0 | M |
+| **Event log** (`tmp_event_log`, EventLogPanel: "hero died" and similar, click to focus) | missing | exe@0x5cc6c0 | M |
+| Flag list panel | missing | exe@0x728330 | S |
+| Production queue display and cancel (ProductionPanel, DeleteProductionRequestUserAction) | missing | exe@0x5b06b0 | S |
+| Graveyard, party, lords and Hall of Lords panels | missing | exe@0x5c9320, @0x4619e0, @0x619c90 | (with §1) |
+| **Options window**: video, sound volumes, hot keys, game options (`options` layout) | missing | exe@0x60d990 OptionsWindow_*, @0x6604d0 GameSpecificOptions, @0x40d850 KeyBinder | M |
+| Profiles window (create, delete, select) | partial | layout is opened in menu.rs; ProfileWindow exe@0x60be70 actions not handled | S |
+| Loading screen (`loading_scr`) | missing | exe@0x4079f0 | S |
+| Credits / Extras (`credits`, `menu_extraz`) | missing | exe@0x62ab60 | S |
+| Message boxes (`game_msg`, `msg_system`, M2MessageBox), save reminder | partial | advisor text is shown; exe@0x6305d0 SaveReminderDialog | S |
+| Quest banners over entities (EntityQuestBanner) | missing | exe@0x489720 | S |
+| Minimap's own drawing: fog shading, signals and pings (MinimapSignal), spell props | partial | exe@0x4d9040; play.md "minimap's fog shading not done" | S |
+| Lists, scroll bars, edit boxes, progress bars, counters; 3-D portrait | partial | ui.md "Not done" | M |
+| Keyboard input, tab order, hot keys, WASD camera (WASDCameraControl) | partial | ui.md; exe@0x4340d0; m2 has WASD scroll | S |
+| Panel dragging, UI effects and fades | missing | ui.md; PanelDragAction | S |
+| Runtime texts (counters, names, hint text), localized unit names (LocalizeUnitName) | partial | ui.md | S |
+| Cursors (GUICursor, programmable cursor, magnet cursor) | partial | console `m2MagnetCursor*`, `m2programCursor` | S |
+| Game-speed switcher and pause widgets | done-unverified | +/− and Space in play.md (GameSpeedSwitcher exe@0x6247e0) | – |
+| In-game chat | missing | exe@0x5c0b80 IngameChatPanel | S (needs MP) |
+| Micropayment shop (`shop_*` layouts, ShopMainWindow): the 1C online shop, a dead service | missing (deliberate) | exe@0x5fa0b0 | – |
+
+## 4. Missions and campaign
+
+Script command use counts are over all `.mi` scripts. The handled set is in
+`crates/m2/src/world/script.rs:270-345` and `crates/m2-game/src/mission/run.rs:416-505`.
+
+| Feature | Status | Evidence | Effort |
+|---|---|---|---|
+| Triggers, quests, terms (Arrival, Annihilation, Building exist, Counter, Random, …), delays, if/while/for_each | done-unverified | missions.md §2-5; no oracle run (§8) | – |
+| Spawn (364), Set spawn prog, advisor and message (251+152), music and ambient, gold, diplomacy, fraction, delete | done-unverified | world/script.rs | – |
+| **Fog of war script command** (155 uses: reveal or hide zones) and **autofog zones** | missing | accepted with no effect (script.rs:342); exe@0x5333a0 AutofogZones/FogZones | M |
+| **Cut-scenes**: `css.play` (21), 44 css camera defs, CSSManager | missing | exe@0x551520 | L |
+| **Camera scripts**: `camera.linked_trajectory` (88), LinkedCameraPlayer | missing | exe@0x550760 | M |
+| `Waypoint` (84), `Protect entity` (106), `Attack entity` (34) | missing | Event::Unsupported (missions.md §5) | M |
+| `Experience` (18), `Unit action` (16), `Unit perk` (6), `Unit elixir` (3), `Unit artefact` (1), `Health lock` (4), `Pocket` (1), `player.regal_artefact` (5), `Cast spell` (7) | missing | Event::Unsupported; exe SC_Eperience, SC_UnitPerk, SC_HealthLock … | M |
+| `Link zone` (15), `Link fx` (21), `entity.spawn` (22), `gui.lock_item` (2) | missing | script.rs:342 (accepted, no effect) | S–M |
+| Terms `Check level` (3), `AI task active` (2), `Flag exist` (1); Invention, Perk and City-value terms | missing | not in script.rs term match; exe ST_CheckCityValue, SC_CheckUnitLevel … | S |
+| Message box with tutorial video (`{Video …}`, 5 uses) | missing | data; m2-video exists | S |
+| single_01 winnable in live play | done-unverified | buildings are attackable since b686372; the ogre `Waypoint` quest still never fires (missions.md §8) | – |
+| Campaign flow: map, open levels, completion | partial | saves.md §5 | – |
+| Campaign medals (gold, silver, bronze), carried heroes, the level's starting shop | missing | play.md; m2-game/src/campaign.rs traces medals; a won level counts as bronze | M |
+| Briefing window and campaign intermission movies (GameStateCampaignIntermission) | partial | exe@0x5a1860, @0x62c6c0; video.md "campaign intros/outros not traced" | M |
+| Lord transfer between Kingmaker campaign levels | missing | exe@0x619c90 | L |
+| Expansion campaigns: content loads under `--expansion N` (exp1 9, exp2 9, exp3 11 levels) | done-unverified | m2tool ls per edition; no end-to-end run of an expansion campaign | M (verify) |
+| Monster Kingdom playable monster faction (mks_ buildings, SelectRaceMonster) | done-unverified (single player data) / missing (MP race select) | exe Game::Ui SelectRaceMonster | M |
+| Saves: m2's own saves | done-unverified | saves.md §3 | – |
+| Reading original `.sav` files | partial | saves.md §7.5: script threads, tasks, orders, items, spells and stats are not read | M |
+| Writing original `.sav` files; `sshot.dds` thumbnails | missing | saves.md §6 | M |
+
+## 5. Audio and video
+
+| Feature | Status | Evidence | Effort |
+|---|---|---|---|
+| Sound defs, decoders (WAV bit-exact), Miles 3-D falloff, mixer, music playlists | done-verified (decode) / done-unverified (mix) | audio.md Validation and Gaps | – |
+| Menu and UI sounds, menu music, mission music and ambient from script | done-unverified | crates/m2/src/audio.rs | – |
+| **3-D world sounds**: combat hits (121 files), spells (237), buildings (59), environment (59), `snd_props` on 337 defs | missing | crates/m2/src/audio.rs has no 3-D play call; Game::Sound::SoundGroup exe@0x491030 | L |
+| **Unit voice acknowledgements** (`sound/asks`, 429 files; VoiceNotifier) | missing | exe@0x49c4d0 | M |
+| **Advisor speech** (`music/voice`, 698 files) | missing | advisor messages are text only (script.rs:284) | S–M |
+| Music driver per frame (action and fallback music: `sc_play_action_music`, `sc_play_fallback_music`) | partial | audio.md Gaps; exe SC_Play_ActionMusic_Params | S |
+| Miles inner mix loop, ramps, resampler | partial | audio.md Gaps (approximated) | M |
+| Theora video, bit-exact on all 37 movies | done-verified | video.md Validation | – |
+| Menu movie | done-unverified | play.md | – |
+| Campaign intro, outro and intermission movies; video inside GUI controls | missing | video.md "Not done" | S–M |
+
+## 6. Rendering and effects
+
+| Feature | Status | Evidence | Effort |
+|---|---|---|---|
+| Terrain, water, sky, grass, decals, shadows, bloom, camera, map fx | done-unverified | rendering.md; no frame capture of the original yet | – |
+| Skinned unit models with clips | done-unverified | play.md | – |
+| **Dynamic in-game effects**: missiles in flight, hit sparks, spell visuals, level-up, building fire and smoke, construction dust, `player_spell_gfx` | missing | game.rs:208 builds Effects only from the map's placed fx; gameplay.md §6.19 "not drawn yet" | L |
+| **Hero equipment on the model** (ItemsAttachment, 150 defs) and level and upgrade looks (VisualPatchesManager, M2TexModManager on 118 defs, Randomizer painters) | missing | exe@0x719c00, @0x722280, @0x4af940, @0x41ab00; no references in crates | L |
+| Unit shadows | missing | play.md | S |
+| Death: corpses, fades, BuildingDeath debris and ruins | partial | exe@0x552a70, @0x554e50; ruins merged (2fd9452); rendering.md "broken pieces falling" | M |
+| Transient building looks: piece fade-in, scaffold fade-out | partial | rendering.md "Not done yet" | S |
+| Fog of war fades, minimap fog, one-second entity fade | partial | play.md; render/fog.md | S |
+| Glow post-process, local lights, animated UVs (water scroll), refraction, skeleton-shape particles | missing | rendering.md "Not done yet" | M |
+| Animation blending (`anim.inc` blend and pose), `.anm` key flags, AnimatedDoll requests | partial | MILESTONES M2; exe@0x42b9b0 | M |
+| Frame captures of the original to confirm colours, bias and filtering | missing | rendering.md | M |
+
+## 7. Multiplayer
+
+| Feature | Status | Evidence | Effort |
+|---|---|---|---|
+| Rooms on MQTT, STUN, hole punching, relay, server browser (m2online-compatible) | done-unverified | net.md; loopback tests | – |
+| Lockstep session, state-hash desync detection; World implements `Simulation` | done-unverified | net.md; world tests compare hashes | – |
+| **Driving the world tick through a session from the game** | missing | MILESTONES M7 [ ] | L |
+| **Lobby, room, server-list, faction-select and wait screens** (`menu_multiplayer`, `mplayer_lobby_new`, `mult_fraction_new`, `tmp_list_server` …) | missing | exe@0x5e8620 MultiplayerLobbyWindow; no layout handled | L |
+| Multiplayer missions (12) and MP aftermath and statistics (AfterMatchMultiplayerManager) | missing | data; exe Game::AfterMatchMultiplayerManager | M |
+| Original LAN and GameSpy states (GameStateLan*, GameStateGameSpy*) | missing (GameSpy dead; replaced by m2-net) | exe@0x456360, @0x456ad0 | – |
+| Hot-join, reconnect, host migration, sync-restore dialog | missing | net.md; exe GameStateConfirmSyncRestore | L |
+| Encrypted traffic, rate limits | missing | net.md | M |
+
+## 8. Platform, installer, options
+
+| Feature | Status | Evidence | Effort |
+|---|---|---|---|
+| Install discovery (Steam, GOG, Heroic, Wine), settings, updater, `m2native://` links | done-unverified | distribution.md; m2-launch tests | – |
+| Borderless fullscreen with Alt+Enter | done-unverified | play.md | – |
+| Choosing the edition (base or expansion) from a GUI | partial | `expansion=` in m2native.ini and `--expansion`; no in-game or launcher GUI | S |
+| CI and release workflows | partial | .github/workflows committed, release never run; no tag | S |
+| First release, macOS `.app`, code signing, graphical launcher | missing | MILESTONES M8 | M |
+| Resolution and video presets, gamma, key binding persistence | missing | see Options in §3 | (with §3) |
+| Map and mission editor (M2Editor.exe, editor GameStates, `m2*Editor` console) | missing (out of scope) | exe GameStateEditor* | – |
+
+---
+
+## Totals
+
+There are 122 rows. A few rows carry two statuses, such as "done-verified
+(decode) / done-unverified (mix)"; each of those counts under both statuses.
+Most "partial" and "missing" rows already have a static trace in the docs;
+what is missing is the wiring into the running world, UI or audio.
+
+| Status | Rows |
+|---|---|
+| done-verified | 8 |
+| done-unverified | 24 |
+| partial | 30 |
+| missing | 63 |
+
+Most of the done-verified work is under the hood: the simulation, combat and
+the economy are bit-exact. Almost all of the missing work is something a
+player can see or hear.
+
+## Top 10 biggest gaps (by what a player notices)
+
+1. **Heroes' class abilities: casting, healing, buffs, theft, loot, towers
+   shooting.** Wizards don't cast, clerics and healers don't heal, rogues don't
+   steal, nobody picks up chests, and guard towers never fire.
+   * **Gap:** CastingTask, HealEntityTask, BuffEntityTask, TheftTask,
+     CollectLootTask and StationaryAttackTask are all traced as classes
+     (exe@0x50ed50, @0x508d00, @0x50d850, @0x520020, @0x5288f0, @0x51f130),
+     and `m2-game` has their data. `world/ai.rs::evaluate` returns `None` for
+     all of them.
+   * **Plan:**
+     * Trace each task's Evaluate/OnStart/OnQuant with REA `function`/`decompile`
+       on those vtables.
+     * Add the `TaskPort` hooks for spell targets, heal targets, the theft cash
+       grab and chest entities.
+     * Wire the towers' sensor setup (the `tower_sensor_setup` stub).
+     * Record each task with Frida recorders built on tools/oracle
+       (record_tasks.js) and replay them in `oracle_tasks`.
+   * **Effort:** L.
+2. **No sound in the world.** Battles, spells, buildings and the environment
+   are silent. Units don't answer clicks, and the advisor's voice never plays
+   (429 ask files, 698 voice files).
+   * **Gap:** m2-audio already has the 3-D voices and Miles falloff.
+     `crates/m2` only calls UI sounds and music.
+   * **Plan:**
+     * Trace `Game::Sound::SoundGroup`/`EntitySoundProp` (exe@0x491030) and
+       `VoiceNotifier` (exe@0x49c4d0) for when a sound fires: animation
+       notifies, hits, selection.
+     * Map `snd_props` and `.audible` of the defs.
+     * Raise world events (hit, cast, built, selected), turn them into
+       `Engine::play_3d` calls, and add the advisor voice lookup by message
+       key.
+   * **Effort:** L.
+3. **No dynamic effects or equipment visuals.** There are no arrows or
+   fireballs in flight, no hit sparks, no spell visuals, no building fires, and
+   no level-up glow. Heroes look the same at every level and with every item.
+   * **Gap:** `m2-fx`/`m2-render` can already draw any fx def. The world never
+     spawns any. ItemsAttachment (exe@0x719c00), VisualPatchesManager
+     (exe@0x722280) and M2TexModManager are not referenced anywhere.
+   * **Plan:**
+     * Add an fx spawn channel from world events (missile, hit, cast, level,
+       fire state) to `Effects`.
+     * Trace FXAttachment and ItemsAttachment for bone links and the
+       visual-patch rules for level and upgrade looks.
+     * Capture frames of the original to compare.
+   * **Effort:** L.
+4. **Missing HUD information panels.** The player can't open a hero's card
+   (stats, inventory, level), and there are no health bars over units, no
+   tooltips, no hero list, no quest log, no event log and no selection circle.
+   These are the main ways to read the game.
+   * **Plan:**
+     * Implement EntityCardPanel (exe@0x5d93a0), SceneBars (exe@0x5ac920),
+       HintPanel (exe@0x5c4100), EntityListPanel (exe@0x5d0440),
+       QuestlogWindow (exe@0x609ac0) and EventLogPanel (exe@0x5cc6c0) on the
+       existing m2-ui layouts.
+     * This first needs the list, scroll bar and progress bar behaviour and the
+       runtime texts that ui.md lists as not done.
+   * **Effort:** L.
+5. **Mission scripting gaps that break campaign stories.** Waypoint (84 uses),
+   Protect entity (106), Attack entity (34), Fog of war (155), camera
+   trajectories (88), cut-scenes (21) and the unit commands (Experience, Unit
+   action and perk, Health lock, and so on) are all skipped. Scripted assaults
+   never come, fog reveals never happen, and quests that depend on them can't
+   finish. single_01's ogre quest is one example.
+   * **Plan:**
+     * Trace each `SC_*` atom (Game::TriggerSystem, 321 classes in REA).
+     * Carry out Waypoint, Protect and Attack through the WaypointBold/Timid,
+       ProtectEntity and AttackEntity tasks.
+     * Implement Fog of war over the existing fog map with AutofogZones
+       (exe@0x5333a0).
+     * Then add CSSManager (exe@0x551520) and LinkedCameraPlayer
+       (exe@0x550760) driving the game camera from the 44 css defs.
+     * Run all 58 missions headless to a win or a timeout as a regression.
+   * **Effort:** L–XL.
+6. **Options window and key bindings.** There is no way to change resolution,
+   quality, volumes or hot keys in the game.
+   * **Plan:**
+     * Trace OptionsWindow_* (exe@0x60d990), GameSpecificOptions
+       (exe@0x6604d0) and KeyBinder (exe@0x40d850).
+     * Bind them to `m2native.ini` and the renderer and mixer settings, and
+       handle the `options` layout.
+   * **Effort:** M.
+7. **Multiplayer is not playable from the game.** The network layer and
+   lockstep exist, but there is no lobby, room list, faction select or wait
+   screen, and the world is not driven by a session.
+   * **Plan:**
+     * Wire `m2_net::lockstep` into the game loop: commands become inputs, and
+       the desync report goes on screen.
+     * Implement the `menu_multiplayer`, `mplayer_lobby_new`,
+       `mult_fraction_new` and list templates over `m2-net`'s ServerBrowser and
+       rooms.
+     * Add the MP aftermath and statistics, and test with two local copies.
+   * **Effort:** L.
+8. **Parties, graveyard and resurrection, and Hall of Lords and lords
+   (Kingmaker).** These are core building functions from the base game and
+   expansion 2. All of them show greyed or do nothing.
+   * **Gap:** `m2-game` traces parts of them (gameplay.md §6.16: PartsBuilder,
+     graves, resurrect 0x5a5e40).
+   * **Plan:**
+     * Implement the PartyPort (stubbed at ai.rs:1048) and the party panel
+       (exe@0x4619e0).
+     * Add the graveyard panel (exe@0x5c9320) with resurrect pricing.
+     * Trace lord commodities and the LordsTransferWindow (exe@0x619c90) for
+       carrying lords between Kingmaker levels.
+   * **Effort:** L.
+9. **Campaign progression fidelity.** Every win counts as bronze. Medals,
+   carried heroes, each level's starting shop, briefings and intermission
+   movies are missing, and the expansion campaigns have never been played end
+   to end.
+   * **Plan:**
+     * Apply campaign.rs's traced medal conditions (0x75aae0) at mission end.
+     * Trace GameStateCampaignIntermission (exe@0x5a1860) and BriefingWindow
+       (exe@0x62c6c0) for the movie and briefing order.
+     * Load each level's shop restrictions.
+     * Script a headless run of all campaigns in each edition.
+   * **Effort:** M.
+10. **Remaining hero-item and stat systems.** Perks, elixirs, artefacts,
+    enchants, abilities, splash damage, knockback and the unit's random stat
+    block are missing. The 22 unmatched recorded hits are the ones whose
+    attacker lacks its random stat block.
+    * **Plan:**
+      * Trace PerksStorage (exe@0x66baf0), PerkInstance, ShooterAbility
+        (exe@0x44ebc0) and SplashHitProperty (exe@0x5664f0).
+      * Add the temple and market commodities that sell them, and the
+        Experience, Unit perk and Unit elixir script commands that reuse them.
+      * Extend `oracle_items`/`oracle_combat` to the remaining 22 hits and to
+        recorded purchases.
+    * **Effort:** L.
+
+Just below the top 10:
+
+* 3-D audio mix accuracy.
+* Glow and local lights.
+* Writing original saves.
+* Hot-join and reconnect.
+* The first public release.
