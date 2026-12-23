@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use m2_game::buildings::hire::research::inventor_step;
 use m2_game::economy::trading::{CommodityKind, CommodityType};
 use m2_game::economy::treasure::{Keeper, Kind as Treasure};
-use m2_game::magic::{cast_price, health_change, Cooldowns, Spell, Target};
+use m2_game::magic::{cast_price, game_seconds, health_change, Cooldowns, Spell, Target};
 use m2_sim::combat::Health;
 use m2_sim::loco::V2;
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,13 @@ pub enum CastError {
 }
 
 /// Squared 2-D distance (0x4de4e0 compares squares).
+/// 0x4de4e0's squared 2-D distance: the f32 coordinates subtracted and
+/// squared in x87 registers (53-bit), not rounded [O].
+fn d2_x87(a: V2, b: V2) -> f64 {
+    let (dx, dy) = (a.x as f64 - b.x as f64, a.y as f64 - b.y as f64);
+    dx * dx + dy * dy
+}
+
 fn d2(a: V2, b: V2) -> f32 {
     let (dx, dy) = (a.x - b.x, a.y - b.y);
     dx * dx + dy * dy
@@ -159,8 +166,9 @@ impl World {
         self.magic.cooldowns.get(k)
     }
 
-    fn now_s(&self) -> f64 {
-        self.now() as f64 / 1000.0
+    /// The cooldown clock: f32 seconds ([`game_seconds`]).
+    pub fn now_s(&self) -> f32 {
+        game_seconds(self.now())
     }
 
     /// The relation code 0x42a650 gives: 3 own kingdom, 1 at war, else 0
@@ -191,7 +199,7 @@ impl World {
         if self.fog.as_ref().is_some_and(|f| f.fogged(k, e.pos.x, e.pos.y)) || e.inside.is_some() {
             return false;
         }
-        if s.target == Target::Caster {
+        if s.target == Target::Any {
             return true;
         }
         if e.kingdom.is_none() {
@@ -201,8 +209,8 @@ impl World {
         match s.target {
             Target::Enemy => r == 1,
             Target::Friend | Target::Grave => r == 2 || r == 3,
-            Target::Any => r == 3,
-            Target::Caster => true,
+            Target::Caster => r == 3,
+            Target::Any => true,
         }
     }
 
@@ -229,9 +237,11 @@ impl World {
             .ents
             .values()
             .filter(|e| e.kind == Kind::Building && e.alive && !e.in_build && e.kingdom == Some(k) && s.dependees.iter().any(|c| e.has_class(c)))
-            .map(|e| d2(e.pos, at))
-            .fold(None, |m: Option<f32>, d| Some(m.map_or(d, |m| if d < m { d } else { m })));
-        self.spells.cost_multiplier(near)
+            .map(|e| d2_x87(e.pos, at))
+            .fold(None, |m: Option<f64>, d| Some(m.map_or(d, |m| if d < m { d } else { m })));
+        // The nearest's distance stays unrounded until it is passed on as
+        // an f32 (0x4de4e0 returns ST0; 0x4de790 stores it as a float) [O].
+        self.spells.cost_multiplier(near.map(|d| d as f32))
     }
 
     /// The price a cast at `at` would cost now.
@@ -264,12 +274,12 @@ impl World {
         }
         let at = if s.instant { self.caster_point(k) } else { at };
         // A point spell snaps to its target (0x6582a0).
-        let at = if s.area <= f32::EPSILON && s.target != Target::Caster { picked.and_then(|p| self.ents.get(&p)).map_or(at, |e| e.pos) } else { at };
-        let targets = if s.target == Target::Caster && s.area <= f32::EPSILON { Vec::new() } else { self.spell_targets(k, &s, at, picked) };
+        let at = if s.area <= f32::EPSILON && s.target != Target::Any { picked.and_then(|p| self.ents.get(&p)).map_or(at, |e| e.pos) } else { at };
+        let targets = if s.target == Target::Any && s.area <= f32::EPSILON { Vec::new() } else { self.spell_targets(k, &s, at, picked) };
         // Can-cast 0x480a00 [O].
         let can = if s.spawn.is_some() {
             self.walkable(at)
-        } else if s.target == Target::Caster {
+        } else if s.target == Target::Any {
             true
         } else {
             !targets.is_empty() && self.treasury(Some(k)) >= s.cost as f32

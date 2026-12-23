@@ -2690,8 +2690,24 @@ Code: `m2_game::magic` (data, price, cooldowns, damage), `m2::world::magic`
 
 Labels: **[O]** observed with REA (static), with the evidence id of the
 live REA call; **[OC]** oracle-checked against a recording of the real
-game; **[I]** inferred; **[U]** unconfirmed. No behaviour in this section
-is oracle-checked yet.
+game; **[R]** matches a recording of the real game (tools/oracle
+`record_spells.js` / `record_mana.js`, replayed by `oracle_spells` /
+`oracle_mana` in m2-game); **[I]** inferred; **[U]** unconfirmed.
+
+Recordings (single_01, one game run, casts driven through the sender's
+own calls): `M2_SPELLS_RECORDING` 4 files: the 25-spell table, 38 casts
+of 24 spells, 42 health changes, 15,228 cooldown-clock samples;
+`M2_MANA_RECORDING`: 5 first sightings, 5 level-ups, 4,390 regeneration
+quants. Live REA evidence of the recording runs: record_spells Frida loads
+`ev_a9b07c765242f7d223e5bb54ebdacdf2f8b7fc505ee34ccee2424101f4daac05`,
+`ev_ceb740a1c3b289c9c53698ab0df179829c42b2fcdaf8b46639670621d1a112f1`,
+`ev_7087be1f07a10017d6c2d5be77b2acdc3f079fee6dbad693e7ceebeabfdd848e`;
+record_mana `ev_ae88b6b2…`; the mana set driver
+`ev_7fefbdfab6cc2dcdb389a871c9df3a7b4692f6e4a40fe9edaa7a0821731fb10d`;
+the cost-cache probe
+`ev_4ea10049da1a3a00baf22847d78a5f29bfb8744f7cf6a9bb371a56d63f03ba41`;
+spell loader instructions 0x480b00
+`ev_9be6994d5280bdfac73e4369d437b872ea77d81015a1b3a3199c813ce0a06aa9`.
 
 REA evidence (Majesty2.exe, sha256 7665583…fb757):
 
@@ -2735,8 +2751,15 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
   `DISTANCE` missile), `PerkBlock perkName`, `CollectMoneyOffPercent` and
   `BldMoneyPercentMulti percent` (clamped 0..100, NaN kept), `UnitSpawn
   name liveTime`, `cost_dependees`, `fliter`, `special`, `instant`,
-  `local`. `target` (0x4805e0): enemy 0, friend 1, grave 2, caster 3 (the
-  default), anything else 4 [O E1].
+  `local`; an absent `local` takes the `instant` value just read
+  (0x480d83: AL of the `instant` read is pushed as the default) [R: all 25
+  spells]. `target` (0x4805e0 returns `("caster" == s) + 3` after the
+  first three): enemy 0, friend 1, grave 2, anything else or absent 3
+  (the ctor default), `caster` 4 [R: table]. (Corrected: the port had
+  caster 3 / other 4.)
+* The recorded table (25 spells) matches `SpellDb::load` field for field
+  (target, area, cooldown, cost, strength, channel, percents, liveTime,
+  flags, dependees, filter, invention) [R].
 * `ranges` {min max multi}: the cost multiplier bands (shipped: 0-25 ×1,
   25-50 ×3, 50-100 ×5, 100-150 ×7, 150-200 ×9, 200-250 ×10, 250-10000 ×15).
 
@@ -2747,24 +2770,31 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
    inclusive). The wand casts only when can-cast passes and the cooldown
    fraction is below 1.19e-7 [O E1 0x65bc90].
 2. **Can-cast** 0x480a00 [O E1]: a summon needs a placeable point
-   (0x4214c0; the port: walkable); a `caster` spell always passes;
+   (0x4214c0; the port: walkable); a target code 3 spell always passes;
    otherwise there is a target, the kingdom exists and the treasury holds
    `cost_money` (no multiplier).
 3. **Filter** 0x481ef0 [O E1]: `fliter` classes (one needed), alive (dead
    with a grave for `grave`), not fogged for the caster's kingdom
-   (0x59bf20), not inside a building; `caster` passes here; then a
-   nationality, and the relation 0x42a650: enemy 1, friend 2 or 3, any 3,
-   grave 2 or 3. [I] The port codes 3 own kingdom, 1 at war, 0 otherwise.
+   (0x59bf20), not inside a building; code 3 passes here; then a
+   nationality, and the relation 0x42a650: enemy 1, friend 2 or 3,
+   `caster` (4) 3, grave 2 or 3. [I] The port codes 3 own kingdom, 1 at war, 0 otherwise.
 4. **Sender** 0x5ada50 [O E1]: starts the cooldown, takes the cost
    multiplier 0x4de790 and sends SpellCastUserAction.
 5. **Cost multiplier** 0x4de790 [O E1, E4]: 1 when the kingdom has no
    finished building with a `cost_dependees` class (CostCache 0x4de800);
    else the band (0x4de2e0: first with `min <= d2 < max`, else 1) of the
    SQUARED 2-D distance to the nearest one (0x4de4e0: no square root,
-   start 3.4028235e38, strict less).
+   start 3.4028235e38, strict less; the distance stays unrounded in x87
+   until passed on as an f32, which the port now does in f64). [R] With no
+   dependee building of the caster (cost cache empty) the multiplier is 1
+   (38 casts); the banded case was not recorded (the only magic building,
+   a guild_mage, belonged to another kingdom, which the cache add 0x4deb60
+   skips).
 6. **Apply** 0x5ad550 [O E3]: multiplier 1 for `instant` spells, else the
    sent one; refused when the treasury is below `cost_money × mult`; cast
-   0x47f400 [O E2]; the kingdom pays `f32(cost_money × mult)`; event
+   0x47f400 [O E2]; the kingdom pays `f32(cost_money × mult)` [R: 36
+   casts, money after = f32(money - price)]; apply checks no cooldown (a
+   second cast in the same frame went through and paid) [R]; event
    0x6ddd29 (spell cast). A peer's non-`local` cast plays
    `player_spell_gfx` at the point (0x5ad350 [O E2]; not drawn yet).
 7. **Cast** 0x47f400 [O E2]: targets 0x481440 [O E1]; extortion when
@@ -2777,14 +2807,20 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
    module is `-((55 / (defence(channel) + 50) - 0.1) × |strength|)`;
    without one, `+|strength|`; a heal is `+strength`. Applied when
    `|(v + d) - v| >= 1e-5`; event 0x6ad00a when lowered, notify 0x47
-   alive or 0x50 dead. [I] Buildings without RPG blocks in the port take
+   alive or 0x50 dead. [R] 42 changes (bears def 20, wolfmen def 30, a
+   wolfman at def 0 after magic_rust, heroes, a peasant house, heals
+   clamped at max). [I] Buildings without RPG blocks in the port take
    damage at defence 0 (the shipped buildings have an RPGModule).
-9. **Cooldowns** (CulldownManager vt 0x8aec3c) [O E1]: start 0x65bba0
-   stores now (seconds) and the duration (`culldownTime`; the `special`
+9. **Cooldowns** (CulldownManager vt 0x8aec3c) [R]: the clock is
+   `f32(f32(ms) × 0.001f)` (every `now` given to 0x65ba10 matched, 15,228
+   samples; the port kept f64 seconds before); start 0x65bba0 runs only
+   for a cooldown above 1.19e-7 and stores now and the duration (`culldownTime`; the `special`
    spells share one record whose duration is the longer of the old and
    the new); remaining 0x65ba10 is 0 once `now - start >= duration`, else
    clamped `duration - elapsed`; fraction 0x65bc90 = remaining /
-   duration (0 for a duration at or below 1.19e-7). [I] The game's manager
+   duration (0 for a duration at or below 1.19e-7). The fraction before
+   and after each of 38 starts and the special record of 6 regalia casts
+   match [R]. [I] The game's manager
    is the local player's; the port keeps one per kingdom.
 10. [I] A spell is offered when its `invention` is researched and its
    `BuildingCount` met; the magic panel lists the known spells with an
@@ -2810,11 +2846,20 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
 * The extender (ctor 0x569ae0 [O E1]) holds ValueBounds value/min/max (max
   default 100). Units whose def has a `Mana` component get max =
   RPG max mana (0x66cac0); [U] a new unit starts full.
+* A mage's Mana is 1 of 1 when first seen; its first notify 0x35 sets
+  the RPG maximum, full [R: 5].
 * Level up (notify 0x35/7 in 0x569630 [O E1]): the new maximum, the value
-  keeping its ratio.
+  keeping its ratio, `f32(f32(v / old_max) × new_max)` [R: 5]; notify 7
+  leaves it unchanged [R: 5].
 * Regeneration (notify 9 in 0x569630 → 0x442fe0 [O E1]): `+dt` per quant
-  while below the maximum (0x4a3cd0), when the flag at `the_exref+0x504`
-  is set ([U] what sets it; the port takes it as on).
+  while below the maximum (0x4a3cd0), when the scene runs the game
+  (`the_exref+0x504`): `f32(v + dt)` clamped [R: 4,390 quants of 3 mages
+  after their mana was lowered through the game's setter 0x5694d0].
+* Not recorded: mana spent by hero actions (no mage cast in 15 minutes),
+  research (the Kingdom Bot researched nothing in 10 minutes, and
+  InventUserAction needs the building's entity id, not found), the area
+  gather radius, the target filter codes against the port's relations,
+  extortion amounts.
 * CanUse 0x4a2780 [O E7] → 0x4a2190 [O E1]: an action with a mana cost above
   1e-6 needs a Mana extender with `cost <= value`. Execute 0x4a3820 [O E1]
   spends the cost (0x4a4640 with `-cost`) before setting the cooldown.

@@ -301,9 +301,8 @@ impl World {
             // keeping its ratio.
             if e.fighter.has_mana {
                 let m = r.max_mana();
-                let ratio = if e.fighter.max_mana > 0.0 { m2_sim::num::st(e.fighter.mana as f64 / e.fighter.max_mana as f64) } else { 1.0 };
+                e.fighter.mana = m2_game::magic::level_up_mana(e.fighter.mana, e.fighter.max_mana, m);
                 e.fighter.max_mana = m;
-                e.fighter.mana = m2_sim::num::st(ratio as f64 * m as f64);
             }
         }
         self.events.push(Event::LevelUp(id, lvl));
@@ -344,11 +343,11 @@ impl World {
                     }
                 }
             }
-            // Mana regeneration (0x569630 notify 9): `delta` seconds of
-            // mana a quant while below the maximum ([U] the flag at
-            // the_exref+0x504 that gates it is taken as on).
-            if e.fighter.has_mana && e.fighter.mana < e.fighter.max_mana {
-                e.fighter.mana = m2_sim::num::st(e.fighter.mana as f64 + delta as f64).min(e.fighter.max_mana);
+            // Mana regeneration (0x569630 notify 9, only in game mode,
+            // the_exref+0x504): `delta` seconds of mana a quant while below
+            // the maximum [R].
+            if e.fighter.has_mana {
+                e.fighter.mana = m2_game::magic::regen_mana(e.fighter.mana, e.fighter.max_mana, delta);
             }
             // Resting inside a building: CommodityRest (0x442bd0).
             if e.inside.is_some() && e.hp < e.max_hp {

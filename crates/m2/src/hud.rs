@@ -310,7 +310,7 @@ impl Hud {
     /// refilled when something shown changed.
     pub fn fill_magic(&mut self, gui: &Gui, vfs: &Vfs, w: &World) {
         let Some(k) = w.player else { return };
-        let now = w.now() as f64 / 1000.0;
+        let now = w.now_s();
         let at = w.caster_point(k);
         let shown: Vec<(String, i64, bool)> = w
             .spell_list(k)
