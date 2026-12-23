@@ -60,14 +60,19 @@ facing (the model's +X axis, as `FollowPath` keeps the forward vector in row 0
 of the matrix) and handed to the renderer as dynamic geometry. Buildings put
 up during the game are drawn from their finished `NAME_l0` model.
 
-**HUD** (`hud.rs`). The game's `GAME_WINDOW` layout: the treasury of the
-player's kingdom, the day, the advisor panel with the mission's messages, the
-selection panel (name, task, health, gold, level; a guild offers its hero for
-R), the minimap (`minimap.dds` of the map, with a dot per unit and building
-coloured by side and the camera's spot; clicking it moves the camera), the
-pause button and the in-game menu button (back to the main menu, as Escape).
-Space pauses, + and - change the game speed. Left click selects the unit (or
-building) under the cursor.
+**HUD** (`hud.rs`, `panels.rs`, `bars.rs`, `questlog.rs`, `msgbox.rs`,
+`optionswin.rs`; details in [hud.md](hud.md)). The game's `GAME_WINDOW`
+layout: the treasury of the player's kingdom, the day, the advisor panel,
+the selection panel (name, task, health, gold, level, production line; a
+guild offers its hero for R), the info card (I or a right click: stats,
+description, visitors, tenants), the hero list, the event log, tool tips
+and the action-button hint panel, health and mana bars over units (Alt),
+the selection marker, the minimap (`minimap.dds` with a dot per unit and
+building and the camera's spot; clicking it moves the camera), the quest
+log (J), the pause and menu buttons and the options window. Script message
+boxes are the game's modal `GAME_MSG`; cut-scenes hide the HUD and run
+their camera trajectories (`cinema.rs`). Space pauses, + and - change the
+game speed. Left click selects the unit (or building) under the cursor.
 
 **World** (`world/`). One deterministic tick (`World::quant`) on `m2-sim`'s
 `QuantControl`, in the game's order:
@@ -76,9 +81,11 @@ building) under the cursor.
    `TreasuresGenerator` pays into the kingdom's treasury, other buildings fill
    their own account for the taxers;
 2. the mission's `Mission start` trigger (`world/script.rs`): music, ambience,
-   advisor messages, delays (`delay`, `delay_days`), zone spawns with
-   nationality and tag, spawn programs (`Set spawn prog`, `Update spawner`),
-   `Go safety building`, gold changes;
+   advisor messages and message boxes, delays (`delay`, `delay_days`),
+   zone spawns with nationality and tag, spawn programs (`Set spawn prog`,
+   `Update spawner`), orders (`Waypoint`, `Protect entity`, `Attack
+   entity`, `Go safety building`, `world/orders.rs`), fog reveals, cut-scenes,
+   gold changes (every command of every mission, missions.md §5);
 3. spawners: `m2-game`'s `SpawnerExtender` per building with the lair and city
    executors and the place finder, behind `SpawnWorld`/`PlaceWorld`
    (`world/spawn.rs`). The castle raises peasants, guards and taxers and puts
@@ -111,7 +118,7 @@ health is destroyed and its occupants come out. Annihilation quests such as
 single_01's `destroy_roug_houses` are won when every tagged entity is gone.
 
 The world changes only through its clock and `Command`s (pause, speed,
-recruit, build, upgrade, hire, place, raise and delete a flag). The program queues the player's commands as encoded lockstep
+recruit, build, upgrade, hire, place, raise and delete a flag, research, cast a spell, gather a party, resurrect, summon a lord). The program queues the player's commands as encoded lockstep
 inputs and applies them at the next quant; `World` implements
 `m2_net::lockstep::Simulation` (`run_tick` at the session's 50 ms, the state
 hash over the clock, the generators, the treasuries and every entity), and a
@@ -144,8 +151,8 @@ look follows its state action every frame (`hud.rs`, `world/build.rs`):
   prerequisites pass (0x4ce5c0: `gold`, `heroes count`, `buildings`,
   inventions, and `Max count` 0x43f7c0), greyed (the disabled frame)
   otherwise. A `buildings` entry `name_N` needs a finished `name` at level N
-  ([I]: the helper is a virtual call, 0x43f030); inventions are never
-  researched in this build, so buildings that need one stay greyed.
+  ([I]: the helper is a virtual call, 0x43f030); an invention needs its
+  research (`InventAction`, gameplay.md §6.19).
 * **Placing.** A building button switches to `castle_build_in_progress`
   (its button cancels, as does the right mouse button) and the building
   follows the cursor, finished, facing the camera, with a footprint ring:
@@ -186,7 +193,9 @@ look follows its state action every frame (`hud.rs`, `world/build.rs`):
   whole gold (AddOrder 0x598160, `trunc(money)` 0x4d0ab0). `flag_main` adds
   100 or 500 (`IncreaseFlagRewardAction` with `CheckMoneyAction`) or
   deletes the flag. When an attack flag's target dies, the hero who killed
-  it takes the reward (0x598620). Flags stand as the
+  it takes the reward (0x598620); heroes take attack, protect and
+  explore quests by the flag's allure, and a fear flag lowers its kingdom's
+  safety field around it for its active period (`world/quest.rs`). Flags stand as the
   `texture/fx/billboards/factionflags` billboards.
 
 Off screen: `--build RAW` buys RAW at the castle on a free spot nearby
@@ -199,47 +208,41 @@ shows the rogue guild two thirds built.
 
 ## Not yet, or simplified
 
+The full list, with evidence and what was checked against the real game,
+is [gaps.md](gaps.md). In short:
+
 * Saves hold the whole world but not the game's own `.sav` files (see
   [saves.md](saves.md)); no screenshot (`sshot.dds`) is written. Campaign
-  medals, carried heroes and the level's starting shop are not done; a won
-  level counts as bronze.
-* Fog of war ([render/fog.md](render/fog.md)): the units' and buildings'
-  FogVisors explore as they move and the fog map is redrawn every frame;
-  hidden entities pop in without the game's one-second fade, and autofog
-  zones, spell openers and the minimap's fog shading are not done.
-* Triggers and quests run (see [missions.md](missions.md)) and a won or
-  lost mission opens the aftermath window, but `Waypoint`, unit orders,
-  camera scripts, cut-scenes and fog reveals are not carried out. `Set spawn
-  prog` on a building without a spawner gives it one ([I]: the rogue houses'
-  hunters need it).
-* Sight is the def's `m2sensor` ViewRadius (18 m without one) and danger a
-  fixed 12 m, checked every half second per unit, in place of the Sensor
-  lists and the safety field. Peasants roam within 35 m of home.
-* Fights take the nearest attackable enemy, not the allure order; harmful
-  actions with a mana cost are used and spend mana (gameplay.md §6.19);
-  buffs, heals and summons are not used; units carry no
-  items and no random stat block. Destroyed map buildings keep their model
-  (the static scene is not rebuilt); buildings raised in the game vanish.
-* Tasks the world cannot run (quests, spells, buffs, healing,
-  waypoints) never evaluate, so the behaviour picks among the others.
+  levels complete with gold (the game's only result), lords are carried
+  between levels (LORD_TRANSFER); the level's starting shop is only the
+  mission's `upgrades_limitations` [I].
+* Fog of war ([render/fog.md](render/fog.md)): FogVisors explore as units
+  move and autofog zones and script reveals apply; hidden entities pop in
+  without the game's one-second fade, and the minimap has no fog shading.
+* Sight is the def's `m2sensor` ViewRadius (18 m without one) and the
+  danger that sends peasants and taxers into hiding a fixed 12 m, in place
+  of the Sensor lists; the safety field is built (`world/quest.rs`) but
+  only the flag quests read it. Peasants
+  roam within 35 m of home.
+* Heroes heal, buff, steal, open chests, form parties, are raised at the
+  graveyard and buy weapons, armour and potions; guard towers shoot.
+  Targets follow the allure order. Not done: AoE heals and summons, splash
+  damage, knockback, hero abilities, and the actions, artefacts, enchants
+  and elixirs heroes buy in the game; caravans; the Guard, GoHome, Pursue
+  and UseBuilding tasks.
 * Task internals draw from a generator of their own (`World::task_rng`); the
   game draws behaviour and task decisions from one generator.
-* Buildings raised in the game are not obstacles for the path network, and
-  the placement check does not see the map's trees and props. Upgrades of
-  the map's own buildings (the castle) are paid and built but their model
-  does not change (the static scene is not rebuilt); upgraded spawned ones
-  show the new level's pieces. Research (`InventAction`) and the magic
-  panel's spells work (gameplay.md §6.19; no spell effects are drawn and
-  the regalia are not granted); temple and market items, parties, the hall of lords and graveyard buttons show
-  greyed. No demolish or repair button exists in the shipped menus (the
-  game repairs with peasants only). The game hides a disabled commodity by
-  version and mission filters (0x4cf230) that are not applied here.
-  Heroes do not seek flags yet: rewards are paid only for attack flags,
-  to the hero who kills the target; protect, fear and explore flags have no
-  effect beyond their cost.
-* The path network holds the placed entities' obstacles, not the terrain
-  regions the game also inserts (water, steep slopes); water is kept out of
-  destinations instead.
-* Unit models are drawn without shadows and without the selection circle.
+* Destroyed map buildings are hidden and drawn as ruins; upgrades of the
+  map's own buildings (the castle) are paid and built but their model does
+  not change. The game hides a disabled commodity by version and mission
+  filters (0x4cf230) that are not applied here; temple and market items
+  show greyed. The graveyard, party, Hall of Lords and flag list buttons
+  act without opening their windows. No demolish or repair button exists in
+  the shipped menus (the game repairs with peasants only).
+* The path network holds the placed entities' obstacles (in-game
+  buildings included), not the terrain regions the game also inserts
+  (water, steep slopes); water is kept out of destinations instead.
+* Unit models are drawn without shadows. Campaign movies play without
+  sound; there is no loading screen and no game cursor.
 * The windowed path (event loop, surface, input) shares all drawing and
   world code with `--shot`, which is what the tests and the pictures exercise.
