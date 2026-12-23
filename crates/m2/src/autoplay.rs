@@ -136,7 +136,7 @@ enum Goal {
     /// Get a player unit into the zone.
     Reach(String),
     /// Own `count` of this building (at level `level`).
-    Build { raw: String, count: u32, level: u32 },
+    Build { raw: String, count: u32, level: u32, zone: Option<String> },
     /// Own `count` of these heroes.
     Hire { raws: Vec<String>, count: u32 },
     /// Hold this much gold.
@@ -147,6 +147,8 @@ enum Goal {
     Flag { kind: FlagKind, cost: f32, tag: String, zone: String, raws: Vec<String> },
     /// Kill units of these defs (raw counters going down).
     KillRaw(Vec<String>),
+    /// A player unit of this def at this level.
+    Level { raw: String, level: u32 },
 }
 
 fn kind_of(s: &str) -> FlagKind {
@@ -198,7 +200,8 @@ fn term_goals(t: &Term, neg: bool, w: &World, depth: u32, out: &mut Vec<Goal>) {
             if let Some(raw) = p.str("building").filter(|b| !b.is_empty()) {
                 let count = p.num("count").unwrap_or(1.0).max(1.0) as u32;
                 let level = p.num("upgrade").unwrap_or(0.0).max(0.0) as u32;
-                out.push(Goal::Build { raw, count, level });
+                let zone = p.str("zone").filter(|z| !z.is_empty());
+                out.push(Goal::Build { raw, count, level, zone });
             }
         }
         "counter" if !neg => {
@@ -240,6 +243,13 @@ fn term_goals(t: &Term, neg: bool, w: &World, depth: u32, out: &mut Vec<Goal>) {
                 out.push(Goal::Gold(p.num("value").unwrap_or(0.0) as f32));
             }
         }
+        "check level" if !neg && player(p.str("kingdom")) => {
+            if let Some(raw) = p.str("unit") {
+                let level = p.num("level").unwrap_or(1.0) as u32;
+                out.push(Goal::Hire { raws: vec![raw.clone()], count: 1 });
+                out.push(Goal::Level { raw, level });
+            }
+        }
         "invention exist" if !neg && player(p.str("kingdom")) => {
             if let Some(i) = p.str("invention") {
                 out.push(Goal::Invent(i));
@@ -257,6 +267,16 @@ fn term_goals(t: &Term, neg: bool, w: &World, depth: u32, out: &mut Vec<Goal>) {
             zone: p.str("zone").unwrap_or_default(),
             raws: p.list("raw"),
         }),
+        "trigger complete" if depth < 4 => {
+            let m = &w.mission;
+            if let Some(name) = p.str("trigger") {
+                if let Some(t) = m.script.triggers.iter().find(|t| t.name.eq_ignore_ascii_case(&name)) {
+                    if !m.trigger_on(&t.name) {
+                        goals_of(&t.cond, neg, w, depth + 1, out);
+                    }
+                }
+            }
+        }
         "quest complete" if depth < 4 => {
             let m = &w.mission;
             if let Some(name) = p.str("quest") {
@@ -323,7 +343,8 @@ impl Bot {
             out.push(Command::SkipCinematic);
         }
         let Some(k) = w.player else { return out };
-        let goals = self.goals(w);
+        let mut goals = self.goals(w);
+        prerequisite_goals(w, k, &mut goals);
         let heroes = Self::heroes(w, k).len();
         // Saving up: for a gold goal, and, once there are a few heroes and
         // something to fight, for bounties (a player keeps money for flags).
@@ -387,12 +408,41 @@ impl Bot {
     /// The goals of the quest log: victory conditions of launched active
     /// quests, then launch conditions of quests not launched yet.
     fn goals(&self, w: &World) -> Vec<Goal> {
-        quest_goals(w)
+        quest_goals(w, true)
+    }
+}
+
+/// A quest building the castle does not offer yet: its shop
+/// prerequisites (`buildings market_1`, inventions) become goals too.
+fn prerequisite_goals(w: &World, k: usize, goals: &mut Vec<Goal>) {
+    let Some(castle) = w.ents.values().find(|e| e.alive && e.kingdom == Some(k) && e.has_class("castle")) else { return };
+    let Some(shop) = w.shops.by_entity(&castle.def.name) else { return };
+    let mut extra = Vec::new();
+    for g in goals.iter() {
+        let Goal::Build { raw, .. } = g else { continue };
+        for c in shop.list(CommodityType::Buildings) {
+            let CommodityKind::Building { entity, prerequisites, .. } = &c.kind else { continue };
+            if !entity.eq_ignore_ascii_case(raw) || w.prerequisites_met(k, prerequisites) {
+                continue;
+            }
+            for b in &prerequisites.buildings {
+                let (name, level) = world::build::split_level(b);
+                extra.push(Goal::Build { raw: name.to_owned(), count: 1, level: level.unwrap_or(0).max(0) as u32, zone: None });
+            }
+            for i in &prerequisites.inventions {
+                extra.push(Goal::Invent(i.clone()));
+            }
+        }
+    }
+    for e in extra {
+        if !goals.contains(&e) {
+            goals.push(e);
+        }
     }
 }
 
 /// The goals of the quest log (see [`Bot::goals`]).
-fn quest_goals(w: &World) -> Vec<Goal> {
+fn quest_goals(w: &World, launch: bool) -> Vec<Goal> {
     {
         let m = &w.mission;
         let mut out = Vec::new();
@@ -407,7 +457,7 @@ fn quest_goals(w: &World) -> Vec<Goal> {
         }
         for (i, q) in m.script.quests.iter().enumerate() {
             let r = &m.quests[i];
-            if r.state == QuestState::Active && !r.disabled && !r.launched {
+            if launch && r.state == QuestState::Active && !r.disabled && !r.launched {
                 goals_of(&q.launch, false, w, 0, &mut out);
             }
         }
@@ -505,6 +555,14 @@ impl Bot {
                         if w.treasury(Some(k)) >= reward && reward >= 100.0 && !self.flagged.get(&key).is_some_and(|t| now - t < 30_000) {
                             self.flagged.insert(key, now);
                             return Some(Command::Flag { kind: 0, x: pos.x, y: pos.y, target: Some(id), reward });
+                        }
+                    }
+                }
+                Goal::Build { zone: Some(zone), .. } => {
+                    let Some(z) = w.zones.get(zone).copied() else { continue };
+                    if w.fog.as_ref().is_some_and(|f| f.fogged(k, z.center.x, z.center.y)) {
+                        if let Some(c) = self.explore_at(w, k, home, z.center, zone) {
+                            return Some(c);
                         }
                     }
                 }
@@ -676,7 +734,7 @@ impl Bot {
                 continue;
             }
             let n = owned(w, &raw);
-            let quest_n = want.iter().filter(|(x, _)| x.eq_ignore_ascii_case(&raw)).map(|(_, c)| *c).max();
+            let quest_n = want.iter().filter(|(x, _)| x.eq_ignore_ascii_case(&raw)).map(|(_, c)| *c).reduce(|a, b| a + b);
             let cap = quest_n.unwrap_or(if prio(&raw) <= 1 || raw.contains("tower") { 2 } else { 1 });
             if n >= cap || max.is_some_and(|m| n as i64 >= m) {
                 continue;
@@ -684,7 +742,42 @@ impl Bot {
             if self.place_fail.get(&raw).is_some_and(|t| self.turn < *t) {
                 continue;
             }
+            if std::env::var_os("M2_AUTOPLAY_DEBUG").is_some() && prio(&raw) == 0 && self.turn % 60 == 1 {
+                let fog = goals.iter().filter_map(|g| if let Goal::Build { raw: r, zone: Some(z), .. } = g { r.eq_ignore_ascii_case(&raw).then(|| z.clone()) } else { None }).map(|z| (z.clone(), w.zones.get(&z).map(|zz| w.fog.as_ref().is_some_and(|f| f.fogged(k, zz.center.x, zz.center.y))))).collect::<Vec<_>>();
+                eprintln!("quest building {raw}: offer {:?}, owned {n}, zones fogged {fog:?}", w.build_offer(castle.0, &raw));
+                for (z, _) in &fog {
+                    if let Some(zz) = w.zones.get(z).copied() {
+                        let near: Vec<String> = w.ents.values().filter(|e| e.kind == Kind::Building && e.alive && d2(e.pos, zz.center) < 20.0 * 20.0).map(|e| format!("{} r{:.1} at {:.1}", e.def.name, e.def.radius, d2(e.pos, zz.center).sqrt())).collect();
+                        eprintln!("  zone {z} r {:.1}: walkable {} near {near:?}", zz.radius, w.walkable(zz.center));
+                    }
+                }
+            }
             if w.build_offer(castle.0, &raw).offer != Offer::Active {
+                continue;
+            }
+            // A quest building wanted in a zone goes there.
+            let zones: Vec<world::Zone> = goals
+                .iter()
+                .filter_map(|g| match g {
+                    Goal::Build { raw: r, zone: Some(z), .. } if r.eq_ignore_ascii_case(&raw) => w.zones.get(z).copied(),
+                    _ => None,
+                })
+                .filter(|z| !w.ents.values().any(|e| e.alive && e.kingdom == Some(k) && e.def.name.eq_ignore_ascii_case(&raw) && d2(e.pos, z.center) <= z.radius * z.radius))
+                .collect();
+            if let Some(z) = zones.first() {
+                for ring in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+                    let n = if ring == 0.0 { 1 } else { 12 };
+                    for a in 0..n {
+                        let ang = a as f32 * std::f32::consts::TAU / n as f32;
+                        let p = V2::new(z.center.x + ring * z.radius * ang.cos(), z.center.y + ring * z.radius * ang.sin());
+                        if w.can_place(&raw, p) {
+                            let f = V2::new(castle.1.x - p.x, castle.1.y - p.y);
+                            let l = (f.x * f.x + f.y * f.y).sqrt().max(1e-3);
+                            return Some(Command::Build { seller: castle.0, raw, x: p.x, y: p.y, fx: f.x / l, fy: f.y / l });
+                        }
+                    }
+                }
+                self.place_fail.insert(raw, self.turn + 60);
                 continue;
             }
             for ring in [24.0f32, 32.0, 40.0, 48.0, 58.0, 70.0] {
@@ -809,12 +902,16 @@ impl Bot {
 fn assist(w: &mut World, log: &mut Vec<String>) {
     use m2_game::economy::treasure::{Keeper, Kind as Treasure};
     let Some(k) = w.player else { return };
+    // Only what launched quests ask: a launch condition may be a trap
+    // (10_exp_03's `do_not_destroy_enemy_castle`).
+    let goals = quest_goals(w, false);
+    let want = goals.iter().filter_map(|g| if let Goal::Gold(v) = g { Some(*v + 1000.0) } else { None }).fold(20_000.0f32, f32::max);
     let t = w.treasury(Some(k));
-    if t < 20_000.0 {
-        let _ = w.kingdoms.list[k].add(Treasure::Money, 20_000.0 - t);
+    if t < want {
+        let _ = w.kingdoms.list[k].add(Treasure::Money, want - t);
     }
     let now = w.now();
-    for g in quest_goals(w) {
+    for g in goals {
         match g {
             Goal::Kill(tag) => {
                 // The player's own tagged entities are not the target.
@@ -822,6 +919,15 @@ fn assist(w: &mut World, log: &mut Vec<String>) {
                 for id in ids {
                     log.push(format!("{:.0}s assist: kill {} #{id} (tag {tag})", now as f64 / 1000.0, w.ents[&id].def.name));
                     w.kill(id, None);
+                }
+            }
+            Goal::Protect(tag) => {
+                // Escorts and charges are healed to full.
+                let ids: Vec<Id> = w.ents.values().filter(|e| e.alive && e.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag))).map(|e| e.id).collect();
+                for id in ids {
+                    if w.script.health_locked.insert(id) {
+                        log.push(format!("{:.0}s assist: health lock on {} #{id} (tag {tag})", now as f64 / 1000.0, w.ents[&id].def.name));
+                    }
                 }
             }
             Goal::KillRaw(raws) => {
@@ -841,6 +947,16 @@ fn assist(w: &mut World, log: &mut Vec<String>) {
                         log.push(format!("{:.0}s assist: hero #{id} to zone {zone}", now as f64 / 1000.0));
                     } else if let Some(id) = w.spawn_unit_at("hero_warrior", z.center, Some(k), None) {
                         log.push(format!("{:.0}s assist: hero #{id} spawned in zone {zone}", now as f64 / 1000.0));
+                    }
+                }
+            }
+            Goal::Level { raw, level } => {
+                // Experience to the best unit of the def until it is there.
+                let best = w.ents.values().filter(|e| e.alive && e.kingdom == Some(k) && e.def.name.eq_ignore_ascii_case(&raw)).max_by_key(|e| (e.level, std::cmp::Reverse(e.id))).map(|e| (e.id, e.level));
+                if let Some((id, l)) = best {
+                    if l < level as i64 {
+                        w.add_experience(id, 20_000.0);
+                        log.push(format!("{:.0}s assist: experience to {raw} #{id} (level {l} of {level})", now as f64 / 1000.0));
                     }
                 }
             }
@@ -1300,7 +1416,7 @@ pub fn run(vfs: Arc<Vfs>, dir: &str, o: &Opts, report: &std::cell::RefCell<Repor
                     let u = e.unit.as_ref();
                     let t = u.and_then(|u| u.task.as_ref()).map(|t| world::ai::label(t.kind)).unwrap_or("-");
                     let strat = u.and_then(|u| u.behaviour.as_ref()).map(|b| format!("{:?}", b.current_strategy)).unwrap_or_default();
-                    report.borrow_mut().log.push(format!("    probe {:.0}s {} #{} at ({:.0},{:.0}) task {t} {strat} order {:?}", now as f64 / 1000.0, e.def.name, e.id, e.pos.x, e.pos.y, a.script.orders.get(&e.id)));
+                    report.borrow_mut().log.push(format!("    probe {:.0}s {} #{} at ({:.0},{:.0}) task {t} {strat} order {:?} L{} hp {:.0}/{:.0} k{:?}", now as f64 / 1000.0, e.def.name, e.id, e.pos.x, e.pos.y, a.script.orders.get(&e.id), e.level, e.hp, e.max_hp, e.kingdom));
                 }
             }
         }

@@ -537,6 +537,10 @@ pub struct World {
     pub script: mstate::ScriptState,
     /// Loot chests, the dead, parties and lords (`heroes`).
     pub heroes: heroes::Heroes,
+    /// Map objects whose zones permit a building body (`place_tradepost`,
+    /// `place_temple`): centre and radius. Their obstacles do not stop a
+    /// building being put there (map data, not saved).
+    pub permits: Vec<(V2, f32)>,
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -697,6 +701,7 @@ impl World {
         let mut outlines = Vec::new();
         let mut owner_of: Vec<i64> = Vec::new();
         let mut max_id = 0i64;
+        let mut permits = Vec::new();
         for e in &all.entities {
             max_id = max_id.max(e.id.unwrap_or(0));
             let (Some(id), Some([x, y])) = (e.id, e.xy) else { continue };
@@ -718,6 +723,9 @@ impl World {
                 });
                 outlines.push(Outline { name: o.name.clone(), radius: o.radius, verts: verts.collect() });
                 owner_of.push(id);
+            }
+            if d.permit_body && !d.obstacles.is_empty() {
+                permits.push((V2::new(x, y), d.radius * e.scale.max(1e-3)));
             }
             let gameplay = d.is_building() && (d.spawner.is_some() || x0.nationality.is_some() || d.generator.is_some()) || d.loot_pickup;
             // A tagged map object stays too: scripts name it (34_skeleton_king's
@@ -886,6 +894,7 @@ impl World {
             magic: magic::MagicState::default(),
             script: mstate::ScriptState::load(&vfs_spells, docs),
             heroes: heroes::Heroes::new(&vfs_spells),
+            permits,
         };
         let ids: Vec<Id> = w.ents.keys().copied().collect();
         for id in ids {

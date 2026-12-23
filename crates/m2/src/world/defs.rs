@@ -86,6 +86,9 @@ pub struct DefData {
     pub parts_builder: bool,
     /// A `GraveExtender` (the graveyard).
     pub grave: bool,
+    /// A `zones` node with `body {permit body}`: buildings may stand on
+    /// it (place_tradepost, place_temple).
+    pub permit_body: bool,
 }
 
 impl DefData {
@@ -292,6 +295,7 @@ impl Defs {
             loot_pickup: def.component("LootPickup").is_some(),
             parts_builder: def.component("parts_builder").is_some(),
             grave: def.component("grave_extender").is_some(),
+            permit_body: m2_game::defs::zones(&def).iter().any(|z| z.permit.iter().any(|p| p.eq_ignore_ascii_case("body"))),
         })
     }
 }
