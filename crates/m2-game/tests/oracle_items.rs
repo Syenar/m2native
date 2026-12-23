@@ -16,10 +16,34 @@ use common::{arr, ev, f, i, s, u, Tally};
 use m2_def::{EntityDef, RpgTable};
 use m2_game::combat::rpg_of;
 use m2_game::items::{cache_of, initial_items, time_diff, Decour};
-use m2_sim::combat::{compute_hit, Channel, Rpg};
+use m2_sim::combat::{compute_hit, Channel, Rpg, Stats};
 use serde_json::Value;
 
 const LEVEL_UP_SPEED: f32 = 6.0;
+
+/// A recorded 14-float RPG block (str agi int sta maxHealth maxMana movement
+/// dps[3] defence[3] frequencyFactor), raw bits.
+fn stats_of(v: &Value) -> Option<Stats> {
+    let a = v.as_array()?;
+    let g = |k: usize| f(&a[k]);
+    Some(Stats {
+        stat: [g(0), g(1), g(2), g(3)],
+        max_health: g(4),
+        max_mana: g(5),
+        movement: g(6),
+        dps: [g(7), g(8), g(9)],
+        defence: [g(10), g(11), g(12)],
+        frequency_factor: g(13),
+    })
+}
+
+fn bits(s: &Stats) -> Vec<u32> {
+    let mut v: Vec<u32> = s.stat.iter().map(|x| x.to_bits()).collect();
+    v.extend([s.max_health, s.max_mana, s.movement].iter().map(|x| x.to_bits()));
+    v.extend(s.dps.iter().chain(&s.defence).map(|x| x.to_bits()));
+    v.push(s.frequency_factor.to_bits());
+    v
+}
 
 struct Defs {
     vfs: m2_vfs::Vfs,
@@ -68,11 +92,18 @@ fn item_cache_matches_recording() {
     let mut t = Tally::default();
     let mut odd: BTreeMap<String, usize> = BTreeMap::new();
     let mut bad_nonhero = 0usize;
+    let files: Vec<&str> = var.split(';').collect();
+    let known = common::random_blocks(&files);
     for file in var.split(';') {
+        let game = common::game_of(file);
         for v in common::read(file).iter() {
             if ev(v) != "hit" || v["exp"].is_null() || v["al"].is_null() || v["tl"].is_null() {
                 continue;
             }
+            // The random blocks: the record's, else the same entity's from another
+            // record of the game (spawn roll or a later hit).
+            let block = |r: &Value, e: &Value, n: &Value| if r.is_null() { known.get(&(game.clone(), s(e).to_owned(), s(n).to_owned())).cloned().unwrap_or(Value::Null) } else { r.clone() };
+            let (ar, tr) = (block(&v["ar"], &v["att"], &v["an"]), block(&v["tr"], &v["tgt"], &v["tn"]));
             let a = arr(&v["args"]);
             let (div, skill, smod) = (f(&a[2]), u(&a[3]), f(&a[4]));
             let ch = match skill {
@@ -80,7 +111,7 @@ fn item_cache_matches_recording() {
                 2 => Channel::Magic,
                 _ => Channel::Melee,
             };
-            let (Some((att, td, ah)), Some((tgt, _, th))) = (defs.rpg(s(&v["an"]), i(&v["al"]), &v["ar"]), defs.rpg(s(&v["tn"]), i(&v["tl"]), &v["tr"])) else {
+            let (Some((att, td, ah)), Some((tgt, _, th))) = (defs.rpg(s(&v["an"]), i(&v["al"]), &ar), defs.rpg(s(&v["tn"]), i(&v["tl"]), &tr)) else {
                 t.add("hit: def without rpg row");
                 continue;
             };
@@ -88,10 +119,27 @@ fn item_cache_matches_recording() {
             if div.to_bits() != (att.frequency_factor() * td).to_bits() {
                 t.add("hit: divisor differs from ff * timeDiff");
             }
+            // Newer records carry both cache blocks (`as` marks them): count where
+            // the def items alone give the recorded cache.
+            if !v["as"].is_null() {
+                for (c, rec, hero, who) in [(&att.cache, &v["ac"], ah, s(&v["an"])), (&tgt.cache, &v["tc"], th, s(&v["tn"]))] {
+                    let Some(rec) = stats_of(rec) else { continue };
+                    if bits(c) == bits(&rec) {
+                        t.add("cache: def items give the recorded cache");
+                    } else if hero {
+                        t.add("cache: hero cache differs from def items (bought items, spells, perks)");
+                    } else {
+                        // Spells and perks on monsters and guards (slows, curses
+                        // lowering a defence) also write the cache; not modelled here.
+                        t.add("cache: non-hero cache differs from def items (spells, perks)");
+                        *odd.entry(format!("cache {who}: {:?}", bits(c).iter().zip(bits(&rec)).enumerate().filter(|(_, (a, b))| *a != b).map(|(k, (_, b))| (k, f32::from_bits(b))).collect::<Vec<_>>())).or_insert(0) += 1;
+                    }
+                }
+            }
             let h = compute_hit(&att, &tgt, ch, smod, div, 0.0, LEVEL_UP_SPEED);
             let raw = m2_sim::num::st(att.frequency_factor() as f64 * att.dps(ch) as f64 * smod as f64 / div as f64);
             if raw.to_bits() != u(&v["raw"]) {
-                if v["ar"].is_null() {
+                if ar.is_null() {
                     // The record lacks the attacker's random stat block.
                     t.add("hit: raw differs, random stats not recorded");
                     continue;

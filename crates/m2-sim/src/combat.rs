@@ -176,11 +176,21 @@ impl Health {
         let v = st(self.value as f64 + d as f64).clamp(self.min, self.max);
         self.set_value(v, false)
     }
-    /// On level-up the ratio is kept.
+    /// SetMax 0x56d5b0 for an owner without a Building extender: the ratio
+    /// `f32(value / max)` is kept (`fdiv; fstp dword`, then `fmul` by the new
+    /// maximum and `fstp dword`), clamped by 0x442f50.
     pub fn set_max(&mut self, max: f32) {
         let ratio = if self.max > 0.0 { self.value / self.max } else { 1.0 };
         self.max = max;
-        self.value = st(ratio as f64 * max as f64);
+        self.value = st(ratio as f64 * max as f64).clamp(self.min, self.max);
+    }
+    /// SetMax 0x56d5b0 when the owner has a Building extender (index
+    /// 0x4131a0; building upgrades 0x53b750 / 0x53be00 raise the maximum by
+    /// the level's health): only the maximum changes, the value is clamped
+    /// to it (0x442f50) and otherwise kept.
+    pub fn set_max_building(&mut self, max: f32) {
+        self.max = max;
+        self.value = self.value.clamp(self.min, self.max);
     }
     pub fn alive(&self) -> bool {
         self.value > 0.0
@@ -264,6 +274,24 @@ pub fn knockback_force(rng: &mut Lcg) -> f32 {
     st(300.0 + (rng.next_raw() >> 8) as f64 * 2.9802322e-05)
 }
 
+/// The random stat block a hero rolls at spawn (0x66c840(dst, base), called
+/// from RPGModule notify 7 through 0x66d5a0 while the module's +0x1a4 flag is
+/// set and the owner passes the class test 0x572060; a load that reads the
+/// `unitclassrandomization` token clears the flag, 0x66cc40). Four synced
+/// draws in the order agility, strength, stamina, intellect; each is
+/// `r = (state >> 8) % 11 - 5` and the stat becomes `max(r, ftol(1 - base))`
+/// (`fld1; fsub dword base; call _ftol2`, truncating), so `base + rnd >= 1`
+/// whenever the base allows it. Returns `[str, agi, int, sta]`.
+pub fn roll_random_stats(base: [f32; 4], rng: &mut Lcg) -> [f32; 4] {
+    let mut out = [0.0f32; 4];
+    for i in [1usize, 0, 3, 2] {
+        let r = ((rng.next_raw() >> 8) % 11) as i32 - 5;
+        let floor = trunc0(1.0 - base[i] as f64) as i32;
+        out[i] = r.max(floor) as f32;
+    }
+    out
+}
+
 /// Cooldown end in game ms (`Execute`).
 pub fn cooldown_end(now_ms: u32, cd_s: f32) -> u32 {
     now_ms.wrapping_add(trunc0(cd_s as f64 * 1000.0) as u32)
@@ -288,6 +316,22 @@ mod tests {
         b.max_health = 100.0;
         b.dps = [8.0, 0.0, 0.0];
         Rpg::new(b, false, 1)
+    }
+
+    /// A hero_warrior roll recorded from the game (tools/oracle/record_combat.js
+    /// `roll`): base str/agi/int/sta 14, 6, 5, 15.
+    #[test]
+    fn random_stat_roll_matches_recording() {
+        let mut g = Lcg { state: 2703599445, counter: 330779 };
+        let r = roll_random_stats([14.0, 6.0, 5.0, 15.0], &mut g);
+        assert_eq!(r, [-5.0, 0.0, 1.0, 4.0]);
+        assert_eq!((g.state, g.counter), (1009762929, 330783));
+        // The floor: base + rnd stays at least 1.
+        let mut g = Lcg::new(0);
+        for _ in 0..1000 {
+            let r = roll_random_stats([1.0, 2.0, 3.0, 0.0], &mut g);
+            assert!(r[0] >= 0.0 && r[1] >= -1.0 && r[2] >= -2.0 && r[3] >= 1.0 && r.iter().all(|v| *v <= 5.0));
+        }
     }
 
     #[test]

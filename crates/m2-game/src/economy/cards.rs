@@ -578,6 +578,6 @@ mod tests {
         }
 
         /// (defs with a Unit block, of which with a card, tax cards, personal cards, both).
-        const EXPECT_UNIT_COUNTS: (usize, usize, usize, usize, usize) = (125, 121, 39, 116, 34);
+        const EXPECT_UNIT_COUNTS: (usize, usize, usize, usize, usize) = (129, 125, 41, 120, 36);
     }
 }

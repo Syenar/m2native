@@ -15,6 +15,15 @@
 //   {ev:"setmax", now, o, n, arg, cur0, max0, cur1, max1}  Health 0x56d5b0.
 //   {ev:"hp", now, o, n, arg, force, cur0, cur1, min, max}  Health::SetValue
 //       0x56d260 for unit owners (a[0] value, a[1] force).
+//   {ev:"roll", now, o, n, base:[str,agi,int,sta], rng0, rng1, rnd}
+//       the random stat roll 0x66c840(dst, base) at spawn (RPGModule notify 7
+//       -> 0x66d5a0, heroes only): dst = RPGModule +0x104 (interface +0xec),
+//       base = the RPG params row (*(RPGModule +0x100)); generator state and
+//       counter before (rng0) and after (rng1), the rolled block (rnd).
+// Hit records also carry ac/tc, the RPGModule's cache block (+0x30, inside
+// its EffectorParams at +0x28; 14 floats: str agi int sta maxHealth maxMana
+// movement dps[3] defence[3] frequencyFactor; items add to it), and as/ts,
+// the second block of that EffectorParams (+0x98, same layout).
 // Extender lookup: entity +0xa0 -> table +0x14..+0x18, index from the
 // class's static (Level 0xa12a0c, Health 0xa0f118).
 'use strict';
@@ -46,6 +55,8 @@ const levelOf = (e) => { const l = ext(e, 0xa12a0c); return l.isNull() ? null : 
 // RPGModule (index 0xa12ff0): its RPG interface is at +0x18; the random
 // stat block (str, agi, int, sta) at interface +0xec..+0xf8.
 const rndOf = (e) => { const r = ext(e, 0xa12ff0); return r.isNull() ? null : [0, 1, 2, 3].map((i) => u32(r, 0x18 + 0xec + 4 * i)); };
+const block = (off) => (e) => { const r = ext(e, 0xa12ff0); return r.isNull() ? null : Array.from({ length: 14 }, (_, i) => u32(r, off + 4 * i)); };
+const cacheOf = block(0x30), skillOf = block(0x98);
 const healthOf = (e) => { const h = ext(e, 0xa0f118); return h.isNull() ? null : [u32(h, 0x1c), u32(h, 0x24)]; };
 let n = 0, buf = [];
 const log = (o) => { if (n++ < MAX) buf.push(JSON.stringify(o)); };
@@ -57,7 +68,7 @@ Interceptor.attach(at(0x4d2730), {
       this.args = [0, 1, 2, 3, 4, 5].map((i) => a[i].toUInt32());
       this.out = a[5];
       const att = a[0], tgt = a[1];
-      this.rec = { ev: 'hit', now: now(), att: hex(att), an: nameOf(att), al: levelOf(att), tgt: hex(tgt), tn: nameOf(tgt), tl: levelOf(tgt), ar: rndOf(att), tr: rndOf(tgt), args: this.args, rng: rng() };
+      this.rec = { ev: 'hit', now: now(), att: hex(att), an: nameOf(att), al: levelOf(att), tgt: hex(tgt), tn: nameOf(tgt), tl: levelOf(tgt), ar: rndOf(att), tr: rndOf(tgt), ac: cacheOf(att), tc: cacheOf(tgt), as: skillOf(att), ts: skillOf(tgt), args: this.args, rng: rng() };
     } catch (e) { this.rec = null; }
   },
   onLeave() {
@@ -120,6 +131,20 @@ Interceptor.attach(at(0x56d260), {
   onLeave() {
     if (!this.rec) return;
     try { this.rec.cur1 = u32(this.h, 0x1c); } catch (e) {}
+    log(this.rec);
+  },
+});
+Interceptor.attach(at(0x66c840), {
+  onEnter(a) {
+    try {
+      const dst = a[0], base = a[1], o = dst.sub(0x104).add(0x14).readPointer();
+      this.dst = dst;
+      this.rec = { ev: 'roll', now: now(), o: hex(o), n: nameOf(o), base: [0, 1, 2, 3].map((i) => u32(base, 4 * i)), rng0: rng() };
+    } catch (e) { this.rec = null; }
+  },
+  onLeave() {
+    if (!this.rec) return;
+    try { this.rec.rng1 = rng(); this.rec.rnd = [0, 1, 2, 3].map((i) => u32(this.dst, 4 * i)); } catch (e) {}
     log(this.rec);
   },
 });

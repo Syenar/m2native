@@ -3455,7 +3455,17 @@ call on Majesty2.exe (sha256 76655838…).
 recordings with every unit wearing its def items: **1873 hits match raw damage and damage
 bit for bit** (before: 1277), including all 382 guard, guard_veteran and tower_guard hits and
 all 236 hits on armoured heroes. The other 22 hits lack the attacker's random stat block in
-the record. Purchases, potions and upgrade bonuses are REA static only: no recording of a
+the record (five heroes of `combat2-14432` never seen again; not recoverable).
+A second run (`combat4a/4b-55792`, docs/simulation.md 4.9) records the cache blocks: of
+7568 cache reads (attacker and target of each hit), the def items give the recorded cache
+bit for bit in 7478; 85 hero reads differ by purchases, perks or spells and 5 monster
+reads by a spell (a slow scaling movement to 0.2, a curse taking 10 defence). With the recorded caches all 3784 hits of that run match. [R]
+Defs that still `(include ...)` their extenders (expansion heroes such as
+hero_ice_mage and hero_death_knight) are now expanded the way io.dll's
+`eReader::ProcessControlBlock` 0x10019390 / `Include` 0x10019320 does
+(`m2_def::expand_includes`; [O io.dll decompile-all]); before, those heroes had no
+classes, items or Level block, so the port took them for non-heroes (their magic hits
+differed by the hero dps factor). Purchases, potions and upgrade bonuses are REA static only: no recording of a
 purchase exists yet (driving research in a hidden game copy needs the UI action path).
 
 #### 7.5.7 Open questions

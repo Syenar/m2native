@@ -867,6 +867,8 @@ impl World {
             obstacles: Vec::new(),
             ruined: None,
         };
+        let mut e = e;
+        roll_spawn_stats(&mut e, &mut self.rng);
         self.ents.insert(id, e);
         self.events.push(Event::Spawned(id));
         Some(id)
@@ -1349,6 +1351,31 @@ impl ReflexQuery for Reflex {
 }
 
 /// A unit's behaviour, motivator, reflexes and mover from its def.
+/// A hero's random stat block, rolled when it is created (RPGModule notify 7
+/// -> 0x66d5a0 -> 0x66c840: four synced draws, `m2_sim::combat::roll_random_stats`;
+/// [R] 57 recorded rolls). The game then sends notify 0x35, so Health and Mana
+/// take the new maxima keeping their ratio (SetMax 0x56d5b0; a new unit is full).
+/// Only heroes roll (the class test 0x572060 [I: tag 0xacb734 read as "hero"; R:
+/// every recorded roll was a hero_* unit]). Where the four draws fall among the
+/// other draws of a hire is [I].
+fn roll_spawn_stats(e: &mut Ent, rng: &mut Lcg) {
+    if !e.def.hero {
+        return;
+    }
+    let Some(r) = e.fighter.rpg.as_mut() else { return };
+    r.rnd.stat = m2_sim::combat::roll_random_stats(r.base.stat, rng);
+    let mut hp = m2_sim::combat::Health { value: e.hp, min: 0.0, max: e.max_hp, locked: false };
+    hp.set_max(r.max_health());
+    e.hp = hp.value;
+    e.max_hp = hp.max;
+    if e.fighter.has_mana {
+        let m = r.max_mana();
+        let ratio = if e.fighter.max_mana > 0.0 { m2_sim::num::st(e.fighter.mana as f64 / e.fighter.max_mana as f64) } else { 1.0 };
+        e.fighter.max_mana = m;
+        e.fighter.mana = m2_sim::num::st(ratio as f64 * m as f64);
+    }
+}
+
 fn new_unit(d: &DefData, _home: Option<Id>) -> Unit {
     let b = d.behaviour.as_ref();
     let foot = d.mover.map_or_else(FootMover::default, |m| FootMover::new(m.speed, m.angle_speed, m.step_length, true));
