@@ -445,7 +445,8 @@ impl Visuals {
         for &(target, attacker, dmg) in &w.hits {
             let Some(t) = w.ents.get(&target) else { continue };
             if dmg > 0.0 && t.is_unit() {
-                self.ride(fx, vfs, models, w, SPLASH, target, SPLASH_BONE);
+                let (name, bone) = (t.def.splash.0.clone(), t.def.splash.1.clone());
+                self.ride(fx, vfs, models, w, &name, target, &bone);
             }
             let Some(a) = w.ents.get(&attacker) else { continue };
             // A missile's hit carries the missile's action, a blow the swing's.

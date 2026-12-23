@@ -64,9 +64,13 @@ when it lands.
 `SplashHitProperty` (registered as the entity property `splash_hit`,
 0x865590 → factory 0x566ae0) holds an fx `name` and a bone `place`, by
 default `blood_splash` on `chest_fx_point` [O exe-decomp 0x566530, 0x566770].
-No shipped def sets the property [O data grep], so every unit uses the
-defaults. The port plays it on the target's `chest_fx_point` for each hit
-with damage above 0 on a unit [I: when the game plays it was not traced].
+Fourteen unit defs set it as `{".splash_hit" {name ...}}` (an earlier
+grep missed the leading dot) [O data grep]: the goblin spearmen
+`blood_splash`, the skeletons, skeleton archers and liches
+`skeleton_splash`, the ghost `""` (no splash); the rest keep the defaults.
+The port reads the def's name and place (`DefData::splash`) and plays it on
+that bone for each hit with damage above 0 on a unit; an empty name plays
+nothing [I: when the game plays it was not traced].
 
 ## Level up
 

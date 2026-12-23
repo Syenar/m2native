@@ -24,6 +24,25 @@ pub struct QuestRow {
     pub description: String,
     pub counter_text: String,
     pub state: QuestState,
+    /// The counter's remaining value (`quest_counter_remain`), `None`
+    /// when the quest has no counter the port runs.
+    pub remain: Option<f32>,
+}
+
+/// The quest's ScriptCounter (quest +0xf0, made from `Counter_type` by
+/// 0x6694f0): the remaining value 0x706270 is `count - current` kept
+/// within `[0, count]`; TagsScriptCounter's current (0x705e00) counts the
+/// entities with the tag, units only while alive [O]. Days and raw
+/// counters are not run by the port [I].
+pub fn remain(w: &World, d: &m2_game::mission::QuestData) -> Option<f32> {
+    match d.counter_type.as_str() {
+        "tags" | "tag" => {
+            let n = w.ents.values().filter(|e| crate::world::script::has_tag(e, &d.tag) && (!e.is_unit() || e.alive)).count() as f32;
+            let c = d.count as f32;
+            Some((c - n).clamp(0.0, c.max(0.0)))
+        }
+        _ => None,
+    }
 }
 
 pub fn status(s: QuestState) -> (&'static str, &'static str, &'static str) {
@@ -47,7 +66,7 @@ pub fn rows(w: &World) -> Vec<QuestRow> {
         .zip(&w.mission.quests)
         .enumerate()
         .filter(|(_, (q, r))| r.launched && !r.disabled && (q.data.kingdom.trim().is_empty() || player.as_deref() == Some(&q.data.kingdom.trim().to_ascii_lowercase())))
-        .map(|(i, (q, r))| QuestRow { index: i, main: q.data.main, title: q.data.title.clone(), description: q.data.description.clone(), counter_text: q.data.counter_text.clone(), state: r.state })
+        .map(|(i, (q, r))| QuestRow { index: i, main: q.data.main, title: q.data.title.clone(), description: q.data.description.clone(), counter_text: q.data.counter_text.clone(), state: r.state, remain: remain(w, &q.data) })
         .collect();
     v.sort_by_key(|r| (r.state != QuestState::Active, r.index));
     v
@@ -97,6 +116,7 @@ impl QuestLog {
             win.fill_list(gui, vfs, list, &items, sel, 0);
         }
         let r = self.sel.and_then(|s| self.rows.get(s));
+        let left = r.and_then(|r| r.remain);
         let (name, st, color, text, counter) = match r {
             Some(r) => {
                 let (s, c, _) = status(r.state);
@@ -110,11 +130,12 @@ impl QuestLog {
             win.set_var("quest_status_color", Value::Str(color.into()));
         }
         win.set_var("quest_text", Value::Str(text));
-        // The counter's remaining value needs the quest's counter system
-        // (tags, days, raws), which the port does not run: only its text.
-        win.set_var("quest_counter_visible", Value::Bool(!counter.trim().is_empty()));
+        // 0x609b60: the counter shows while the quest has a counter;
+        // `quest_counter_remain` is its remaining value (%d), empty when
+        // it has none.
+        win.set_var("quest_counter_visible", Value::Bool(left.is_some() || !counter.trim().is_empty()));
         win.set_var("quest_counter_text", Value::Str(counter));
-        win.set_var("quest_counter_remain", Value::Str(String::new()));
+        win.set_var("quest_counter_remain", Value::Str(left.map(|v| format!("{}", v as i64)).unwrap_or_default()));
         for (n, on) in [("LIST_event_log_vis", false), ("BUT_event_log_vis", false), ("BUT_chat_log_vis", false), ("LIST_chat_log_vis", false)] {
             win.set_var(n, Value::Bool(on));
         }

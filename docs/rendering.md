@@ -59,7 +59,9 @@ bone's world rows and negates row 1).
 1. Frame constants: the sun from the mission's environment preset
    (`set/environment/*.set`), haze range shifted by the camera distance, boundary
    haze rect from the map's clippers, fog of war transform, wind phase.
-2. Shadow pass: casters into a 2048² depth map fitted to the view (`shadow::fit`).
+2. Shadow pass: casters into a 2048² depth map fitted to the view (`shadow::fit`):
+   static draws by their boxes, dynamic draws (units, missiles, buildings raised in
+   play) by their centres (render/shadows.md "Port notes").
 3. Water reflection pass: the opaque entity layers seen by the mirrored camera
    into a 512² target, clipped at the water plane, without bias.
 4. Main pass: the sky dome, then every draw by layer in the game's order
@@ -100,6 +102,16 @@ renders off screen; `--time`, `--at`, `--yaw`, `--pitch`, `--size`, `--no-fog`,
 `--building-health PCT` moves every building's health to PCT (pieces break off or are
 built as in the game) and `--construct PCT` shows every building bought fresh and built
 to PCT.
+
+## Video options
+
+| Option | Port |
+|---|---|
+| `shadow_quality` | shadow type and map size (render/shadows.md) |
+| `grass`, `refraction` (real reflection) | read when a mission loads |
+| `gamma` | the display ramp of render.dll (0x1005b3a0, `m2_render::gamma`): `video/gamma` = 1 + 0.1 × the slider, brightness and contrast 1; applied to the finished window frame (scene and interface) by a copy and a table lookup per channel. `--shot` frames stay without it, like grabs of the real game (GetRenderTargetData does not see a device gamma ramp) |
+| `screen/vertical_sync` | full screen only (the options window enables the box only there, exe 0x60f3c0): Fifo when on, else Immediate or Mailbox; a window always presents with Fifo [I] |
+| `texture_quality`, `texture_filtering`, `anisotropy`, `screen/antialiasing/mode`, `glow`, `lights_quality`, `model_quality`, `fx_quality` | not applied yet: textures load at full size with the materials' own filtering, no multisampling, no glow pass |
 
 ## Not done yet
 

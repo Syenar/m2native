@@ -20,6 +20,18 @@ use crate::world::{ai, Command, Id, Kind, World};
 /// entity card and the hint panel are shown by `panels` when wanted.
 const HIDDEN: [&str; 6] = ["ENTITY_CARD", "PANEL_hint", "GRAVEYARD", "FLAG_LIST", "panel_party_manager", "Lord_selection"];
 
+/// The lists of the building windows (`bpanels`) and the action a row
+/// click stands for.
+const PANEL_LISTS: [(&str, &str); 7] = [
+    ("greveyard_LIST", "GraveyardSelectItem"),
+    ("party_pool_LIST", "PartyPanel_ListItemClick"),
+    ("party_selected_LIST2", "PartyPanel_ListItemClick"),
+    ("comander_party_selected_LIST", "PartyPanel_ListItemClick"),
+    ("select_lord_LIST", "LordsListSelectItem"),
+    ("FLAG_LIST_heroes", "FlagListHero"),
+    ("LIST_production", "ProductionListItemDbClickAction"),
+];
+
 pub struct Hud {
     pub win: Window,
     size: (i32, i32),
@@ -28,6 +40,9 @@ pub struct Hud {
     /// The map's `minimap.dds` and the world rectangle it covers
     /// (x0, y0, x1, y1): the terrain, centred in the square image.
     pub minimap: Option<(Image, [f32; 4])>,
+    /// The minimap with the fog laid over it ([`fog_minimap`]), drawn in
+    /// place of the bare one; `None` without a fog of war.
+    pub minimap_fog: Option<(Image, [f32; 4])>,
     /// The `AFTERMATH` window once the mission is over (victory or defeat),
     /// over everything and taking every click.
     pub aftermath: Option<Window>,
@@ -51,6 +66,8 @@ pub struct Hud {
     sel: Option<Id>,
     /// The card was opened by a key or button: pick its default tab.
     card_default: bool,
+    /// The graveyard, party, lords, flag-list and production windows.
+    pub bp: crate::bpanels::BuildingPanels,
 }
 
 /// What a click on the HUD asks for.
@@ -86,6 +103,9 @@ pub enum HudAction {
     LookAt(f32, f32),
     /// QuestlogOpenAction: the quest log window.
     QuestLog,
+    /// A button or row of a building window (`bpanels`): its action, the
+    /// component and the row.
+    Panel { action: String, component: String, row: Option<usize> },
     None,
 }
 
@@ -145,7 +165,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, size: (w, h), message: None, minimap: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false })
+        Ok(Hud { win, size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -365,31 +385,65 @@ impl Hud {
         }
     }
 
-    /// The draw list: the minimap (with a dot for every unit and building
-    /// and the camera's spot) under the interface, and the tool tip.
-    pub fn draw(&mut self, gui: &mut Gui, vfs: &Vfs, w: &World, camera: (f32, f32)) -> DrawList {
+    /// The draw list: the minimap under the interface, and the tool tip.
+    ///
+    /// MinimapPanel draw 0x5e1db0: the map's `minimap.dds` over the panel,
+    /// then, with the fog on, the render fog map (VideoMemoryFogmap, the
+    /// texture the ground samples, black where unexplored and blurred at
+    /// the edge) over the same rectangle (0x5e1380); the signs of 0x5e1940
+    /// (a building `SIGN_MINIMAP_BUILD`, a unit `SIGN_MINIMAP_HERO`, a flag
+    /// `SIGN_MINIMAP_FLAG`, tinted with the entity's nation colour, default
+    /// 0xff00ffff, 0x465ea0), each hidden while fogged; last the camera's
+    /// ground footprint (the screen corners (-1, 1) ... picked by 0x434de0)
+    /// as a 0x2affff00 quad with its four edges. `view` is that footprint
+    /// in world coordinates.
+    pub fn draw(&mut self, gui: &mut Gui, vfs: &Vfs, w: &World, view: Option<[(f32, f32); 4]>) -> DrawList {
         let mut list = gui.draw(vfs, &self.win, self.size);
         let after = self.aftermath.as_ref().map(|a| gui.draw(vfs, a, self.size));
         if let (Some(r), Some((_, m))) = (self.minimap_rect(), self.minimap.as_ref()) {
+            let m = *m;
             let clip = r;
             let to = |x: f32, y: f32| (r.x as f32 + (x - m[0]) / (m[2] - m[0]) * r.w as f32, r.y as f32 + (y - m[1]) / (m[3] - m[1]) * r.h as f32);
-            let mut under = vec![DrawCmd::Image { key: "minimap".into(), dst: [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32], clip }];
-            for e in w.ents.values().filter(|e| e.visible() && w.seen(e)) {
-                let (sx, sy) = to(e.pos.x, e.pos.y);
-                let mine = e.kingdom.is_some() && e.kingdom == w.player;
-                let enemy = match (e.kingdom, w.player) {
-                    (Some(a), Some(b)) => w.war.get(a).and_then(|r| r.get(b)).copied().unwrap_or(false),
-                    _ => false,
-                };
-                let color = if mine { 0xff30_60ff } else if enemy { 0xffe0_2020 } else { 0xffe0_c040 };
-                let s = if e.is_unit() { 1.5 } else { 3.0 };
-                under.push(DrawCmd::Fill { dst: [sx - s, sy - s, sx + s, sy + s], color, clip });
+            let mut under = DrawList { cmds: vec![DrawCmd::Image { key: "minimap".into(), dst: [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32], clip }] };
+            if self.minimap_fog.is_some() {
+                under.cmds[0] = DrawCmd::Image { key: "minimap_fog".into(), dst: [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32], clip };
             }
-            let (cx, cy) = to(camera.0, camera.1);
-            for d in [[cx - 6.0, cy - 6.0, cx + 6.0, cy - 5.0], [cx - 6.0, cy + 5.0, cx + 6.0, cy + 6.0], [cx - 6.0, cy - 6.0, cx - 5.0, cy + 6.0], [cx + 5.0, cy - 6.0, cx + 6.0, cy + 6.0]] {
-                under.push(DrawCmd::Fill { dst: d, color: 0xffff_ffff, clip });
+            // Sign sizes 0x9be4d8: 12 x 12, a unit's 5 x 5 (0x9be4e0).
+            let mut sign = |gui: &mut Gui, tex: &str, x: f32, y: f32, color: u32| {
+                let (sw, sh) = if tex == "SIGN_MINIMAP_HERO" { (5, 5) } else { (12, 12) };
+                let (sx, sy) = to(x, y);
+                let at = Rect { x: sx as i32 - sw / 2, y: sy as i32 - sh / 2, w: sw, h: sh };
+                let mut one = DrawList::default();
+                gui.draw_texture(vfs, tex, at, color, clip, &mut one);
+                for c in one.cmds {
+                    match c {
+                        DrawCmd::Quad(mut q) => {
+                            q.dst = [at.x as f32, at.y as f32, (at.x + sw) as f32, (at.y + sh) as f32];
+                            under.cmds.push(DrawCmd::Quad(q));
+                        }
+                        c => under.cmds.push(c),
+                    }
+                }
+            };
+            let nation = |k: Option<usize>| k.and_then(|k| w.kingdoms.list.get(k)).map_or(0xff00_ffff, |k| k.color | 0xff00_0000);
+            for e in w.ents.values().filter(|e| e.visible() && w.seen(e) && e.kingdom.is_some()) {
+                if e.is_unit() && !e.alive {
+                    continue;
+                }
+                let tex = if e.is_unit() { "SIGN_MINIMAP_HERO" } else { "SIGN_MINIMAP_BUILD" };
+                sign(gui, tex, e.pos.x, e.pos.y, nation(e.kingdom));
             }
-            list.cmds.splice(0..0, under);
+            for f in &w.flags {
+                sign(gui, "SIGN_MINIMAP_FLAG", f.pos.x, f.pos.y, nation(Some(f.kingdom)));
+            }
+            if let Some(v) = view {
+                let p: Vec<(f32, f32)> = v.iter().map(|&(x, y)| to(x, y)).collect();
+                under.cmds.extend(quad_fill(&p, 0x2aff_ff00, clip));
+                for i in 0..4 {
+                    under.cmds.extend(line(p[i], p[(i + 1) % 4], 0x80ff_ff00, clip));
+                }
+            }
+            list.cmds.splice(0..0, under.cmds);
         }
         if let Some((h, _)) = &self.panels.hint {
             list.cmds.extend(gui.draw(vfs, h, self.size).cmds);
@@ -415,6 +469,11 @@ impl Hud {
         // Hero list, event log and card lists: rows by position.
         if let Input::Down { x, y, button } = input {
             let right = button == m2_ui::MouseButton::Right;
+            for (l, a) in PANEL_LISTS {
+                if let Some(i) = self.win.list_item_at(l, x, y) {
+                    ev.push(UiEvent::Message { action: Some(format!("PanelRow:{a}")), message: "MT_MOUSELCLICK".into(), component: format!("{l}#{i}") });
+                }
+            }
             for l in ["allheroes_LIST", "EVENT_LOG_LIST", "visitors_LIST", "tenants_LIST"] {
                 if let Some(i) = self.win.list_item_at(l, x, y) {
                     let msg = if right { "MT_MOUSERCLICK" } else { "MT_MOUSELCLICK" };
@@ -436,6 +495,10 @@ impl Hud {
         let UiEvent::Message { action: Some(a), message, component } = ev else { return HudAction::None };
         if a == "ListRow" {
             return self.row_click(component, message.eq_ignore_ascii_case("MT_MOUSERCLICK"));
+        }
+        if let Some(act) = a.strip_prefix("PanelRow:") {
+            let (list, i) = component.split_once('#').unwrap_or((component.as_str(), ""));
+            return HudAction::Panel { action: act.to_owned(), component: list.to_owned(), row: i.parse().ok() };
         }
         if !message.eq_ignore_ascii_case("MT_MOUSELCLICK") {
             return HudAction::None;
@@ -475,6 +538,9 @@ impl Hud {
                 HudAction::None
             }
             "QuestlogOpenAction" => HudAction::QuestLog,
+            "GraveyardClose" | "LordsPanelClose" | "FlagListPanel_Close" | "GraveyardSortByRawId" | "GraveyardSortByCost" | "GraveyardResurrectHero" | "SummonSelectedLord" | "PartyPanel_Ok" | "PartyPanel_Rnd" | "PartyPanel_Clear" | "PartyPanel_Cancel" => {
+                HudAction::Panel { action: a.clone(), component: component.clone(), row: None }
+            }
             // BUT_hero_info: the card of the selection, or closed again.
             "EntityCardPanel_Open" => {
                 self.toggle_card();
@@ -575,6 +641,7 @@ impl Hud {
             let name = strip_tags(&crate::panels::entity_name(gui, &e.def.name));
             self.win.set_var("select_obj_name", Value::Str(name));
         }
+        self.bp.update(&mut self.win, gui, vfs, w, self.sel);
         self.fill_hint_panel(gui, w);
         self.win.layout(self.size.0, self.size.1);
         if self.aftermath.is_none() {
@@ -677,7 +744,18 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
     // (the real game's castle reads the treasury, 6900 when the top bar
     // did).
     let held = if e.has_class("castle") && e.kingdom.is_some() { w.treasury(e.kingdom) } else { e.gold };
-    let gold = if e.kind == Kind::Building && !e.has_class("castle") && held > 0.0 { format!("<green>+{}</green>", held as i64) } else { format!("{}", held as i64) };
+    // 0x5d7c30: the money held, then `<green>+N</green>` with the
+    // building's daily income (TreasuresGenerator 0x724bd0(0): per_day
+    // with the kingdom's bonus, 0x724ab0) when above zero (the real
+    // castle: "6900" and "+50").
+    let income = match (e.generator, e.kingdom.and_then(|k| w.kingdoms.list.get(k))) {
+        (Some(g), Some(k)) if e.alive && !e.in_build => m2_game::economy::income::income_with_bonus(g.per_day[0], k.clone().income_bonus(w.now())),
+        _ => 0.0,
+    };
+    let mut gold = format!("{}", held as i64);
+    if income > 0.0 {
+        gold.push_str(&format!("<green>+{}</green>", income as i64));
+    }
     v(win, "select_obj_gold_text", Value::Str(gold));
     v(win, "select_obj_gold_panel_visible", Value::Bool(true));
     let task = if !e.alive {
@@ -744,21 +822,18 @@ pub fn control_state(w: &World, owner: Id, c: &ControlDef) -> OfferState {
         Some("CheckRecruitAction") => w.hire_offer(owner, &c.userdata),
         Some("CheckInventionAction") => w.invent_offer(owner, c.userdata.trim()),
         Some("CheckGatherPartyAction") => {
-            // [I] the party window is not drawn: a first click starts the
-            // casting, a second fills the party and approves it.
+            // 0x4f6800 → 0x4f64e0: the tavern can start a casting (the
+            // party window, `bpanels`, then takes over); while it casts the
+            // button reopens the window [I].
             let mine = w.ents.get(&owner).is_some_and(|t| t.kingdom.is_some() && t.kingdom == w.player);
             let casting = w.builder(owner).is_some_and(|b| b.casting);
-            let room = w.builder(owner).map_or(0, |b| b.slots.iter().filter(|s| s.hero.is_some()).count()) + w.party_candidates(owner).len();
-            let cost = w.heroes.c.party_cost;
-            let ok = mine && if casting { room >= 2 && w.treasury(w.player) >= cost } else { w.can_gather(owner) };
-            OfferState::of(ok, if casting { cost } else { 0.0 })
+            OfferState { offer: if mine && (casting || w.can_gather(owner)) { Offer::Active } else { Offer::Inactive }, cost: None }
         }
         Some("CheckGraveyardResurrectAction") => {
-            // 0x620380: active iff the player has a dead hero.
-            match w.player.and_then(|k| w.cheapest_dead(k)) {
-                Some((_, price)) => OfferState::of(true, price),
-                None => OfferState { offer: Offer::Inactive, cost: None },
-            }
+            // 0x620380: active iff the player has a dead hero; the price
+            // is the window's (`bpanels`).
+            let any = w.player.is_some_and(|k| !w.dead_heroes(k).is_empty());
+            OfferState { offer: if any { Offer::Active } else { Offer::Inactive }, cost: None }
         }
         Some("CheckHallOfLordsOpenLordListAction") => {
             let k = w.ents.get(&owner).and_then(|h| h.kingdom).filter(|k| Some(*k) == w.player);
@@ -791,6 +866,75 @@ pub fn flag_name(k: FlagKind) -> &'static str {
         FlagKind::Fear => "Fear flag",
         FlagKind::Explore => "Explore flag",
     }
+}
+
+
+/// The minimap under the render fog map (0x5e1380): the fog sprite is
+/// drawn over the map with the blend `2 * src * dst`. The recording (real
+/// single_01, explored ground bright yellow, unexplored black) fits a fog
+/// texel of colour (f, f, 0) for fog f [I: the disc colour is not traced],
+/// so red and green are doubled by f and blue drops. `m` is the world
+/// rectangle of the minimap, `rect` the fog map's.
+pub fn fog_minimap(img: &Image, m: [f32; 4], fog: &[u8], rect: m2_render::fog::Rect) -> Image {
+    let n = m2_render::fog::MAP_SIZE;
+    let (w, h) = (img.width as usize, img.height as usize);
+    let mut rgba = vec![0u8; w * h * 4];
+    let (sx, sy) = ((rect.max[0] - rect.min[0]) / n as f32, (rect.max[1] - rect.min[1]) / n as f32);
+    for y in 0..h {
+        let wy = m[1] + (y as f32 + 0.5) / h as f32 * (m[3] - m[1]);
+        let fy = (wy - rect.min[1]) / sy - 0.5;
+        for x in 0..w {
+            let wx = m[0] + (x as f32 + 0.5) / w as f32 * (m[2] - m[0]);
+            let fx = (wx - rect.min[0]) / sx - 0.5;
+            // Bilinear, clamped to the edge (the sampler clamps).
+            let at = |i: i32, j: i32| fog[(j.clamp(0, n as i32 - 1) as usize) * n + i.clamp(0, n as i32 - 1) as usize] as f32 / 255.0;
+            let (i0, j0) = (fx.floor(), fy.floor());
+            let (tx, ty) = (fx - i0, fy - j0);
+            let (i0, j0) = (i0 as i32, j0 as i32);
+            let f = (at(i0, j0) * (1.0 - tx) + at(i0 + 1, j0) * tx) * (1.0 - ty) + (at(i0, j0 + 1) * (1.0 - tx) + at(i0 + 1, j0 + 1) * tx) * ty;
+            let o = (y * w + x) * 4;
+            rgba[o] = (img.rgba[o] as f32 * 2.0 * f).min(255.0) as u8;
+            rgba[o + 1] = (img.rgba[o + 1] as f32 * 2.0 * f).min(255.0) as u8;
+            rgba[o + 2] = 0;
+            rgba[o + 3] = img.rgba[o + 3];
+        }
+    }
+    Image { width: img.width, height: img.height, rgba }
+}
+
+/// A convex quad filled row by row (the painter draws rectangles only).
+fn quad_fill(p: &[(f32, f32)], color: u32, clip: Rect) -> Vec<DrawCmd> {
+    let (y0, y1) = p.iter().fold((f32::MAX, f32::MIN), |a, q| (a.0.min(q.1), a.1.max(q.1)));
+    let mut out = Vec::new();
+    let mut y = y0.max(clip.y as f32).floor();
+    while y < y1.min((clip.y + clip.h) as f32) {
+        let yc = y + 0.5;
+        let mut xs = Vec::new();
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            if (a.1 <= yc && b.1 > yc) || (b.1 <= yc && a.1 > yc) {
+                xs.push(a.0 + (yc - a.1) / (b.1 - a.1) * (b.0 - a.0));
+            }
+        }
+        if xs.len() >= 2 {
+            let (l, r) = xs.iter().fold((f32::MAX, f32::MIN), |a, &x| (a.0.min(x), a.1.max(x)));
+            out.push(DrawCmd::Fill { dst: [l, y, r, y + 1.0], color, clip });
+        }
+        y += 1.0;
+    }
+    out
+}
+
+/// A one-pixel line as small rectangles.
+fn line(a: (f32, f32), b: (f32, f32), color: u32, clip: Rect) -> Vec<DrawCmd> {
+    let n = ((b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil() as usize).clamp(1, 2048);
+    (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            DrawCmd::Fill { dst: [x.floor(), y.floor(), x.floor() + 1.0, y.floor() + 1.0], color, clip }
+        })
+        .collect()
 }
 
 #[cfg(test)]

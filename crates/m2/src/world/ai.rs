@@ -252,6 +252,9 @@ fn nearest_building(w: &World, id: Id, f: impl Fn(&super::Ent) -> bool) -> Optio
 }
 
 /// Evaluate: can `kind` run now, and on which target.
+/// Elixir type 6 (table 0x8ad800).
+const ELIXIR_SPEED: u8 = 6;
+
 pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Option<Option<Id>> {
     use TaskKind as K;
     let me = w.ents.get(&id)?;
@@ -310,7 +313,9 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
         }
         K::PayDuty => {
             let TaskParams::PayDuty { tags, .. } = params else { return None };
-            let min = k.map_or(100.0, |k| k.min_duty_money);
+            // 0x516620: the kingdom's min_duty_money for a taxer, else the
+            // tax card's SatietyBarrier (0 for the caravan).
+            let min = if me.has_class("taxer") { k.map_or(100.0, |k| k.min_duty_money) } else { 0.0 };
             if me.gold < min {
                 return None;
             }
@@ -411,7 +416,9 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
         K::SearchAdventure => {
             let mut s = SearchAdventureTask::default();
             let radii = w.ents[&id].unit.as_ref().and_then(|u| u.class).and_then(|c| c.random_walk_radii()).unwrap_or((10.0, 15.0));
-            with_mover(w, id, |mv, rng| s.on_start(p2(pos), radii, rng, mv));
+            if with_mover(w, id, |mv, rng| s.on_start(p2(pos), radii, rng, mv)) == Some(true) {
+                w.use_elixir(id, &[ELIXIR_SPEED]);
+            }
             t.body = Body::Search(s);
         }
         K::Patrol => {
@@ -436,12 +443,17 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
             // OnStart (0x5066d0 / 0x5031c0 / 0x504ab0): join the order.
             super::quest::add_hero(w, id, t.kind, target);
             t.body = match t.kind {
-                K::AttackQuest => Body::AttackQuest,
+                K::AttackQuest => {
+                    // 0x5066d0: a speed elixir, no draw.
+                    w.use_elixir(id, &[ELIXIR_SPEED]);
+                    Body::AttackQuest
+                }
                 K::ProtectQuest => Body::Guard { walk: None },
                 _ => {
-                    // 0x504ab0: one draw, `u < 0.75` uses a speed elixir
-                    // (heroes carry none here).
-                    let _ = m2_game::tasks::quests::explore_elixir_roll(&mut w.task_rng);
+                    // 0x504ab0: one draw, `u <= 0.75` uses a speed elixir.
+                    if m2_game::tasks::quests::explore_elixir_roll(&mut w.task_rng) {
+                        w.use_elixir(id, &[ELIXIR_SPEED]);
+                    }
                     Body::Explore { walk: None }
                 }
             };
@@ -564,8 +576,21 @@ fn settle(w: &mut World, id: Id, purpose: Purpose, b: Id) {
         }
         Purpose::Pay => {
             let gold = w.ents.get_mut(&id).map_or(0.0, |e| std::mem::take(&mut e.gold));
-            if let Some(king) = w.kingdoms.list.get_mut(k) {
-                let _ = m2_game::economy::treasure::Keeper::add(king, m2_game::economy::treasure::Kind::Money, gold);
+            // PutCard into the building's machine: a castle's or guard
+            // tower's CastleCashMachine feeds the treasury, others keep it
+            // in the building's tax account (7.3).
+            let treasury = w.ents.get(&b).is_none_or(|b| b.has_class("castle") || b.has_class("tower_guard"));
+            if treasury {
+                if let Some(king) = w.kingdoms.list.get_mut(k) {
+                    let _ = m2_game::economy::treasure::Keeper::add(king, m2_game::economy::treasure::Kind::Money, gold);
+                }
+            } else if let Some(b) = w.ents.get_mut(&b) {
+                b.gold += gold;
+            }
+            // PayDuty is_die (the caravan's preset): the payer is removed.
+            let die = w.ents.get(&id).and_then(|e| e.unit.as_ref()).and_then(|u| u.class) == Some(m2_game::tasks::framework::BehaviourClass::Caravan);
+            if die {
+                w.kill(id, None);
             }
         }
         Purpose::Purchase => {
@@ -1200,8 +1225,9 @@ impl UnitPort for UnitEnv<'_> {
     fn has_health_potion(&self) -> bool {
         self.w.has_health_potion(self.id)
     }
-    fn use_elixir(&mut self, _types: &[ElixirType]) -> bool {
-        false
+    fn use_elixir(&mut self, types: &[ElixirType]) -> bool {
+        let kinds: Vec<u8> = types.iter().map(|t| *t as u8).collect();
+        self.w.use_elixir(self.id, &kinds)
     }
     fn drink_potion(&mut self, health: bool) -> bool {
         if health {

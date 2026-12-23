@@ -247,6 +247,152 @@ pub enum Item {
     Armour { class: String, grade: i32 },
     /// A bottle: its kind, its shops.set name, its effect and its price.
     Bottle { kind: BottleKind, name: String, effect: f32, cost: f32 },
+    /// `Game::Artefact` (vt 0x8ad5b4, ctor 0x64c9d0): name +0x114, perk
+    /// +0x118. Activate (vt+0x28, 0x64d380) adds the perk to the owner
+    /// (PerkExt::Add 0x66dfc0), Deactivate (0x64d400) removes it.
+    Artefact { name: String, perk: String },
+    /// `Game::Elixir` (a Bottle, vt 0x8ad88c, ctors 0x64d960 / 0x64dbf0):
+    /// perk +0x114, type +0x118 (table 0x8ad800). Use (vt+0x28, 0x64e0e0)
+    /// adds the perk, plays `use_elexir` on `head_fx_point` and leaves the
+    /// inventory (0x648640).
+    Elixir { name: String, kind: u8, perk: String },
+    /// `Game::Enchant` (vt 0x89204c, ctor 0x4f8e50): name +0x114, perk
+    /// +0x118, type +0x11c (5 help, 6 buff, 7 attack, 8 static; the
+    /// Purchaser's need ids). Activate (0x4f95d0): static adds the perk to
+    /// the owner, attack hangs it on the worn weapon (+0x184 list,
+    /// 0x4f9c90); help and buff do nothing.
+    Enchant { name: String, kind: u8, perk: String },
+}
+
+/// Enchant types (`Enchant +0x11c`) = the Purchaser's need ids 5..8.
+pub const ENCHANT_HELP: u8 = 5;
+pub const ENCHANT_BUFF: u8 = 6;
+pub const ENCHANT_ATTACK: u8 = 7;
+pub const ENCHANT_STATIC: u8 = 8;
+
+/// The artefacts, elixirs and enchants of `gamedata/units/unit_*.xml`
+/// (every mounted copy, a later name replacing an earlier one): each names
+/// the perk it gives (perks.xml).
+#[derive(Debug, Clone, Default)]
+pub struct PerkItems {
+    /// Artefact name -> perk.
+    pub artefacts: Vec<(String, String)>,
+    /// Elixir name -> (type id of table 0x8ad800, perk).
+    pub elixirs: Vec<(String, u8, String)>,
+    /// Enchant name -> (type 5..8, perk).
+    pub enchants: Vec<(String, u8, String)>,
+}
+
+/// Elixir type names of table 0x8ad800, index = id.
+pub const ELIXIR_TYPES: [&str; 9] =
+    ["wisdom", "strength", "accuracy", "melee_prot", "range_prot", "magic_prot", "speed", "antipoison", "regeneration"];
+
+/// Enchant type names (`enchant_help` 5 .. `enchant_static` 8).
+pub fn enchant_type(name: &str) -> Option<u8> {
+    match name.to_ascii_lowercase().as_str() {
+        "enchant_help" => Some(ENCHANT_HELP),
+        "enchant_buff" => Some(ENCHANT_BUFF),
+        "enchant_attack" => Some(ENCHANT_ATTACK),
+        "enchant_static" => Some(ENCHANT_STATIC),
+        _ => None,
+    }
+}
+
+impl PerkItems {
+    pub fn load(vfs: &Vfs) -> PerkItems {
+        fn put<T>(v: &mut Vec<(String, T)>, name: &str, t: T)
+        where
+            T: Clone,
+        {
+            match v.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+                Some(x) => x.1 = t,
+                None => v.push((name.to_owned(), t)),
+            }
+        }
+        let s = |n: &m2_txml::Node, k: &str| n.value(k).and_then(Value::as_str).map(str::to_owned);
+        let mut art: Vec<(String, String)> = Vec::new();
+        let mut eli: Vec<(String, (u8, String))> = Vec::new();
+        let mut enc: Vec<(String, (u8, String))> = Vec::new();
+        for d in vfs.read_all("gamedata/units/unit_artefacts.xml").unwrap_or_default() {
+            let Ok(r) = m2_txml::parse_any(&d) else { continue };
+            for a in r.children_named("Artefact") {
+                if let (Some(n), Some(p)) = (s(a, "name"), s(a, "perk")) {
+                    put(&mut art, &n, p);
+                }
+            }
+        }
+        for d in vfs.read_all("gamedata/units/unit_elixirs.xml").unwrap_or_default() {
+            let Ok(r) = m2_txml::parse_any(&d) else { continue };
+            for a in r.children_named("Elixir") {
+                let ty = s(a, "type").and_then(|t| ELIXIR_TYPES.iter().position(|x| x.eq_ignore_ascii_case(&t)));
+                if let (Some(n), Some(p), Some(t)) = (s(a, "name"), s(a, "perk"), ty) {
+                    put(&mut eli, &n, (t as u8, p));
+                }
+            }
+        }
+        for d in vfs.read_all("gamedata/units/unit_enchants.xml").unwrap_or_default() {
+            let Ok(r) = m2_txml::parse_any(&d) else { continue };
+            for a in r.children_named("Enchant") {
+                if let (Some(n), Some(p), Some(t)) = (s(a, "name"), s(a, "perk"), s(a, "type").and_then(|t| enchant_type(&t))) {
+                    put(&mut enc, &n, (t, p));
+                }
+            }
+        }
+        PerkItems {
+            artefacts: art,
+            elixirs: eli.into_iter().map(|(n, (t, p))| (n, t, p)).collect(),
+            enchants: enc.into_iter().map(|(n, (t, p))| (n, t, p)).collect(),
+        }
+    }
+
+    /// The item of an artefact, elixir or enchant name, whichever list has it.
+    pub fn item(&self, name: &str) -> Option<Item> {
+        if let Some((n, p)) = self.artefacts.iter().find(|a| a.0.eq_ignore_ascii_case(name)) {
+            return Some(Item::Artefact { name: n.clone(), perk: p.clone() });
+        }
+        if let Some((n, t, p)) = self.elixirs.iter().find(|a| a.0.eq_ignore_ascii_case(name)) {
+            return Some(Item::Elixir { name: n.clone(), kind: *t, perk: p.clone() });
+        }
+        self.enchants.iter().find(|a| a.0.eq_ignore_ascii_case(name)).map(|(n, t, p)| Item::Enchant { name: n.clone(), kind: *t, perk: p.clone() })
+    }
+
+    /// The first elixir of type `kind` (the chest's and the script's lookup
+    /// by type).
+    pub fn elixir_of(&self, kind: u8) -> Option<Item> {
+        self.elixirs.iter().find(|e| e.1 == kind).map(|(n, t, p)| Item::Elixir { name: n.clone(), kind: *t, perk: p.clone() })
+    }
+}
+
+/// The perks an inventory keeps on its owner while carried: artefacts and
+/// static enchants (Activate 0x64d380 / 0x4f95d0 case 8), in order.
+pub fn carried_perks(items: &[Item]) -> Vec<&str> {
+    items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Artefact { perk, .. } => Some(perk.as_str()),
+            Item::Enchant { kind: ENCHANT_STATIC, perk, .. } => Some(perk.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The perks the worn weapon hands to the targets of harm actions: attack
+/// enchants (0x4f9c90 puts them in Weapon +0x184; 0x4a2010, called from
+/// 0x4a3820 when the action's alignment is harm, appends each one the
+/// action does not already add as an addPerk effect, at most 8 effects).
+/// Without a weapon nothing is hung (0x4f95d0 case 7 walks for one).
+pub fn weapon_perks(items: &[Item]) -> Vec<&str> {
+    if !items.iter().any(|i| matches!(i, Item::Weapon(_))) {
+        return Vec::new();
+    }
+    items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Enchant { kind: ENCHANT_ATTACK, perk, .. } => Some(perk.as_str()),
+            _ => None,
+        })
+        .take(5)
+        .collect()
 }
 
 impl Item {
@@ -257,7 +403,7 @@ impl Item {
         match self {
             Item::Weapon(n) => d.weapon(n).map_or(zero, |w| w.params),
             Item::Armour { class, grade } => d.armour(class, *grade).map_or(zero, |a| a.params),
-            Item::Bottle { .. } => zero,
+            Item::Bottle { .. } | Item::Artefact { .. } | Item::Elixir { .. } | Item::Enchant { .. } => zero,
         }
     }
 }
@@ -350,13 +496,15 @@ pub fn equip(items: &mut Vec<Item>, new: Item) {
             if let Some(i) = items.iter().position(|x| matches!(x, Item::Weapon(_))) {
                 items.remove(i);
             }
+            // 0x580e30: every enchant that is not static leaves with it.
+            items.retain(|x| !matches!(x, Item::Enchant { kind, .. } if *kind != ENCHANT_STATIC));
         }
         Item::Armour { .. } => {
             if let Some(i) = items.iter().position(|x| matches!(x, Item::Armour { .. })) {
                 items.remove(i);
             }
         }
-        Item::Bottle { .. } => {}
+        Item::Bottle { .. } | Item::Artefact { .. } | Item::Elixir { .. } | Item::Enchant { .. } => {}
     }
     items.push(new);
 }

@@ -967,7 +967,7 @@ fn install_hero_buys_a_better_sword() {
     assert_eq!(w.purchase_offer(hero, s), None, "nothing researched yet");
     w.invent(k, "swords_1");
     let (item, price) = w.purchase_offer(hero, s).expect("a sword to buy");
-    assert_eq!(item, Item::Weapon("hero_warrior_sword_02".into()));
+    assert_eq!(item, super::items::Purchase::Item(Item::Weapon("hero_warrior_sword_02".into())));
     let sword = w.defs.decour.weapon("hero_warrior_sword_02").unwrap().clone();
     assert_eq!(price, sword.cost);
     let (shop_gold, dps) = (w.ents[&s].gold, w.ents[&hero].fighter.rpg.as_ref().unwrap().cache.dps[0]);
@@ -1544,7 +1544,8 @@ fn install_dead_hero_is_resurrected() {
     assert_eq!(b.dead_heroes(k).len(), 1);
     let _ = w.kingdoms.list[k].add(Treasure::Money, 10_000.0);
     let gold = w.treasury(Some(k));
-    let cmds = crate::game::building_commands(&w, "GraveyardResurrectAction", gy);
+    // The graveyard window's first row (sorted by price) and its button.
+    let cmds: Vec<Command> = w.cheapest_dead(k).into_iter().map(|(h, _)| Command::Resurrect { graveyard: gy, hero: h, kingdom: k as u8 }).collect();
     assert_eq!(cmds, vec![Command::Resurrect { graveyard: gy, hero, kingdom: k as u8 }]);
     w.command(&cmds[0]);
     let e = &w.ents[&hero];
@@ -1595,7 +1596,8 @@ fn install_tavern_party() {
     assert_eq!(registered, heroes.len(), "the heroes registered with the casting");
     assert_eq!(w.party_candidates(tavern).len(), heroes.len(), "the heroes came within the gather radius");
     let gold = w.treasury(Some(k));
-    for c in crate::game::building_commands(&w, "GatherPartyAction", tavern) {
+    // The party window's Rnd and Ok.
+    for c in [Command::RandomFillParty { tavern }, Command::ApproveParty { tavern, ok: true }] {
         w.command(&c);
     }
     assert_eq!(w.treasury(Some(k)), gold - 500.0, "the party cost m2PartyGatherCost");
@@ -1613,7 +1615,7 @@ fn install_tavern_party() {
     assert!(!w.builder(tavern).unwrap().casting);
     // The same seed makes the same party.
     let (mut w2, t2, _) = run(9).unwrap();
-    for c in crate::game::building_commands(&w2, "GatherPartyAction", t2) {
+    for c in [Command::RandomFillParty { tavern: t2 }, Command::ApproveParty { tavern: t2, ok: true }] {
         w2.command(&c);
     }
     assert_eq!(w2.heroes.parties[0].slots, p.slots);
@@ -1678,7 +1680,8 @@ fn install_hall_of_lords() {
     assert_eq!(offers, vec![("single_01".to_owned(), hire * 3.0)], "a level-5 lord costs 3 hire prices");
     assert!(n.can_summon(hall));
     let gold = n.treasury(Some(k));
-    let cmds = crate::game::building_commands(&n, "HallOfLordsOpenLordListAction", hall);
+    // The lords window's first affordable row and its button.
+    let cmds: Vec<Command> = n.lord_offers(k).into_iter().find(|(_, p)| *p <= gold).map(|(mission, _)| Command::SummonLord { hall, mission }).into_iter().collect();
     assert_eq!(cmds, vec![Command::SummonLord { hall, mission: "single_01".into() }]);
     n.command(&cmds[0]);
     let lord = n.ents.values().find(|e| n.lord_id(e.id) == Some("single_01")).map(|e| e.id).expect("the lord came");
@@ -1755,4 +1758,129 @@ fn install_single_01_ogre_replay() {
     assert!((started - order).abs() <= 2_000, "the ogre leaves at the waypoint order");
     assert!((launched - mage).abs() <= 2_500, "the ogre reaches the mage in time");
     assert!(errs.len() > 100 && mean < 3.0 && worst < 6.0, "the ogre's path");
+}
+
+/// Artefacts, elixirs and enchants are perk carriers (gameplay.md 7.5.7):
+/// an artefact's perk is on while it is carried (Activate 0x64d380,
+/// Deactivate 0x64d400), an elixir is drunk once (Use 0x64e0e0: the perk,
+/// then the bottle leaves; not while its perk runs), an attack enchant on
+/// the worn weapon adds its perk to harm hits (0x4a2010) and leaves with
+/// the weapon. Saved and loaded intact.
+#[test]
+fn install_perk_items() {
+    use m2_game::items::{weapon_perks, Item};
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let pos = V2::new(w.ents[&castle].pos.x + 12.0, w.ents[&castle].pos.y);
+    let hero = w.spawn_unit_at("hero_warrior", pos, Some(k), None).expect("a warrior");
+    let db = w.defs.perk_items.clone();
+    let has = |w: &World, p: &str| w.ents[&hero].fighter.perks.list.iter().any(|a| a.name.eq_ignore_ascii_case(p));
+
+    let art = db.item("artefact_of_protection").expect("artefact_of_protection");
+    let Item::Artefact { perk, .. } = &art else { panic!("{art:?}") };
+    let perk = perk.clone();
+    w.give_item(hero, art);
+    assert!(has(&w, &perk));
+    assert!(w.remove_item_named(hero, "artefact_of_protection"));
+    assert!(!has(&w, &perk));
+
+    let (name, kind, eperk) = db.elixirs.iter().find(|e| e.1 == 1).cloned().expect("a strength elixir");
+    w.give_item(hero, Item::Elixir { name: name.clone(), kind, perk: eperk.clone() });
+    w.give_item(hero, Item::Elixir { name, kind, perk: eperk.clone() });
+    assert!(!w.use_elixir(hero, &[0, 2]), "no elixir of those types");
+    assert!(w.use_elixir(hero, &[kind]));
+    assert!(has(&w, &eperk));
+    assert!(!w.use_elixir(hero, &[kind]), "its perk still runs");
+    assert_eq!(w.ents[&hero].fighter.items.iter().filter(|i| matches!(i, Item::Elixir { .. })).count(), 1);
+
+    let ench = db.item("enchant_weapon_poison").expect("enchant_weapon_poison");
+    w.give_item(hero, ench);
+    let wp: Vec<String> = weapon_perks(&w.ents[&hero].fighter.items).into_iter().map(str::to_owned).collect();
+    assert_eq!(wp, vec!["perk_enchant_weapon_poison".to_string()]);
+    let stat = db.item("enchant_weapon_attack").expect("enchant_weapon_attack");
+    let Item::Enchant { perk: sp, .. } = &stat else { panic!() };
+    let sp = sp.clone();
+    w.give_item(hero, stat);
+    assert!(has(&w, &sp), "a static enchant is a carried perk");
+
+    let saved = w.state().expect("save");
+    let b = World::restore(w.vfs.clone(), 0.0, &saved).expect("load");
+    assert_eq!(b.ents[&hero].fighter.items, w.ents[&hero].fighter.items);
+    assert_eq!(b.state().unwrap(), saved);
+
+    // A new weapon drops the attack enchant (0x414330 / equip), not the
+    // static one.
+    w.give_item(hero, Item::Weapon("hero_warrior_sword_02".into()));
+    assert!(weapon_perks(&w.ents[&hero].fighter.items).is_empty());
+    assert!(w.ents[&hero].fighter.items.iter().any(|i| matches!(i, Item::Enchant { name, .. } if name == "enchant_weapon_attack")));
+}
+
+/// `.splash_hit` (SplashHitProperty 0x566530): skeletons splash
+/// `skeleton_splash`, ghosts nothing, others the default blood.
+#[test]
+fn install_hit_splash_per_def() {
+    let Some(mut w) = single_01(1) else { return };
+    let vfs = w.vfs.clone();
+    let mut d = |n: &str| w.defs.get(&vfs, n).map(|d| d.splash.clone());
+    assert_eq!(d("undead_skeleton"), Some(("skeleton_splash".into(), "chest_fx_point".into())));
+    assert_eq!(d("undead_ghost").map(|s| s.0), Some(String::new()));
+    assert_eq!(d("hero_warrior").map(|s| s.0), Some("blood_splash".into()));
+}
+
+/// A caravan (0x4e8d70) gets the caravans.set money for its distance to
+/// the first own market, else the castle, then pays it at the door
+/// (PayDuty is_die) and is gone; the castle's machine feeds the treasury.
+#[test]
+fn install_caravan_pays_its_distance_money() {
+    let Some(mut w) = single_01(4) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let cpos = w.ents[&castle].pos;
+    let at = free_spot(&mut w, "market", cpos).unwrap_or(cpos);
+    let Some(c) = w.spawn_unit_at("mks_caravan", at, Some(k), None) else { return };
+    let d = {
+        let p = w.ents[&c].pos;
+        (((cpos.x - p.x) as f64).powi(2) + ((cpos.y - p.y) as f64).powi(2)).sqrt() as f32
+    };
+    let want = m2_game::behaviour::data::caravan_income(&w.heroes.c.caravans, d);
+    assert!(want > 0.0, "{d}");
+    let g0 = w.ents[&c].gold;
+    assert_eq!(w.caravan_income(c), want);
+    assert_eq!(w.ents[&c].gold, g0 + want);
+    let before = w.treasury(Some(k));
+    for _ in 0..(120_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        if !w.ents.get(&c).is_some_and(|e| e.alive) {
+            break;
+        }
+    }
+    assert!(!w.ents.get(&c).is_some_and(|e| e.alive), "the caravan paid and left");
+    assert!(w.treasury(Some(k)) >= before + g0 + want - 1e-3, "{} -> {}", before, w.treasury(Some(k)));
+}
+
+/// Random chests (0x414dc0) now give elixirs (0x414050), artefacts
+/// (0x414880) and better weapons (0x414330) besides armour and potions.
+#[test]
+fn install_chests_give_elixirs_artefacts_and_weapons() {
+    use m2_game::items::Item;
+    let Some(mut w) = single_01(5) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let pos = w.ents[&castle].pos;
+    let (mut el, mut ar, mut wp) = (0, 0, 0);
+    for _ in 0..60 {
+        let hero = w.spawn_unit_at("hero_warrior", pos, Some(k), None).expect("a warrior");
+        let items0 = w.ents[&hero].fighter.items.clone();
+        w.pick_up(hero, 0);
+        let items = &w.ents[&hero].fighter.items;
+        el += items.iter().filter(|i| matches!(i, Item::Elixir { .. })).count();
+        ar += items.iter().filter(|i| matches!(i, Item::Artefact { .. })).count();
+        wp += items.iter().filter(|i| matches!(i, Item::Weapon(_)) && !items0.contains(i)).count();
+        w.ents.remove(&hero);
+    }
+    assert!(el > 0 && ar > 0 && wp > 0, "elixirs {el}, artefacts {ar}, weapons {wp}");
 }

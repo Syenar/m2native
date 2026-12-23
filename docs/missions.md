@@ -204,8 +204,11 @@ zone; fx spawn is presentation only), `Set spawn prog`, `Set rnd spawn prog`,
 * `Experience {count}`: LevelExt::AddXP with level-ups (0x56a460) [O].
 * `Unit perk` add / remove (0x66dfc0 / 0x66d9f0), `Unit action` add / remove
   (0x70d110 / 0x70c900; a def action is switched on or off, others are kept
-  aside), `Unit artefact` / `Unit elixir` (kept per entity: the port's item
-  model has no artefacts or elixirs yet) [O].
+  aside), `Unit artefact` / `Unit elixir`: add makes the item by name and puts it
+  in the inventory (an artefact is activated: its perk is on, 0x47c530);
+  `Mode remove` takes the first of that name out (0x47c5a0, an artefact's
+  perk goes with it) [O]. Names the port cannot resolve stay in the
+  per-entity list.
 * `Health lock {Mode lock/unlock}`: Health +0x2d; a locked health ignores
   every change (also every health while a cut-scene plays,
   m2GlobalHealthLock) [O].
