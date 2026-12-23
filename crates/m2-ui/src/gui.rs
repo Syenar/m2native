@@ -533,7 +533,15 @@ impl Gui {
                 wrap: c.props.bool("word_wrap"),
                 underline: c.props.bool("underline"),
             };
-            self.draw_text(vfs, &shown, &font, color, c.client, &opts, clip, list);
+            // A ScrollText shows its text inside its own rectangle, moved
+            // up by `current_slider_pos` [I].
+            let (tr, tclip) = if kind == "SCROLLTEXT" {
+                let r = c.client;
+                (Rect { y: r.y - c.props.int("current_slider_pos"), h: r.h + c.props.int("current_slider_pos"), ..r }, clip.intersect(&r))
+            } else {
+                (c.client, clip)
+            };
+            self.draw_text(vfs, &shown, &font, color, tr, &opts, tclip, list);
         }
         let inner = if c.props.bool("clip") { clip.intersect(&c.client) } else { clip };
         for (i, child) in c.children.iter().enumerate() {

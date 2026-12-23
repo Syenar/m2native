@@ -563,6 +563,10 @@ impl Menu {
                 }
             }
             ("BackToMainMenuAction", _) => self.go(gui, vfs, "MENU_MAIN"),
+            // Credits (0x62abe0 opens CREDITS; but_close is
+            // CreditsWindow_Cancel back to the main menu).
+            ("OpenCreditsWindowAction", _) => self.go(gui, vfs, "CREDITS"),
+            ("CreditsWindow_Cancel", _) => self.go(gui, vfs, "MENU_MAIN"),
             ("CloseWindow", _) if self.dlg.kind == Kind::Plain => self.go(gui, vfs, "MENU_MAIN"),
             (_, c) if c.eq_ignore_ascii_case("but_back") && self.dlg.kind == Kind::Plain => self.go(gui, vfs, "MENU_MAIN"),
             _ => {}
@@ -634,6 +638,10 @@ mod tests {
         let (evs, _) = click(&mut m, &mut gui, &vfs, "but_back");
         assert!(m.dlg.name().eq_ignore_ascii_case("MENU_SINGLE"), "{evs:?}");
         click(&mut m, &mut gui, &vfs, "but_back");
+        assert!(m.dlg.name().eq_ignore_ascii_case("MENU_MAIN"));
+        click(&mut m, &mut gui, &vfs, "but_credits");
+        assert!(m.dlg.name().eq_ignore_ascii_case("CREDITS"), "{}", m.dlg.name());
+        click(&mut m, &mut gui, &vfs, "but_close");
         assert!(m.dlg.name().eq_ignore_ascii_case("MENU_MAIN"));
         let (_, acts) = click(&mut m, &mut gui, &vfs, "but_exit");
         assert_eq!(acts, [MenuAction::Exit]);
