@@ -43,6 +43,14 @@ pub struct Extra<'a> {
     pub sshot: Vec<u8>,
 }
 
+/// The parts of a building put up in play.
+struct Parts {
+    places: Vec<(String, String)>,
+    unlinked: Vec<String>,
+    stamp: Option<String>,
+    scale: f32,
+}
+
 /// Trade orders the mission layer wrote, for the state layer's
 /// `production_manager`.
 #[derive(Default)]
@@ -386,16 +394,43 @@ impl World {
         }
         let last_ent = tree.nodes.iter().filter(|n| n.head == "entity").map(|n| n.end + 1).max().unwrap_or(src.len());
         let last_ext = tree.nodes.iter().filter(|n| n.head == "extenders").map(|n| n.end + 1).max().unwrap_or(src.len());
-        let mut buildings = 0;
+        // Ids for the parts of new buildings: above every id in use.
+        let mut next = tree.nodes.iter().filter(|n| n.head == "entity").filter_map(|n| n.int(1)).max().unwrap_or(0).max(self.ents.keys().copied().max().unwrap_or(0) as i64) + 1;
+        let last_link = tree.nodes.iter().filter(|n| n.head == "link").map(|n| n.end + 1).max().unwrap_or(last_ent);
+        let mut no_parts = 0;
         for e in &added {
-            ed.insert(last_ent, format!("\r\n{}", self.entity_text(e)));
+            let parts = if e.kind == Kind::Building { self.building_parts(e) } else { None };
+            let mut root = self.entity_text(e);
+            if let Some(p) = &parts {
+                if !p.unlinked.is_empty() {
+                    let st: String = p.unlinked.iter().map(|d| format!("\t\t{{state {} {{unlinked}}}}\r\n", q(d))).collect();
+                    root.insert_str(root.len() - 1, &format!("\t{{\"placer\"\r\n{st}\t}}\r\n"));
+                }
+            }
+            ed.insert(last_ent, format!("\r\n{root}"));
             ed.insert(last_ext, format!("\r\n{}", self.extenders_text(e)));
-            if e.kind == Kind::Building {
-                buildings += 1;
+            match parts {
+                Some(p) => {
+                    let deg = e.fwd.y.atan2(e.fwd.x).to_degrees();
+                    if let Some(stamp) = &p.stamp {
+                        ed.insert(last_ent, format!("\r\n{{entity {} {}\r\n\t{{position {} {}}}\r\n\t{{xform zl {} scale {}}}\r\n}}", q(stamp), hex(next as Id), fmt_f(e.pos.x as f64), fmt_f(e.pos.y as f64), fmt_f(deg as f64), fmt_f(p.scale as f64)));
+                        next += 1;
+                    }
+                    for (dummy, name) in &p.places {
+                        ed.insert(last_ent, format!("\r\n{{entity {} {}\r\n}}", q(name), hex(next as Id)));
+                        ed.insert(last_link, format!("\r\n{{link {} {{{} {}}}}}", hex(next as Id), hex(e.id), q(dummy)));
+                        next += 1;
+                    }
+                }
+                None if e.kind == Kind::Building => no_parts += 1,
+                None => {}
             }
         }
-        if buildings > 0 {
-            notes.push(format!("{buildings} buildings put up in play are written as their root entity only (the game adds a prototype's parts itself [U])"));
+        if next > 0xffff {
+            notes.push("entity ids ran past 0xffff: the save is not valid".into());
+        }
+        if no_parts > 0 {
+            notes.push(format!("{no_parts} buildings put up in play have no part list in their .def: written as their root entity only"));
         }
 
         // Kingdoms, the day counter, quests.
@@ -505,6 +540,45 @@ impl World {
 
     fn kingdom_name(&self, e: &super::Ent) -> Option<&str> {
         e.kingdom.and_then(|k| self.kingdoms.list.get(k)).map(|k| k.name.as_str())
+    }
+
+    /// A building's parts as its `.def` places them (`"structure" {place
+    /// DUMMY NAME}`, the placer extender), its ground stamp (`building
+    /// {stamp}`) and scale (`xform scale`). The last place of a built
+    /// building (the scaffold) is not there.
+    fn building_parts(&self, e: &super::Ent) -> Option<Parts> {
+        let path = self.defs.path(&e.def.name)?;
+        let doc = m2_sdl::parse(&self.vfs.read(path).ok()?).ok()?;
+        let root = doc.nodes().find(|n| n.name == "entity")?;
+        let find = |n: &str| root.children().find(|c| c.name.eq_ignore_ascii_case(n));
+        let st = find("structure")?;
+        let mut places: Vec<(String, String)> = st
+            .children()
+            .filter(|c| c.name == "place")
+            .filter_map(|c| Some((c.value(0)?.as_str()?.to_owned(), c.value(1)?.as_str()?.to_owned())))
+            .collect();
+        // Scaffolds of the levels built are taken away (placer `state
+        // DUMMY {unlinked}`); the parts of every level stay [S: a level-1
+        // warrior guild of the game: l0 and l1 scaffolds unlinked, 219
+        // parts linked].
+        let level = e.upgrade.unwrap_or(0);
+        let gone = |name: &str| -> bool {
+            if e.in_build || !name.contains("scaffold") {
+                return false;
+            }
+            let l = name.split('_').find_map(|p| p.strip_prefix('l').and_then(|n| n.parse::<i64>().ok())).unwrap_or(0);
+            l <= level
+        };
+        let unlinked: Vec<String> = places.iter().filter(|p| gone(&p.1)).map(|p| p.0.clone()).collect();
+        places.retain(|p| !gone(&p.1));
+        let stamp = find("building").and_then(|b| b.child("stamp")).and_then(|s| s.value(0)).and_then(|v| v.as_str()).map(str::to_owned);
+        let scale = find("xform")
+            .map(|x| {
+                let v: Vec<&m2_sdl::Value> = x.values().collect();
+                v.windows(2).find(|w| w[0].as_str() == Some("scale")).and_then(|w| w[1].as_f64()).unwrap_or(1.0) as f32
+            })
+            .unwrap_or(1.0);
+        Some(Parts { places, unlinked, stamp, scale })
     }
 
     fn entity_text(&self, e: &super::Ent) -> String {
@@ -929,9 +1003,23 @@ pub fn sshot_of(w: &World) -> Vec<u8> {
     write(&rgba)
 }
 
+/// The thumbnail from a rendered frame: the middle square, scaled to
+/// 256 x 256 (the game's grab of its screen, 0x613740).
+pub fn sshot_of_frame(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
+    use m2_origsave::sshot::{resize, write};
+    let side = w.min(h);
+    let (x0, y0) = ((w - side) / 2, (h - side) / 2);
+    let mut sq = Vec::with_capacity(side * side * 4);
+    for y in 0..side {
+        let r = ((y0 + y) * w + x0) * 4;
+        sq.extend_from_slice(&px[r..r + side * 4]);
+    }
+    write(&resize(side, side, &sq))
+}
+
 /// `m2 --headless [--map NAME | --orig-load DIR] --ticks N --orig-save OUT`:
 /// play a world without a screen and write it as an original save.
-pub fn headless(vfs: std::sync::Arc<m2_vfs::Vfs>, map: Option<&str>, load: Option<&std::path::Path>, ticks: u32, seed: u32, out: &std::path::Path) -> anyhow::Result<()> {
+pub fn headless(vfs: std::sync::Arc<m2_vfs::Vfs>, map: Option<&str>, load: Option<&std::path::Path>, ticks: u32, seed: u32, out: &std::path::Path, build: Option<&str>) -> anyhow::Result<()> {
     let key = crate::game::orig_key(&vfs)?;
     let water_of = |dir: &str| -> anyhow::Result<f32> {
         Ok(m2_render::load(&vfs, dir, None, &m2_render::LoadOptions { sky: false, real_reflection: false, fog: false, grass: false, ..Default::default() })?.water_altitude)
@@ -955,6 +1043,22 @@ pub fn headless(vfs: std::sync::Arc<m2_vfs::Vfs>, map: Option<&str>, load: Optio
     };
     if w.stats.kingdoms.len() < w.kingdoms.list.len() {
         w.stats.kingdoms.resize(w.kingdoms.list.len(), crate::stats::KingdomStats { days: 1, ..Default::default() });
+    }
+    // `--build RAW`: the player buys this building next to the castle
+    // first (a free spot on rings around it), so the save holds a building
+    // put up in play.
+    if let Some(raw) = build {
+        let castle = w.ents.values().find(|e| e.kingdom == w.player && e.has_class("castle")).map(|e| e.id);
+        if let Some(c) = castle {
+            let cpos = w.ents[&c].pos;
+            let spot = (3..40).flat_map(|ring| (0..16).map(move |k| (ring, k))).find_map(|(ring, k)| {
+                let a = k as f32 * std::f32::consts::TAU / 16.0;
+                let q = m2_sim::loco::V2::new(cpos.x + a.cos() * ring as f32 * 2.0, cpos.y + a.sin() * ring as f32 * 2.0);
+                w.can_place(raw, q).then_some(q)
+            });
+            let built = spot.and_then(|q| w.build(c, raw, q, m2_sim::loco::V2::new(1.0, 0.0)));
+            eprintln!("build {raw}: {built:?} at {spot:?}");
+        }
     }
     for _ in 0..ticks {
         w.quant(super::TICK_MS);

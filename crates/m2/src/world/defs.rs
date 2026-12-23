@@ -214,6 +214,11 @@ impl Defs {
         }
     }
 
+    /// The `.def` file of an entity type.
+    pub fn path(&self, name: &str) -> Option<&str> {
+        self.index.path(&name.to_ascii_lowercase())
+    }
+
     pub fn get(&mut self, vfs: &Vfs, name: &str) -> Option<Rc<DefData>> {
         let key = name.to_ascii_lowercase();
         if let Some(d) = self.cache.get(&key) {
