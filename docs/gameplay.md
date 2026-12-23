@@ -2206,7 +2206,7 @@ Tags: [O] observed in decompile/asm (address given),
   entity; explore: random point. Random point 0x6725f0: two draws, `x = trunc((u1-0.5)*trunc(W))`,
   `y = trunc((u2-0.5)*trunc(H))`, centred on 0 (not on the clipper centre).
 - [O] Spell 0x6745c0: draw over the local kingdom's spells; unit target, or two more draws for an area
-  spell. [U] the meaning of relation codes 1 and 3 beyond "3 = own" [I].
+  spell. Relation codes [O]: the relation enum is read by 0x556760: `neutral` 0, `enemy` 1, `ally` 2, `same` 3 (MCP procedure_pseudo_code ev_710548070539691e5dffeeb6fdb627193ee9984f87dc906f0bbc8690a5c38200).
 - The KingdomAI setting defaults above are [O]: they are set by static initialisers
   outside any Ghidra procedure, and match `consts::SETTINGS` (read from the initialiser stores, §1,
   ev_bd90a37a2b6aacbb872f8d62f80f54922f6ae81d4391223110d1446280e20d2b).

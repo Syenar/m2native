@@ -669,7 +669,7 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
 - Profile assignment needs `hasNetwork`. At a count of 8 the warning `Too many profiles` fires and the loop stops; a 9th or later profile keeps slot -1, which means the grid fallback.
 - Blocks are `g_pnetGridSize` = 10 m.
 - **`Build`** (0x100faee0), per block:
-  1. **Segments:** a copy of the block's edges of **all** obstacles. Geometry obstacles (`!unit && min cost >= INF`) only **clip** the others (0x100f40a0; [I] removes the part inside).
+  1. **Segments:** a copy of the block's edges of **all** obstacles. Geometry obstacles (`!unit && min cost >= INF`) only **clip** the others (0x100f40a0; [R] removes the part inside: REA CLI procedure-references on scene.dll ev_203f594aff53939f13cb9632cb0dc82791379b462d31710decb340464accb363 gives the body 0x100f40a0..0x100f47ad and the one caller 0x100f8bc0, and `m2_sim::pnet` `clip_outside` keeps the outside pieces and rebuilds the recorded networks exactly (`oracle_pnet`)).
   2. **BSP** (0x100ffb10):
      - With more than 7 segments, try 4 random candidates from the **global** LCG; otherwise try all.
      - Score = `|neg - pos| + 2*splits`, strict <. `pick` starts at absolute index 0.
@@ -690,7 +690,7 @@ Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, 
   - Leaves get node ids in tree-node order, the negative child before the positive one.
   - Internal portals (0x100f8780) run from the last tree node to the first. Each splitting line is extended 1.5 blocks either side of the block centre (0x100f48e0), clipped to the block square (0x100f3ff0) and to the node's own region by walking up its parents (0x100f47c0), split down both subtrees into leaf intervals (0x100ff6c0), sorted by start with MSVC `std::sort`, and swept.
   - Border portals (0x100f8510) use the right and top block edges against the neighbour's tree.
-- [I] 0x3305 is sent inside `InsideQuantPush(true)`, so the BSP consumes the **synced** RNG. The node layout therefore depends on the RNG state at load, and later random sequences depend on map geometry.
+- [R] 0x3305 is sent inside `InsideQuantPush(true)`, so the BSP consumes the **synced** RNG: 0x100ffb10 reads the import slot 0x10119534 at 0x100ffb64 (REA CLI procedure-references ev_564694c356117091fdd67d0a201477030d6883b0ed76f3cf380a1417b326888b), which scene-decomp names `randomizer_exref` (gembase `xRnd::randomizer`), and steps its LCG `s*0x7ff8a3ed+0x2aa01d31`; `oracle_pnet`, seeded from the recorded randomizer state, rebuilds the recorded networks exactly. The node layout therefore depends on the RNG state at load, and later random sequences depend on map geometry.
 
 ### 3.5 Dynamic updates [O]
 
@@ -1150,7 +1150,7 @@ rogue), rats, greater rats, ratmen, skeletons, guards and buildings:
 - [U] Mana use by actions (actions with a mana cost are not chosen in the port).
 - [unconfirmed] The ruin's look for its 6 s (section 4.8a); the port shows the fallen pieces.
 
-- [U] Relation codes 2 vs 3.
+- [O] Relation codes 2 vs 3: the relation enum is read by 0x556760: `neutral` 0, `enemy` 1, `ally` 2, `same` 3 (MCP procedure_pseudo_code ev_710548070539691e5dffeeb6fdb627193ee9984f87dc906f0bbc8690a5c38200). 2 is an allied kingdom, 3 the same kingdom.
 - [U] The `speed` effect's second stat.
 - [U] The spell damage path (outside UnitAction).
 - [U] Mana regeneration.
