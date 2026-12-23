@@ -241,6 +241,11 @@ pub struct Renderer {
     bloom: Option<crate::post::Bloom>,
     /// The video options' bloom amount (0.14); 0 turns bloom off.
     pub bloom_amount: f32,
+    glow: Option<crate::post::Glow>,
+    /// The video option `glow` (0 turns the pass off).
+    pub glow_amount: f32,
+    frame_glow: wgpu::Buffer,
+    bind_glow: wgpu::BindGroup,
     /// Frame constants that come from the scene.
     pub env: crate::env::Environment,
     pub haze_rect: Option<[f32; 4]>,
@@ -479,6 +484,7 @@ impl Renderer {
         let frame_size = std::mem::size_of::<FrameU>() as u64;
         let frame_main = buffer(&device, frame_size, wgpu::BufferUsages::UNIFORM);
         let frame_refl = buffer(&device, frame_size, wgpu::BufferUsages::UNIFORM);
+        let frame_glow = buffer(&device, frame_size, wgpu::BufferUsages::UNIFORM);
         let global_env = scene.global_env.unwrap_or(white_cube);
         let has_water_refl = scene.draws.iter().any(|d| d.material.flags & flags::REAL_REFL != 0);
         let reflection = has_water_refl.then(|| {
@@ -551,6 +557,7 @@ impl Renderer {
         let scene_top = stat_bounds.iter().map(|b| b.1.z).fold(f32::MIN, f32::max);
         let bind_main = frame_bind(&frame_main, reflection.as_ref().map_or(&black_view, |r| &r.0));
         let bind_refl = frame_bind(&frame_refl, &black_view);
+        let bind_glow = frame_bind(&frame_glow, &black_view);
         let geometry = |v: &[Vertex], i: &[u32]| {
             let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
@@ -621,6 +628,10 @@ impl Renderer {
             depth: None,
             bloom: None,
             bloom_amount: crate::post::BLOOM_AMOUNT,
+            glow: None,
+            glow_amount: crate::post::GLOW_AMOUNT,
+            frame_glow,
+            bind_glow,
             env: scene.env.clone(),
             haze_rect: scene.haze_rect,
             water_altitude: scene.water_altitude,
@@ -1007,6 +1018,16 @@ impl Renderer {
             f |= flags::HAZE;
         }
         let phase = if m.period > 0.0 { (time / m.period).fract() } else { 0.0 };
+        // ePolyMesh::UVTransform with the UV animation's offsets: the
+        // translation of the texture transform (column 2, or 3 for
+        // position-generated coordinates).
+        let mut uv = m.uv;
+        if let Some(a) = &m.uv_anim {
+            let o = a.offset(time);
+            let c = if m.flags & flags::UV_POS != 0 { 3 } else { 2 };
+            uv[0][c] += o[0];
+            uv[1][c] += o[1];
+        }
         DrawU {
             // w: SMOOTH caster bias (ground and opaque-biased layers, sm.hlsl).
             mode: [m.kind as u32, f, m.alpharef as u32, matches!(d.layer, Layer::Ground | Layer::EntityOpaqueBiased) as u32],
@@ -1014,8 +1035,8 @@ impl Renderer {
             tfactor: m.tfactor,
             color: m.color,
             params: m.params,
-            uv_x: m.uv[0],
-            uv_y: m.uv[1],
+            uv_x: uv[0],
+            uv_y: uv[1],
             misc: [-d.layer.bias() / 65535.0, phase, m.opacity, 0.0],
             pad: [0.0; 32],
         }
@@ -1042,6 +1063,10 @@ impl Renderer {
         let refl_u = self.frame_constants(refl_vp, vp, v, Some(self.water_altitude), shadow.as_ref());
         self.queue.write_buffer(&self.frame_main, 0, bytemuck::bytes_of(&main_u));
         self.queue.write_buffer(&self.frame_refl, 0, bytemuck::bytes_of(&refl_u));
+        // The glow pass (0x1004c4f0): no haze, the sun's intensity zeroed.
+        let mut glow_u = main_u;
+        glow_u.clip[3] = 1.0;
+        self.queue.write_buffer(&self.frame_glow, 0, bytemuck::bytes_of(&glow_u));
 
         // Uniform slots: static draws first, then dynamic ones.
         let n = (self.stat.draws.len() + self.dynamic.draws.len()) as u64;
@@ -1189,6 +1214,51 @@ impl Renderer {
                 pass.set_bind_group(2, &self.draw_bind, &[(slot * DRAW_STRIDE) as u32]);
                 pass.draw_indexed(gd.draw.first_index..gd.draw.first_index + gd.draw.index_count, 0, 0..1);
             }
+        }
+        // Glow: the luminosity_glow draws again into a black target with
+        // the scene's depth, then the glow passes add them to the frame.
+        let glows: Vec<(bool, usize)> = order.iter().filter(|o| { let g = if o.2 { &self.dynamic } else { &self.stat }; g.draws[o.3].draw.material.glow }).map(|o| (o.2, o.3)).collect();
+        if self.glow_amount > 0.0 && !glows.is_empty() {
+            if self.glow.as_ref().is_none_or(|g| g.width != w || g.height != h || g.format != format || g.amount != self.glow_amount) {
+                self.glow = Some(crate::post::Glow::new(&self.device, w, h, format, self.glow_amount));
+            }
+            let glow = self.glow.as_ref().unwrap();
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("glow draws"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: glow.target(),
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth.as_ref().unwrap().0,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &self.bind_glow, &[]);
+                let mut bound: Option<bool> = None;
+                for &(dynamic, i) in &glows {
+                    let g = if dynamic { &self.dynamic } else { &self.stat };
+                    let gd = &g.draws[i];
+                    if bound != Some(dynamic) {
+                        pass.set_vertex_buffer(0, g.vbuf.slice(..));
+                        pass.set_index_buffer(g.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        bound = Some(dynamic);
+                    }
+                    let slot = if dynamic { ns + i } else { i } as u64;
+                    pass.set_pipeline(&self.pipelines[&Self::key(&gd.draw, false, format)]);
+                    pass.set_bind_group(1, &self.materials[&gd.bind], &[]);
+                    pass.set_bind_group(2, &self.draw_bind, &[(slot * DRAW_STRIDE) as u32]);
+                    pass.draw_indexed(gd.draw.first_index..gd.draw.first_index + gd.draw.index_count, 0, 0..1);
+                }
+            }
+            glow.encode(&mut enc, bloom.map_or(target_view, |b| b.frame()));
         }
         if let Some(b) = bloom {
             b.encode(&mut enc, target_view);

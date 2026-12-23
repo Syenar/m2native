@@ -76,3 +76,33 @@ fn mp_01_loads_with_water_sky_and_environment() {
     assert!((castle.x - 114.9).abs() < 0.01 && (castle.y + 119.42).abs() < 0.01);
     assert!(door.is_some());
 }
+
+/// Materials the glow pass draws (`luminosity_glow`) and defs with UV
+/// animations that move (`shiftu`/`shiftv` in `{animation {uv ..}}`,
+/// scene.dll bone_ani_uv.cpp 0x10025da0); the counts go to docs.
+#[test]
+fn glow_and_uv_scroll_users() {
+    let Some(vfs) = vfs() else { return };
+    let (mut glow, mut uv, mut shift) = (Vec::new(), Vec::new(), Vec::new());
+    for n in vfs.names() {
+        let l = n.to_ascii_lowercase();
+        let is_mat = l.ends_with(".material");
+        let is_def = l.ends_with(".def") || l.ends_with(".inc");
+        if !is_mat && !is_def {
+            continue;
+        }
+        let Ok(b) = vfs.read(n) else { continue };
+        let t = String::from_utf8_lossy(&b).to_ascii_lowercase();
+        if t.contains("luminosity_glow") {
+            glow.push(n.to_owned());
+        }
+        if is_def && t.contains("{uv ") {
+            uv.push(n.to_owned());
+            if t.contains("shiftu") || t.contains("shiftv") {
+                shift.push(n.to_owned());
+            }
+        }
+    }
+    eprintln!("luminosity_glow in {} files: {:?}", glow.len(), &glow[..glow.len().min(12)]);
+    eprintln!("uv animations in {} defs, {} with shiftu/shiftv: {:?}", uv.len(), shift.len(), &shift[..shift.len().min(12)]);
+}

@@ -50,3 +50,35 @@ fn fs_blur(i: VOut) -> @location(0) vec4<f32> {
 fn fs_bloom(i: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(textureSample(src, samp, i.uv).rgb, p.amount.x);
 }
+
+// glow.hlsl DownscalePS: the max of the centre and four half-texel taps
+// (halfPixelPS of the source), as the glow is scaled down.
+@fragment
+fn fs_glow_down(i: VOut) -> @location(0) vec4<f32> {
+    var c = textureSample(src, samp, i.uv);
+    c = max(c, textureSample(src, samp, i.uv + vec2<f32>(-p.texel.x, 0.0)));
+    c = max(c, textureSample(src, samp, i.uv + vec2<f32>(0.0, -p.texel.y)));
+    c = max(c, textureSample(src, samp, i.uv + vec2<f32>(p.texel.x, 0.0)));
+    c = max(c, textureSample(src, samp, i.uv + vec2<f32>(0.0, p.texel.y)));
+    return c;
+}
+
+// glow.hlsl ThickenPS: the max over a 4x4 grid of taps 3 half texels
+// apart, from -2 to 1.
+@fragment
+fn fs_glow_thicken(i: VOut) -> @location(0) vec4<f32> {
+    var c = vec4<f32>(0.0);
+    for (var x = 0; x < 4; x = x + 1) {
+        for (var y = 0; y < 4; y = y + 1) {
+            let o = p.texel * 3.0 * vec2<f32>(-2.0 + f32(x), -2.0 + f32(y));
+            c = max(c, textureSample(src, samp, i.uv + o));
+        }
+    }
+    return c;
+}
+
+// glow.hlsl PS on PC: the glow times glowAmount, added ONE/ONE.
+@fragment
+fn fs_glow_add(i: VOut) -> @location(0) vec4<f32> {
+    return textureSample(src, samp, i.uv) * p.amount.x;
+}

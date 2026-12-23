@@ -186,3 +186,162 @@ impl Bloom {
         }
     }
 }
+
+/// `r_glowScale`: the glow blur works at 1/8 of the viewport [unconfirmed].
+pub const GLOW_SCALE: u32 = 8;
+/// The video options' glow amount (default_options.set: 0.5; PS c1 of the
+/// add, render.dll 0x100a654c).
+pub const GLOW_AMOUNT: f32 = 0.5;
+
+/// The glow post-process (render.dll 0x1004c4f0 draws, 0x1004c140 passes):
+/// the `luminosity_glow` draws go again into a target cleared to black,
+/// which is scaled down with glow.hlsl's DownscalePS (max of five taps),
+/// thickened (ThickenPS, max over 4x4), blurred horizontally and
+/// vertically (gauss_blur) and added ONE/ONE times the glow amount.
+pub struct Glow {
+    pub width: u32,
+    pub height: u32,
+    pub format: wgpu::TextureFormat,
+    pub amount: f32,
+    scene: wgpu::TextureView,
+    low: [wgpu::TextureView; 2],
+    down: wgpu::RenderPipeline,
+    thicken: wgpu::RenderPipeline,
+    blur: wgpu::RenderPipeline,
+    add: wgpu::RenderPipeline,
+    /// scene -> low0 (down), low0 -> low1 (thicken), low1 -> low0 (H),
+    /// low0 -> low1 (V), low1 added to the target.
+    binds: [wgpu::BindGroup; 5],
+}
+
+impl Glow {
+    pub fn new(device: &wgpu::Device, width: u32, height: u32, format: wgpu::TextureFormat, amount: f32) -> Glow {
+        let tex = |w: u32, h: u32, label: &str| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                })
+                .create_view(&Default::default())
+        };
+        let (lw, lh) = ((width / GLOW_SCALE).max(1), (height / GLOW_SCALE).max(1));
+        let scene = tex(width, height, "glow");
+        let low = [tex(lw, lh, "glow 0"), tex(lw, lh, "glow 1")];
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("glow"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("post.wgsl").into()),
+        });
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("glow"),
+            entries: &[
+                entry(0, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                entry(1, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                entry(2, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
+            ],
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("glow"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let pipe = |fs: &str, blend: Option<wgpu::BlendState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(fs),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::COLOR })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let one = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+        let down = pipe("fs_glow_down", None);
+        let thicken = pipe("fs_glow_thicken", None);
+        let blur = pipe("fs_blur", None);
+        let add = pipe("fs_glow_add", Some(wgpu::BlendState { color: one, alpha: one }));
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("glow"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bind = |src: &wgpu::TextureView, u: PostU| {
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("glow"),
+                size: std::mem::size_of::<PostU>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM,
+                mapped_at_creation: true,
+            });
+            buf.slice(..).get_mapped_range_mut().expect("mapped at creation").copy_from_slice(bytemuck::bytes_of(&u));
+            buf.unmap();
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("glow"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(src) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                    wgpu::BindGroupEntry { binding: 2, resource: buf.as_entire_binding() },
+                ],
+            })
+        };
+        // halfPixelPS of each source; the blur steps whole low texels.
+        let half_full = [0.5 / width.max(1) as f32, 0.5 / height.max(1) as f32];
+        let half_low = [0.5 / lw as f32, 0.5 / lh as f32];
+        let low_texel = [1.0 / lw as f32, 1.0 / lh as f32];
+        let u = |texel: [f32; 2], dir: [f32; 2]| PostU { texel, dir, amount: [amount, 0.0, 0.0, 0.0] };
+        let binds = [
+            bind(&scene, u(half_full, [0.0; 2])),
+            bind(&low[0], u(half_low, [0.0; 2])),
+            bind(&low[1], u(low_texel, [1.0, 0.0])),
+            bind(&low[0], u(low_texel, [0.0, 1.0])),
+            bind(&low[1], u(low_texel, [0.0; 2])),
+        ];
+        Glow { width, height, format, amount, scene, low, down, thicken, blur, add, binds }
+    }
+
+    /// The target the glow draws go into (cleared to black).
+    pub fn target(&self) -> &wgpu::TextureView {
+        &self.scene
+    }
+
+    /// Record the glow passes, adding the result to `target`.
+    pub fn encode(&self, enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        let steps: [(&wgpu::TextureView, &wgpu::RenderPipeline, usize, bool); 5] = [
+            (&self.low[0], &self.down, 0, true),
+            (&self.low[1], &self.thicken, 1, true),
+            (&self.low[0], &self.blur, 2, true),
+            (&self.low[1], &self.blur, 3, true),
+            (target, &self.add, 4, false),
+        ];
+        for (dst, pipe, b, clear) in steps {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("glow"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: dst,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, &self.binds[b], &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+}
