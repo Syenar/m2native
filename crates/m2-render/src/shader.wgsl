@@ -29,7 +29,8 @@ struct Frame {
     // xy wind direction * amplitude * 0.05, z phase in radians (VS c16, global).
     wind: vec4<f32>,
     // x > 0.5: drop fragments below z = y (water reflection clip plane);
-    // z scales the layer depth bias (0 in the reflection pass).
+    // z scales the layer depth bias (0 in the reflection pass), w 1 in the
+    // glow pass.
     clip: vec4<f32>,
     // x cos, y sin of the sun azimuth (sky env matrix rows), z water height.
     sky: vec4<f32>,
@@ -59,7 +60,7 @@ struct Draw {
     // Texture transform rows (VS c7, c8).
     uv_x: vec4<f32>,
     uv_y: vec4<f32>,
-    // x NDC depth bias, y water bump phase.
+    // x NDC depth bias, y water bump phase, z entity opacity.
     misc: vec4<f32>,
 };
 
@@ -213,6 +214,10 @@ fn sun_k(n: vec3<f32>) -> f32 {
 // The light sum of simple_ps/twotex_ps: sun times its shadow + ambient,
 // or 1 unlit.
 fn lighting(n: vec3<f32>, sh: f32) -> vec3<f32> {
+    // The glow pass zeroes the sun's intensity (render.dll 0x1004c4f0).
+    if has(F_LIT) && frame.clip.w > 0.5 {
+        return frame.ambient.rgb;
+    }
     if has(F_LIT) {
         return frame.sun_diffuse.rgb * sun_k(n) * sh + frame.ambient.rgb;
     }
@@ -369,14 +374,17 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         let lum_k = 1.0 - min(fog_k + frame.fog.x, 1.0);
         c = vec4<f32>(mix(c.rgb, vec3<f32>(luminance(c.rgb)), lum_k) * mix(frame.fog.y, 1.0, fog_k), c.a);
     }
-    // HAZE_APPLY (black for ADD/MOD2X materials and additive passes)
-    if has(F_HAZE) {
+    // HAZE_APPLY (black for ADD/MOD2X materials and additive passes); the
+    // glow pass draws without haze.
+    if has(F_HAZE) && frame.clip.w < 0.5 {
         var hc = frame.haze_color.rgb;
         if has(F_HAZE_BLACK) {
             hc = vec3<f32>(0.0);
         }
         c = vec4<f32>(mix(hc, c.rgb, i.haze), c.a);
     }
+    // The entity's opacity scales the alpha of its colour (eScene::Paint).
+    c = vec4<f32>(c.rgb, c.a * d.misc.z);
     // D3D alpha test on the 8-bit alpha (SetupBlend render.dll 0x10019e10).
     if has(F_TEST) {
         let a8 = u32(round(clamp(c.a, 0.0, 1.0) * 255.0));

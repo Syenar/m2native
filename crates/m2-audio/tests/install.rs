@@ -67,3 +67,26 @@ fn engine_plays_sounds_templates_and_music() {
     assert!(loud(&pcm[44_100..]) > 100, "menu music is silent");
     assert_eq!(e.main_music.current(), Some("music/main_menu_music.mp3"));
 }
+
+/// `action` music (14_ratking.mi: epq after a fallback playlist of ge2,
+/// ge3, gm) stops the playlist track and plays; the fallback playlist
+/// waits behind a playing action and starts from its first track.
+#[test]
+fn action_music_interrupts_the_fallback_playlist() {
+    let Some(g) = game() else { return };
+    let vfs = Arc::new(Vfs::mount_install(&g, Edition::Base).unwrap());
+    let mut e = Engine::from_vfs(vfs, SoundConfig::default());
+    let list = |t: &[&str]| MusicRequest { tracks: t.iter().map(|s| s.to_string()).collect(), pause_min: 50.0, pause_max: 80.0, fade_in: 0.0, fade_out: 0.0 };
+    e.play_music(list(&["/music/ge2.mp3", "/music/ge3.mp3", "/music/gm.mp3"]));
+    e.render_offline(4_410);
+    assert_eq!(e.main_music.current(), Some("music/ge2.mp3"));
+    e.play_action_music("/music/epq.mp3", 1.0, 2.0);
+    assert_eq!((e.main_music.index(), e.main_music.current()), (0, None));
+    // ge2 fades out over 0.1 s, then epq starts.
+    e.render_offline(22_050);
+    assert_eq!(e.main_music.current(), Some("music/epq.mp3"));
+    // The same action again changes nothing; a new playlist waits for it.
+    e.play_action_music("/music/epq.mp3", 1.0, 2.0);
+    e.play_music(list(&["/music/gm.mp3"]));
+    assert_eq!((e.main_music.index(), e.main_music.current()), (0, Some("music/epq.mp3")));
+}

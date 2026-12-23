@@ -428,6 +428,9 @@ pub const VIDEO_PICTURE: &str = "video:";
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Music { tracks: Vec<String>, pause_min: f32, pause_max: f32 },
+    /// `Play music` of type `action` (eAtom_sc_play_action_music, 0x6e8120):
+    /// one track with its fades, then the playlist again.
+    MusicAction { track: String, fade_in: f32, fade_out: f32 },
     Ambient(String),
     Spawned(Id),
     Died(Id),
@@ -479,6 +482,11 @@ pub enum Event {
     /// LootPickup::Open (0x725f70) opened a chest: sound event 0xd
     /// (chest_opening) through 0x679e30.
     LootOpened(Id),
+    /// A caravan left its trading post (CaravanBehaviour 0x4e8d70, sound
+    /// event 0x11) or paid at its market or castle (the PayDuty task's
+    /// finish 0x428ff0, vtable 0x883af0 slot 3, sound event 0x12). The
+    /// caravan's kingdom and position, as it may be gone already.
+    Caravan { kingdom: Option<usize>, at: [f32; 3], arrived: bool },
 }
 
 /// A circle zone of the mission (`helper/zones`).
