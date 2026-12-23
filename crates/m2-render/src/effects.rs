@@ -56,6 +56,11 @@ pub struct Effects {
     /// The models of `shape.skeleton` particles by entity name, with their
     /// textures uploaded (scene texture index → renderer index).
     meshes: HashMap<String, Option<(crate::scene::Scene, Vec<usize>)>>,
+    /// Clips of animated fx meshes by (entity, animation), bound to the
+    /// mesh's skin.
+    clips: HashMap<(String, String), Option<crate::scene::SkinClip>>,
+    /// The folder of each loaded fx mesh (its clips live there).
+    mesh_dirs: HashMap<String, String>,
     /// Defs that failed to load, with the error.
     pub failed: Vec<(String, String)>,
 }
@@ -77,7 +82,7 @@ impl Effects {
             }
         }
         let keys = vec![0; instances.len()];
-        Effects { instances, keys, next_key: 1, lib, paths: HashMap::new(), textures: HashMap::new(), out: FxOutput::default(), meshes: HashMap::new(), failed }
+        Effects { instances, keys, next_key: 1, lib, paths: HashMap::new(), textures: HashMap::new(), out: FxOutput::default(), meshes: HashMap::new(), clips: HashMap::new(), mesh_dirs: HashMap::new(), failed }
     }
 
     /// Start the fx entity `name` (an `entity/**/<name>.def` whose root is
@@ -256,7 +261,11 @@ impl Effects {
         if !self.meshes.contains_key(&key) {
             let path = self.paths.entry(key.clone()).or_insert_with(|| FxLibrary::find(vfs, &key)).clone();
             let opts = crate::scene::LoadOptions { sky: false, real_reflection: false, fog: false, grass: false, ..Default::default() };
-            let loaded = path.and_then(|p| p.rsplit_once('/').map(|x| x.0.to_owned())).and_then(|dir| crate::scene::load(vfs, &dir, None, &opts).ok()).filter(|s| !s.indices.is_empty()).map(|s| {
+            let dir = path.and_then(|p| p.rsplit_once('/').map(|x| x.0.to_owned()));
+            if let Some(d) = &dir {
+                self.mesh_dirs.insert(key.clone(), d.clone());
+            }
+            let loaded = dir.and_then(|dir| crate::scene::load(vfs, &dir, None, &opts).ok()).filter(|s| !s.indices.is_empty()).map(|s| {
                 let tex = s.textures.iter().enumerate().map(|(i, t)| if i == 0 { 0 } else { r.add_texture(t) }).collect();
                 (s, tex)
             });
@@ -265,13 +274,37 @@ impl Effects {
             }
             self.meshes.insert(key.clone(), loaded);
         }
+        // An animated shape (`{animation "fx"}`): the clip posed at the
+        // particle's frame channel, a fraction of the clip (pf Paint
+        // 0x1000e1d0: ANM_SET_FRAME at the animator's length times the
+        // channel), else its first frame.
+        if let Some(anim) = q.animation.as_deref().filter(|a| !a.is_empty()) {
+            let ck = (key.clone(), anim.to_ascii_lowercase());
+            if !self.clips.contains_key(&ck) {
+                let clip = match (self.meshes.get(&key).and_then(Option::as_ref).and_then(|m| m.0.skin.as_ref()), self.mesh_dirs.get(&key)) {
+                    (Some(skin), Some(dir)) => skin.load_clip(vfs, dir, &ck.1).ok(),
+                    _ => None,
+                };
+                if std::env::var_os("M2_DEBUG_FXMESH").is_some() {
+                    eprintln!("fx mesh {key} clip {}: {:?} frames", ck.1, clip.as_ref().map(|c| c.frame_count()));
+                }
+                self.clips.insert(ck.clone(), clip);
+            }
+        }
         let Some((s, tex)) = self.meshes.get(&key).and_then(Option::as_ref) else { return };
+        let posed: Option<Vec<Vertex>> = q.animation.as_deref().and_then(|a| self.clips.get(&(key.clone(), a.to_ascii_lowercase()))).and_then(Option::as_ref).zip(s.skin.as_ref()).map(|(clip, skin)| {
+            let mut v = s.vertices.clone();
+            let n = clip.frame_count().max(1) as f32;
+            skin.pose_clip(Some(clip), (q.frame.clamp(0.0, 1.0) * (n - 1.0)).max(0.0), &mut v);
+            v
+        });
+        let verts = posed.as_deref().unwrap_or(&s.vertices);
         let m = q.matrix;
         let xf = |p: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| p[0] * m[0][k] + p[1] * m[1][k] + p[2] * m[2][k] + m[3][k]) };
         let xd = |p: [f32; 3]| -> Vec3 { Vec3::from(std::array::from_fn::<f32, 3, _>(|k| p[0] * m[0][k] + p[1] * m[1][k] + p[2] * m[2][k])).normalize_or_zero() };
         let base = d.vertices.len() as u32;
         let first = d.indices.len() as u32;
-        for v in &s.vertices {
+        for v in verts {
             let mut o = *v;
             o.pos = xf(v.pos);
             o.normal = xd(v.normal).into();
@@ -297,7 +330,10 @@ impl Effects {
             // in the real game [R].
             let rgb = q.color.map(|b| b as f32 / 255.0);
             nd.material.tfactor = [nd.material.tfactor[0] * rgb[0], nd.material.tfactor[1] * rgb[1], nd.material.tfactor[2] * rgb[2], nd.material.tfactor[3]];
-            nd.material.flags |= flags::TFACTOR;
+            // Like the fx sprites: boundary haze and the fog of war (pp01's
+            // volcano rocks stayed red under unexplored black fog, where the
+            // real game shows nothing [R]).
+            nd.material.flags |= flags::TFACTOR | flags::BOUNDARY | flags::FOGMAP;
             if alpha < 1.0 {
                 nd.material.opacity *= alpha;
                 if nd.layer < Layer::Alpha {

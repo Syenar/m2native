@@ -151,10 +151,13 @@ full health a map building leaves its static mode, so its static model
 (`castle_l0`, `castle_l0_nati_`) goes and its single pieces show without
 the ones broken off. The port precomputes the hidden pieces per 5 % step at
 load (`Scene::health_hidden`, the fall order of crate::buildings) and
-switches the static draws (`game::hide_ruins`). The real castle lost more
-pieces at 40 % (the right roof and the right tower's top too) than the
-port's single fall from 100 % [R]: the real damage came from setHp in one
-step as well, so the order of breaking differs [I].
+switches the static draws (`game::hide_ruins`). Round 4 logged the real
+damage (`tools/oracle/record_pieces.js` on 0x5485c0 and 0x53fdb0): from
+100 % to 40 % in one step with no hit point the real castle broke the same
+14 pieces as `pieces::fall`, top first [R]. Round 3's "more pieces lost in
+the real game" was the port's frame: its castle had been repaired above
+65 % by then. The pieces rise again with the health step as peasants
+repair.
 
 ## Hero equipment (ItemsAttachment)
 
