@@ -34,6 +34,8 @@ pub struct DefData {
     pub door: Option<[f32; 3]>,
     /// Bounding radius of the obstacles (selection and spacing).
     pub radius: f32,
+    /// What the def (and its model) says about the fog of war: its FogVisor.
+    pub fog: m2_render::fog::FogDef,
 }
 
 impl DefData {
@@ -147,6 +149,7 @@ impl Defs {
             obstacles,
             door,
             radius,
+            fog: m2_render::fog::FogDef::load(vfs, Some(&path)),
         })
     }
 }

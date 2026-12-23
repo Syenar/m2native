@@ -202,7 +202,7 @@ impl Hud {
             let clip = r;
             let to = |x: f32, y: f32| (r.x as f32 + (x - m[0]) / (m[2] - m[0]) * r.w as f32, r.y as f32 + (y - m[1]) / (m[3] - m[1]) * r.h as f32);
             let mut under = vec![DrawCmd::Image { key: "minimap".into(), dst: [r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32], clip }];
-            for e in w.ents.values().filter(|e| e.visible()) {
+            for e in w.ents.values().filter(|e| e.visible() && w.seen(e)) {
                 let (sx, sy) = to(e.pos.x, e.pos.y);
                 let mine = e.kingdom.is_some() && e.kingdom == w.player;
                 let enemy = match (e.kingdom, w.player) {

@@ -211,7 +211,7 @@ pub struct FogOfWar {
     temp: Vec<u8>,
     overall: Vec<u8>,
     merged: Vec<u8>,
-    explored: Vec<Explored>,
+    explored: Vec<ExploredMap>,
 }
 
 impl FogOfWar {
@@ -221,7 +221,7 @@ impl FogOfWar {
         let n = MAP_SIZE * MAP_SIZE;
         FogOfWar {
             rect,
-            explored: (0..diplomacy.kingdoms.len()).map(|_| Explored::new()).collect(),
+            explored: (0..diplomacy.kingdoms.len()).map(|_| ExploredMap::new()).collect(),
             diplomacy,
             player,
             half_brightness: HALF_BRIGHTNESS,
@@ -262,6 +262,12 @@ impl FogOfWar {
         if self.diplomacy.shares_vision(kingdom, self.player) {
             self.discs.push([x, y, r]);
         }
+    }
+
+    /// Queues a disc for the next [`frame`](Self::frame) whatever its kingdom:
+    /// for callers that keep their own diplomacy and filter visors themselves.
+    pub fn disc(&mut self, x: f32, y: f32, r: f32) {
+        self.discs.push([x, y, r]);
     }
 
     /// [`explore`](Self::explore) and [`draw`](Self::draw): a one-shot opener.
@@ -334,12 +340,7 @@ impl FogOfWar {
     /// for a kingdom without a map, as the game answers without one.
     pub fn fogged(&self, kingdom: usize, x: f32, y: f32) -> bool {
         let Some(m) = self.explored.get(kingdom) else { return false };
-        let ix = cell(x as f64, self.rect.min[0], self.rect.max[0]);
-        let iy = cell(y as f64, self.rect.min[1], self.rect.max[1]);
-        if ix as u32 > 0x1ff || iy as u32 > 0x1ff {
-            return true;
-        }
-        m.cells[ix as usize * CELLS + iy as usize] == 0
+        m.fogged(&self.rect, x, y)
     }
 }
 
@@ -431,11 +432,11 @@ pub fn mission_visors(
     let mi = parse_file(vfs, &path)?;
     let inline: HashMap<i64, &Node> =
         mi.nodes().filter(|n| n.name.eq_ignore_ascii_case("entity")).filter_map(|n| Some((n.value(1)?.as_i64()?, n))).collect();
-    let mut defs: HashMap<String, DefFog> = HashMap::new();
+    let mut defs: HashMap<String, FogDef> = HashMap::new();
     let mut out = Vec::new();
     for (i, e) in instances.entities.iter().enumerate() {
         let Some([x, y]) = e.xy else { continue };
-        let def = defs.entry(e.def.to_ascii_lowercase()).or_insert_with(|| DefFog::load(vfs, find_def(&e.def).as_deref()));
+        let def = defs.entry(e.def.to_ascii_lowercase()).or_insert_with(|| FogDef::load(vfs, find_def(&e.def).as_deref()));
         let node = e.id.and_then(|id| inline.get(&id).copied());
         let Some(v) = entity_visor(def, node, e.scale) else { continue };
         let Some(kingdom) = v.fatherland.as_deref().and_then(|k| diplomacy.find(k)) else { continue };
@@ -448,23 +449,66 @@ pub fn mission_visors(
 
 /// One kingdom's explored map (M2Fogmap at kingdom +0x104): bytes at +8
 /// indexed `ix * 512 + iy`, and per 32x32 block a count of set cells at
-/// +0x40008 indexed `bx * 16 + by`.
-#[derive(Clone)]
-struct Explored {
+/// +0x40008 indexed `bx * 16 + by`. Cells never clear.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExploredMap {
     cells: Vec<u8>,
     blocks: Vec<u32>,
+    /// Cells set so far (the sum of the block counters).
+    count: u32,
 }
 
-impl Explored {
-    fn new() -> Explored {
-        Explored { cells: vec![0; CELLS * CELLS], blocks: vec![0; (BLOCKS * BLOCKS) as usize] }
+impl Default for ExploredMap {
+    fn default() -> Self {
+        ExploredMap::new()
+    }
+}
+
+impl ExploredMap {
+    pub fn new() -> ExploredMap {
+        ExploredMap { cells: vec![0; CELLS * CELLS], blocks: vec![0; (BLOCKS * BLOCKS) as usize], count: 0 }
+    }
+
+    /// A map from the game's memory: `cells` (512 x 512, x-major) and the
+    /// 16 x 16 block counters (`bx * 16 + by`), as an oracle recorded them.
+    pub fn from_parts(cells: Vec<u8>, blocks: Vec<u32>) -> Option<ExploredMap> {
+        (cells.len() == CELLS * CELLS && blocks.len() == (BLOCKS * BLOCKS) as usize).then(|| {
+            let count = blocks.iter().sum();
+            ExploredMap { cells, blocks, count }
+        })
+    }
+
+    /// The block counters, `bx * 16 + by`.
+    pub fn blocks(&self) -> &[u32] {
+        &self.blocks
+    }
+
+    /// Cells explored so far; changes exactly when the map does.
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// Whether cell (`ix`, `iy`) is explored; false outside the map.
+    pub fn is_set(&self, ix: usize, iy: usize) -> bool {
+        ix < CELLS && iy < CELLS && self.cells[ix * CELLS + iy] != 0
+    }
+
+    /// Fogged (Majesty2.exe 0x59bda0) on this map: true when the cell
+    /// `trunc((p - min) / size * 512)` is outside 0..511 or unset.
+    pub fn fogged(&self, rect: &Rect, x: f32, y: f32) -> bool {
+        let ix = cell(x as f64, rect.min[0], rect.max[0]);
+        let iy = cell(y as f64, rect.min[1], rect.max[1]);
+        if ix as u32 > 0x1ff || iy as u32 > 0x1ff {
+            return true;
+        }
+        self.cells[ix as usize * CELLS + iy as usize] == 0
     }
 
     /// Majesty2.exe 0x4d14a0. Over the cells from `cell(p - r)` (inclusive) to
     /// `cell(p + r)` (exclusive), in blocks not yet full, sets each cell with
     /// `trunc(dx * sx)^2 + trunc(dy * sy)^2 <= r^2`, where (dx, dy) is the
     /// offset from the centre cell and `sx = 2r / (x1 - x0)` the cell size.
-    fn explore(&mut self, rect: &Rect, x: f32, y: f32, r: f32) {
+    pub fn explore(&mut self, rect: &Rect, x: f32, y: f32, r: f32) {
         let (x, y, r) = (x as f64, y as f64, r as f64);
         let cx_of = |v: f64| cell(v, rect.min[0], rect.max[0]);
         let cy_of = |v: f64| cell(v, rect.min[1], rect.max[1]);
@@ -491,6 +535,7 @@ impl Explored {
                         if (ty.wrapping_mul(ty).wrapping_add(tx.wrapping_mul(tx)) as f64) <= r2 {
                             *c = 1;
                             self.blocks[b] += 1;
+                            self.count += 1;
                         }
                     }
                 }
@@ -662,7 +707,7 @@ impl VisorFields {
 
 /// What an entity type says about fog: its `.def` and its model's `.mdl`.
 #[derive(Clone, Debug, PartialEq)]
-struct DefFog {
+pub struct FogDef {
     visor: Option<VisorFields>,
     fatherland: Option<String>,
     /// `{xform scale S}` of the def.
@@ -671,25 +716,25 @@ struct DefFog {
     build_area: Option<[f32; 2]>,
 }
 
-impl Default for DefFog {
+impl Default for FogDef {
     fn default() -> Self {
-        DefFog { visor: None, fatherland: None, scale: 1.0, build_area: None }
+        FogDef { visor: None, fatherland: None, scale: 1.0, build_area: None }
     }
 }
 
-impl DefFog {
+impl FogDef {
     /// The def at `path` and `DIR/NAME.mdl` beside it, the model the scene loads.
-    fn load(vfs: &Vfs, path: Option<&str>) -> DefFog {
-        let Some(path) = path else { return DefFog::default() };
-        let Ok(def) = parse_file(vfs, path) else { return DefFog::default() };
+    pub fn load(vfs: &Vfs, path: Option<&str>) -> FogDef {
+        let Some(path) = path else { return FogDef::default() };
+        let Ok(def) = parse_file(vfs, path) else { return FogDef::default() };
         let mdl =
             path.rsplit_once('/').and_then(|(dir, _)| parse_file(vfs, &format!("{dir}/{}.mdl", dir.rsplit('/').next()?)).ok());
-        DefFog::from_docs(&def, mdl.as_ref())
+        FogDef::from_docs(&def, mdl.as_ref())
     }
 
     /// Model zones first, then the def's `{entity ...}` children.
-    fn from_docs(def: &Document, mdl: Option<&Document>) -> DefFog {
-        let mut d = DefFog::default();
+    fn from_docs(def: &Document, mdl: Option<&Document>) -> FogDef {
+        let mut d = FogDef::default();
         for n in mdl.into_iter().flat_map(|m| m.nodes()) {
             d.extender(n);
         }
@@ -745,6 +790,29 @@ impl DefFog {
     }
 }
 
+/// An entity's FogVisor as it is used: `multi * radius` and the flag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisorDef {
+    /// `multi * radius` (0x59b12a), the disc and explore radius.
+    pub radius: f32,
+    /// `{disabled}`: drawn but exploring nothing.
+    pub disabled: bool,
+}
+
+impl FogDef {
+    /// Whether the def has a `{"FogVisor"}` extender (in the def or its model).
+    pub fn has_visor(&self) -> bool {
+        self.visor.is_some()
+    }
+
+    /// The visor of an entity of this def: `inline` is the `.mi` entity node
+    /// whose quoted children (`{"fogvisor" ...}`) load after the def, `scale`
+    /// the instance scale. None when neither has a FogVisor.
+    pub fn visor(&self, inline: Option<&Node>, scale: f32) -> Option<VisorDef> {
+        entity_visor(self, inline, scale).map(|v| VisorDef { radius: v.radius, disabled: v.disabled })
+    }
+}
+
 struct EntityVisor {
     radius: f32,
     disabled: bool,
@@ -755,7 +823,7 @@ struct EntityVisor {
 /// extenders on top. Without an explicit radius a build area gives
 /// `2 * sqrt(ex^2 + ey^2)` of its world-sized extent (0x59b310); the extent is
 /// scaled by the def scale and the instance `scale`.
-fn entity_visor(def: &DefFog, inline: Option<&Node>, scale: f32) -> Option<EntityVisor> {
+fn entity_visor(def: &FogDef, inline: Option<&Node>, scale: f32) -> Option<EntityVisor> {
     let mut d = def.clone();
     for c in inline.into_iter().flat_map(|n| n.children()) {
         d.extender(c);
@@ -885,7 +953,7 @@ mod tests {
     fn explore_hand_computed() {
         // One world unit per cell: cell(v) = trunc(v), sx = sy = 1, r^2 = 4.
         let rect = Rect::new([0.0, 0.0], [512.0, 512.0]).unwrap();
-        let mut m = Explored::new();
+        let mut m = ExploredMap::new();
         m.explore(&rect, 100.5, 200.5, 2.0);
         let set: Vec<(usize, usize)> = (0..CELLS * CELLS).filter(|&p| m.cells[p] != 0).map(|p| (p / CELLS, p % CELLS)).collect();
         let want = [
@@ -910,7 +978,7 @@ mod tests {
         // 300 units over 512 cells: x0 254, x1 257, sx 2/3, so offsets -2, -1, 0
         // truncate to -1, 0, 0 and only (-2, -2) fails r^2 = 1.
         let rect = Rect::new([-150.0, -150.0], [150.0, 150.0]).unwrap();
-        let mut m = Explored::new();
+        let mut m = ExploredMap::new();
         m.explore(&rect, 0.0, 0.0, 1.0);
         let set: Vec<(usize, usize)> = (0..CELLS * CELLS).filter(|&p| m.cells[p] != 0).map(|p| (p / CELLS, p % CELLS)).collect();
         assert_eq!(set.len(), 8);
@@ -1002,7 +1070,7 @@ mod tests {
         // Two FogVisor nodes merge, later keys winning; keys are case-sensitive.
         let def = doc(r#"{entity {"FogVisor"} {xform scale 0.5} {"EntityNationality"} {"FogVisor" {Radius 99} {multi 2}}}"#);
         let mdl = doc(r#"{bone "root"} {"zones" {area "build_area" {obb2 {center 1 2} {extent 3 4} {axis -1 0}} {rotate}}}"#);
-        let d = DefFog::from_docs(&def, Some(&mdl));
+        let d = FogDef::from_docs(&def, Some(&mdl));
         assert_eq!(d.scale, 0.5);
         assert_eq!(d.build_area, Some([3.0, 4.0]));
         let v = d.visor.unwrap();
@@ -1022,7 +1090,7 @@ mod tests {
         );
         let e = entity_visor(&d, mi.nodes().next(), 1.0).unwrap();
         assert_eq!(e.radius, 20.0); // 2 * |(3, 4)| * 2
-        assert!(entity_visor(&DefFog::default(), None, 1.0).is_none());
+        assert!(entity_visor(&FogDef::default(), None, 1.0).is_none());
     }
 
     fn install() -> Option<Vfs> {
@@ -1078,7 +1146,7 @@ mod tests {
             assert!(d == wd && (r - wr).abs() < 1e-4, "{d} {r}");
         }
         // The build-area rule gives the radius the editor saved in the .mi.
-        let warrior = DefFog::load(&vfs, find("guild_warrior").as_deref());
+        let warrior = FogDef::load(&vfs, find("guild_warrior").as_deref());
         let r = entity_visor(&warrior, None, 1.0).unwrap().radius;
         assert!((r - 19.5898).abs() < 1e-4, "{r}");
 

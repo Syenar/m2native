@@ -323,7 +323,21 @@ pub struct Scene {
     pub fx: Vec<FxPlacement>,
     /// The fog of war at mission start, seen as the human player.
     pub fog: Option<FogMap>,
+    /// With [`LoadOptions::fog_dynamic`]: the map entities whose drawing
+    /// follows the fog (ordinary entities, hidden while their spot is
+    /// unexplored), each with its range of `draws`.
+    pub fog_entities: Vec<FogEntity>,
     texture_names: HashMap<String, Option<usize>>,
+}
+
+/// A map entity that the fog of war hides while its position is unexplored
+/// for the player (UsingFog / VisibleByUser, Majesty2.exe 0x59bba0, 0x59ba70).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FogEntity {
+    /// Its draws in `Scene::draws` (model and ground decals).
+    pub draws: std::ops::Range<usize>,
+    /// Its position, where Fogged (0x59bda0) is asked.
+    pub pos: [f32; 2],
 }
 
 /// The render fog map (`merged`, 256 x 256 bytes, rows from min y) and its
@@ -351,6 +365,11 @@ pub struct LoadOptions {
     pub real_reflection: bool,
     /// Fog of war as at mission start (the game turns it on for every mission).
     pub fog: bool,
+    /// Fog of war decided while playing instead: every entity is loaded,
+    /// those the fog hides listed in `Scene::fog_entities`, and the caller
+    /// sets the fog map and the hidden draws each frame
+    /// (`Renderer::set_fog`, `Renderer::set_hidden`). Overrides `fog`.
+    pub fog_dynamic: bool,
     /// The map's `.grass`.
     pub grass: bool,
     /// Which building pieces are drawn (as at load, or a forced health).
@@ -359,12 +378,13 @@ pub struct LoadOptions {
 
 impl Default for LoadOptions {
     fn default() -> Self {
-        LoadOptions { sky: true, real_reflection: true, fog: true, grass: true, pieces: PieceView::AtLoad }
+        LoadOptions { sky: true, real_reflection: true, fog: true, fog_dynamic: false, grass: true, pieces: PieceView::AtLoad }
     }
 }
 
 impl Scene {
-    fn new(title: String) -> Self {
+    /// An empty scene (no land, no entities).
+    pub fn new(title: String) -> Self {
         Scene {
             title,
             vertices: Vec::new(),
@@ -384,6 +404,7 @@ impl Scene {
             skin: None,
             fx: Vec::new(),
             fog: None,
+            fog_entities: Vec::new(),
             texture_names: HashMap::new(),
         }
     }
@@ -781,7 +802,7 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
         hidden_pieces(&lookup, opts.pieces)
     };
     // Fog of war at mission start, as the first human kingdom sees it.
-    let fow = if opts.fog { mission_fog(vfs, dir, &s, &all, &defs) } else { None };
+    let fow = if opts.fog && !opts.fog_dynamic { mission_fog(vfs, dir, &s, &all, &defs) } else { None };
     if let Some((f, _)) = &fow {
         s.fog = Some(FogMap { pixels: f.texture().to_vec(), uv: f.uv_transform() });
     }
@@ -796,13 +817,17 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
         let key = e.def.to_ascii_lowercase();
         let info = infos.get(&key);
         // UsingFog / VisibleByUser (Majesty2.exe 0x59bba0, 0x59ba70) with fades settled.
+        let flags = info.map_or(FogFlags::default(), |i| FogFlags::from_flags(&i.flags));
         let ef = match &fow {
-            Some((f, player)) => {
-                let flags = info.map_or(FogFlags::default(), |i| FogFlags::from_flags(&i.flags));
-                entity_fog(flags, f.fogged(*player, w.pos[0], w.pos[1]))
-            }
+            Some((f, player)) => entity_fog(flags, f.fogged(*player, w.pos[0], w.pos[1])),
+            // Settled out of fog; the frame hides the ordinary ones in fog.
+            None if opts.fog_dynamic => entity_fog(flags, false),
             None => EntityFog { draw: true, shade: false },
         };
+        // In fog an entity is either hidden (ordinary) or drawn shaded
+        // (always visible, land), so only ordinary ones follow the fog.
+        let follows_fog = opts.fog_dynamic && entity_fog(flags, true) == (EntityFog { draw: false, shade: true });
+        let first_draw = s.draws.len();
         if !ef.draw {
             fogged += 1;
             continue;
@@ -827,6 +852,9 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
             if !decals.get(info.and_then(|i| i.path.as_deref()).unwrap_or("")).is_some_and(Option::is_some) {
                 *missing.entry(key).or_default() += 1;
             }
+            if follows_fog && s.draws.len() > first_draw {
+                s.fog_entities.push(FogEntity { draws: first_draw..s.draws.len(), pos: [w.pos[0], w.pos[1]] });
+            }
             continue;
         };
         if key == "castle" && s.castle.is_none() {
@@ -834,6 +862,9 @@ fn load_map(vfs: &Vfs, dir: &str, opts: &LoadOptions) -> Result<Scene> {
             s.castle = Some((Vec3::from(w.pos), door));
         }
         placed += add_model(vfs, &mut s, model, &w, extra, opts) as usize;
+        if follows_fog && s.draws.len() > first_draw {
+            s.fog_entities.push(FogEntity { draws: first_draw..s.draws.len(), pos: [w.pos[0], w.pos[1]] });
+        }
     }
     let grass_draws = if opts.grass { add_grass(vfs, &mut s, dir, &hm) } else { 0 };
     s.min = lmin;

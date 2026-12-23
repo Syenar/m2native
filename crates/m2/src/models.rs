@@ -57,9 +57,14 @@ impl Models {
     }
 
     /// Append the geometry of every visible unit, and of every building
-    /// raised during the game (the map's own are part of the scene), to `d`.
+    /// raised during the game (the map's own are part of the scene), to `d`;
+    /// entities in the player's fog of war are left out.
     pub fn build(&mut self, vfs: &Vfs, r: &mut Renderer, w: &World, d: &mut Dynamic) {
         for e in w.ents.values() {
+            // Hidden while its spot is unexplored for the player (VisibleByUser).
+            if !w.seen(e) {
+                continue;
+            }
             if !e.is_unit() {
                 if e.spawned {
                     self.building(vfs, r, e, d);

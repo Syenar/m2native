@@ -153,3 +153,54 @@ fn install_single_01_losing_the_castle_loses() {
     }
     assert_eq!(w.outcome, Some(false));
 }
+
+/// single_01's mission-start visors (docs/render/fog.md: castle 50,
+/// tower_guard 17, peasant_house1 20, guild_warrior 19.5898) explore at
+/// load, units walking explore more, and the explored map only grows.
+#[test]
+fn install_units_reveal_the_map() {
+    let Some(mut w) = single_01(3) else { return };
+    let p = w.player.expect("single_01 has a human kingdom");
+    let radii = |w: &World, class: &str| -> Vec<f32> {
+        w.ents.values().filter(|e| e.kingdom == Some(p) && e.has_class(class)).filter_map(|e| e.visor.map(|v| v.radius)).collect()
+    };
+    assert_eq!(radii(&w, "castle"), vec![50.0]);
+    let warrior = w.ents.values().find(|e| e.def.name.eq_ignore_ascii_case("guild_warrior")).expect("warrior guild");
+    assert!((warrior.visor.unwrap().radius - 19.5898).abs() < 1e-3, "{:?}", warrior.visor);
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(p)).unwrap();
+    let (cx, cy) = (castle.pos.x, castle.pos.y);
+    let f = w.fog.as_ref().expect("single_01 has a haze box");
+    assert!(!f.fogged(p, cx, cy) && !f.fogged(p, cx + 45.0, cy));
+    assert!(f.fogged(p, cx + 120.0, cy + 120.0) || f.fogged(p, cx - 120.0, cy - 120.0));
+    let mut last = f.map(p).unwrap().count();
+    let start = last;
+    for _ in 0..40 {
+        for _ in 0..100 {
+            w.quant(TICK_MS);
+        }
+        let n = w.fog.as_ref().unwrap().map(p).unwrap().count();
+        assert!(n >= last);
+        last = n;
+    }
+    assert!(last > start + 5000, "walking units explored {} cells", last - start);
+    // Every visor of the player's kingdom stands on explored ground.
+    let f = w.fog.as_ref().unwrap();
+    for e in w.ents.values().filter(|e| e.kingdom == Some(p) && e.visor.is_some_and(|v| !v.disabled)) {
+        assert!(!f.fogged(p, e.pos.x, e.pos.y), "{} at {:?}", e.def.name, (e.pos.x, e.pos.y));
+        assert!(w.seen(e));
+    }
+}
+
+/// Peasants, guards and heroes carry a FogVisor (radius 15 unless the def
+/// says otherwise; heroes 17).
+#[test]
+fn install_unit_visors() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut defs = defs::Defs::new(&vfs);
+    for (name, r) in [("peasant_male", 15.0), ("guard", 15.0), ("hero_paladin", 17.0), ("hero_elf", 17.0), ("castle", 50.0)] {
+        let d = defs.get(&vfs, name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(d.fog.visor(None, 1.0).map(|v| v.radius), Some(r), "{name}");
+    }
+    let d = defs.get(&vfs, "beast_rat").expect("beast_rat");
+    assert_eq!(d.fog.visor(None, 1.0), None, "monsters do not explore for anyone");
+}

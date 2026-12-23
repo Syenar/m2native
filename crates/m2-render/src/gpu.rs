@@ -226,6 +226,8 @@ pub struct Renderer {
     bind_caster: wgpu::BindGroup,
     /// World box of each static draw, for the caster selection.
     stat_bounds: Vec<(Vec3, Vec3)>,
+    /// Static draws not drawn this frame (entities the fog of war hides).
+    stat_hidden: Vec<bool>,
     /// Highest point of the scene (the shadow slab top, OnSceneInit 0x100434b0).
     scene_top: f32,
     /// The shadow type and map size: `cross_filter_shadowmap` at 2048², the
@@ -609,6 +611,7 @@ impl Renderer {
             caster_pipelines: HashMap::new(),
             bind_caster,
             stat_bounds,
+            stat_hidden: Vec::new(),
             scene_top,
             shadow_settings,
             depth: None,
@@ -720,6 +723,17 @@ impl Renderer {
     /// Rewrite the scene's vertices (a posed skin).
     pub fn update_vertices(&self, v: &[Vertex]) {
         self.queue.write_buffer(&self.stat.vbuf, 0, bytemuck::cast_slice(v));
+    }
+
+    /// Which static draws (`Scene::draws` order) to leave out, such as the
+    /// entities the fog of war hides; missing entries are drawn.
+    pub fn set_hidden(&mut self, hidden: &[bool]) {
+        self.stat_hidden.clear();
+        self.stat_hidden.extend_from_slice(hidden);
+    }
+
+    fn hidden(&self, i: usize) -> bool {
+        self.stat_hidden.get(i).copied().unwrap_or(false)
     }
 
     /// The fog of war map (256x256 bytes, 255 = seen, rows from min y; see
@@ -881,7 +895,7 @@ impl Renderer {
         let mut out = Vec::new();
         for (i, gd) in self.stat.draws.iter().enumerate() {
             let d = &gd.draw;
-            if d.material.flags & flags::CAST == 0 || d.index_count == 0 {
+            if d.material.flags & flags::CAST == 0 || d.index_count == 0 || self.hidden(i) {
                 continue;
             }
             if d.layer != Layer::Ground {
@@ -1021,6 +1035,9 @@ impl Renderer {
             let (dynamic, d) = d;
             let dist = (Vec3::from(d.draw.center) - v.eye).length();
             let i = if dynamic { k - ns } else { k };
+            if !dynamic && self.hidden(i) {
+                continue;
+            }
             order.push((d.draw.layer, if d.draw.layer.sorted() { -dist } else { 0.0 }, dynamic, i));
         }
         order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));

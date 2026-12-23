@@ -16,6 +16,7 @@
 
 pub mod ai;
 pub mod defs;
+pub mod fog;
 pub mod nav;
 pub mod script;
 pub mod spawn;
@@ -120,6 +121,8 @@ pub struct Ent {
     pub inside: Option<Id>,
     /// World matrix of a placed building (rows, pos), for spawned buildings' models.
     pub spawned: bool,
+    /// Its FogVisor (def, then the `.mi` entity's inline extenders).
+    pub visor: Option<m2_render::fog::VisorDef>,
 }
 
 impl Ent {
@@ -237,6 +240,8 @@ pub struct World {
     pub events: Vec<Event>,
     /// Quants run.
     pub quants: u64,
+    /// Explored maps and visors; None without a haze box.
+    pub fog: Option<fog::WorldFog>,
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -256,6 +261,8 @@ struct Extra {
     disabled: Vec<String>,
     generator: Option<TreasuresGenerator>,
     tags: Vec<String>,
+    /// The `.mi` entity node when it carries an inline `{"fogvisor" ...}`.
+    node: Option<Node>,
 }
 
 impl World {
@@ -271,7 +278,7 @@ impl World {
             }
         }
         let heightmap = m2_terrain::parse_heightmap(&vfs.read(&format!("{dir}/.heightmap"))?).context("heightmap")?;
-        let (mut clip_world, mut clip_pather) = (None, None);
+        let (mut clip_world, mut clip_pather, mut clip_haze) = (None, None, None);
         let mut kingdoms = Kingdoms::default();
         let mut extra: HashMap<i64, Extra> = HashMap::new();
         let mut zones = HashMap::new();
@@ -287,6 +294,7 @@ impl World {
                         if let Some(a) = n.child("[auto]") {
                             clip_world = clip_world.or(rect_of(a.child("world")));
                             clip_pather = clip_pather.or(rect_of(a.child("pather")));
+                            clip_haze = clip_haze.or(rect_of(a.child("haze")));
                         }
                     }
                     "kingdoms" if kingdoms.list.is_empty() => {
@@ -315,6 +323,9 @@ impl World {
                     "entity" => {
                         let Some(id) = n.value(1).and_then(Value::as_i64) else { continue };
                         let e = extra.entry(id).or_default();
+                        if n.children().any(|c| c.quoted_name && c.name.eq_ignore_ascii_case("fogvisor")) {
+                            e.node = Some(n.clone());
+                        }
                         if let Some(k) = n
                             .child("entitynationality")
                             .and_then(|c| c.child("fatherland"))
@@ -425,6 +436,7 @@ impl World {
                 unit: None,
                 inside: None,
                 spawned: false,
+                visor: d.fog.visor(x0.node.as_ref(), e.scale),
             };
             if ent.is_unit() {
                 ent.unit = Some(Box::new(new_unit(&d, None)));
@@ -457,6 +469,12 @@ impl World {
                 }
             }
         }
+        // The fog of war (GameStateForOfWarInitHelper 0x452c20 turns it on for
+        // every mission) over the haze box, eFog's bounds.
+        let fog = clip_haze.and_then(|r| m2_render::fog::Rect::new([r[0], r[1]], [r[2], r[3]])).map(|rect| {
+            let (names, rel) = diplomacy.clone().unwrap_or_default();
+            fog::WorldFog::new(rect, fog::relations(nk, &names, &rel, |n| kingdoms.find(n)))
+        });
         let globals = ProgramDb::load(&vfs).map_err(|e| anyhow::anyhow!("spawn programs: {e:?}"))?;
         let shops = Shops::load(&vfs).unwrap_or_default();
         let player = kingdoms.list.iter().position(|k| k.human);
@@ -493,11 +511,14 @@ impl World {
             outcome: None,
             events: Vec::new(),
             quants: 0,
+            fog,
         };
         let ids: Vec<Id> = w.ents.keys().copied().collect();
         for id in ids {
             w.place_approach(id);
         }
+        // The visors' first explore (their first NC_Quant).
+        w.update_fog();
         Ok(w)
     }
 
@@ -595,6 +616,7 @@ impl World {
             unit: Some(Box::new(unit)),
             inside: None,
             spawned: true,
+            visor: d.fog.visor(None, 1.0),
         };
         self.ents.insert(id, e);
         self.events.push(Event::Spawned(id));
@@ -667,6 +689,24 @@ impl World {
         self.spawners(delta);
         self.units(now, delta);
         self.reap(now);
+        self.update_fog();
+    }
+
+    /// The FogVisors of entities that appeared or moved explore.
+    pub fn update_fog(&mut self) {
+        if let Some(f) = &mut self.fog {
+            f.update(&self.ents);
+        }
+    }
+
+    /// VisibleByUser (Majesty2.exe 0x59ba70) of a world entity for the local
+    /// player: false where its position is unexplored for the player's
+    /// kingdom. True without a player or a fog of war.
+    pub fn seen(&self, e: &Ent) -> bool {
+        match (&self.fog, self.player) {
+            (Some(f), Some(p)) => !f.fogged(p, e.pos.x, e.pos.y),
+            _ => true,
+        }
     }
 
     fn new_day(&mut self, day: i32) {
@@ -912,6 +952,9 @@ impl World {
         h.u32(self.task_rng.state);
         for k in &self.kingdoms.list {
             h.u32(k.money().to_bits());
+        }
+        for c in self.fog.iter().flat_map(|f| f.counts()) {
+            h.u32(c);
         }
         for (id, e) in &self.ents {
             h.u32(*id);
