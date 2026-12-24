@@ -148,7 +148,7 @@ pub struct Hud {
     /// The spells shown in `LIST_magic`, in row order.
     pub spells: Vec<String>,
     /// What the magic panel was last filled with (spells, costs, ready).
-    magic_shown: Vec<(String, i64, bool)>,
+    magic_shown: Option<Vec<(String, i64, bool)>>,
     /// A spell was picked: the next world click casts it.
     pub spell_mode: Option<String>,
     /// The hero list, event log, entity card and tool tips.
@@ -316,7 +316,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, chat: Default::default(), waiting: Default::default(), hovered: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: Vec::new(), spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
+        Ok(Hud { win, chat: Default::default(), waiting: Default::default(), hovered: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: None, spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -582,7 +582,7 @@ impl Hud {
             .iter()
             .map(|s| (s.name.clone(), w.spell_price(k, s, at) as i64, w.cooldowns(k).is_none_or(|c| c.ready(s, now))))
             .collect();
-        if shown == self.magic_shown {
+        if self.magic_shown.as_ref() == Some(&shown) {
             return;
         }
         let items: Vec<m2_ui::ListItem> = shown
@@ -598,8 +598,23 @@ impl Hud {
                 c.props.set("active", Value::Bool(*ready));
             }
         }
+        // MagicPanel fill 0x5beeb0 after the rows: `spellpanel.width` is
+        // 0x5be220(n) and `spellpanel.visible` is n > 0 [O]. 0x5be220 takes
+        // m = min(`size_columns`, n) of LIST_magic and gives
+        // (m + 1) * `item_border` + 32 * m + 52 (strings 0x8a08d8, 0x8a08cc;
+        // ev_7a149e17…, ev_5f7d738f…, ev_9dedf440…). Without a spell the
+        // backdrop and its empty cells are hidden.
+        let n = shown.len() as i32;
+        if let Some(l) = self.win.root.find("LIST_magic") {
+            let m = n.min(l.props.int("size_columns"));
+            let width = if n > 0 { (m + 1) * l.props.int("item_border") + 32 * m + 52 } else { 0 };
+            if let Some(p) = self.win.root.find_mut("spellpanel") {
+                p.props.set("width", Value::Int(width));
+                p.props.set("visible", Value::Bool(n > 0));
+            }
+        }
         self.spells = shown.iter().map(|s| s.0.clone()).collect();
-        self.magic_shown = shown;
+        self.magic_shown = Some(shown);
         self.win.layout(self.size.0, self.size.1);
     }
 

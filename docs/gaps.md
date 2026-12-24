@@ -147,9 +147,9 @@ marked [R] below).
 | Main, single-mission and campaign menus; save and load; aftermath | done-unverified | menu.rs, dialogs.rs | – |
 | In-game menu (`menu_ingame`) | done-verified | [R] frame, buttons, captions at equal pixel positions (visual-compare.md) | – |
 | Build, upgrade, hire and flag panels | done-verified | [R] action panel (castle build buttons, costs), top bar; prices and hires oracle_economy, oracle_hire | – |
-| Magic panel (kingdom spells) | done-unverified | hud.rs (GUIMagicPanel exe@0x5c45b0 not used as such) | – |
+| Magic panel (kingdom spells) | done-unverified | hud.rs (GUIMagicPanel exe@0x5c45b0 not used as such); backdrop `spellpanel` width 0x5be220(n) and hidden with no spell (fill 0x5beeb0) [O] | – |
 | Selection panel (name, portrait, health bar, gold box, production line) | done-verified | [R] castle panel frame, portrait, health bar, gold box, `#castle_name`, production line only while training (visual-compare.md Fixed 3) | – |
-| Selection panel: castle citizens list (`LIST_sitizens`) and `+50` income; the port's stray row of six small slots | partial | citizens and `+N` income done (bpanels.rs, 0x5d6520, money line 0x5d7c30) [O], `+50` green; the stray slots remain [R] (visual-compare.md) | S |
+| Selection panel: castle citizens list (`LIST_sitizens`) and `+50` income; the port's stray row of six small slots | done-unverified | citizens and `+N` income done (bpanels.rs, 0x5d6520, money line 0x5d7c30) [O], `+50` green; the six slots were the magic panel backdrop `spellpanel` at its layout width with no spell; the game hides it then (0x5beeb0) [O], gone in the port shot | – |
 | Unit and building info card: stats, description, visitors, tenants | done-unverified | hud.md "Entity card"; panels.rs (EntityCardPanel exe@0x5d9d70, fill @0x5da300); no hero card grabbed from the game (Frida fault) | – |
 | Info card: backpack, actions, merchandise, perks, tax collector page, lord marks, personal hero names | done-unverified | backpack, actions, merchandise, perks, tax collector page, lord and leader marks done (panels.rs, hud.md "Entity card") [O] | – |
 | Building state actions: CheckUpgradeUnitAction, CheckBuildSpellAction, CheckActivateMTowerAction | partial | upgrade-unit action done (Command 61); build-spell and activate-magic-tower buttons and purchase done (Command 62); the bought action's effect is open (no data) | S |
@@ -343,7 +343,7 @@ not applicable (old → new: 45 → 46, 86 → 86, 31 → 31, 8 → 8, 4 → 4).
    respawn (0x670430: 10 s delay, 5 s fade [I]) and markers moved to `@`
    zones (0x430b90) are not done. **Effort:** S.
 6. **HUD leftovers.** Perk and zone hints, the options grey backdrop,
-   the six stray slots, and the effect of a bought building action. **Effort:** M in total.
+   and the effect of a bought building action. **Effort:** M in total.
 7. **Loading original saves.** Other order types, task kinds without a port
    task, threads with no earlier template thread, outer `delay_days` and
    `skeleton_base` are not read; music is not written back. **Effort:** M.

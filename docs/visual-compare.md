@@ -88,7 +88,12 @@ were; 12 differences remain (below).
   card"); the `+50` is not green yet and the counts were not grabbed at the
   same moment as the real frame.
 * A row of six small slots above the selection panel in the port; none in
-  the real game [R].
+  the real game [R]. Fixed: they were the magic panel backdrop `spellpanel`
+  (M2_SPELLPANEL, 256 px from the layout) drawn with no spell; MagicPanel
+  fill 0x5beeb0 sets its width to 0x5be220(n) =
+  (m + 1) * `item_border` + 32 * m + 52, m = min(`size_columns`, n), and
+  `visible` to n > 0 [O]. Port shot of single_01 with the castle selected
+  no longer shows them.
 * Quest list rows: real two-line titles use 22 px lines, the port 17 [R].
   A plain text steps by Font+0x28, the font's tallest glyph (0x7c6b80,
   0x7e1c00) [O]: 23 px for `minion_paragraph`, which the port now uses;
