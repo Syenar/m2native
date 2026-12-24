@@ -295,8 +295,9 @@ rule) with the game clock read in the grab hook (`game N ms` in grab.log).
 * Missiles [R]: 23 flights (hunters, mages, the guard tower) logged per quant
   by record_missiles.js. Velocity 13, ballistic mode in all; they end one
   step short of the target's chest. The port drew a straight line and now
-  flies the same arc (render/game-fx.md "Missiles"); test
-  `missile_arc_matches_recording`. Not compared as frames.
+  flies the same arc and stops on its last whole step short of the chest
+  (render/game-fx.md "Missiles"); tests `missile_arc_matches_recording`,
+  `missile_stops_on_its_last_whole_step`. Not compared as frames.
 * Corpses [R]: 6 rats, death clip 1175 to 1182 ms, then the 1.5 s
   putrefaction fade, deleted 1546 to 1548 ms later. Matches the port's model;
   no change.
@@ -306,8 +307,12 @@ rule) with the game clock read in the grab hook (`game N ms` in grab.log).
 * Hero card portrait: not compared; `select` in exec.js failed (the
   selection control at 0x574a50 returned null).
 * Refraction layer and the buildings' visual state effects: written from
-  REA static reads and the shaders; not compared with real frames (no game
-  turn since the rule).
+  REA static reads and the shaders. Port shots on single_01 (one turn,
+  three sequential runs): the castle's two door torches burn
+  (`fx_torch_fire` on the torch pieces' bones), at the torch holders' tops;
+  no real frame shows the castle door side, so not compared. The refraction
+  of `cheese_trap_fx` showed no visible change at 1080p, and no missile was
+  in flight in the `--fxdemo` frame, so neither was checked on screen.
 * Castle repair [R]: RepairBuildingTask's quant 0x51bb70 ran on every
   second game quant (349 of 350 gaps), each adding m2Repair_Speed (45) ×
   delta: about 22.5 health a second per peasant (castle 600 → 1339 in about
