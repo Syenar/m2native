@@ -118,6 +118,9 @@ pub struct Panels {
     log_shown: Vec<(String, Option<String>)>,
     /// The entity card: whose, and its tab.
     pub card: Option<(Id, Tab)>,
+    /// The card and tab filled last: another puts `SCROLLTEXT_about` back
+    /// at its top (0x5d96f0 → 0x7959b0(0)).
+    card_filled: Option<(Id, Tab)>,
     /// The cursor, for the tool tips.
     pub cursor: (i32, i32),
     /// The tool tip window and the component it is for.
@@ -454,6 +457,11 @@ impl Panels {
         let e = &w.ents[&id];
         let raw = e.def.name.clone();
         let Some(card) = win.root.children.iter_mut().find(|c| c.name.eq_ignore_ascii_case("ENTITY_CARD")) else { return };
+        if self.card_filled.replace((id, tab)) != Some((id, tab)) {
+            if let Some(t) = card.find_mut("SCROLLTEXT_about") {
+                t.props.set("current_slider_pos", Value::Int(0));
+            }
+        }
         let set = |card: &mut m2_ui::Component, k: &str, v: Value| {
             card.set_var(k, v);
         };

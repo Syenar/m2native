@@ -16,6 +16,7 @@
 //!
 //! The network is [`crate::mpnet::MpNet`]; this file only shows it.
 
+use m2_ui::edit::EditLine;
 use std::time::Instant;
 
 use m2_net::{GameInfo, PeerId};
@@ -78,14 +79,17 @@ pub struct MpMenu {
     popup: Option<(Window, Popup)>,
     msg: Option<(Window, Ask)>,
     field: Field,
-    chat_edit: String,
-    name_edit: String,
-    pwd_edit: String,
+    chat_edit: EditLine,
+    name_edit: EditLine,
+    pwd_edit: EditLine,
     /// Markers of the places on the minimap (0..1), by place.
     markers: Vec<Option<(f32, f32)>>,
     marked_map: String,
     shown: u64,
     last_click: Option<(usize, Instant)>,
+    /// Chat lines shown so far: a new one puts `chat_text` at its end
+    /// (0x46a6a0 → 0x795ae0).
+    chat_lines: usize,
 }
 
 fn set(win: &mut Window, name: &str, prop: &str, v: Value) {
@@ -155,7 +159,7 @@ impl MpMenu {
         let mut win = gui.window(vfs, "MPLAYER_LOBBY_NEW")?;
         win.layout(size.0, size.1);
         let missions = crate::missions::mp_missions(vfs, &gui.loc);
-        let name_edit = format!("{} game", net.ep.name());
+        let name_edit = EditLine::new(format!("{} game", net.ep.name()));
         let mut m = MpMenu {
             win,
             which: Which::Lobby,
@@ -169,13 +173,14 @@ impl MpMenu {
             popup: None,
             msg: None,
             field: Field::Chat,
-            chat_edit: String::new(),
+            chat_edit: EditLine::default(),
             name_edit,
-            pwd_edit: String::new(),
+            pwd_edit: EditLine::default(),
             markers: Vec::new(),
             marked_map: String::new(),
             shown: 0,
             last_click: None,
+            chat_lines: 0,
         };
         m.refresh(gui, vfs);
         Ok(m)
@@ -250,7 +255,7 @@ impl MpMenu {
         }
         self.field = if matches!(p, Popup::Create(_)) { Field::Name } else { Field::Password };
         if let Popup::Password(host) = &p {
-            self.name_edit = self.games.iter().find(|g| g.0 == *host).map(|g| g.1.name.clone()).unwrap_or_default();
+            self.name_edit = EditLine::new(self.games.iter().find(|g| g.0 == *host).map(|g| g.1.name.clone()).unwrap_or_default());
             set(&mut w, "server_name_text", "active", Value::Bool(false));
             set(&mut w, "but_random", "visible", Value::Bool(false));
         }
@@ -262,12 +267,14 @@ impl MpMenu {
 
     fn fill_popup(&mut self) {
         let Some((w, _)) = &mut self.popup else { return };
-        let cursor = |on: bool| if on { "_" } else { "" };
-        let name = format!("{}{}", self.name_edit, cursor(self.field == Field::Name));
-        let pwd = format!("{}{}", "*".repeat(self.pwd_edit.chars().count()), cursor(self.field == Field::Password));
-        for (n, v) in [("server_name_text", name), ("server_pwd_text2", pwd)] {
-            set(w, n, "text", Value::Str(v.clone()));
-            caption(w, n, &v);
+        if let Some(c) = w.root.find_mut("server_name_text") {
+            self.name_edit.show(c, self.field == Field::Name);
+        }
+        if let Some(c) = w.root.find_mut("server_pwd_text2") {
+            self.pwd_edit.show(c, self.field == Field::Password);
+            // What a password box shows was not traced; stars [I].
+            let stars = "*".repeat(self.pwd_edit.text.chars().count());
+            c.props.set("caption", Value::Str(stars));
         }
     }
 
@@ -323,9 +330,10 @@ impl MpMenu {
                 w.set_var("chat_text", Value::Str(chat_text(&net.chat)));
                 caption(w, "chat_text", &chat_text(&net.chat));
                 set(w, "chat_text", "word_wrap", Value::Bool(true));
-                let edit = format!("{}{}", self.chat_edit, if self.field == Field::Chat && self.popup.is_none() { "_" } else { "" });
-                w.set_var("new_message_text", Value::Str(edit.clone()));
-                caption(w, "new_message_text", &edit);
+                w.set_var("new_message_text", Value::Str(self.chat_edit.text.clone()));
+                if let Some(c) = w.root.find_mut("new_message_text") {
+                    self.chat_edit.show(c, self.field == Field::Chat && self.popup.is_none());
+                }
             }
             Which::Fraction => {
                 let setup = net.setup.clone();
@@ -387,8 +395,9 @@ impl MpMenu {
                 let ready = me.and_then(|s| setup.seat(s)).is_some_and(|s| s.ready);
                 set(w, "but_ready", "text", Value::Str(if ready { "#uiNotReadyGame" } else { "#uiReadyGame" }.into()));
                 w.set_var("panel_flag_count_vis", Value::Bool(true));
-                caption(w, "LABEL_flag_count", &setup.flag_limit.to_string());
-                set(w, "COUNTER_flag_count", "value", Value::Int(setup.flag_limit as i32));
+                // LABEL_flag_count keeps its layout caption (#uiMPFlagHide): the
+                // exe never names it [O]; the number is the counter's own text.
+                set(w, "COUNTER_flag_count", "value", Value::Str(setup.flag_limit.to_string()));
                 set(w, "BUT_zero_flags", "checked", Value::Bool(setup.zero_flags));
                 for n in ["BUT_zero_flags", "COUNTER_flag_count"] {
                     set(w, n, "active", Value::Bool(host));
@@ -397,12 +406,18 @@ impl MpMenu {
                 w.set_var("icon_rnd_vis", Value::Bool(false));
                 w.set_var("chat_text", Value::Str(chat_text(&net.chat)));
                 set(w, "chat_text", "word_wrap", Value::Bool(true));
-                let edit = format!("{}_", self.chat_edit);
-                w.set_var("new_message_text", Value::Str(edit.clone()));
-                caption(w, "new_message_text", &edit);
+                w.set_var("new_message_text", Value::Str(self.chat_edit.text.clone()));
+                if let Some(c) = w.root.find_mut("new_message_text") {
+                    self.chat_edit.show(c, true);
+                }
             }
         }
         self.win.layout(self.size.0, self.size.1);
+        let lines = self.net.as_ref().map_or(0, |n| n.chat.len());
+        if lines != self.chat_lines {
+            self.chat_lines = lines;
+            gui.scroll_text_to_end(vfs, &mut self.win, "chat_text");
+        }
     }
 
     /// Every frame: the network, and what it changed.
@@ -508,18 +523,31 @@ impl MpMenu {
             }
             return MpAct::None;
         }
+        // Each box's `max_text_length` (0x7cf0f0): 140 for the chat, 16 for
+        // the game's name and password [O].
         for ch in t.chars() {
+            let (box_win, box_name) = match self.field {
+                Field::Chat => (&self.win, "new_message_text"),
+                Field::Name => (self.popup.as_ref().map_or(&self.win, |p| &p.0), "server_name_text"),
+                Field::Password => (self.popup.as_ref().map_or(&self.win, |p| &p.0), "server_pwd_text2"),
+            };
+            let max = box_win.root.find(box_name).map_or(32000, m2_ui::edit::max_text_length);
             let edit = match self.field {
                 Field::Chat => &mut self.chat_edit,
                 Field::Name => &mut self.name_edit,
                 Field::Password => &mut self.pwd_edit,
             };
             match ch {
-                '\u{8}' => {
-                    edit.pop();
-                }
                 '\t' if self.popup.is_some() => {
+                    // Tab: the next focusable box (0x793e10), which
+                    // selects its text (0x7cdcc0).
+                    edit.blur();
                     self.field = if self.field == Field::Name { Field::Password } else if matches!(self.popup, Some((_, Popup::Create(_)))) { Field::Name } else { Field::Password };
+                    match self.field {
+                        Field::Name => self.name_edit.focus(),
+                        Field::Password => self.pwd_edit.focus(),
+                        Field::Chat => self.chat_edit.focus(),
+                    }
                 }
                 '\r' | '\n' => {
                     if self.popup.is_some() {
@@ -527,8 +555,9 @@ impl MpMenu {
                     }
                     self.send_chat();
                 }
-                c if !c.is_control() && edit.chars().count() < 60 => edit.push(c),
-                _ => {}
+                c => {
+                    edit.key(m2_ui::edit::EditKey::from_char(c), max);
+                }
             }
         }
         self.fill_popup();
@@ -537,7 +566,7 @@ impl MpMenu {
     }
 
     fn send_chat(&mut self) {
-        let text = std::mem::take(&mut self.chat_edit);
+        let text = std::mem::take(&mut self.chat_edit).text;
         if let Some(net) = &mut self.net {
             net.say(&text, false);
         }
@@ -590,10 +619,10 @@ impl MpMenu {
         match p {
             Popup::Create(i) => {
                 let Some(m) = self.missions.get(i) else { return MpAct::None };
-                let title = if self.name_edit.trim().is_empty() { format!("{} game", net.ep.name()) } else { self.name_edit.trim().to_owned() };
-                net.host(&m.dir, m.places.len() as u8, &title, &self.pwd_edit);
+                let title = if self.name_edit.text.trim().is_empty() { format!("{} game", net.ep.name()) } else { self.name_edit.text.trim().to_owned() };
+                net.host(&m.dir, m.places.len() as u8, &title, &self.pwd_edit.text);
             }
-            Popup::Password(host) => net.join(host, &self.pwd_edit),
+            Popup::Password(host) => net.join(host, &self.pwd_edit.text),
         }
         self.field = Field::Chat;
         self.refresh(gui, vfs);
@@ -660,7 +689,7 @@ impl MpMenu {
                     }
                     _ if component.eq_ignore_ascii_case("but_random") => {
                         let n = gui.loc.resolve("#uiServer").to_owned();
-                        self.name_edit = format!("{n} {}", std::process::id() % 1000);
+                        self.name_edit = EditLine::new(format!("{n} {}", std::process::id() % 1000));
                         self.fill_popup();
                     }
                     _ => {}
@@ -710,6 +739,21 @@ impl MpMenu {
                     if let Some(sess) = &mut net.session {
                         sess.kick(slot, "kicked");
                     }
+                }
+                self.refresh(gui, vfs);
+                return (evs, MpAct::None);
+            }
+        }
+        // COUNTER_flag_count (15..30 in mult_fraction_new.xml, active for
+        // the host only): the game's value handler 0x5eaf70 parses the
+        // counter's text into the flag limit 0x9b40e0 (0x750f50) when
+        // this machine hosts [O]; here it goes into the shared setup.
+        if let (Input::Down { x, y, .. }, Which::Fraction) = (input, self.which) {
+            if self.win.adjust_control(x, y).is_some_and(|n| n.eq_ignore_ascii_case("COUNTER_flag_count")) {
+                let v = self.win.root.find("COUNTER_flag_count").map(|c| c.props.str("value"));
+                if let (Some(n), Some(Ok(l))) = (&mut self.net, v.map(|s| s.trim().parse::<u32>())) {
+                    let z = n.setup.zero_flags;
+                    n.set_options(l, z);
                 }
                 self.refresh(gui, vfs);
                 return (evs, MpAct::None);
@@ -902,6 +946,13 @@ mod tests {
         b.refresh(&mut gui, &vfs);
         assert!(!kick(&a, 1) && kick(&a, 2));
         assert!(!kick(&b, 1) && !kick(&b, 2));
+        // The host steps the flag limit (0x5eaf70); Bob's counter is
+        // inactive and his setup follows the host's.
+        click(&mut a, &mut gui, &vfs, "COUNTER_flag_count");
+        assert_eq!(a.net.as_ref().unwrap().setup.flag_limit, 21);
+        until(&mut [&mut a, &mut b], &mut gui, &vfs, "Bob's flag limit", |m| m[1].net.as_ref().unwrap().setup.flag_limit == 21);
+        b.refresh(&mut gui, &vfs);
+        assert!(b.win.root.find("COUNTER_flag_count").is_some_and(|c| !c.active() && c.props.str("value") == "21"));
         // Start waits for Bob's Ready.
         assert!(a.win.root.find("but_start").is_some_and(|c| !c.active()));
         click(&mut b, &mut gui, &vfs, "but_ready");

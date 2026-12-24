@@ -296,6 +296,25 @@ hit; it shows its disabled texture. It produces:
 
 The main menu's Campaign button yields `OpenCampaignMenuAction`.
 
+**Keyboard focus** [O exe decompile-all]. The GUI manager keeps a focus
+list (+0x1c) and the focused index (+0x28, −1 for none). The list is every
+`wants_focus` component in tree order (0x7c0dd0: the component, then its
+children). A left press on a `wants_focus` component focuses it
+(0x7942d0 → 0x793cc0); a press elsewhere leaves the focus. Tab
+(DirectInput 0x0f, unless the manager's flag +0x84 is set; also on key
+repeat, 0x7947a0) moves it to the
+next component in the list that is itself `visible` and `active`, wrapping
+after the last (0x793e10); `tabOrder` plays no part. Changing the focus
+calls the old component's vt+0x44 and sends it 0x35, then the new one's
+vt+0x40 and 0x34 (0x793a40, 0x7ba440, 0x7ba420); an Edit gives the focus
+up on Enter or Escape. The only writer of +0x84 found is the shop login window (0x5fdc00, with
+`wait_text` / `progress_wait`), which sets it while a request of the
+singleton 0x471be0 is pending (its +0x28 or +0x2c non-zero), so Tab does
+nothing while the shop waits [O; that *(window+4) is the GUI manager is
+inferred]. The port has no shop window. Port: `Window::focus_next`, used for Tab in the
+in-game windows; the multiplayer popup's Tab between the name and password
+boxes is the same rule.
+
 ## Lists
 
 `ControlsList` rows are built from templates (`list.rs`):
@@ -435,6 +454,82 @@ then `texture_frame` (0x7e90a0, 0x7ea150). `OptionsSlider` and `Counter`
 are drawn and stepped by `controls.rs`. `hint.rs` finds the tool tip under
 the cursor and places it as HintWindow 0x7edbe0 does. See docs/hud.md.
 
+**Edit boxes.** `Edit` (GUI::Edit, vftable 0x8cfe44; properties
+0x7ccb90, keys 0x7cf0f0, shown text 0x7ce270) [O exe decompile-all;
+vftable MCP read_bytes ev_e100938f…]. Keys are DirectInput codes: Enter
+and Escape give up the focus (0x793a40(-1)), Tab does nothing, Home / End
+/ Left / Right move the cursor (+0x178), Backspace and Delete erase before
+and at it, Ctrl+V and Shift+Insert paste the clipboard. A typed character
+(or the pasted text) goes in at the cursor only when the text's length plus
+its own is at most `max_text_length` (default 32000), so nothing is cut to
+fit; the text goes to the `text` property after each key. `UPPER_CASE`
+and `lower_case` change only the shown text, and a `password_mode` box
+skips them. The shipped boxes: the chat `new_message_text` 140, the save
+name `new_save_name` 64, `new_load_name` 32, the multiplayer game's name
+`server_name_text` and password `server_pwd_text2` 16. Port:
+`m2_ui::edit` (`EditLine`, `type_at_end`, `max_text_length`, `shown`);
+the chat, save and multiplayer boxes take their limits from the layout.
+Focus (vt+0x40 = 0x7cdcc0) selects all of a non-empty text (+0x190c);
+then Left acts as Home and Right as End and drop the selection, while
+Backspace, Delete or a typed character first empties the box; losing the
+focus (0x7ccad0) drops it. Drawing (0x7cd2f0): the text from the client's
+left, standing on its bottom; with all selected a `selection_color` fill
+at alpha 0x80 over the text, the font's tallest glyph high (Font+0x28);
+otherwise, while focused, a caret a quarter as wide as the font's widest
+capital `A`..`Y` (0x7e1aa0) after the text up to the cursor (+0x18ec),
+blinking every `inputCursorBlinkTime` = 0.6 s (settings.xml `Mouse`,
+read by 0x78dd50); a key shows it at once (+0x190d). Port:
+`EditLine` (cursor, select-all, `focus`, `blur`, `show`) in the chat
+(focused on open, as 0x5c1320 does through 0x793d00), the save name and
+the multiplayer boxes (Tab between the popup's two selects the next);
+Left, Right, Home, End and Delete reach them; `Gui` draws the selection
+and caret of an `Edit` from the port's `caret` / `select_all` props.
+[I] the caret's colour (`font_color`); the blink runs on the interface
+clock and is steady in shots, and a key does not restart it. [gap] no
+horizontal scroll of a long text (+0x18e4, 0x7ccae0), no clipboard, and
+what a password box shows (the port shows stars); the save window's box
+is typed into without a click (no 0x793d00 call names it).
+
+**ScrollText** [O exe decompile-all; assembly of 0x7df3f0 and 0x7e0120
+via REA]. GUI::ScrollText (constructor 0x795680, properties 0x7949e0) is
+a Label with a ScrollBar child (+0x18b4, aligned `AL_RIGHT AL_CLIENT` by
+0x794ba0, which also links the ScrollText's `wheel_size` to the bar's).
+ScrollBar properties (0x7def90): `size`, `step_size`, `page_size`,
+`wheel_size`, `orientation`, `buttons_size`, `slider_stretch`; the class
+defaults (`SCROLLBAR` in dpv.xml) give width 20, step_size 5, wheel_size 5
+and the M2_SCROLL_V_* textures. Its children (0x7e0430): `back_panel`,
+`slider`, `inc_button` (AL_BOTTOM) and `dec_button` (AL_TOP), the buttons
+at their textures' sizes. The ScrollText layout (0x795d10) narrows the
+label by the bar's width when `scroll_bar_visible` is set, measures the
+text there, shows the bar (+0x18bc) when the text is taller than the box
+and sets the bar's `size` to the text's height less the box's; the
+label's vertical offset (+0x1860, `current_slider_pos`) is the bar's
+position (+0x1878) in pixels (0x795750 → 0x7c6000). The bar's layout
+(vt+0x3c, 0x7e0120 then 0x7df3f0) puts the back panel between the
+buttons (top = button height, height = H − 2 × that) and the slider,
+centred across, at ftol(pos × (track − slider) / size), or track − slider
+from `size` on. A wheel notch (0x7e0330, through the bar's secondary
+vftable) aims the target (+0x1888) 5 × `wheel_size` past the position,
+down for a backward notch; 0x7e0120 then moves the position one step of
+max(step_size, size × step_size / 100) toward the target and 0x7dfb20,
+which clamps it to 0..size, sets the target to it as well, so a notch is
+one step. The buttons move it by size × step_size / 100 at once
+(0x7dff10); a press on the back panel aims the target at the point
+(0x7dfd80 kind 2, one step); the slider drag sets it at once (0x7e00b0).
+0x795ae0 puts a text taller than the box at its end; the chats call it
+after adding a line (0x46a6a0, 0x5c13f0), and the card's tab change puts
+`SCROLLTEXT_about` back at the top (0x5d96f0 → 0x7959b0(0)).
+Port: `Gui::scroll_text_bar` gives the narrowed width and the bar's
+parts, the draw lays the text in that width and draws the back, buttons
+and slider; `wheel_scroll_text` / `wheel_scroll_hovered` take the steps
+above (the dialogs and the in-game HUD give the wheel to a hovered
+ScrollText first); `scroll_bar_input` takes presses on the buttons and
+track and drags the slider (dialogs, HUD); `scroll_text_to_end` follows
+new chat lines (HUD chat, lobby and fraction chat). [I] the slider's
+offset counts from the track's top, ftol truncates, each notch is its own
+step, a track press steps toward the point under the slider's middle,
+the buttons act on the press (no repeat) and do not highlight.
+
 ## Dragging
 
 The GUI manager drags in its mouse handler (0x7942d0) [O]. A left press
@@ -479,7 +574,24 @@ default); its subtree is drawn with alpha elapsed / time when shown and the
 reverse when hidden, and a hidden one is drawn until the fade ends. The
 clock is the shown frames' time (`Gui::advance`, called by the interactive
 loop); without it (tests, `--shot`) effects complete at once, so shots are
-unchanged. [gap] SCROLL_RIGHT (7 components in the shipped layouts; all others are FADE) shows or hides at once;
+unchanged. SCROLL_* [O exe decompile-all 0x7b9500, 0x7b8e10; MCP
+procedure_assembly ev_93192634…, ev_08711818…; vftable slots +0x5c/+0x60
+in all ten GUI vftables, xrefs ev_5ff30882…, ev_ba146fbf…]: the start
+(vt+0x60 = 0x7b9500) keeps −`width` (LEFT, RIGHT) or −`height` (TOP,
+BOTTOM) at +0x18a4 / +0x18a8; on a show of RIGHT or BOTTOM it also sets
+`right` / `bottom` to that value at once and lays the component out
+(0x7be280). Then 0x7bc590 saves `align` (+0x1818) and clears it for every
+type but FADE. Each step (vt+0x5c = 0x7b8e10, k = elapsed / length clamped
+to 1) writes `left` (LEFT), `right` (RIGHT), `top` (TOP) or `bottom`
+(BOTTOM) as ftol(k × D) while showing (+0x1815 = 0) and ftol((1 − k) × D)
+while hiding, D the kept value; LEFT and TOP clear `align` again. At the
+end (0x7bc8c0) `align` is put back from +0x1818. The draw (0x7c1130) skips
+a hidden component once its effect is done. [gap] Not ported: read
+literally, a show moves the component from offset 0 to −size (out of its
+place) and a hide brings it in, and with `align` cleared the meaning of
+`right` and `bottom` was not traced, so the direction needs a real-game
+check. SCROLL_RIGHT (7 components in the shipped layouts; all others are
+FADE) shows or hides at once;
 [I] children fade with their parent's alpha rather than starting their own
 effects (0xa0cd80 not identified).
 The screen fades
@@ -495,10 +607,11 @@ tallest glyph, which the Font constructor 0x7e1c00 keeps as the largest
 
 - Component types beyond panels, buttons, labels, text, progress bars,
   sliders and counters are drawn only through their textures and captions.
-  Scroll bars, edit boxes, the minimap and the 3-D portrait have no
-  behaviour of their own yet.
+  The minimap's click: hud.md "Minimap"; there is no 3-D portrait
+  (hud.md); `ScrollText` and its bar: above (the button repeat and
+  highlight are not done). No layout has a separate scroll-bar control.
 - Effects (`effect_type`, fade timing): not drawn; no starter found (above).
 - `adjust_bounds` is read but not applied.
-- Keyboard input and tab order.
+- Keyboard input reaches only the boxes and keys listed above.
 - The exact meaning of the borders on the right and bottom, and the
   justification flag (see above), are inferred, not traced.

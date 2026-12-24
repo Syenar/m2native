@@ -31,12 +31,18 @@ pub struct Chat {
     pub history: String,
     pub last: String,
     /// The edit box.
-    pub edit: String,
+    pub edit: m2_ui::edit::EditLine,
     /// A line typed and sent, for the network.
     pub outbox: Vec<String>,
     /// Shown at least once (the panel stays hidden in a single game).
     pub used: bool,
     dirty: bool,
+    /// A line was added: the owner puts `chat_text` at its end after the
+    /// next layout (0x5c13f0 → 0x795ae0).
+    pub scroll_end: bool,
+    /// The edit box's `max_text_length` (140 in GAME_WINDOW), read from
+    /// the layout by [`Chat::fill`].
+    max: Option<usize>,
 }
 
 impl Chat {
@@ -71,6 +77,7 @@ impl Chat {
         self.history.push('|');
         self.last = line;
         self.dirty = true;
+        self.scroll_end = true;
     }
 
     /// 0x61f760: the edit box opens, or closes when open.
@@ -79,6 +86,9 @@ impl Chat {
             self.set_mode(0);
         } else {
             self.set_mode(2);
+            // 0x5c1320 focuses the edit box (0x793d00), which selects
+            // its text (0x7cdcc0).
+            self.edit.focus();
         }
     }
 
@@ -88,7 +98,7 @@ impl Chat {
 
     /// IngameChat_SendMessage (0x5c10c0).
     pub fn send(&mut self) {
-        let text = std::mem::take(&mut self.edit);
+        let text = std::mem::take(&mut self.edit).text;
         if !text.trim().is_empty() {
             self.outbox.push(text);
         }
@@ -104,11 +114,9 @@ impl Chat {
         for c in t.chars() {
             match c {
                 '\r' | '\n' => self.send(),
-                '\u{8}' => {
-                    self.edit.pop();
+                c => {
+                    self.edit.key(m2_ui::edit::EditKey::from_char(c), self.max.unwrap_or(32000));
                 }
-                c if !c.is_control() && self.edit.chars().count() < 200 => self.edit.push(c),
-                _ => {}
             }
         }
         self.dirty = true;
@@ -128,6 +136,9 @@ impl Chat {
 
     /// Fill the panel (0x5c0ef0, 0x5c0ce0) when something changed.
     pub fn fill(&mut self, win: &mut Window) {
+        if self.max.is_none() {
+            self.max = win.root.find("new_message_text").map(m2_ui::edit::max_text_length);
+        }
         if !std::mem::take(&mut self.dirty) || !self.used {
             return;
         }
@@ -149,8 +160,7 @@ impl Chat {
             }
         }
         if let Some(e) = win.root.find_mut("new_message_text") {
-            e.props.set("text", Value::Str(self.edit.clone()));
-            e.props.set("caption", Value::Str(self.edit.clone()));
+            self.edit.show(e, self.mode == 2);
         }
     }
 }

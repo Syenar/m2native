@@ -36,7 +36,7 @@ use super::defs::{DefData, Defs};
 use super::{fight, fog, Ent, Id, World};
 
 /// Version of the state layout; a save of another version is refused.
-pub const STATE_VERSION: u32 = 24;
+pub const STATE_VERSION: u32 = 26;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -96,6 +96,9 @@ struct StateOut<'a> {
     heroes: &'a super::heroes::Heroes,
     mp: &'a Option<super::mp::MpState>,
     stats: &'a crate::stats::Stats,
+    /// The heightfield samples the buildings' flattening changed.
+    land: &'a BTreeMap<u32, i16>,
+    felled: &'a BTreeMap<i64, super::Fall>,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +133,8 @@ struct StateIn {
     heroes: super::heroes::Heroes,
     mp: Option<super::mp::MpState>,
     stats: crate::stats::Stats,
+    land: BTreeMap<u32, i16>,
+    felled: BTreeMap<i64, super::Fall>,
 }
 
 /// The map folder and seed a state was saved with, without loading it.
@@ -181,6 +186,8 @@ impl World {
             heroes: &self.heroes,
             mp: &self.mp,
             stats: &self.stats,
+            land: &self.land,
+            felled: &self.felled,
         };
         postcard::to_allocvec(&out).map_err(|e| anyhow!("save state: {e}"))
     }
@@ -215,6 +222,7 @@ impl World {
         self.rng_std = s.rng_std;
         self.task_rng = s.task_rng;
         self.ents = s.ents;
+        self.felled = s.felled;
         self.next_id = s.next_id;
         self.kingdoms = s.kingdoms;
         self.player = s.player;
@@ -235,6 +243,23 @@ impl World {
             self.nav.edited = true;
         }
         self.safety = s.safety;
+        if !s.land.is_empty() {
+            let (mut lo, mut hi) = ((i64::MAX, i64::MAX), (i64::MIN, i64::MIN));
+            let w = self.terrain.w;
+            for (&i, &h) in &s.land {
+                if let Some(c) = self.heightmap.cells.get_mut(i as usize) {
+                    c.height = h;
+                }
+                if let Some(c) = self.terrain.cells.get_mut(i as usize) {
+                    c.height_cm = h;
+                }
+                let (x, y) = ((i as usize % w) as i64, (i as usize / w) as i64);
+                lo = (lo.0.min(x), lo.1.min(y));
+                hi = (hi.0.max(x), hi.1.max(y));
+            }
+            self.terrain.build_normals(lo, hi);
+        }
+        self.land = s.land;
         self.magic = s.magic;
         self.script.restore(s.script);
         let c = std::mem::take(&mut self.heroes.c);

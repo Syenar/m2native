@@ -62,7 +62,8 @@ function png(w, h, rows /* Uint8Array, h*(1+3w) with filter bytes */) {
 }
 
 // ---- the grab ------------------------------------------------------------
-function grab(dev, path) {
+function grab(dev, path, step) {
+  step = step || 1;
   const pp = Memory.alloc(8);
   pp.writePointer(ptr(0));
   let hr = vfn(dev, 0x48, 'int', ['uint', 'uint', 'uint', 'pointer'])(dev, 0, 0, 0, pp); // GetBackBuffer
@@ -89,16 +90,18 @@ function grab(dev, path) {
   hr = vfn(off, 0x34, 'int', ['pointer', 'pointer', 'uint'])(off, lr, ptr(0), 0x10); // LockRect READONLY
   if (hr < 0) { rel(off); rel(bb); if (tmp) rel(tmp); throw new Error('LockRect ' + hr); }
   const pitch = lr.readS32(), bits = lr.add(4).readPointer();
-  const stride = 1 + 3 * w, rows = new Uint8Array(stride * h);
-  for (let y = 0; y < h; y++) {
-    const line = new Uint8Array(bits.add(y * pitch).readByteArray(w * 4));
+  // `step` > 1 keeps every step-th pixel of every step-th line (bursts).
+  const ow = Math.floor(w / step), oh = Math.floor(h / step);
+  const stride = 1 + 3 * ow, rows = new Uint8Array(stride * oh);
+  for (let y = 0; y < oh; y++) {
+    const line = new Uint8Array(bits.add(y * step * pitch).readByteArray(w * 4));
     let o = y * stride; rows[o++] = 0;
-    for (let x = 0; x < w; x++) { const i = x * 4; rows[o++] = line[i + 2]; rows[o++] = line[i + 1]; rows[o++] = line[i]; }
+    for (let x = 0; x < ow; x++) { const i = x * step * 4; rows[o++] = line[i + 2]; rows[o++] = line[i + 1]; rows[o++] = line[i]; }
   }
   vfn(off, 0x38, 'int', [])(off); // UnlockRect
   rel(off); rel(bb); if (tmp) rel(tmp);
-  const f = new File(path, 'wb'); f.write(png(w, h, rows)); f.close();
-  return w + 'x' + h + ' fmt ' + fmt + ' ms ' + ms;
+  const f = new File(path, 'wb'); f.write(png(ow, oh, rows)); f.close();
+  return ow + 'x' + oh + ' of ' + w + 'x' + h + ' fmt ' + fmt + ' ms ' + ms;
 }
 
 let seen = 0, frame = 0;
@@ -117,18 +120,28 @@ Interceptor.attach(present, {
     if (frame % 5 === 0 && pending.length === 0) {
       try {
         const lines = File.readAllText(trig).split(/\r?\n/).map((s) => s.trim()).filter((s) => s.length);
-        while (seen < lines.length) pending.push(lines[seen++]);
+        while (seen < lines.length) {
+          const l = lines[seen++];
+          // `burst NAME COUNT [STEP] [EVERY]`: COUNT grabs NAME_000.. one
+          // every EVERY frames (default 1), STEP-times smaller (default 4),
+          // e.g. to see which way a UI panel slides.
+          const b = /^burst\s+(\S+)\s+(\d+)(?:\s+(\d+))?(?:\s+(\d+))?$/.exec(l);
+          if (b) {
+            const every = parseInt(b[4] || '1', 10);
+            for (let i = 0; i < parseInt(b[2], 10); i++) pending.push({ name: b[1] + '_' + String(i).padStart(3, '0'), step: parseInt(b[3] || '4', 10), at: frame + 1 + i * every });
+          } else pending.push({ name: l, step: 1, at: 0 });
+        }
       } catch (e) {}
     }
-    if (!pending.length) return;
-    const name = pending.shift();
+    if (!pending.length || pending[0].at > frame) return;
+    const { name, step } = pending.shift();
     let path = /[\\/]/.test(name) ? name : dir + '/m2oracle-' + Process.id + '-' + name;
     if (!/\.png$/i.test(path)) path += '.png';
     try {
       const dev = this.context.ecx.add(0x18).readPointer();
       const t0 = Date.now();
-      const what = grab(dev, path);
-      log('grabbed ' + path + ' (' + what + ', frame ' + frame + ', game ' + gameMs() + ' ms, ' + (Date.now() - t0) + ' ms)');
+      const what = grab(dev, path, step);
+      log('grabbed ' + path + ' (' + what + ', frame ' + frame + ', game ' + gameMs() + ' ms, ' + (Date.now() - t0) + ' ms, wall ' + Date.now() + ')');
     } catch (e) { log('grab ' + path + ' failed: ' + e); }
   },
 });

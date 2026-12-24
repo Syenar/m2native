@@ -595,6 +595,9 @@ impl Bot {
                         None
                     };
                     let at = target.map(|t| w.ents[&t].pos).or_else(|| w.zones.get(zone).map(|z| z.center));
+                    // A flag of any place (raw term with no raw): an explore or
+                    // fear flag at home.
+                    let at = at.or_else(|| (tag.is_empty() && zone.is_empty() && raws.is_empty() && matches!(kind, FlagKind::Explore | FlagKind::Fear)).then_some(home));
                     let Some(at) = at else { continue };
                     if Self::has_flag(w, k, target, at, *kind) {
                         continue;

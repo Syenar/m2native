@@ -794,7 +794,12 @@ fn settle(w: &mut World, id: Id, purpose: Purpose, b: Id) {
 }
 
 /// One fight step: chase into reach, then swing (World::strike).
-fn fight(w: &mut World, id: Id, f: &mut Fight) -> Status {
+///
+/// `zone`: a zone order's fight (AttackEntityInZone). Its pursuit is lost
+/// when the walk to the target fails (PursueTask Process 0x5080e0 returns
+/// the walk sub-task's status, 2 on a failed walk [O]); the fight then
+/// ends Failed for the zone to re-pick.
+fn fight(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
     let now = w.now();
     let Some(t) = w.ents.get(&f.target) else { return Status::Done };
     if !attackable(t) {
@@ -826,6 +831,16 @@ fn fight(w: &mut World, id: Id, f: &mut Fight) -> Status {
                     stop_walk(w, id, &mut wk);
                 }
                 return Status::Done;
+            }
+        }
+        if zone {
+            if let Some(wk) = &f.walk {
+                if walk_status(w, id, wk) == Status::Failed {
+                    if let Some(mut wk) = f.walk.take() {
+                        stop_walk(w, id, &mut wk);
+                    }
+                    return Status::Failed;
+                }
             }
         }
         if f.walk.is_none() || now >= f.repath {
@@ -987,10 +1002,25 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
         }
     }
     if let Some(mut f) = t.fight.take() {
-        let s = fight(w, id, &mut f);
+        let zone = match &t.body {
+            Body::Scripted(super::orders::Run::AttackZone { center, internal, .. }) => Some((*center, *internal)),
+            _ => None,
+        };
+        let s = fight(w, id, &mut f, zone.is_some());
         if s == Status::Working {
             t.fight = Some(f);
             return s;
+        }
+        // A zone fight whose pursuit is lost: the zone picks another
+        // target (Process 0x50aa30 -> re-pick 0x50a900). [R]
+        // roundE-single02-13060: 201 of 201 next picks after a lost
+        // pursuit start from the lost target and take a different one
+        // (median 2.0 s later; the port re-picks at once [I]).
+        if let (Status::Failed, Some((c, r))) = (s, zone) {
+            if let Some(e) = super::ability::zone_target_but(w, id, c, r, Some(f.target)) {
+                t.fight = Some(super::orders::fight_on(w, e, true));
+                return Status::Working;
+            }
         }
         // The fight was a sub-task of a roam: the roam ends with it. A
         // quest goes on (its Process looks at the target and the order).
