@@ -65,7 +65,8 @@ pub struct Missile {
 /// stood still: landing quants match best with 1 m (40 % exact, the rest
 /// within a quant or two) [R].
 pub const MISSILE_START_AHEAD: f32 = 1.0;
-/// The missile height limit DAT_00a0b84c (200.0, file offset 0x60b84c) [O].
+/// The missile height limit DAT_00a0b84c (200.0; REA read_bytes
+/// ev_91f290fb85bc02617a07af6b84a6a036af209955ea0fb3dee2e9a6cd942eaa2d) [O].
 pub const MISSILE_MAX_Z: f32 = 200.0;
 /// DAT_00a0b850 (1e-10): a shorter step vector uses the default direction [O].
 pub const MISSILE_EPS: f32 = 1e-10;
