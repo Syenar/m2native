@@ -116,6 +116,7 @@ struct Opts {
     fx: Vec<String>,
     /// Shots: buy this building at the castle before the ticks run.
     build: Option<String>,
+    castle_level: Option<i64>,
     /// Shots: place a flag (attack, protect, fear, explore) before the ticks.
     flag: Option<String>,
     /// Shots: show this control group for the selection.
@@ -195,6 +196,7 @@ fn parse() -> Result<Opts> {
         fxdemo: false,
         fx: Vec::new(),
         build: None,
+        castle_level: None,
         flag: None,
         open: None,
         chat: None,
@@ -233,6 +235,7 @@ fn parse() -> Result<Opts> {
             "--select" => o.select = Some(args.next().context("--select DEF")?),
             "--distance" => o.distance = Some(args.next().context("--distance M")?.parse()?),
             "--build" => o.build = Some(args.next().context("--build RAW")?),
+            "--castle-level" => o.castle_level = Some(args.next().context("--castle-level N")?.parse()?),
             "--flag" => o.flag = Some(args.next().context("--flag KIND")?),
             "--open" => o.open = Some(args.next().context("--open GROUP")?),
             "--chat" => o.chat = Some(args.next().context("--chat LINES")?),
@@ -615,6 +618,13 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         let t1 = std::time::Instant::now();
         game.frame(world::TICK_MS);
         let castle = game.castle();
+        if let (Some(n), Some(c)) = (o.castle_level, castle) {
+            // The castle at upgrade level N (a shot of an upgraded map
+            // building).
+            if let Some(e) = game.world.ents.get_mut(&c) {
+                e.upgrade = Some(n);
+            }
+        }
         let mut built = None;
         if let (Some(raw), Some(c)) = (&o.build, castle) {
             let cpos = game.world.ents[&c].pos;

@@ -608,3 +608,13 @@ impl World {
         self.ents.values().find(|e| e.kind == Kind::Building && e.alive && e.kingdom == Some(k) && e.has_class("castle")).map(|e| e.id)
     }
 }
+
+impl World {
+    /// A map building upgraded past the level the map placed it at: the
+    /// static scene's model is the old level, so it is drawn like a
+    /// spawned building instead [I: the game rebuilds the entity's model
+    /// on an upgrade].
+    pub fn upgraded_map_building(&self, e: &super::Ent) -> bool {
+        !e.spawned && e.kind == Kind::Building && e.alive && e.upgrade.unwrap_or(0) > self.map_upgrade.get(&e.id).copied().unwrap_or(0)
+    }
+}

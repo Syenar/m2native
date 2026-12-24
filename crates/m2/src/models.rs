@@ -304,7 +304,7 @@ impl Models {
     fn entity(&mut self, vfs: &Vfs, r: &mut Renderer, w: &World, vis: &Visuals, e: &Ent, d: &mut Dynamic) {
         {
             if !e.is_unit() {
-                if e.spawned && e.alive {
+                if (e.spawned || w.upgraded_map_building(e)) && e.alive {
                     let first = d.draws.len();
                     self.building(vfs, r, e, d);
                     // `*nati_*` pieces in the kingdom's colour (0x65c8a0).
@@ -551,7 +551,10 @@ impl Models {
     /// (0x544420).
     fn building(&mut self, vfs: &Vfs, r: &mut Renderer, e: &Ent, d: &mut Dynamic) {
         let pct = if e.max_hp > 0.0 { e.hp / e.max_hp * 100.0 } else { 100.0 };
-        self.site_at(vfs, r, &e.def.name, &e.def.dir, e.upgrade.unwrap_or(0) as i32, e.site.map(|from| (from, pct, e.in_build)), e.pos, e.z, e.fwd, d);
+        // A map building (upgraded, see `World::upgraded_map_building`)
+        // was never a site: drawn as one finished from 100 %.
+        let from = e.site.or((!e.spawned).then_some(100.0));
+        self.site_at(vfs, r, &e.def.name, &e.def.dir, e.upgrade.unwrap_or(0) as i32, from.map(|from| (from, pct, e.in_build)), e.pos, e.z, e.fwd, d);
     }
 
     /// Draw building `name` (def folder `dir`) at a spot. `site`: the
