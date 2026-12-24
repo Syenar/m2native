@@ -276,8 +276,8 @@ marked [R] below).
 | Install discovery (Steam, GOG, Heroic, Wine), settings, updater, `m2native://` links | done-unverified | distribution.md; m2-launch tests | – |
 | Borderless fullscreen with Alt+Enter | done-unverified | main.rs | – |
 | Choosing the edition (base or expansion) from a GUI | done-unverified | launcher.rs, like the original's Launcher (Launcher.cpp 0x40e4f0) [O]; `expansion=` in m2native.ini and `--expansion` | – |
-| CI and release workflows | done-unverified | ci.yml builds and runs the in-process tests on Windows, Linux (now with libasound2-dev for cpal) and macOS, clippy reported only; release.yml packages m2launch, m2 (added), m2tool, m2view, m2net, m2relay per target with the manifest and SHA256SUMS and uploads them only to a draft pre-release (by hand with `draft`, or on a `v*` tag), never publishing (distribution.md "The workflows"); neither has run yet, no tag | S |
-| First release, macOS `.app`, code signing, graphical launcher | missing | MILESTONES M8 | M |
+| CI and release workflows | done-unverified | ci.yml builds and runs the in-process tests on Windows, Linux (now with libasound2-dev for cpal) and macOS, clippy reported only; release.yml packages m2launch, m2 (added), m2tool, m2view, m2net, m2relay per target with the manifest and SHA256SUMS, plus the macOS `.app` zip (row below) and uploads them only to a draft pre-release (by hand with `draft`, or on a `v*` tag), never publishing (distribution.md "The workflows"); neither has run yet, no tag | S |
+| First release, macOS `.app`, code signing, graphical launcher | partial | The graphical launcher `m2launch gui` (folder, edition, update check and install, Play) is done-unverified. It is egui painted on the CPU into softbuffer; the panel's state is tested, and an off-screen frame was checked by eye. `release.yml` builds `m2native-<target>-app.zip` on both macOS targets: Info.plist, an icon drawn by `make_icon.py`, the programs in Contents/MacOS, ad-hoc signed, with a smoke test. Neither has run yet (distribution.md "The macOS app"). Not done: the first release, Developer ID signing and notarization, and `m2native://` links through the `.app` | M |
 | Resolution, video presets and key bindings kept in the profile | done-unverified | options.rs (`m2_options.set`, `key_bindings`); most quality options now applied (§3) | – |
 | Map and mission editor (M2Editor.exe, editor GameStates) | missing (out of scope) | exe GameStateEditor* | – |
 
@@ -294,8 +294,8 @@ are counted apart.
 |---|---|
 | done-verified | 46 |
 | done-unverified | 107 |
-| partial | 12 |
-| missing | 4 |
+| partial | 13 |
+| missing | 3 |
 | not applicable | 6 |
 
 ## Change since last survey

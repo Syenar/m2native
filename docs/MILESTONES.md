@@ -183,5 +183,8 @@ section 8).
   release workflow that builds and packages every target with checksums and
   uploads them to a draft pre-release for a maintainer to publish (committed,
   not run yet).
-* [ ] First release; a macOS `.app` bundle (needed for links there) and code
-  signing; a graphical launcher once there is a GUI (M5).
+* [x] A graphical launcher (`m2launch gui`): game folder, edition, update
+  check and install, Play. A macOS `.app` bundle built by the release
+  workflow, with Info.plist, icon and ad-hoc signing (distribution.md).
+* [ ] First release; signing with a Developer ID and notarization;
+  `m2native://` links through the `.app`.
