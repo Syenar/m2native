@@ -87,7 +87,7 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 | Hero shopping, potions, weapon and armour upgrades | done-verified | oracle_shop: 289 potions, 43 armour, 41 weapons bought bit for bit with purse and shop account, 12,433 needs orders, 29 drinks (gameplay.md §8.0) | – |
 | Guard towers shooting (StationaryAttackTask) | done-verified | world/ability.rs `World::towers`; oracle_abilities (5,035 tower targets, 2,714 retries) | – |
 | Heals (HealEntityTask) and buffs (BuffEntityTask), mana spent per action | done-verified | world/ability.rs; oracle_abilities (202 heal hand-overs ≤ 90 %, 18 buffs, 134 mana spends bit for bit) | – |
-| AoE heals, summon actions, heal amounts | partial | AoE gather (0x4a3440), up to 30 hits, per-hit missiles, taunt, theft, removePerk, addPerkSelf, summons with their pet cap (0x4a94e0, 0x4a1cc0) and the knockback throw are ported (world/fight.rs) [O]; [R] run 31532: 34 AoE hits all inside the 2-D radius with one damage per Execute, 31 taunts (bearman immune); run 58476: 57 more warrior_taunt AoE executes, 2804 SetEmotion calls matching (0 mismatches); summons and AoE heals still not recorded: heroes spawned by `m2SpawnCrowd` (homeless) of every caster class (dark priest, priest, mage, beastmaster, paladin) enter a safety building 20-40 s after spawning (GoSafetyBuilding enter 0x513c39, no hit, no fear) and never leave, even with no enemy left alive for 5+ game minutes; casters need guild homes (a mission or a bot that builds those guilds); heal amounts not recorded (gameplay.md §8.0) | S |
+| AoE heals, summon actions, heal amounts | done-unverified / partial | AoE gather (0x4a3440), up to 30 hits, per-hit missiles, taunt, theft, removePerk, addPerkSelf, summons with their pet cap (0x4a94e0, 0x4a1cc0) and the knockback throw are ported (world/fight.rs) [O]; [R] run 31532: 34 AoE hits inside the 2-D radius with one damage per Execute, 31 taunts (bearman immune); run 58476: 2804 SetEmotion calls match; run 4112 (Monster Kingdom, campaign_exp_03 mission 10, enemy casters with guild homes): 9 self-target summons (ratman summon_rat, beastmaster summon_wolf / summon_bear) put the pet on the summoner's spot (default vector (0, 0, 1), now ported), beastmaster_heal_beast (aoe 10) and enrage (aoe 5) send one missile per pet and add their perk on arrival, the same hit value for every target; casters spawned by `m2SpawnCrowd` without a home never leave their safety building (run 58476); priest mass heals, dark priest summons and heal amounts not recorded (gameplay.md §8.0) | S |
 | Theft (rogues stealing, TheftTask) | done-verified | `theft_target`, `World::steal`; oracle_abilities (14 steals from corpses). Building thefts not recorded; whether a hero-killed corpse keeps its purse is open | S |
 | Loot and chests (CollectLootTask, LootPickup, RandomizerLootPickUpStrategy) | done-verified / partial | world/heroes.rs, m2_game::loot; oracle_heroes (share draw, potion draw count, 1 s open→pickup); weapon, elixir and artefact chest items done-unverified (`install_chests_give_elixirs_artefacts_and_weapons`); pickup fx and fade-out not done | S |
 | Caravans (CaravanBehaviour) and trading-post income | done-unverified | world/caravan.rs; test `install_caravan_pays_its_distance_money`; gameplay.md §7.4.3; [O] 0x4e8840. record_items.js records caravan income (0x4e8d70) but no income was recorded yet | S (verify) |
@@ -121,7 +121,7 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 | Scripted attacks on the player (`Attack entity`, 34 uses; `Waypoint`, 84) | done-verified | [R] single_01 at 135.15 s (game 135.32): Waypoint 1, Attack-zone 6; single_03 Waypoints at 450.05 (game 450.1) (missions.md §8); world/orders.rs | – |
 | Scripted protection (`Protect entity`, 106 uses) | done-verified / done-unverified | [R] single_01 (45.15 s, game 45.14), 12_tradepost (101.1/151.1/201.1, game 101.18/151.21/201.26); single_02's temple guards now get their two orders (tagged map objects are entities, §4), not re-timed against the game | – |
 | `Update behaviour` (everyday behaviour switch, 18 uses) | done-unverified | missions.md §5 | – |
-| Monster healers, casters and summons | partial | heal and buff targets are class-independent (ability.rs); AoE casts, summons and the knockback throw are done (fight.rs `release`, `knockback`) (§1) | (in §1) |
+| Monster healers, casters and summons | partial | heal and buff targets are class-independent (ability.rs); AoE casts, summons and the knockback throw are done (fight.rs `release`, `knockback`); [R] run 4112: Monster Kingdom heroes (ratman, lich) and enemy beastmasters summon with the same rule; the monster summoner greater_werewolf (summon_wolf cap 4) not met (§1) | (in §1) |
 | Siege rules: spawned monster levels (Level::SetLevel 0x56a820), death-to-gone times (UnitDeath phases, `corpse_ms`), destroyed buildings removed after 14 s and houses rebuilt, lair exits of door-less lairs | done-verified | [O+R] missions.md §8.1: 14 monster kinds at the game's levels; dead-to-gone medians within one quant (skeleton 30.5/30.57 s, guard 4.27/4.37, peasants 7.44/7.37 and 4.46/4.37); houses and castle gone 14.0 s after health 0; lair units within 0.3 m; `siege_replay` | – |
 | City value (`building_value`), peasant and taxer safety stay and exit (PeasantExit 0x4e4cf0, TaxerExit 0x4e39f0), AttackEntity / AttackEntityInZone reactions | done-unverified | [O] missions.md §8.1; `DefData::building_value`, `ai::attack_keeps` | – |
 | Mission-scale fights against the game | partial | [R] castle falls: single_03 at 802 s (game 774 s, +3.6 %); single_02 at 1032 s (game 902 s over 4 game runs, +14.5 %, inside tolerance). Castle repairs every 2nd quant [R]; attack swings chain at the clip end [R]; the repair mood cap follows the Home list [O]; sleeping monsters wake only on hits [O+R]; pursuit of plain attacks ends after 10 s [O 0x507f10, 0x5080e0, 0x50c790]; the wolves' target pick and wave pattern match the trace [R]; AttackEntity's keep-or-switch (0x50c4d0, +0x32 flag included) confirmed [R]; the zone reaction radius r [O] (playthrough.md, rounds 5 to 8). Open: single_02's later average fall; the pursuit limit of zone fights [I] | M |
@@ -285,14 +285,14 @@ marked [R] below).
 ## Totals
 
 There are 159 rows. A row with two statuses (such as "done-verified /
-partial") counts under both (16 rows), so the statuses add up to 175.
+partial") counts under both (17 rows), so the statuses add up to 176.
 "Not applicable" rows describe something the original does not have; they
 are counted apart.
 
 | Status | Rows |
 |---|---|
 | done-verified | 46 |
-| done-unverified | 94 |
+| done-unverified | 95 |
 | partial | 25 |
 | missing | 4 |
 | not applicable | 6 |
