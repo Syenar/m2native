@@ -254,6 +254,9 @@ pub enum Command {
     /// UpgradeUnitActionUserAction (0x636c40): hero class upgrade
     /// `upgrade` (a `unit_upgrade` commodity) for `hero` (`unitup`).
     UpgradeUnit { hero: Id, upgrade: String },
+    /// ActivateBuildSpellAction / ActivateMTowerAction: buy the building's
+    /// temporary action (`unitup`).
+    TempAction { building: Id },
 }
 
 /// Little-endian reader of a command's bytes.
@@ -400,6 +403,10 @@ impl Command {
                 v.extend_from_slice(&hero.to_le_bytes());
                 s(&mut v, upgrade);
             }
+            Command::TempAction { building } => {
+                v.push(62);
+                v.extend_from_slice(&building.to_le_bytes());
+            }
         }
         v
     }
@@ -431,6 +438,7 @@ impl Command {
             48 => Command::SummonLord { hall: r.u32()?, mission: r.str()? },
             60 => Command::CancelProduction { building: r.u32()?, index: r.u8()? },
             61 => Command::UpgradeUnit { hero: r.u32()?, upgrade: r.str()? },
+            62 => Command::TempAction { building: r.u32()? },
             _ => return None,
         };
         r.end(c)
@@ -1157,6 +1165,9 @@ impl World {
             }
             Command::UpgradeUnit { hero, upgrade } => {
                 self.upgrade_unit(*hero, upgrade);
+            }
+            Command::TempAction { building } => {
+                self.buy_temp_action(*building);
             }
             c => self.hero_command(c),
         }

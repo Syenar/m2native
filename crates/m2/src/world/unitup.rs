@@ -158,3 +158,70 @@ impl World {
         }
     }
 }
+
+// ------------------------------------------------- temporary actions
+
+/// A running shop temporary action on a building (TemporaryActionHolder
+/// "temporary_action_holder", vt 0x89abc8: one ActionRecord with the
+/// action tag, life = the commodity's `Work time`, elapsed).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TempAction {
+    pub action: String,
+    pub life: f32,
+    pub elapsed: f32,
+}
+
+impl World {
+    /// The building's first `temporary_action` commodity (warrior guild:
+    /// magic_call_to_arms; magic tower: magic_tower_guard_attack) and its
+    /// price (0x621160 reads price list 4, entry 0).
+    fn temp_commodity(&self, building: Id) -> Option<(String, f32, f32)> {
+        let b = self.ents.get(&building)?;
+        let c = self.shops.by_entity(&b.def.name)?.list(CommodityType::TemporaryAction).first()?;
+        let CommodityKind::TemporaryAction { action, work_time, .. } = &c.kind else { return None };
+        Some((action.clone(), work_time.unwrap_or(0.0), c.money()))
+    }
+
+    /// CheckActivateBuildSpellAction (vt 0x8a9824, execute 0x621160; the
+    /// magic tower's CheckActivateMTowerAction 0x626040 runs the same):
+    /// visible for a ready building of the player's with a temporary
+    /// action; active while none runs (0x565610) and the treasury holds
+    /// the price.
+    pub fn temp_action_offer(&self, building: Id) -> OfferState {
+        let Some(b) = self.ents.get(&building).filter(|b| b.alive && b.kingdom.is_some()) else { return OfferState::HIDDEN };
+        let Some((_, _, cost)) = self.temp_commodity(building) else { return OfferState::HIDDEN };
+        let free = !b.in_build && !self.heroes.temp_actions.contains_key(&building);
+        OfferState::of(free && self.treasury(b.kingdom) >= cost, cost)
+    }
+
+    /// ActivateBuildSpellAction: buy the temporary action
+    /// (BuyTemporaryActionOrderCallback 0x581f60 → holder add 0x565e30).
+    /// [I] The actions it would add to the building's ActionManager
+    /// (`magic_call_to_arms` cast `Pets cast count` times,
+    /// `magic_tower_guard_attack`) are not in the shipped unit_actions.xml,
+    /// so only the timer runs; the FX (`FXName`) is not spawned.
+    pub fn buy_temp_action(&mut self, building: Id) -> bool {
+        if self.temp_action_offer(building).offer != Offer::Active {
+            return false;
+        }
+        let Some((action, life, cost)) = self.temp_commodity(building) else { return false };
+        let k = self.ents[&building].kingdom.unwrap();
+        if self.kingdoms.list[k].add(Treasure::Money, -cost).is_err() {
+            return false;
+        }
+        self.heroes.temp_actions.insert(building, TempAction { action, life, elapsed: 0.0 });
+        true
+    }
+
+    /// Holder update (0x5658b0 / 0x5663d0): the record goes when its
+    /// elapsed time reaches its life, or with its building.
+    pub(super) fn temp_action_quant(&mut self) {
+        let dt = self.clock.delta;
+        let ents = &self.ents;
+        self.heroes.temp_actions.retain(|id, a| {
+            let sum = dt as f64 + a.elapsed as f64;
+            a.elapsed = st(sum);
+            ents.get(id).is_some_and(|b| b.alive) && sum < a.life as f64
+        });
+    }
+}
