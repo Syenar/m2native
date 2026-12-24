@@ -25,18 +25,26 @@ pub struct KingdomBot {
     ai: KingdomAi,
     rng: Lcg,
     settings: KingdomAiSettings,
+    /// The placer callback's last fill (KingdomAI +0x18, filled by
+    /// 0x4a0af0 on the normal branch only): the building it places.
+    placer: Option<String>,
+    /// `kaifix` (tools/oracle exec.js): the special branch fills the
+    /// placer with its own pick first.
+    pub fixed_placer: bool,
 }
 
 impl KingdomBot {
     pub fn new(delay: f32, seed: u32) -> Self {
-        KingdomBot { ai: KingdomAi::new(), rng: Lcg::new(seed), settings: KingdomAiSettings { enabled: true, delay, camera_move: false } }
+        KingdomBot { ai: KingdomAi::new(), rng: Lcg::new(seed), settings: KingdomAiSettings { enabled: true, delay, camera_move: false }, placer: None, fixed_placer: false }
     }
 
     /// From `M2_KINGDOM_AI`, when set.
     pub fn from_env() -> Option<Self> {
         let v = std::env::var("M2_KINGDOM_AI").ok()?;
         let delay = v.trim().parse::<f32>().ok().filter(|d| *d > 0.0).unwrap_or(kai::KINGDOM_AI_DELAY_DEFAULT);
-        Some(KingdomBot::new(delay, 1))
+        let mut b = KingdomBot::new(delay, 1);
+        b.fixed_placer = std::env::var("M2_KINGDOM_AI_PLACER").is_ok_and(|v| v == "fixed");
+        Some(b)
     }
 
     /// One scene quant: the commands the bot's action gave (at most one
@@ -52,7 +60,7 @@ impl KingdomBot {
         if w.script.cinematic.as_ref().is_some_and(|c| !c.skipping) {
             out.push(Command::SkipCinematic);
         }
-        let mut a = Bind { w, out };
+        let mut a = Bind { w, out, placer: &mut self.placer, fixed: self.fixed_placer };
         self.ai.quant(now, &self.settings, &mut self.rng, &mut a);
         a.out
     }
@@ -61,6 +69,8 @@ impl KingdomBot {
 struct Bind<'a> {
     w: &'a mut World,
     out: Vec<Command>,
+    placer: &'a mut Option<String>,
+    fixed: bool,
 }
 
 fn tagged(w: &World, id: Id, tag: &str) -> bool {
@@ -161,11 +171,26 @@ impl KingdomAiWorld for Bind<'_> {
             return false;
         }
         if items[i].needs_special_place {
-            let Some(p) = self.site_for(k, &raw) else { return false };
+            // 0x673e00's special branch: 0x672a50 finds the site, then the
+            // placer callback (vt 0x88bc44 slot 1, 0x4a0b30) runs WITHOUT
+            // the 0x4a0af0 fill [O]. Its fields are the last normal pick's:
+            // that building (+0x10), its cost (+0xc) and kingdom; before
+            // any normal pick its descriptor (+8) is null and the callback
+            // reads through it [O] (the game's fault handling there [I]).
+            // It returns 1 either way.
+            let Some(p) = self.site_for(k, &raw) else { return true };
+            if self.fixed {
+                *self.placer = Some(raw.clone());
+            }
+            let Some(placed) = self.placer.clone() else { return true };
+            if self.w.build_offer(castle.0, &placed).offer != Offer::Active {
+                return true;
+            }
             let (fx, fy) = unit(castle.1.x - p.x, castle.1.y - p.y);
-            self.out.push(Command::Build { seller: castle.0, raw, x: p.x, y: p.y, fx, fy });
+            self.out.push(Command::Build { seller: castle.0, raw: placed, x: p.x, y: p.y, fx, fy });
             return true;
         }
+        *self.placer = Some(raw.clone());
         // The place finder 0x6852a0 from the castle (radius 5 [O]); its
         // search order is not the port's rings [I].
         for ring in [kai::BUILD_SEARCH_RADIUS + 19.0, 32.0, 40.0, 48.0, 58.0, 70.0] {
@@ -295,7 +320,8 @@ mod tests {
     use std::sync::Arc;
 
     /// 12_tradepost with 50000 gold (exec.js `m2SetPlayerGold 50000`) and
-    /// the bot every 0.5 s: it buys buildings within five game minutes.
+    /// the bot every 0.5 s and the placer fixed (`kaifix`): it buys
+    /// buildings, trade posts among them, within five game minutes.
     #[test]
     fn install_kingdom_bot_builds_on_12_tradepost() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -307,6 +333,7 @@ mod tests {
             let _ = w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 50000.0 - have);
         }
         let mut bot = KingdomBot::new(0.5, 1);
+        bot.fixed_placer = true;
         let mut built = Vec::new();
         for _ in 0..(5 * 60 * 1000 / crate::world::TICK_MS) {
             for c in bot.quant(&mut w) {
@@ -318,6 +345,6 @@ mod tests {
             w.quant(crate::world::TICK_MS);
         }
         eprintln!("kingdom bot built {built:?}");
-        assert!(!built.is_empty());
+        assert!(built.iter().any(|r| r.starts_with("tradepost")));
     }
 }

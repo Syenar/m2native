@@ -122,6 +122,29 @@ function special(cmd) {
   }
   // `okbox`: press OK on the shown message box.
   if (cmd === 'okbox') { closeBox(); return 'okbox'; }
+  // `kaifix`: the Kingdom Bot's special-site branch (0x673e00 at
+  // 0x674016, `CALL [vt+4]` of the placer at KingdomAI+0x18) runs the
+  // placer callback 0x4a0b30 without the 0x4a0af0 fill the normal branch
+  // does, so it places the last normal pick or reads a null descriptor.
+  // This fills the placer first with the branch's own live values, as
+  // 0x4a0af0 would: +4 castle (param_1), +8 kingdom+0xf8 (param_2), +0xc
+  // the 0x603330 cost, +0x10 the build item (EDI), +0x14 [0xad07d0]. The
+  // callback then builds the trade post or temple at the found site with
+  // the game's own BuildingUserAction (0x464270) and ApplyUserAction.
+  // Then `m2KingdomAI 1`.
+  if (cmd === 'kaifix') {
+    if (globalThis.kaiFix) return 'kaifix: already on';
+    globalThis.kaiFix = Interceptor.attach(ptr(0x674016), function () {
+      const sp = this.context.esp, pl = this.context.ecx;
+      pl.add(4).writePointer(sp.add(0x94).readPointer());
+      pl.add(8).writePointer(sp.add(0x98).readPointer().add(0xf8));
+      pl.add(0xc).writeFloat(sp.add(0x18).readFloat());
+      pl.add(0x10).writePointer(this.context.edi);
+      pl.add(0x14).writeU8(ptr(0xad07d0).readU8());
+      log.push('kaifix: filled placer, cost ' + sp.add(0x18).readFloat());
+    });
+    return 'kaifix on';
+  }
   // `selcastle`: select the castle (opens its build menu).
   if (cmd === 'selcastle') {
     const ctl = selCtl(); const c = castle();

@@ -155,6 +155,12 @@ other windows.
     GetRenderTargetData (device vtable +0x80; resolved through a render
     target first when multisampled), LockRect, and a PNG written in JS. A
     3840x2160 grab takes 13-19 s; log in `m2oracle-<pid>-grab.log`.
+  * `exec.js` `kaifix` hooks the Kingdom Bot's special-site branch
+    (0x673e00 at 0x674016) to fill its placer callback as the normal branch
+    does (0x4a0af0), so `m2KingdomAI 1` then builds trade posts and temples
+    through the game's own BuildingUserAction (0x464270, ApplyUserAction);
+    unpatched, that branch places the last normal pick or reads a null
+    descriptor. The port's bot mirrors both (`M2_KINGDOM_AI_PLACER=fixed`).
   * `exec.js` command lines beyond console commands: `shot NAME` (queue a
     grab), `gui ACTION` (`m2ExecuteGUIAction`: `QuestlogOpenAction`,
     `IngameOpenOptionsAction`, `SelectMyCastleAction`,
