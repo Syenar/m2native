@@ -507,9 +507,13 @@ Left [I]:
 
 Not verified: the polling order, the per-quant loop limit and the `Random`
 range.
-* In live play single_01 cannot reach its victory yet: units never attack
-  buildings in the port, so the rogue houses stand. The world test removes
-  them directly.
+* Units attack buildings in live play: heroes and monsters pick targets in
+  allure order (`ability::attack_target`, and `ability::zone_target` on
+  zone orders), where buildings score below units (§8.1), so single_01's
+  rogue houses can fall. `install_single_01_destroying_the_houses_wins`
+  still removes them directly; headless, the assist run wins single_01 and
+  the fair bot loses it at 19 game minutes (docs/playthrough.md). No win
+  in the port is recorded against the game.
 * single_01's ogre walks its waypoints and `ogre_near_castle` fires
   (`install_single_01_ogre_walks_its_waypoints`), about 1 s later than in
   the game (`install_single_01_ogre_replay`, above).

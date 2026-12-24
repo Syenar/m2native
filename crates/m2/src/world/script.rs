@@ -150,7 +150,12 @@ impl Adapter<'_> {
                     break;
                 }
             }
-            if let Some(id) = self.w.spawn_unit_at(&raw, at, kingdom, None) {
+            // A building def goes down as a building (a lair, a spawner),
+            // anything else as a unit [I: eSpawn makes whatever the def is].
+            let vfs = self.w.vfs.clone();
+            let building = self.w.defs.get(&vfs, &raw).is_some_and(|d| d.is_building());
+            let id = if building { self.w.spawn_building_at(&raw, at, V2::new(1.0, 0.0), kingdom) } else { self.w.spawn_unit_at(&raw, at, kingdom, None) };
+            if let Some(id) = id {
                 if let Some(e) = self.w.ents.get_mut(&id) {
                     if let Some(t) = &tag {
                         e.tags.push(t.clone());
@@ -1000,6 +1005,24 @@ pub fn coverage(w: &mut World) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::counts_as_built;
+
+    /// A script's Spawn of a building def puts down a building, with its
+    /// spawner (08_exp_03's `null_spawner`), not a unit.
+    #[test]
+    fn install_script_spawns_buildings() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut w = crate::world::World::load(std::sync::Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+        let z = crate::world::Zone { center: m2_sim::loco::V2::new(40.0, 40.0), radius: 3.0 };
+        w.zones.insert("probe_zone".into(), z);
+        let before = w.ents.len();
+        let s = |k: &str, v: &str| (k.to_owned(), Some(m2_sdl::Value::Str(v.to_owned())));
+        let props = m2_game::mission::Props(vec![s("spawn type", "zone spawn"), s("zone", "probe_zone"), s("entities", "logovo_wolf")]);
+        assert!(super::Adapter { w: &mut w }.spawn(&props));
+        assert_eq!(w.ents.len(), before + 1);
+        let e = w.ents.values().max_by_key(|e| e.id).unwrap();
+        assert_eq!((e.def.name.as_str(), e.kind), ("logovo_wolf", crate::world::Kind::Building));
+        assert!(e.spawner.is_some());
+    }
 
     #[test]
     fn building_exist_completely_built() {

@@ -229,3 +229,60 @@ Counts this round: 6 scenes grabbed (start, heroes, level-up, castle at
 pieces), 4 matched (colours to 1 %, fires, scaffold materials, shadow
 direction), 2 remain (fewer broken pieces, mage guild roof); level-up,
 corpse fade and lava not compared.
+
+## Round 4: castle pieces, nation colours, level-up, lava
+
+Two more hidden copies: pid 43476 on single_01 and pid 28268 on pp01
+(`m2oracle-28268-location.txt` = `pp01:pp01`). Grabs
+`m2oracle-43476-r4*` and `m2oracle-28268-r4_lava*` in
+`target/oracle-recordings`, with `m2oracle-43476-pieces.log` and
+`-natcolor.log`. New tools: `record_pieces.js` (every damage call of a
+building, 0x5485c0, and every piece it breaks, 0x53fdb0), and in `exec.js`
+`camto NAME [i [dx dy]]` (m2MoveCamera, event 0x6ad0ee, to a living unit,
+shifted to keep it clear of the advisor's box) and `unithp NAME FRAC`.
+`m2ProhibitFogOfWar 1` did not lift the fog of war.
+
+* **Castle at 40 %** [R]: the real castle broke 14 pieces: objects 39, 94,
+  40, 41, 95, 87, 91, 90, 88, 92, 38, 31, 33 and 89, top first
+  (`pieces.log`; the hit point was 0, so the owner's position + 1000 up).
+  The port's `pieces::fall` breaks the same 14. Round 3's "fewer broken
+  pieces" came from the port's frame: at 300 ticks its peasants had
+  repaired the castle above 65 %, where fewer pieces are broken. A port
+  frame at 20 ticks (still about 40 %) shows the right roof's tiles and the
+  right tower's roof gone, as in the real frame. No change needed.
+* **"Mage guild" roof** [R]: the building in round 3's frames is the
+  player's warrior guild (13.9, 50.8), not the mage guild (−85.2, 142.3, far
+  out of view). Its `*nati_*` pieces use a `simple` material, and the port
+  multiplied the nation colour (TFACTOR) only in `bump` materials. Measured
+  on the tiles: real ×2 (the box's dimming) ÷ port untinted = (0.42, 0.66,
+  0.97), the player's 0xff6cabff. Fixed (TFACTOR flag on every nati draw);
+  now within 3 % in each channel. Checked on the way, live: the mage
+  guild's colour extender (index 0xa0e8c8) points at mage_side's kingdom,
+  whose +0xf4 colour is 0xffdd9bff at run time, as the port has it.
+* **Level-up** [R]: three warriors walked from the spawn point, `camto`
+  followed them and `exp` raised them. The real frames show a yellow star
+  rising and turning over the hero and a soft glow ring around the hero's
+  feet. The port drew the star white: fx meshes ignored the particle
+  colour. Fixed (pf 0x1000e1d0 writes the colour into the skeleton's +0x98,
+  the field 0x65c7f0 uses for nation colours; drawn as TFACTOR). Now the
+  star is yellow: (223, 184, 20) over bare ground in the port, (214, 214, 0)
+  over grass in the real frame (×2), where the star blends with the green.
+  Size and height over the hero agree by eye; the game time between grabs
+  is not known (grabs stall the game), so timing was not compared.
+* **Corpse fade**: not compared. A falling warrior shows 15 frames after
+  `unithp 0` and is gone 50 frames later, but the game time those frames
+  stand for is not known.
+* **Lava on pp01**: both lava patches (`lava_01` 54.6, 168.8; `lava_02`
+  173.2, −101.6) lie under unexplored fog of war at the start. The real
+  frames are black there, and the terrain's outline matches the port's.
+  The port drew glowing red rocks through the black fog near both spots:
+  the fx meshes (`demon_lava_small`) of the map's volcano explosion fx.
+  Its fx meshes had neither the fog of war nor the boundary haze that its
+  sprites have. Fixed (both flags on fx mesh draws); the port's frames are
+  now black there too. The lava's UV scroll itself could not be seen.
+
+Counts this round: 22 frames grabbed (castle, level-up, deaths, lava), 4
+scenes compared. 3 differences fixed (nation colour on simple materials,
+fx mesh colour, fx meshes through the fog of war); 1 matched without
+change (14 broken castle pieces); 2 not comparable (corpse timing, lava
+under fog).

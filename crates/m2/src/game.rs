@@ -696,7 +696,12 @@ impl Game {
         let seen = fog.map(player).map(|m| m.count());
         // Ruins and damaged map buildings leave the static scene (their
         // pieces are drawn with the units); the hash notices a change.
-        let gone = self.world.ents.iter().filter(|(_, e)| !e.spawned && (e.ruined.is_some() || damaged_static(e))).fold(0usize, |h, (id, e)| h.wrapping_mul(31).wrapping_add(*id as usize + 1).wrapping_mul(31).wrapping_add(health_step(e)));
+        let gone = self
+            .world
+            .ents
+            .iter()
+            .filter(|(_, e)| !e.spawned && (e.ruined.is_some() || damaged_static(e) || self.world.upgraded_map_building(e)))
+            .fold(0usize, |h, (id, e)| h.wrapping_mul(31).wrapping_add(*id as usize + 1).wrapping_mul(31).wrapping_add(health_step(e)).wrapping_mul(31).wrapping_add(e.upgrade.unwrap_or(0) as usize));
         if seen != self.fog_seen || gone != self.ruins_hidden {
             self.fog_seen = seen;
             self.ruins_hidden = gone;
@@ -903,7 +908,8 @@ impl Game {
                 best = Some((d, f.id));
             }
         }
-        best.map(|b| b.1)
+        // Nothing there: a mission's building site under the cursor.
+        best.map(|b| b.1).or_else(|| self.ground_at(x, y, w, h).and_then(|p| self.world.site_at(p)))
     }
 
     /// This frame's health bars (SceneBars 0x5ab3e0, see `bars`).
@@ -1052,6 +1058,11 @@ pub fn hide_ruins(scene: &Scene, world: &crate::world::World, hidden: &mut [bool
     for (id, draws) in &scene.entity_draws {
         let wid = *id as crate::world::Id;
         let ruined = world.ents.get(&wid).is_some_and(|e| !e.spawned && e.ruined.is_some());
+        // An upgraded map building is drawn with the units, at its level.
+        let upgraded = || {
+            let owner = scene.piece_owner.get(id).map_or(wid, |o| *o as crate::world::Id);
+            world.ents.get(&owner).is_some_and(|e| world.upgraded_map_building(e))
+        };
         // A piece of a map building: at full health as loaded, damaged as
         // its health step shows it.
         let broken = || {
@@ -1061,7 +1072,7 @@ pub fn hide_ruins(scene: &Scene, world: &crate::world::World, hidden: &mut [bool
                 None => Some(scene.damage_pieces.contains(id)),
             }
         };
-        if ruined || broken().unwrap_or(false) {
+        if ruined || upgraded() || broken().unwrap_or(false) {
             for h in &mut hidden[draws.clone()] {
                 *h = true;
             }
@@ -1124,7 +1135,9 @@ mod tests {
 
 /// Colour the `*nati_*` pieces of the map's buildings with their kingdom's
 /// `color` (Majesty2.exe 0x65c8a0: Kingdom+0xf4 into the piece's colour,
-/// drawn as the view's TFACTOR; the player's blue roofs).
+/// drawn as the view's TFACTOR; the player's blue roofs, on bump and
+/// simple materials alike: measured on the warrior guild's tiles, real =
+/// untinted × (0.42, 0.66, 0.97) = 0xff6cabff, the player's colour [R]).
 fn nation_colours(scene: &mut m2_render::Scene, world: &World) {
     for (owner, draws) in scene.nati_draws.clone() {
         let Some(k) = world.ents.get(&(owner as crate::world::Id)).and_then(|e| e.kingdom).and_then(|k| world.kingdoms.list.get(k)) else { continue };
@@ -1132,6 +1145,9 @@ fn nation_colours(scene: &mut m2_render::Scene, world: &World) {
         let rgba = [((c >> 16) & 0xff) as f32 / 255.0, ((c >> 8) & 0xff) as f32 / 255.0, (c & 0xff) as f32 / 255.0, ((c >> 24) & 0xff) as f32 / 255.0];
         for d in &mut scene.draws[draws] {
             d.material.tfactor = [rgba[0], rgba[1], rgba[2], d.material.tfactor[3]];
+            // simple_ps multiplies TFACTOR only when the flag says so (the
+            // warrior guild's roof); bump always does (the castle's).
+            d.material.flags |= m2_render::scene::flags::TFACTOR;
         }
     }
 }

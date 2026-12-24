@@ -188,6 +188,8 @@ struct PipeKey {
     mirrored: bool,
     sky: bool,
     format: wgpu::TextureFormat,
+    /// Samples per pixel of the target (screen/antialiasing/mode).
+    samples: u32,
 }
 
 /// Texture sampling of the video options, as xRender::SetFiltering
@@ -316,7 +318,13 @@ pub struct Renderer {
     /// The shadow type and map size: `cross_filter_shadowmap` at 2048², the
     /// shipped "high" option. Type none turns shadows off.
     pub shadow_settings: ShadowSettings,
-    depth: Option<(wgpu::TextureView, u32, u32)>,
+    depth: Option<(wgpu::TextureView, u32, u32, u32)>,
+    /// Antialiasing (screen/antialiasing/mode): 1, or 4 for "4x" (the
+    /// device's multisampled back buffer, D3DMULTISAMPLE_4_SAMPLES).
+    pub msaa: u32,
+    /// The multisampled colour targets of the main and glow passes, resolved
+    /// into the frame and the glow target: (main, glow, w, h, format, samples).
+    ms_targets: Option<(wgpu::TextureView, wgpu::TextureView, u32, u32, wgpu::TextureFormat, u32)>,
     bloom: Option<crate::post::Bloom>,
     /// The video options' bloom amount (0.14); 0 turns bloom off.
     pub bloom_amount: f32,
@@ -443,11 +451,15 @@ fn buffer(device: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::
 }
 
 fn target(device: &wgpu::Device, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    target_ms(device, w, h, format, usage, 1)
+}
+
+fn target_ms(device: &wgpu::Device, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages, samples: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         mip_level_count: 1,
-        sample_count: 1,
+        sample_count: samples,
         dimension: wgpu::TextureDimension::D2,
         format,
         usage,
@@ -708,6 +720,8 @@ impl Renderer {
             glow_amount: crate::post::GLOW_AMOUNT,
             local_lights: Vec::new(),
             max_local_lights: MAX_LOCAL_LIGHTS,
+            msaa: 1,
+            ms_targets: None,
             frame_glow,
             bind_glow,
             env: scene.env.clone(),
@@ -899,7 +913,7 @@ impl Renderer {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: Default::default(),
+            multisample: wgpu::MultisampleState { count: key.samples, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &self.shader,
                 entry_point: Some(fs),
@@ -917,7 +931,13 @@ impl Renderer {
             Blend::Invalid | Blend::Test | Blend::TestEqual => Blend::None,
             b => b,
         };
-        PipeKey { blend, z: d.layer.z_mode(), cull: d.cull, mirrored, sky: false, format }
+        PipeKey { blend, z: d.layer.z_mode(), cull: d.cull, mirrored, sky: false, format, samples: 1 }
+    }
+
+    /// The pipeline key of a draw in this frame's passes: the main and glow
+    /// passes multisample at `msaa`, the water reflection never.
+    fn key_ms(&self, d: &Draw, mirrored: bool, format: wgpu::TextureFormat) -> PipeKey {
+        PipeKey { samples: if mirrored { 1 } else { self.msaa.max(1) }, ..Self::key(d, mirrored, format) }
     }
 
     fn frame_constants(&self, view_proj: Mat4, main_view_proj: Mat4, v: &View, clip: Option<f32>, shadow: Option<&ShadowFrame>) -> FrameU {
@@ -1150,9 +1170,18 @@ impl Renderer {
 
     /// Draw a frame into `target` (`w` x `h`, `format`).
     pub fn render(&mut self, target_view: &wgpu::TextureView, format: wgpu::TextureFormat, w: u32, h: u32, v: &View) {
-        if self.depth.as_ref().is_none_or(|d| d.1 != w || d.2 != h) {
-            let t = target(&self.device, w, h, DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
-            self.depth = Some((t.create_view(&Default::default()), w, h));
+        let ms = self.msaa.max(1);
+        if self.depth.as_ref().is_none_or(|d| d.1 != w || d.2 != h || d.3 != ms) {
+            let t = target_ms(&self.device, w, h, DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT, ms);
+            self.depth = Some((t.create_view(&Default::default()), w, h, ms));
+        }
+        if ms > 1 && self.ms_targets.as_ref().is_none_or(|t| t.2 != w || t.3 != h || t.4 != format || t.5 != ms) {
+            let c = target_ms(&self.device, w, h, format, wgpu::TextureUsages::RENDER_ATTACHMENT, ms).create_view(&Default::default());
+            let g = target_ms(&self.device, w, h, format, wgpu::TextureUsages::RENDER_ATTACHMENT, ms).create_view(&Default::default());
+            self.ms_targets = Some((c, g, w, h, format, ms));
+        }
+        if ms == 1 {
+            self.ms_targets = None;
         }
         let vp = v.proj * v.view;
         // The mirrored camera: same projection with near 0.5 and the haze end
@@ -1206,16 +1235,16 @@ impl Renderer {
         let water_refl = self.reflection.is_some();
         for &(layer, _, dynamic, i) in &order {
             let d = if dynamic { &self.dynamic.draws[i].draw } else { &self.stat.draws[i].draw };
-            let k = Self::key(d, false, format);
+            let k = self.key_ms(d, false, format);
             let r = water_refl && layer.reflected();
-            let kr = Self::key(d, true, TARGET_FORMAT);
+            let kr = self.key_ms(d, true, TARGET_FORMAT);
             self.pipeline(k);
             if r {
                 self.pipeline(kr);
             }
         }
         // The dome is an ePolyMesh culled like the rest; its inner faces are front faces.
-        let sky_key = |mirrored, format| PipeKey { blend: Blend::Blend, z: 0, cull: Cull::Back, mirrored, sky: true, format };
+        let sky_key = |mirrored, format| PipeKey { blend: Blend::Blend, z: 0, cull: Cull::Back, mirrored, sky: true, format, samples: if mirrored { 1 } else { ms } };
         if self.sky.is_some() {
             self.pipeline(sky_key(false, format));
         }
@@ -1276,12 +1305,17 @@ impl Renderer {
             p
         };
         for (mirrored, color, depth) in passes {
+            // Multisampled: draw into the 4x target and resolve into the frame.
+            let (view, resolve) = match self.ms_targets.as_ref().filter(|_| !mirrored) {
+                Some(t) => (&t.0, Some(color)),
+                None => (color, None),
+            };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(if mirrored { "water reflection" } else { "main" }),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color,
+                    view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: resolve,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1318,7 +1352,7 @@ impl Renderer {
                     bound = Some(dynamic);
                 }
                 let slot = if dynamic { ns + i } else { i } as u64;
-                pass.set_pipeline(&self.pipelines[&Self::key(&gd.draw, mirrored, fmt)]);
+                pass.set_pipeline(&self.pipelines[&self.key_ms(&gd.draw, mirrored, fmt)]);
                 pass.set_bind_group(1, &self.materials[&gd.bind], &[]);
                 pass.set_bind_group(2, &self.draw_bind, &[(slot * DRAW_STRIDE) as u32]);
                 pass.draw_indexed(gd.draw.first_index..gd.draw.first_index + gd.draw.index_count, 0, 0..1);
@@ -1333,12 +1367,16 @@ impl Renderer {
             }
             let glow = self.glow.as_ref().unwrap();
             {
+                let (view, resolve) = match self.ms_targets.as_ref() {
+                    Some(t) => (&t.1, Some(glow.target())),
+                    None => (glow.target(), None),
+                };
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("glow draws"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: glow.target(),
+                        view,
                         depth_slice: None,
-                        resolve_target: None,
+                        resolve_target: resolve,
                         ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1361,7 +1399,7 @@ impl Renderer {
                         bound = Some(dynamic);
                     }
                     let slot = if dynamic { ns + i } else { i } as u64;
-                    pass.set_pipeline(&self.pipelines[&Self::key(&gd.draw, false, format)]);
+                    pass.set_pipeline(&self.pipelines[&self.key_ms(&gd.draw, false, format)]);
                     pass.set_bind_group(1, &self.materials[&gd.bind], &[]);
                     pass.set_bind_group(2, &self.draw_bind, &[(slot * DRAW_STRIDE) as u32]);
                     pass.draw_indexed(gd.draw.first_index..gd.draw.first_index + gd.draw.index_count, 0, 0..1);

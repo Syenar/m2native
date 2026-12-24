@@ -147,6 +147,20 @@ pub fn parse_tagged(s: &str, font: &str, color: u32, skin: &Skin) -> Vec<Piece> 
                 out.push(Piece::Break { align: block.last().and_then(|b| b.0), indent: 0.0, after });
             }
             ("br", _) => out.push(Piece::Break { align: block.last().and_then(|b| b.0), indent: 0.0, after: 0.0 }),
+            // A tag named after a skin colour (`<green>+50</green>`, which
+            // the selection panel writes, 0x5d7c30) colours its text [I: the
+            // tag handling seen, 0x7da1a0, reads `font` and `block`; the
+            // real panel shows the +50 green [R]].
+            (n, false) if !n.is_empty() && skin.colors.contains_key(&n.to_ascii_uppercase()) => {
+                let top = stack.last().unwrap().clone();
+                let c = skin.color(n).unwrap_or(top.1);
+                stack.push((top.0, c, "color", top.3));
+            }
+            (n, true) if !n.is_empty() && skin.colors.contains_key(&n.to_ascii_uppercase()) => {
+                if stack.len() > 1 && stack.last().is_some_and(|t| t.2 == "color") {
+                    stack.pop();
+                }
+            }
             _ => {} // unknown tags are dropped
         }
     }
@@ -260,6 +274,20 @@ fn split_keep_spaces(s: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colour_name_tags() {
+        let mut skin = Skin::default();
+        skin.colors.insert("GREEN".into(), 0xFF00_FF00);
+        let runs: Vec<(String, u32)> = parse_tagged("6900<green>+50</green>!", "f", 0xFFFF_FFFF, &skin)
+            .into_iter()
+            .filter_map(|p| match p {
+                Piece::Run(r) => Some((r.text, r.color)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(runs, [("6900".to_owned(), 0xFFFF_FFFF), ("+50".to_owned(), 0xFF00_FF00), ("!".to_owned(), 0xFFFF_FFFF)]);
+    }
 
     #[test]
     fn splits_words() {

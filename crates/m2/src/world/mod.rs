@@ -546,6 +546,9 @@ pub struct World {
     /// World clipper (min x, min y, max x, max y).
     pub clip_world: [f32; 4],
     pub zones: HashMap<String, Zone>,
+    /// The upgrade level each map building was placed at: the static scene
+    /// draws that level (not saved: rebuilt from the map on a restore).
+    pub map_upgrade: HashMap<Id, i64>,
     pub shops: Shops,
     pub behaviour_set: Settings,
     pub task_set: m2_game::tasks::consts::Settings,
@@ -760,6 +763,7 @@ impl World {
         }
         let linked: std::collections::HashSet<i64> = all.links.iter().map(|l| l.child).collect();
         let mut ents = BTreeMap::new();
+        let mut map_upgrade = HashMap::new();
         let mut outlines = Vec::new();
         let mut owner_of: Vec<i64> = Vec::new();
         let mut max_id = 0i64;
@@ -846,6 +850,9 @@ impl World {
             };
             if ent.is_unit() {
                 ent.unit = Some(Box::new(new_unit(&d, None)));
+            }
+            if ent.kind == Kind::Building {
+                map_upgrade.insert(id as Id, ent.upgrade.unwrap_or(0));
             }
             ents.insert(id as Id, ent);
         }
@@ -936,6 +943,7 @@ impl World {
             water,
             clip_world,
             zones,
+            map_upgrade,
             shops,
             behaviour_set: Settings::shipped(),
             task_set: m2_game::tasks::consts::Settings::shipped(),
