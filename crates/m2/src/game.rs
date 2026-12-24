@@ -714,6 +714,7 @@ impl Game {
             .iter()
             .filter(|(_, e)| !e.spawned && (e.ruined.is_some() || damaged_static(e) || self.world.upgraded_map_building(e)))
             .fold(0usize, |h, (id, e)| h.wrapping_mul(31).wrapping_add(*id as usize + 1).wrapping_mul(31).wrapping_add(health_step(e)).wrapping_mul(31).wrapping_add(e.upgrade.unwrap_or(0) as usize));
+        let gone = self.world.felled.iter().fold(gone, |h, t| h.wrapping_mul(31).wrapping_add(*t as usize + 7));
         if seen != self.fog_seen || gone != self.ruins_hidden {
             self.fog_seen = seen;
             self.ruins_hidden = gone;
@@ -1159,6 +1160,8 @@ pub fn hide_ruins(scene: &Scene, world: &crate::world::World, hidden: &mut [bool
     for (id, draws) in &scene.entity_draws {
         let wid = *id as crate::world::Id;
         let ruined = world.ents.get(&wid).is_some_and(|e| !e.spawned && e.ruined.is_some());
+        // A tree a building's WoodCutter felled (0x42f8f0).
+        let ruined = ruined || world.felled.contains(id);
         // An upgraded map building is drawn with the units, at its level.
         let upgraded = || {
             let owner = scene.piece_owner.get(id).map_or(wid, |o| *o as crate::world::Id);

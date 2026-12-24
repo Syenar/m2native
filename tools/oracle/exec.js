@@ -40,6 +40,22 @@ const selCtl = new NativeFunction(ptr(0x574a50), 'pointer', [], 'mscdecl', { exc
 // control itself and faulted at 0x96d4.
 const selectRaw = new NativeFunction(ptr(0x6287a0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
 const select = (ctl, e) => selectRaw(ctl.add(0x108), e);
+// What a left click does after picking (keyup 0x576220) [O, REA assembly]:
+// OnSelect 0x5752c0 on ctl+0x108 pushes the item into the selection list
+// (ctl+0x138, items of 0x18 bytes from ctl+0x13c), then, when that list is
+// not empty, 0x576690 sends event 0x6ad0e2 with {ctl+0x138, mode
+// ctl+0x104}. The in-game interface (ctor 0x6247e0, handler 0x625060) opens
+// the card on that event: FUN_00623b10(first item, item type) unless the
+// type is 0x100. 0x6287a0 -> 0x575520 sends 0x6ad0e5 instead, which that
+// handler does not open the card for, so `select` alone showed nothing [R].
+const selChanged = new NativeFunction(ptr(0x576690), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' });
+function openCard(ctl) {
+  const list = ctl.add(0x138);
+  const b = list.add(4).readPointer(); const e = list.add(8).readPointer();
+  if (b.isNull() || b.equals(e)) return 'card: selection list empty';
+  const d = Memory.alloc(8); d.writePointer(list); d.add(4).writeU32(ctl.add(0x104).readU32());
+  selChanged(d); return 'card: sent 0x6ad0e2, ' + e.sub(b).toInt32() / 0x18 + ' item(s)';
+}
 // The message box's OK: 0x5de200 (cdecl, no args) closes the box held by
 // the ManagerWindows singleton (0x5dee90, "WR_singlet") and sends event
 // 0x6ddd35 with its id (singleton +0x34); eAtom_Message_Box (ctor 0x6eac80)
@@ -113,7 +129,7 @@ function special(cmd) {
     // GameEntitySelectionControl: null while another control is current
     // (round 5 failed so). Name that control from its RTTI.
     if (ctl.isNull()) return 'select: current control is ' + currentControl() + ', not the selection control';
-    select(ctl, e); return 'selected ' + nameOf(e) + ' ' + e;
+    select(ctl, e); return 'selected ' + nameOf(e) + ' ' + e + '; ' + openCard(ctl);
   }
   // `selev castle|NAME [i]`: send the selection event 0x6ad0e5 with the
   // entity (what 0x575520 sends after selecting), without the control.
@@ -126,13 +142,15 @@ function special(cmd) {
   }
   // `call0 0xADDR`: call a cdecl function with no arguments.
   if ((m = /^call0\s+(0x[0-9a-f]+)$/i.exec(cmd))) { new NativeFunction(ptr(m[1]), 'void', [], 'mscdecl', { exceptions: 'propagate' })(); return 'called ' + m[1]; }
+  // `card`: open the card of the current selection (event 0x6ad0e2).
+  if (cmd === 'card') { const ctl = selCtl(); return ctl.isNull() ? 'card: current control is ' + currentControl() : openCard(ctl); }
   // `okbox`: press OK on the shown message box (0x5de200).
   if (cmd === 'okbox') { closeBox(); return 'okbox'; }
   // `selcastle`: select the castle (opens its build menu).
   if (cmd === 'selcastle') {
     const ctl = selCtl(); const c = castle();
     if (ctl.isNull()) return 'selcastle: current control is ' + currentControl();
-    select(ctl, c); return 'selected castle ' + nameOf(c);
+    select(ctl, c); return 'selected castle ' + nameOf(c) + '; ' + openCard(ctl);
   }
   if ((m = /^castlehp\s+([\d.]+)$/.exec(cmd))) {
     const c = castle(); const h = ext(c, HEALTH);

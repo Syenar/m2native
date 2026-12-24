@@ -215,6 +215,7 @@ impl World {
         self.rng_std = s.rng_std;
         self.task_rng = s.task_rng;
         self.ents = s.ents;
+        self.fell_all();
         self.next_id = s.next_id;
         self.kingdoms = s.kingdoms;
         self.player = s.player;

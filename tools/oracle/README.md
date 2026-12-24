@@ -64,7 +64,10 @@ other windows.
     message box (0x5de200, the ManagerWindows singleton's close; 0x5de750
     does not close it); `call0 0xADDR` calls a no-argument cdecl function.
     `select` only knows units seen after exec.js loads (0x4ebb90 hook):
-    load it before the mission's units appear.
+    load it before the mission's units appear. After selecting, `select`
+    and `selcastle` send event 0x6ad0e2 with {ctl+0x138, ctl+0x104} as a
+    left click does (0x576220 -> 0x576690); the interface handler 0x625060
+    opens the card on it (0x623b10). `card` sends it alone.
   * `record_death.js`: UnitDeath (0x553e90) phase and fade changes with the
     game ms, and when a corpse is last seen, in `m2oracle-<pid>-death.jsonl`.
   * `grab.js` writes the game ms (eQuantControl +0x40) with each grab;

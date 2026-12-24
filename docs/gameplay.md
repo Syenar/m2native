@@ -2102,6 +2102,28 @@ ev_9cfdc72022945774b3ac112de592ac26f8235a7349ae3464364e46adf9012c4c (0x545cc4: L
 divide by 200 through `mul 0x51eb851f` and `imul 0xc8`, `fimul` of the remainder into ST0, `_ftol`,
 `fcomp [0xacb13c]`).
 
+### 6.8.1 Trees under a new building (BuildingSpawnEffect_WoodCutter)
+
+The same spawn path also sends event 0x6ad10f with the building (end of 0x54e8b0) [O].
+`building_spawn_effects` (ctor 0x5397d0; 0x539730 makes one effect per factory in the list at
+DAT_00a0f6dc: WoodCutter 0x42f380, DonkeyKiller, EntityPreparer) runs slot 3 of each effect on
+it (0x5396d0 -> 0x539640) [O]. WoodCutter's slot 3 is 0x42f8f0 (vftable 0x8843c8): it takes the
+building's `build_area` zone (none: "Can't find build area zone in building"), grows both half
+extents of the oriented box by 1.5, intersects the scene with it (0x42f8a0, `_IntersectMain`
+mask 1) and calls 0x65d850 on the `tree_extender` (id DAT_00a0f0dc, name 0x65dec0) of every hit
+entity [O]. 0x65d850 knocks the tree over: three synced draws give a fall direction when the
+notify has no `position`, the pillar simulator gets flag 8, and a fourth draw sets the spin when
+SimulationTry succeeds [O]; `tree_extender {FadeTime 9}` fades it.
+
+The spawn path runs for every building that enters the world: notify 7 of the building extender
+(0x54b080 -> 0x547850) [O], taken to be the start each entity gets, map-loaded or spawned [I].
+The port (`m2_game::buildings::spawn::effects::fells`, `World::fell` on load, on
+`spawn_building_at` and after a save is applied) stops drawing such map trees at once; the hit is
+the trunk point inside the box (the trunk cylinder is left out), and the fall, the fade and the
+draws are not reproduced [I]. In single_01 no map building stands over a tree; the felled trees
+come from spawned buildings (the east peasant house of the real game stands where the port kept
+a tree). Tests: `woodcutter_box_is_half_as_big_again`, `the_box_turns_with_the_building`.
+
 ### 6.9 Brownie (building mood, Game::Utils::Brownie at Building +0x28)
 
 Ctor 0x4c8f00 [O]: mood 80, lower bound 0, no upper bound, scale max 100, factor 1.0.

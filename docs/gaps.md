@@ -202,6 +202,7 @@ marked [R] below).
 | Terms `Check level`, `AI task active`, `Flag exist`, `Invention exist`, `Player spell casted`, tags counter | done-unverified | every script item of every mission is known (`install_every_mission_script_runs`) | – |
 | Message box with tutorial video (`{Video …}`, 5 uses) | done-unverified | msgbox.rs plays the clip with its sound (m2-video) | – |
 | Map objects as script targets (single_02's `place_temple` tags) | done-unverified | tagged map objects are kept as world entities (`World::load`, world/mod.rs; playthrough.md "Port fixes"; missions.md §8) | – |
+| Trees felled under a new building (`BuildingSpawnEffect_WoodCutter`) | done-unverified | exe@0x42f8f0 on event 0x6ad10f (sent by 0x54e8b0 when a building lays its ground, 0x546e00 from notify 7): map trees (`tree_extender`) in the `build_area` box grown by half are knocked over [O]; the port stops drawing them at once (m2_game::buildings::spawn::effects, World::fell, gameplay.md §6); the fall, the 9 s fade and the 3–4 synced draws per tree (0x65d850) are not reproduced [I]; not compared with the game (single_01's spawned east house stands where the port keeps a tree) | S |
 | single_01 winnable in live play | done-unverified | buildings are attacked (§1, §2); `install_single_01_destroying_the_houses_wins`; the headless assist run wins, the fair bot loses at 19 game minutes (playthrough.md); no recorded win | S (verify) |
 | All 58 missions played headless to a win or loss | done-unverified | playthrough.md (`2d44edb`): `--assist` wins 58/58 (every mission script completable), the fair bot 4/58 (48 losses, 6 time-outs); assist keeps the quest buildings the castle does not sell (03_exp02's towers); bot limits, not port bugs | – |
 | Headless playthrough harness (`--autoplay`, `--playthrough`) with desync and save/load checks | done-unverified | autoplay.rs (`autoplay_smoke`, `playthrough_all`); 116 runs (fair 4/58, assist 58/58, `2d44edb`): 0 panics, hangs, desyncs, save/load mismatches, script errors, `Event::Unsupported` (playthrough.md) | – |
@@ -252,7 +253,7 @@ marked [R] below).
 | Fog of war fades, one-second entity fade | done-unverified | render/fog.md; oracle_fog checks the explore cells | – |
 | Glow post-process, local lights, animated UVs (water scroll), refraction, skeleton-shape particles | done-unverified | glow (luminosity and glow-target sprites), local lights (simplified [I]), UV animation on map entities, units and fx meshes (19 water defs scroll), fx mesh animation frames, fog on fx meshes, the refraction layer (scale 0.05) and building state effects done; local-light shadows not needed (the original has none); not compared with frames | – |
 | Animation blending (`anim.inc` blend and pose), `.anm` key flags, AnimatedDoll requests | done-unverified | models.rs (render/game-fx.md) | – |
-| Frame captures of the original to compare | done-verified / partial | grab.js + `--shot --camera` (visual-compare.md); [R] level-up, missiles, corpse timing matched, lava scroll roughly matched (lava sits under fog); chimney smoke [R: peasants enter houses from 3.5 s, PEOPLE_INSIDE from the first entry; the port's houses smoke too]; refraction on/off pair in the port (the layer bends the scene behind `lunord_temple_aura`); castle door torches [R: same flames, same place, from the same start camera]; hero card and castle panel not compared (exec.js now closes the start box and calls 0x6287a0 without a fault, but the card and panel do not open from it) | S |
+| Frame captures of the original to compare | done-verified / partial | grab.js + `--shot --camera` (visual-compare.md); [R] level-up, missiles, corpse timing matched, lava scroll roughly matched (lava sits under fog); chimney smoke [R: peasants enter houses from 3.5 s, PEOPLE_INSIDE from the first entry; the port's houses smoke too]; refraction on/off pair in the port (the layer bends the scene behind `lunord_temple_aura`); castle door torches [R: same flames, same place, from the same start camera]; hero card and castle panel not compared yet: 0x6287a0 only fills the selection list; the click (0x576220) then sends 0x6ad0e2, on which the interface (0x625060) opens the card through 0x623b10 [O]; exec.js `select`/`selcastle`/`card` now send it, untried | S |
 
 ## 7. Multiplayer
 
@@ -284,15 +285,15 @@ marked [R] below).
 
 ## Totals
 
-There are 159 rows. A row with two statuses (such as "done-verified /
-partial") counts under both (16 rows), so the statuses add up to 175.
+There are 160 rows. A row with two statuses (such as "done-verified /
+partial") counts under both (16 rows), so the statuses add up to 176.
 "Not applicable" rows describe something the original does not have; they
 are counted apart.
 
 | Status | Rows |
 |---|---|
 | done-verified | 46 |
-| done-unverified | 99 |
+| done-unverified | 100 |
 | partial | 20 |
 | missing | 4 |
 | not applicable | 6 |

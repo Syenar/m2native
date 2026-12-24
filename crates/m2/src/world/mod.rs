@@ -636,6 +636,13 @@ pub struct World {
     /// `place_temple`): centre and radius. Their obstacles do not stop a
     /// building being put there (map data, not saved).
     pub permits: Vec<(V2, f32)>,
+    /// Map entities of class `tree`: id and trunk position (map data, not
+    /// saved).
+    pub trees: Vec<(i64, V2)>,
+    /// Trees a building's WoodCutter spawn effect felled (0x42f8f0, see
+    /// m2_game::buildings::spawn::effects); worked out again from the
+    /// buildings after a load, not saved.
+    pub felled: std::collections::BTreeSet<i64>,
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -798,6 +805,7 @@ impl World {
         let mut owner_of: Vec<i64> = Vec::new();
         let mut max_id = 0i64;
         let mut permits = Vec::new();
+        let mut trees = Vec::new();
         for e in &all.entities {
             max_id = max_id.max(e.id.unwrap_or(0));
             let (Some(id), Some([x, y])) = (e.id, e.xy) else { continue };
@@ -822,6 +830,9 @@ impl World {
             }
             if d.permit_body && !d.obstacles.is_empty() {
                 permits.push((V2::new(x, y), d.radius * e.scale.max(1e-3)));
+            }
+            if d.classes.iter().any(|c| c.eq_ignore_ascii_case("tree")) {
+                trees.push((id, V2::new(x, y)));
             }
             let gameplay = d.is_building() && (d.spawner.is_some() || x0.nationality.is_some() || d.generator.is_some()) || d.loot_pickup;
             // A tagged map object stays too: scripts name it (34_skeleton_king's
@@ -1003,7 +1014,10 @@ impl World {
             script: mstate::ScriptState::load(&vfs_spells, docs),
             heroes: heroes::Heroes::new(&vfs_spells),
             permits,
+            trees,
+            felled: Default::default(),
         };
+        w.fell_all();
         let ids: Vec<Id> = w.ents.keys().copied().collect();
         for id in ids {
             w.place_approach(id);
@@ -1063,6 +1077,29 @@ impl World {
     pub fn walkable(&self, p: V2) -> bool {
         let r = self.nav.rect;
         p.x > r[0] + 1.0 && p.y > r[1] + 1.0 && p.x < r[2] - 1.0 && p.y < r[3] - 1.0 && self.ground(p) > self.water - 0.25 && !self.nav.blocked(p)
+    }
+
+    /// WoodCutter (0x42f8f0) of building `id`: the map trees standing in
+    /// its `build_area` grown by half are felled.
+    pub fn fell(&mut self, id: Id) {
+        let Some(e) = self.ents.get(&id).filter(|e| e.kind == Kind::Building) else { return };
+        let Some(area) = e.def.build_area else { return };
+        let (pos, fwd) = ([e.pos.x, e.pos.y], [e.fwd.x, e.fwd.y]);
+        for (t, p) in &self.trees {
+            if m2_game::buildings::spawn::effects::fells(pos, fwd, area, [p.x, p.y]) {
+                self.felled.insert(*t);
+            }
+        }
+    }
+
+    /// The felled trees of every building in the world (at load: each
+    /// building ran WoodCutter when it entered the world).
+    pub fn fell_all(&mut self) {
+        self.felled.clear();
+        let ids: Vec<Id> = self.ents.keys().copied().collect();
+        for id in ids {
+            self.fell(id);
+        }
     }
 
     pub fn alloc_id(&mut self) -> Id {
