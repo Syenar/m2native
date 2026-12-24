@@ -117,7 +117,7 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 |---|---|---|---|
 | Lairs and monster spawning (lair and city executors, place finder) | done-verified | oracle_finder (21 requests, 2,998 place tests) | – |
 | Monster roaming, hunting, attacking units and buildings | done-unverified | world/fight.rs, ability.rs; buildings are attacked in allure order (§1), monsters on zone orders turn to houses and the castle when no unit is in the zone [R missions.md §8.1] | – |
-| Scripted rival "castles": spawn programs, `Set spawn prog` (858 uses), `Update spawner` | done-verified / partial | [R] single_02's first three attack groups at 245.05, 290.10, 335.15 s (game 245.07 and every ~45 s), sizes 4, 4, 4; the port's spawner fires every 45.05 s (f32 timer one quant late), later groups smaller (missions.md §8) | S |
+| Scripted rival "castles": spawn programs, `Set spawn prog` (858 uses), `Update spawner` | done-verified / done-unverified | [R] single_02's first three attack groups at 245.05, 290.10, 335.15 s (game 245.07 and every ~45 s), sizes 4, 4, 4. `Set spawn prog` follows the game [O]: `Zone` filter; both lists always set, a missing one emptied; executors rebuilt; an extender created where missing. `Set rnd spawn prog` draws per entity and keeps an empty side (0x6b9aa0, 0x6b9b70, 0x6ba6a0, 0x6b9a50, 0x689dd0, 0x6bbc40; install test). Two differences remain, neither in the spawner. The 45.05 s cadence comes from the port's 50 ms quants; the f32 timer and the reset match 0x68bbf0 [O]. The smaller later waves come from attackers living longer, which is the fight (missions.md §8) | S |
 | Scripted attacks on the player (`Attack entity`, 34 uses; `Waypoint`, 84) | done-verified | [R] single_01 at 135.15 s (game 135.32): Waypoint 1, Attack-zone 6; single_03 Waypoints at 450.05 (game 450.1) (missions.md §8); world/orders.rs | – |
 | Scripted protection (`Protect entity`, 106 uses) | done-verified / done-unverified | [R] single_01 (45.15 s, game 45.14), 12_tradepost (101.1/151.1/201.1, game 101.18/151.21/201.26); single_02's temple guards now get their two orders (tagged map objects are entities, §4), not re-timed against the game | – |
 | `Update behaviour` (everyday behaviour switch, 18 uses) | done-unverified | missions.md §5 | – |
@@ -293,8 +293,8 @@ are counted apart.
 | Status | Rows |
 |---|---|
 | done-verified | 46 |
-| done-unverified | 107 |
-| partial | 13 |
+| done-unverified | 108 |
+| partial | 12 |
 | missing | 3 |
 | not applicable | 6 |
 

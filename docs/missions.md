@@ -149,6 +149,22 @@ zone; fx spawn is presentation only), `Set spawn prog`, `Set rnd spawn prog`,
 `Update spawner`, `Go safety building`, `Change player gold` /
 `player.change_gold`, `Change fraction`, `Delete entity`, `Diplomacy`, and:
 
+* `Set spawn prog` (SC_SetSpawnProg, factory 0x6bb8d0 registered at
+  0x8717d3; script functions 0x6b9aa0 subject, 0x6b9b70 tag, 0x6ba6a0 raw) [O]:
+  * The targets are the subject, the tagged entities or the raw's entities.
+    With `Zone` (13_giant_ogre is the one mission that has it) only those
+    inside that zone are taken.
+  * Each target gets a `spawner_extender` if it has none (0x6b9a50).
+  * Then 0x689dd0 sets the local list (`Spawn_prog`) and 0x68a340 the global
+    one (`Global_prog`). A missing property sets an empty list, so the 435
+    local-only commands also empty the global programs and the 92
+    global-only ones the local programs.
+  * Every set drops the old executors and builds new ones (timer 0, nothing
+    spawned yet, First wave pending), even when the name is the same.
+* `Set rnd spawn prog` (0x6bbc40) [O]: for each entity, one name is drawn from
+  `Spawn_prog`, then one from `Global_prog`, each with `(r >> 8) % n` on the
+  synced randomizer. A side whose list is empty is left as it was.
+
 * `Message box` (SC_MessageBox atom 0x6ea810, ev_256169c5…) [O]: for the
   local player's kingdom outside multiplayer the box is shown and the script
   thread is **suspended until the player closes it** (CloseM2MsgBox sets the
@@ -396,10 +412,19 @@ Differences left:
 * single_02's opening `Protect entity`: fixed, tagged map objects
   (`place_temple`) are world entities now, so the earth elementals get
   their two Protect orders.
-* The spawn-program cadence: the port's spawner fires every 45.05 s (its
-  f32 timer reaches 45 one 50 ms quant late), the game's every 44.98-45.01 s
-  with its varying quants [R: 95.05, 140.10, 185.15 s against 95.0, 140.0,
-  185.0 s; I: harmless, +0.05 s a wave].
+* The spawn-program cadence: the port's spawner fires every 45.05 s, the
+  game's every 44.98-45.01 s [R: 95.05, 140.10, 185.15 s against 95.0, 140.0,
+  185.0 s]. Both sum the quant deltas in an f32, fire at `t >= spawn time`
+  and restart from 0, dropping the overshoot (0x68bbf0, 0x68f840 [O asm]). The
+  difference is the quants: the port's are 50 ms, so 900 of them sum to just
+  under 45 in f32 and the wave comes one quant later. The game's quants vary
+  with the frame. Matching would mean replaying the game's quant lengths, so
+  this is not a spawner difference [I].
+* Later wave sizes on single_02 (game 3, 1, then 3, 3, 2, 2, 2, 2 from 605 s;
+  port 1 per wave from 515 s): each lair keeps at most `max count` living
+  units of its program (skeleton_guard 5, wolves 3; state 7, gone, frees a
+  place). Smaller waves mean the port's attackers live longer. That is the
+  fight (§8.1), not the spawner.
 * Fights: see the siege recordings below; single_01's ogre is late (above).
 
 ### 8.1 Siege recordings: why the castle falls
