@@ -1,9 +1,9 @@
 # What still separates m2native from Majesty 2
 
-A read-only survey of main at `d492207` (2026-12-23) against the original
+A read-only survey of main at `e1ff816` (2026-12-23) against the original
 Majesty 2 Collection (base game and the three expansions). It lists what the
 port does and does not do, ranked by how much a player would notice. It
-updates the survey of `717d240` with this round's merges; "Change since last survey" at the end
+updates the survey of `d492207` with this round's merges; "Change since last survey" at the end
 gives the old and new counts.
 
 ## How this was made
@@ -76,9 +76,9 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 | Clock, quant, path network, A*, curves, avoidance, obstacles (in-game buildings included), terrain cost | done-verified | simulation.md; m2-sim oracle_tick/movement/avoid/curve/follow/pnet; oracle_netedit (1,442 obstacle inserts, 992 removals) | – |
 | Behaviour cadence, motivation, task choice, target allure | done-verified | gameplay.md §8.0 (57,421 cadence draws, 2,242 sorts, 834 hero scores) | – |
 | Combat: ComputeHit/ApplyHit, levels, experience, item bonuses, the hero spawn stat roll | done-verified | oracle_combat (956 hits bit for bit), oracle_items (1,873 of 1,895; the rest lack a recorded random block); spawn roll 61 of 61 (simulation.md §4.12), wired in `world/mod.rs` `roll_spawn_stats` | – |
-| Economy: duty, taxes, days, income, prices, hiring, repairs, fires, upgrades | done-verified | gameplay.md §8.0 (oracle_duty, oracle_hire, oracle_repair, oracle_economy); the repair choice is gated by brownie mood (row below) | – |
+| Economy: duty, taxes, days, income, prices, hiring, repairs, fires, upgrades | done-verified | gameplay.md §8.0 (oracle_duty, oracle_hire, oracle_repair, oracle_economy); the repair choice is gated by brownie mood (row below): a building is chosen when its mood is below 100 or it is on the Home list | – |
 | Brownie mood gating repairs | done-verified | [O+R] 0x51c1f0, 0x4e4cf0, 0x51ba60, 0x51bac0, 0x4c9120 (playthrough.md) | – |
-| Castle repair rate | partial | the game repairs the castle every 2nd quant at 45·dt, so the port's castle repair runs at double the real speed; fix handed to the playthrough work | S |
+| Castle repair rate | done-verified | [R] the castle is repaired every 2nd quant at 45·dt, as in the game (playthrough.md, round 5) | – |
 | Bounty flags: attack, protect and explore scores and payouts | done-verified | oracle_targets (1,021 quest scores), oracle_flags (11 protect days, 7 explore rewards) | – |
 | Heroes taking flag quests in the world (Attack/Protect/ExploreQuest tasks) | done-unverified | ai.rs `evaluate`, world/quest.rs `best_of`; which quest a hero starts was not recorded (gameplay.md §8.0 "Not reached") | S (verify) |
 | Fear flag effect (scare emission, active period) | done-unverified | world/quest.rs `FearFlag`; test `install_fear_flag_scares_and_expires` | – |
@@ -99,7 +99,7 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 | Hit splash (`.splash_hit`, 14 defs) | done-unverified | a hit fx, not area damage [O 0x5664f0 SplashHitProperty]; render/game-fx.md "Hit splash" | – |
 | Hero abilities (`Ability`, `ShooterAbility`) | missing | [O] exe@0x44ebc0 | M |
 | Knockback (107 defs) | partial | m2-game/src/combat.rs reads it; the physics flight is deferred [I] | S |
-| Sensor lists and safety field instead of a fixed sight and 12 m danger | done-unverified | the reflexes use the safety field [O]; units on an order no longer react to sight (missions.md §8); GoSafety candidates have no enemy test [O 0x512bc0]; only the homeless peasant's stay uses 12 m [I 0x514050] | – |
+| Sensor lists and safety field instead of a fixed sight and 12 m danger | done-unverified | the reflexes use the safety field [O]; units on an order no longer react to sight (missions.md §8); sleeping monsters wake only when hit [O+R] (row in §2); GoSafety candidates have no enemy test [O 0x512bc0]; only the homeless peasant's stay uses 12 m [I 0x514050] | – |
 | Attack targets by allure order (units and buildings) | done-unverified | `ability::attack_target` (allure order, [O]); AttackEntityInZone and WaypointBold zone picks by allure (`ability::zone_target`), dropped past the external radius; [R] targets-single_02-25544: the best-scored candidate is later hit in 220 of 316 zone batches (missions.md §8.1) | – |
 | Single generator for behaviour and task draws | partial | building piece draws now made; place finder 1932 = 1932 draws; missing the level-load draws (pnet BSP, grass, render), PassageCost, animation pick, fx variants (missions.md §8.2); single_03 at ~95 s: game counter 111327, port 13182 | M |
 | Emotions and emoticons (EmotionsManager, `.emotiocons` 33 defs) | missing | not ported; cosmetic only, nothing in the game reads them [O 0x4ed860]; the `show_emotions` option is stored only | S |
@@ -123,7 +123,8 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 | Monster healers, casters and summons | partial | heal and buff targets are class-independent (ability.rs); summons and AoE casts are not done (§1) | (in §1) |
 | Siege rules: spawned monster levels (Level::SetLevel 0x56a820), death-to-gone times (UnitDeath phases, `corpse_ms`), destroyed buildings removed after 14 s and houses rebuilt, lair exits of door-less lairs | done-verified | [O+R] missions.md §8.1: 14 monster kinds at the game's levels; dead-to-gone medians within one quant (skeleton 30.5/30.57 s, guard 4.27/4.37, peasants 7.44/7.37 and 4.46/4.37); houses and castle gone 14.0 s after health 0; lair units within 0.3 m; `siege_replay` | – |
 | City value (`building_value`), peasant and taxer safety stay and exit (PeasantExit 0x4e4cf0, TaxerExit 0x4e39f0), AttackEntity / AttackEntityInZone reactions | done-unverified | [O] missions.md §8.1; `DefData::building_value`, `ai::attack_keeps` | – |
-| Mission-scale fights against the game | partial | [R] siege_castle_fall: single_02's castle falls at a mean 875 s over 12 seeds (game 809 s, 523–1071); single_03 at 642 s (game ~766 s, −16 %). Open: in single_03 the ogre hits the castle at minutes 8–10, guards are slower, peasants die 1/3–1/2 as often; synced draws differ (§1) | M |
+| Mission-scale fights against the game | partial | [R] castle falls: single_03 at 809 s (game 774 s, +4.5 %); single_02 at 979 s (game 809 s, +21 %, within 2 SE of 3 game runs). Castle repairs every 2nd quant [R]; attack swings chain at the clip end [R]; the repair mood cap follows the Home list [O]; sleeping monsters wake only on hits [O+R] (playthrough.md, round 5). Open: in single_02 wolves pick units over the castle at minutes 8–10; fewer guards stay alive; port guards ignore sleeping ogres | M |
+| HeroMonster sleep and wake | done-verified | [O+R 39156] sleeping monsters wake only when hit (playthrough.md, round 5) | – |
 
 ## 3. UI / HUD
 
@@ -281,49 +282,42 @@ marked [R] below).
 
 ## Totals
 
-There are 156 rows. A row with two statuses (such as "done-verified /
-partial") counts under both (16 rows), so the statuses add up to 172.
+There are 157 rows. A row with two statuses (such as "done-verified /
+partial") counts under both (16 rows), so the statuses add up to 173.
 "Not applicable" rows describe something the original does not have; they
 are counted apart.
 
 | Status | Rows |
 |---|---|
-| done-verified | 43 |
+| done-verified | 45 |
 | done-unverified | 86 |
-| partial | 31 |
+| partial | 30 |
 | missing | 8 |
 | not applicable | 4 |
 
 ## Change since last survey
 
-Before this update (`717d240`, 152 rows): 37 done-verified, 79
-done-unverified, 35 partial, 11 missing, 3 not applicable. Now (`d492207`,
-156 rows): 43 done-verified, 86 done-unverified, 31 partial, 8 missing, 4
-not applicable (old → new: 37 → 43, 79 → 86, 35 → 31, 11 → 8, 3 → 4).
+Before this update (`d492207`, 156 rows): 43 done-verified, 86
+done-unverified, 31 partial, 8 missing, 4 not applicable. Now (`e1ff816`,
+157 rows): 45 done-verified, 86 done-unverified, 30 partial, 8 missing, 4
+not applicable (old → new: 43 → 45, 86 → 86, 31 → 30, 8 → 8, 4 → 4).
 
-* Newly verified against the real game: damaged castle pieces (14/14),
-  nation colours, scene dimming (0.498 vs 0.50), missile arcs (23 flights),
-  the level-up star, corpse timing and lava scroll, brownie mood gating
-  repairs.
-* Newly done: the game cursor, the save reminder, the `selection_area`
-  building marker, lord and leader marks, the green `+50`, the version and
-  enabled-flag commodity filter, the map castle's model swap, script-spawned
-  buildings, antialiasing and refraction, fx mesh animation, building state
-  effects; original saves read tasks, behaviour, orders, autofog, music and
-  game speed, and the writer saves them too.
-* Not applicable: the extras menu (`menu_extraz`), which the game never
-  opens.
-* 4 more rows: brownie mood gating repairs, castle repair rate, building
-  state actions, and the extras menu split from the credits row.
+* Newly verified against the real game: the castle repair rate (every 2nd
+  quant), and HeroMonster sleep and wake (sleeping monsters wake only on
+  hits).
+* Castle falls are closer to the game: single_03 at 809 s (game 774 s,
+  +4.5 %), single_02 at 979 s (game 809 s, +21 %, within 2 SE of 3 game
+  runs). Attack swings chain at the clip end, and the repair mood cap
+  follows the Home list.
+* 1 more row: HeroMonster sleep and wake.
 
 ## Top 10 biggest gaps (by what a player notices now)
 
-1. **Battles still run differently.** single_02's castle falls at a mean
-   875 s over 12 seeds (game 809 s, range 523–1071 s); single_03's at 642 s
-   (game ~766 s, 16 % early): the ogre hits the castle at minutes 8–10, the
-   guards are slower and peasants die a third to half as often as in the
-   game. The synced random draws differ from ~95 s on and castle repair
-   runs at double speed. Hero abilities
+1. **Battles still run differently.** single_02's castle falls at 979 s
+   (game 809 s, +21 %, within 2 SE of 3 game runs); single_03's at 809 s
+   (game 774 s, +4.5 %). In single_02 the wolves pick units over the castle
+   at minutes 8–10, fewer guards stay alive and the port's guards ignore
+   sleeping ogres. The synced random draws differ from ~95 s on. Hero abilities
    (ShooterAbility), AoE heals, summons and the knockback flight are
    missing. **Plan:** diff a whole siege run unit by unit for the deaths;
    finish the level-load draws (missions.md §8.2); port ShooterAbility
