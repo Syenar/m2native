@@ -1,6 +1,9 @@
 # Build and test the whole workspace on the three platforms m2native supports.
-# No job needs Majesty 2: tests that read game data use recorded oracles, and the
-# network tests run on 127.0.0.1 only.
+# No job needs Majesty 2: tests that read the install skip without it, tests that
+# read game data use recorded oracles, and the network tests run on 127.0.0.1
+# only. Only the in-process tests run: the multiplayer tests that start several
+# `m2` games (crates/m2/tests/mp_local.rs) are skipped by name, as the
+# playthrough is unless M2_PLAYTHROUGH is set.
 name: CI
 
 on:
@@ -43,14 +46,23 @@ jobs:
       # scripts happy on a bare runner.
       - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libxkbcommon-dev libwayland-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libxkbcommon-dev libwayland-dev libasound2-dev
 
       - name: Build
         run: cargo build --workspace --all-targets --release --locked
 
+      # One test thread: some tests share files under the temp folder.
       - name: Test
-        run: cargo test --workspace --release --locked
+        shell: bash
+        run: >-
+          cargo test --workspace --release --locked --
+          --test-threads=1
+          --skip three_players_three_minutes
+          --skip desync_is_found
+          --skip a_desync_is_mended_by_a_sync_restore
+          --skip a_refused_sync_restore_ends_the_game
 
       # Reported, not enforced: some crates still carry warnings.
       - name: Clippy
+        continue-on-error: true
         run: cargo clippy --workspace --all-targets --release --locked

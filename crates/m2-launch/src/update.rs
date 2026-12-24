@@ -56,7 +56,7 @@ pub const MAX_ARCHIVE: usize = 256 << 20;
 const MAX_JSON: usize = 8 << 20;
 const MAX_SUMS: usize = 1 << 20;
 /// The programs a release ships (plus `.exe` on Windows).
-pub const RELEASE_PROGRAMS: [&str; 5] = ["m2launch", "m2tool", "m2view", "m2net", "m2relay"];
+pub const RELEASE_PROGRAMS: [&str; 6] = ["m2launch", "m2", "m2tool", "m2view", "m2net", "m2relay"];
 
 static BUSY: AtomicUsize = AtomicUsize::new(0);
 

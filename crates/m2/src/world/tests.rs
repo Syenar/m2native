@@ -2103,13 +2103,23 @@ fn install_greater_werewolf_summons_wolves() {
     let Some(ww) = w.spawn_unit_at("beast_greater_werewolf", near_spot(&w, V2::new(p.x + 60.0, p.y + 60.0), 3.0), None, None) else { panic!("spawn") };
     assert!(w.ents[&ww].def.actions.iter().any(|a| a.name == "greater_werewolf_summon"));
     assert_eq!(super::ability::buff_target(&w, ww), Some(ww), "itself, the only fellow with a usable buff");
+    let i = w.ents[&ww].def.actions.iter().position(|a| a.name == "greater_werewolf_summon").unwrap();
+    let cd = (w.ents[&ww].def.actions[i].cool_down as f64 * 1000.0) as i64;
     let mut most = 0;
+    let mut stamped = 0;
     for _ in 0..(90_000 / TICK_MS) {
         w.quant(TICK_MS);
         let n = w.ents.get(&ww).map_or(0, |e| e.fighter.pets.iter().filter(|p| w.ents.get(p).is_some_and(|e| e.alive)).count());
+        if n > most {
+            // The cooldown runs from the summon (Execute 0x4a3820 stamps
+            // +0x2c at its end) [O]; [R] run 24064: stamp = summon + 30000.
+            let left = w.ents[&ww].fighter.ready[i] - w.now();
+            assert!((cd - 2 * TICK_MS as i64..=cd).contains(&left), "cooldown {left} ms left at the summon, want {cd}");
+            stamped += 1;
+        }
         most = most.max(n);
     }
-    assert!(most >= 1, "no wolf summoned");
+    assert!(most >= 1 && stamped >= 1, "no wolf summoned");
     assert!(most <= 4, "the cap is 4");
 }
 

@@ -1224,7 +1224,27 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   summoned three skeletons each, 23.6–23.8 s apart for one priest
   (23.5 s, then 88 s, for the other), each on its summoner's spot, and no
   fourth in the 627 s recorded while the three lived; the pets have no
-  lifetime (alive ≥ 300 s later)]; 3 `theft` (0x4a8e00 → the steal 0x4d2fd0); 4
+  lifetime (alive ≥ 300 s later)]. Execute 0x4a3820 spends the mana and
+  stamps the cooldown (+0x2c) at its end, at the ATTACK frame, not when
+  the swing starts [O 0x4a3aec..0x4a3b83], so casts come cooldown + cast
+  time apart [R: run 43700, single_01, two spawned level-1 dark priests:
+  9 skeleton and lich summons 3.47–3.50 s after the CanUse that chose
+  them, each cooldown stamp = summon time + 20000 ms; run 24064,
+  campaign_exp_03 mission 10, a player `beast_greater_werewolf`: four
+  `summon_wolf` (cap 4; then CanUse's cap check returned 0), 4.94 s
+  cast, stamp = summon + 30000 ms, pets on its spot]. The lich
+  (`darkpriest_summon_lich`, minimum level 10, cap 1) came once per
+  priest after their levels passed 10 (520.6 / 531.5 s); one lich
+  appeared 4.68 m from its summoner, the other on its spot [R 43700].
+  0x421ac0(pet, spot, target position) faces the pet along normalize(spot
+  − target) in the plane; closer than dist² 1e-10 or 0.01 m (every
+  self-target summon) it draws the randomizer twice (y first, then x,
+  each (r >> 8)·2⁻²⁴ − 0.5) and then calls the engine's SetPlacement with
+  the spot unchanged: no free-spot search in the game code, so the lich's
+  offset came from the engine [O]. A heal's amount is the hit test of
+  type 2 (0x4a1c80): dmg = −(ComputeHit's raw, `ff·dps·skill / (ff·
+  timeDiff)` stored to f32), no defence [O];
+  3 `theft` (0x4a8e00 → the steal 0x4d2fd0); 4
   `taunt` (0x4a8fe0: unless the Perks guard 0x66c780 `test_taunt` refuses,
   0x4d2ab0 switches a living target with a Behaviour to golem and
   AttackEntityTask(user)); 5 `knockback` (0x4a9060, 4.7); 6 `addPerk`
@@ -2374,7 +2394,8 @@ Tags: [O] observed in decompile/asm (address given),
   for which Unit::FindHome (0x7172c0, units area) succeeds gets notify 0x56 (leave safe building).
 - [O] 0x6ad11c "guild member deleted" (Guild::UnitsList 0x4135c0 on event 0x32e7; data = dead unit's
   owner building): occupants FIRST to LAST, no stop; each hero the building can take (0x449ef0: refused while
-  Building +0xb0, the size of the unit set at +0xa8, is non-zero and the upgrade level (0x543a40) is < 1;
+  Building +0xb0, the size of the part set at +0xa8 (0x546400: current-level parts with flag +0x3b clear),
+  is non-zero and the upgrade index (0x543a40) is < 1; the port counts that set as empty [I];
   else the hire list must contain its type) gets notify 0x56, then that
   building as owner (0x716fc0). [O] 0x449ef0 has no kingdom check and every castle gets the event
   ([I] a hero in one kingdom's castle could join another kingdom's guild).
@@ -4074,7 +4095,8 @@ Recorded on single_01 in one hidden game (Majesty2.exe at its image base, scene.
 | Prizes and gold (5.4.3, 7.4.4, 7.4.5) | `oracle_targets` | 1 flag payout, 94 splits, 85 takes, 421 GiveMoney | protect and explore payouts; building cash machine takes |
 | Areas (2) | `oracle_areas` (`M2_AREAS_RECORDING`) | 1,485 area costs, 148,514 sums | calls with a walker entity; class flags |
 | Abilities (4.3.5) | `oracle_abilities` (`M2_ABILITIES_RECORDING`) | run 7140 (single_01, Kingdom Bot, crowds of rats, priests and rogues, 536 game s): 5,035 tower targets = the first living entity of the sensor's enemy list; 2,714 tower retries ≥ 800 ms after an empty gather (most 810–1010 ms, by the quant length); 202 HealEntity hand-overs in mode 1 at ≤ 90 % health (max exactly 90.0 %); 18 BuffEntity hand-overs in mode 2 (warrior and mage self-buffs); 134 Execute mana spends `mana − cost` to the bit (hero_cleric heals, cost 15; closes the mana-spending gap of 6.19); 14 steals, all from corpses (ratman 5, zombie 10, guard skeleton 15, a fallen fellow rogue 25), one GiveMoney each | building thefts (none chosen: the `unit ×7` theft relation), heal amounts (applied when the missile lands, not logged), AoE heals, summons |
-| Summons (4.3.5) | – (scratchpad analysis of `actions-43508.jsonl`) | run 43508 (single_01, Kingdom Bot, guilds spawned by console, 627 game s): 6 self-target `darkpriest_summon_skeleton` summons by two player dark priests, three each (cap 3), 23.5–23.8 s apart (cooldown 20 s), pet on the summoner's spot, none while the cap was full; skeletons alive ≥ 300 s | lich summon (level 10 not reached), greater werewolf (its def is only in the expansion data, where this setup crashed at 133 s, an engine assert `Cannot find 'Building' extender` from the getters 0x429590 / 0x4c4de0), the magic tower purchase (the scripted DoInvent call 0x5aeea0 faulted), the jailer test 0x449ef0 (not reached) |
+| Summons (4.3.5) | – (scratchpad analysis of `actions-43508.jsonl`) | run 43508 (single_01, Kingdom Bot, guilds spawned by console, 627 game s): 6 self-target `darkpriest_summon_skeleton` summons by two player dark priests, three each (cap 3), 23.5–23.8 s apart (cooldown 20 s), pet on the summoner's spot, none while the cap was full; skeletons alive ≥ 300 s | the magic tower activation (run 43700: the console-spawned tower was not found by the entity scan, so 0x5aef20 was never called); the jailer test 0x449ef0 (two samples only, see below). The `Cannot find 'Building' extender` crash at ~133 s in runs 41288 / 41912 / 59148 / 31792 / 27872 was the recorder's own Frida hook inside 0x449ef0 (0x449f86), not the game: run 43700 ran 4590 game s without it |
+| Summons II (4.3.5) | – (scratchpad analysis of `m2oracle-43700-*` / `m2oracle-24064-*`) | run 43700 (single_01, two `hero_darkpriest` spawned by console, experience given, 4590 game s): cooldown stamped at Execute (summon + 20000 ms), cast 3.5 s, lich once per priest after level 10; run 24064 (campaign_exp_03 mission 10, game 3 data, Kingdom Bot, 456 game s): greater werewolf cap 4, cooldown 30 s from the summon, 4.94 s cast; port moved the mana spend and cooldown to `release` (fight.rs), test `install_greater_werewolf_summons_wolves` checks the stamp | heal amounts; why one lich spawned 4.68 m away |
 | Building health (6.5) | `oracle_buildings` (`M2_BUILDINGS_RECORDING`, `;`) | 19,337 calls with their draws, 18,004 with the direction | fire-threshold draws (8.4 item 4) |
 | Place finder (6.11) | `oracle_finder` (`M2_FINDER_RECORDING`) | 21 requests and shuffles, 2,998 place tests, 20 deliveries, the table build | a search that runs off the table |
 | Prices and Pay (7.2) | `oracle_economy` (`M2_ECONOMY_RECORDING`) | 25 building prices, 40 payments | taxes and duty (8.5.2), income and days (8.5.3) |
