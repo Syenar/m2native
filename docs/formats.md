@@ -355,7 +355,7 @@ DXT5 (327), uncompressed 16 and 32 bit (199, two of them volumes). One
 | Ext | Magic | Notes |
 |---|---|---|
 | `.tuv` | `TUVTXT` | text: texture atlas rectangles |
-| `.ks` | `KS1C` | encrypted data of the built-in item shop (`gameData/smp/majesty2.ks`, read near `freeitems.codes` in Majesty2.exe 0x46ff50); not gameplay, not needed |
+| `.ks` | `KS1C` | encrypted micropayment licence store (`gameData/smp/majesty2.ks`, opened by 0x46ff00 → 0x7f6e00 with the key name `MAJESTY2`); its item states (0x7f56a0: 0x1013 / 0x9b7a shown, 0xfffe not bought) decide two build-menu guilds; not decoded on purpose: m2 reads the states recorded from the player's game (`micropayment.txt`, world/build.rs) |
 | `.es` | SDL text | entity scripts for `script.dll` (`{using ...}`, `{NAME func {...}}`) |
 | `.dds` | `DDS ` | DirectDraw Surface textures |
 | `.graphml` | XML | yEd source of the animation state machines in `fsm.inc` |
