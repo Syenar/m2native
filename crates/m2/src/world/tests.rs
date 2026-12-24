@@ -1917,3 +1917,60 @@ fn install_jailer_rehomes_heroes_in_the_castle() {
     w.ents.get_mut(&hero).unwrap().inside = None;
     assert_eq!(w.jailer_built(), 0);
 }
+
+/// EmotionsManager: heroes (`.emotiocons`) carry one, others do not; an
+/// AttackEntity start sets `attack`, its end clears it; the state survives
+/// a save.
+#[test]
+fn install_hero_emotions() {
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let castle = w.ents.values().find(|e| e.kingdom == Some(k) && e.def.is_building()).map(|e| e.pos).unwrap();
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, castle, 12.0), Some(k), None).unwrap();
+    assert!(w.ents[&hero].def.emotions, "hero_warrior has .emotiocons");
+    assert!(w.ents.values().filter(|e| e.unit.is_some() && !e.def.emotions).all(|e| e.unit.as_ref().unwrap().emotions.is_none()));
+    w.set_emotion(hero, emotion::ATTACK);
+    let em = w.ents[&hero].unit.as_ref().unwrap().emotions.unwrap();
+    assert_eq!(em.cur, emotion::ATTACK);
+    assert!(w.emoticon(hero).is_some_and(|(n, a)| n == "attack" && (0.0..=1.0).contains(&a)));
+    let saved = w.state().expect("save");
+    let b = World::restore(w.vfs.clone(), 0.0, &saved).expect("load");
+    assert_eq!(b.ents[&hero].unit.as_ref().unwrap().emotions, Some(em));
+    w.kill(hero, None);
+    assert_eq!(w.ents[&hero].unit.as_ref().unwrap().emotions.unwrap().cur, None, "death clears it");
+}
+
+/// The AoE gather (0x4a3440): enemy units strictly inside the radius
+/// around the target, the caster's own units only for ally groups.
+#[test]
+fn install_aoe_gathers_by_group_and_radius() {
+    let Some(mut w) = single_01(4) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let Some(enemy) = visible_enemy(&w, k).and_then(|e| w.ents[&e].kingdom) else { return };
+    let p = V2::new(0.0, 0.0);
+    let base = w.ents.values().find(|e| e.kingdom == Some(k) && e.def.is_building()).map(|e| e.pos).unwrap();
+    let c = near_spot(&w, V2::new(base.x + p.x, base.y + 30.0), 3.0);
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 6.0), Some(k), None).unwrap();
+    let foes: Vec<Id> = (0..3).filter_map(|i| w.spawn_unit_at("hero_warrior", V2::new(c.x + i as f32 * 3.0, c.y), Some(enemy), None)).collect();
+    if foes.len() < 3 || !ai::at_war(&w, Some(k), Some(enemy)) {
+        return;
+    }
+    let mut act = w.ents[&hero].def.actions[0].clone();
+    act.targets = vec!["enemy_unit".into()];
+    act.location_self = false;
+    let t = foes[0];
+    let r = nav::dist(w.ents[&foes[1]].pos, w.ents[&t].pos) + 0.01;
+    act.aoe_radius = r;
+    let got = w.aoe_targets(hero, t, &act);
+    assert!(got.contains(&foes[0]) && got.contains(&foes[1]) && !got.contains(&hero));
+    let far = nav::dist(w.ents[&foes[2]].pos, w.ents[&t].pos);
+    assert_eq!(got.contains(&foes[2]), far < r);
+    act.targets = vec!["ally_unit".into()];
+    act.aoe_radius = 100.0;
+    let got = w.aoe_targets(hero, t, &act);
+    assert!(got.contains(&hero) && !foes.iter().any(|f| got.contains(f)));
+}

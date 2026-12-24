@@ -14,6 +14,11 @@ use super::{Event, Id, World};
 /// (the code default at 0xac05cc is 1).
 pub const LEVEL_UP_SPEED: f32 = 6.0;
 
+/// BuildHits keeps at most 30 hits (StackArray<30>, 0x4a2960).
+pub const MAX_HITS: usize = 30;
+/// The ActionManager's pet list (StackArray<10>).
+pub const MAX_PETS: usize = 10;
+
 /// `m2Building_CanBeAttacked` (0xacb1cc; 30 in code, 12 in the shipped .con).
 pub const BUILDING_CAN_BE_ATTACKED: f32 = 12.0;
 
@@ -67,6 +72,10 @@ pub struct Fighter {
     pub item_cache: Stats,
     /// Per def action: in the ActionManager now (upgrades add and remove).
     pub active: Vec<bool>,
+    /// The ActionManager's pets (+0x30 count, +0x34 StackArray<10> of soft
+    /// links): the units its summons spawned, dropped once dead (Execute
+    /// 0x4a3820 prunes them first).
+    pub pets: Vec<Id>,
 }
 
 impl Fighter {
@@ -92,6 +101,7 @@ impl Fighter {
             items: d.items.clone(),
             item_cache: d.item_cache,
             active: d.actions_on.clone(),
+            pets: Vec::new(),
         }
     }
 
@@ -244,22 +254,103 @@ impl World {
         Strike::Busy
     }
 
-    /// The `ATTACK` frame: a missile for ranged actions, else the hit.
-    /// Returns true when the target died.
+    /// The `ATTACK` frame: UnitAction::Execute (0x4a3820). The pets that
+    /// died leave the list; the targets are the target itself, or with an
+    /// `aoe_radius` above 0 the gather of 0x4a3440 ([`World::aoe_targets`]);
+    /// BuildHits (0x4a2960) keeps at most 30 of them, living, passing the
+    /// class filter (0x4a2290) and only when the action has an effect
+    /// (+0x68). A ranged action sends one missile per hit (0x4a3280), else
+    /// the hits apply at once (0x4a9390). Returns true when `target` died.
     fn release(&mut self, id: Id, target: Id, action: usize, duration: f64) -> bool {
         let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) else { return false };
-        if !t.alive {
+        let act = a.def.actions[action].clone();
+        let alive_target = t.alive;
+        let pets: Vec<Id> = a.fighter.pets.iter().copied().filter(|p| self.ents.get(p).is_some_and(|e| e.alive)).collect();
+        self.ents.get_mut(&id).unwrap().fighter.pets = pets;
+        let targets = if act.aoe_radius <= 0.0 {
+            if !alive_target {
+                return false;
+            }
+            vec![target]
+        } else {
+            self.aoe_targets(id, target, &act)
+        };
+        let implicit = act.kind == "attack" || act.kind == "heal";
+        if !implicit && act.effects.is_empty() {
             return false;
         }
-        let act = &a.def.actions[action];
-        if act.ranged {
-            let d = super::nav::dist(a.pos, t.pos);
-            let v = act.missile_velocity.max(1.0);
-            let lands = self.now() + (d / v * 1000.0) as i64;
-            self.missiles.push(Missile { attacker: id, target, action, lands, duration });
-            return false;
+        let mut killed = false;
+        let now = self.now();
+        for t in targets.into_iter().take(MAX_HITS) {
+            let Some(te) = self.ents.get(&t) else { continue };
+            if !te.alive || !(act.filter.is_empty() || act.filter.iter().any(|c| te.has_class(c))) {
+                continue;
+            }
+            if act.ranged {
+                let a = &self.ents[&id];
+                let d = super::nav::dist(a.pos, te.pos);
+                let v = act.missile_velocity.max(1.0);
+                let lands = now + (d / v * 1000.0) as i64;
+                self.missiles.push(Missile { attacker: id, target: t, action, lands, duration });
+            } else if self.apply_hit(id, t, action, duration) && t == target {
+                killed = true;
+            }
         }
-        self.apply_hit(id, target, action, duration)
+        killed
+    }
+
+    /// The AoE gather 0x4a3440 [O]: around the user (`location "self"`)
+    /// or the target, radius `aoe_radius`; per target group of the action
+    /// in this order: `self` when the 3-D distance from the centre to the
+    /// user is below the radius, `ally_unit` (relation 3 then 2, units
+    /// 0x4a4a60), `ally_building` (buildings of relation 3 then 2),
+    /// `enemy_unit` (relation 1), `enemy_building` (relation 1); units and
+    /// buildings by 2-D distance strictly below the radius, each once
+    /// (0x4a4940). [I] the unit and building lists in id order; units
+    /// inside buildings are left out (0x4a8e30 drops their effects).
+    pub fn aoe_targets(&self, id: Id, target: Id, act: &m2_game::combat::ActionDef) -> Vec<Id> {
+        use super::Kind;
+        let Some(me) = self.ents.get(&id) else { return Vec::new() };
+        let centre = if act.location_self { me } else { self.ents.get(&target).unwrap_or(me) };
+        let (c, cz, r) = (centre.pos, centre.z, act.aoe_radius);
+        let has = |g: &str| act.targets.iter().any(|t| t == g);
+        let rel = |e: &super::Ent| {
+            if super::ai::at_war(self, me.kingdom, e.kingdom) {
+                1
+            } else {
+                super::quest::relation(self, me.kingdom, e.kingdom)
+            }
+        };
+        let mut out: Vec<Id> = Vec::new();
+        if has("self") {
+            let (dx, dy, dz) = (me.pos.x - c.x, me.pos.y - c.y, me.z - cz);
+            if (dx * dx + dy * dy + dz * dz).sqrt() < r {
+                out.push(id);
+            }
+        }
+        let gather = |unit: bool, code: u8, out: &mut Vec<Id>| {
+            for e in self.ents.values() {
+                let kind_ok = if unit { e.is_unit() && e.inside.is_none() } else { e.kind == Kind::Building };
+                if kind_ok && e.alive && rel(e) == code && super::nav::dist(e.pos, c) < r && !out.contains(&e.id) {
+                    out.push(e.id);
+                }
+            }
+        };
+        if has("ally_unit") {
+            gather(true, 3, &mut out);
+            gather(true, 2, &mut out);
+        }
+        if has("ally_building") {
+            gather(false, 3, &mut out);
+            gather(false, 2, &mut out);
+        }
+        if has("enemy_unit") {
+            gather(true, 1, &mut out);
+        }
+        if has("enemy_building") {
+            gather(false, 1, &mut out);
+        }
+        out
     }
 
     /// ComputeHit (0x4d2730) and ApplyHit (0x4d2d80): the attacker gains the
@@ -283,6 +374,10 @@ impl World {
                     act.effects.push(Effect::AddPerk(p.to_owned()));
                 }
             }
+        }
+        // Effects::Apply 0x4a8e30: nothing reaches a unit inside a building.
+        if t.inside.is_some() {
+            return false;
         }
         let Some(att) = a.fighter.rpg.clone() else { return false };
         let tgt = t.fighter.rpg.clone().unwrap_or_else(no_rpg);
@@ -316,13 +411,42 @@ impl World {
             hp.add(-h.dmg);
             t.hp = hp.value;
             for e in &act.effects {
-                if let Effect::AddPerk(p) = e {
-                    let db = self.defs.perks.clone();
-                    t.fighter.perks.add(&db, p, now);
+                match e {
+                    Effect::AddPerk(p) => {
+                        let db = self.defs.perks.clone();
+                        t.fighter.perks.add(&db, p, now);
+                    }
+                    // Type 7 (0x4a9320 -> Perks 0x66d9f0).
+                    Effect::RemovePerk(p) => t.fighter.perks.list.retain(|x| !x.name.eq_ignore_ascii_case(p)),
+                    _ => {}
                 }
             }
             t.hp <= 0.0
         };
+        let mut summons = 0;
+        for e in &act.effects {
+            match e {
+                // Type 8 (0x4a92b0): the perk on the user.
+                Effect::AddPerkSelf(p) => {
+                    let db = self.defs.perks.clone();
+                    if let Some(a) = self.ents.get_mut(&id) {
+                        a.fighter.perks.add(&db, p, now);
+                    }
+                }
+                Effect::Taunt if !killed => self.taunt(target, id),
+                // Type 3 (0x4a8e00 -> the steal 0x4d2fd0, `World::steal`).
+                Effect::Theft => {
+                    self.steal(id, target);
+                }
+                // Type 2 (0x4a94e0): at most 3 a hit.
+                Effect::Summon { name, .. } if summons < 3 => {
+                    if self.summon(id, target, name) {
+                        summons += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
         for e in &act.effects {
             // HealSelf: the hit retargeted to the attacker with dmg = -|v * raw|.
             if let Effect::HealSelf(v) = e {
@@ -351,6 +475,41 @@ impl World {
             self.kill(target, Some(id));
         }
         killed
+    }
+
+    /// Taunt, effect type 4 (0x4a8fe0 -> 0x4d2ab0) [O]: a living target
+    /// with a Behaviour switches to the golem strategy and attacks the
+    /// user (AttackEntityTask), as an attack order does. [I] the Perks
+    /// guard 0x66c780 (`test_taunt` sent to the target's perks, 0x66c620)
+    /// is taken to pass: no shipped perk block is known to answer it.
+    fn taunt(&mut self, target: Id, attacker: Id) {
+        if self.ents.get(&target).is_some_and(|t| t.alive && t.unit.as_ref().is_some_and(|u| u.behaviour.is_some())) {
+            super::orders::give(self, target, super::orders::Order::Attack { target: attacker });
+        }
+    }
+
+    /// Summon, effect type 2 (0x4a94e0) [O]: the def is spawned 2 m short
+    /// of the target on the line from the user (the target is the user for
+    /// every shipped summon, so [I] along the user's facing; the game takes
+    /// a constant direction then), in the user's kingdom (0x65c980), and
+    /// protects the user (0x4d2bf0: golem ProtectEntityTask(user, 12,
+    /// 15)); it joins the user's pets (at most 10).
+    fn summon(&mut self, id: Id, target: Id, name: &str) -> bool {
+        let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) else { return false };
+        let d = m2_sim::loco::V2::new(t.pos.x - a.pos.x, t.pos.y - a.pos.y);
+        let l2 = d.x * d.x + d.y * d.y;
+        let dir = if l2 <= 1e-6 { a.fwd } else { m2_sim::loco::V2::new(d.x / l2.sqrt(), d.y / l2.sqrt()) };
+        let pos = m2_sim::loco::V2::new(t.pos.x - dir.x * 2.0, t.pos.y - dir.y * 2.0);
+        let kingdom = a.kingdom;
+        if a.fighter.pets.len() >= MAX_PETS {
+            return false;
+        }
+        let Some(pet) = self.spawn_unit_at(name, pos, kingdom, None) else { return false };
+        super::orders::give(self, pet, super::orders::Order::Protect { target: id, radius: 12.0 });
+        if let Some(a) = self.ents.get_mut(&id) {
+            a.fighter.pets.push(pet);
+        }
+        true
     }
 
     /// AddExperience (0x56a460); a level up re-reads the RPG blocks at the

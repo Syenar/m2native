@@ -1526,6 +1526,7 @@ impl App {
         self.fullscreen = full;
         if let Screen::Game(g, r) = &mut self.screen {
             g.bars_all = s.bars_mode() == options::BarsMode::All;
+            g.show_emotions = s.bool("game_specific/show_emotions");
             apply_shadows(r, &s);
         }
     }

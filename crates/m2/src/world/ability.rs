@@ -230,7 +230,7 @@ fn group_ok(w: &World, a: &ActionDef, me: &Ent, t: &Ent) -> bool {
 /// CanUse 0x4a2780 of action `i` on `t` as the world models it: in the
 /// ActionManager, off cooldown, the mana cost held (0x4a2190), the unit's
 /// level, a heal only on a hurt target (0x4a21f0), the target group and the
-/// class filter (0x4a2290). Summons are not cast by the port.
+/// class filter (0x4a2290) and the summon cap (0x4a1cc0).
 pub fn can_use(w: &World, id: Id, i: usize, t: Id) -> bool {
     let (Some(me), Some(te)) = (w.ents.get(&id), w.ents.get(&t)) else { return false };
     let Some(a) = me.def.actions.get(i) else { return false };
@@ -239,10 +239,18 @@ pub fn can_use(w: &World, id: Id, i: usize, t: Id) -> bool {
         && me.fighter.ready.get(i).is_none_or(|&r| now >= r)
         && super::fight::mana_ok(&me.fighter, a.mana_cost)
         && a.min_unit_level <= me.fighter.level.level
-        && !a.effects.iter().any(|e| matches!(e, m2_game::combat::Effect::Summon(_)))
+        && summon_ok(me, a)
         && (a.kind != "heal" || te.hp < te.max_hp)
         && group_ok(w, a, me, te)
         && (a.filter.is_empty() || a.filter.iter().any(|c| te.has_class(c)))
+}
+
+/// The summon cap (0x4a1cc0) [O]: an action with a summon effect whose
+/// `cap` is above 0 is refused once the user has that many living pets
+/// (all its pets count, whatever summoned them).
+fn summon_ok(me: &Ent, a: &ActionDef) -> bool {
+    let pets = me.fighter.pets.len() as u32;
+    !a.effects.iter().any(|e| matches!(e, m2_game::combat::Effect::Summon { cap, .. } if *cap > 0 && *cap <= pets))
 }
 
 /// The best usable action of `align` on `t` (0x52bbc0 over CanUse; the

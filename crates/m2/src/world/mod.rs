@@ -19,6 +19,7 @@ pub mod build;
 pub mod caravan;
 pub mod ai;
 pub mod defs;
+pub mod emotion;
 pub mod fog;
 pub mod fight;
 pub mod heroes;
@@ -129,6 +130,8 @@ pub struct Unit {
     /// Animation clock (ms of the current clip).
     pub anim_ms: u32,
     pub anim_moving: bool,
+    /// EmotionsManager (`.emotiocons`, heroes): see `emotion`.
+    pub emotions: Option<emotion::Emotions>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1524,6 +1527,8 @@ impl World {
         // ends, the hero leaves its party's slots.
         self.heroes_death(id);
         ai::repair_death(self, id);
+        // UnitDeath notify (slot 12, 0x553dc0) clears the emotion.
+        self.set_emotion(id, None);
         let Some(e) = self.ents.get_mut(&id) else { return };
         e.alive = false;
         e.hp = 0.0;
@@ -1722,6 +1727,7 @@ fn new_unit(d: &DefData, _home: Option<Id>) -> Unit {
         died: None,
         anim_ms: 0,
         anim_moving: false,
+        emotions: d.emotions.then(emotion::Emotions::default),
     }
 }
 

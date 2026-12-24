@@ -654,13 +654,23 @@ REA evidence (3.11): all addresses here are function entries in exe-decomp; 0x51
 - [U] Readers of use_speed_elixir (+0x36).
 - [U] HealthReflex default health_percent (uninitialised).
 - [U] Whether the hero potion handler filters the event entity.
-- CommuteValue and EmotionsManager are loaded but not simulated (cosmetic
-  or unused here). [O] EmotionsManager (ctor 0x4ed860, size with +8 current
-  and +0xc previous emotion eName, +0x10 time) is set only through 0x4edc30
-  (24 callers, the task starts such as 0x504ab0 / 0x5031c0), which swaps the
-  names and stamps `current` time (0x4edb80); its save writer 0x4ed930 stores
-  the name. Nothing reads it back for a decision, so the port keeps no state
-  for it (the icon over a unit's head).
+- CommuteValue is loaded but not simulated. EmotionsManager is ported in
+  world/emotion.rs [O]: ctor 0x4ed860 (+8 current and +0xc previous
+  emotion eName, +0x10 time), set only through 0x4edc30 → 0x4edb80
+  (previous := current unless empty; time stamped unless the new name
+  equals the current or the previous one). Names attack, search, collect,
+  fear, quest, party, building (0xac5030..0xac5048). Set by the OnStart
+  (vtable slot 22) of AttackEntity, the three quests, Casting, CollectLoot,
+  SearchAdventure, GoSafetyBuildingFear, PayDuty, Purchase and
+  UndergoTreatment; cleared by the OnFinish (slot 23) of the first seven,
+  by the GoSafetyBuilding / PayDuty / Purchase / UndergoTreatment
+  movements on entering (slot 3; not CollectDuty) and by UnitDeath (slot
+  12, 0x553dc0). Save 0x4ed930 / load 0x4ed9b0 `{emotion name}`. Nothing
+  reads it for a decision; the flag painter (0x592f60 → 0x58fdf0,
+  `show_emotions`) draws the icon (0x58fc20: ff_atlas frame 0x20 + index,
+  alpha `min(clamp(logic − m, 0, 0.3), clamp(m, 0, 0.3)) / 0.3` with
+  `m = fmod(t, logic + pause)`; the shipped unit_emotions.xml is empty, so
+  every name gets the default entry 0x422fa0, logic 1 s, pause 0).
 - Knockback (`Game::Knockback`, start 0x70a9c0, end 0x70b100, simulation.md
   §4.7): the flight is a rigid-body throw (force 300..800 along
   normalize(n.x, n.y, 1)) integrated by the physics scene, so the landing
@@ -1167,9 +1177,40 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   corpses), so next to a living enemy building AttackEntity (loot relation
   `building ×2`) usually scores higher.
 - [R] Run 7140 (8.0): towers take the first living enemy of the gather; heals start at ≤ 90 %; buffs mode 2; mana spent per Execute; every recorded theft was from a corpse.
-- [I] Port choices: heal and buff casts are single-target (the AoE of
-  priest_hot_heal etc. is not spread); other help and buff actions only carry
-  their perks (no damage, no experience); summon actions are not cast; a unit
+- [O] **Execute** 0x4a3820 (world/fight.rs `release`): dead pets leave the
+  ActionManager's pet list (+0x30/+0x34, StackArray<10>); the targets are
+  the target alone when the static `aoe_radius` (+0x10) is ≤ 0, else the
+  AoE gather 0x4a3440: centred on the user for `location "self"` (static
+  +0x30 = 0), else on the target; `self` when the 3-D distance from the
+  centre to the user is below r; `ally_unit` units of relation 3 then 2
+  (0x4a4a60), `ally_building` buildings of relation 3 then 2 (list
+  0xacad98, relation 0x65c6f0), `enemy_unit` / `enemy_building` relation
+  1; 2-D distance strictly below r, each once (0x4a4940). BuildHits
+  0x4a2960: at most 30 hits, the dead skipped (Death +0x18), only with an
+  effect (+0x68) and passing the class filter 0x4a2290, ComputeHit
+  0x4d2730 and the per-type hit test. Harm actions add the weapon
+  enchants (0x4a2010). Ranged: one missile per hit (0x4a3280), else the
+  hits apply at once (0x4a9390 → 0x4a8e30: nothing on a dead target or one
+  inside a building; a knockback runs first and defers the rest when it
+  throws). Then the mana cost and the cooldown.
+- [O] **Effect types** (parser 0x4a6590, handlers filled by 0x4a9750 at
+  0xa1358c): 1 the implicit hit of `attack`/`heal` types (0x4a8de0 →
+  ApplyHit 0x4d2d80); 2 `Summon {name; cap; removePets}` (0x4a94e0: the
+  def spawned 2 m short of the target on the line from the user, in the
+  user's kingdom, golem ProtectEntityTask(user, 12, 15) via 0x4d2bf0, at
+  most 3 a hit, into the pet list; CanUse's cap 0x4a1cc0 refuses once the
+  living pets reach `cap`); 3 `theft` (0x4a8e00 → the steal 0x4d2fd0); 4
+  `taunt` (0x4a8fe0: unless the Perks guard 0x66c780 `test_taunt` refuses,
+  0x4d2ab0 switches a living target with a Behaviour to golem and
+  AttackEntityTask(user)); 5 `knockback` (0x4a9060, 4.7); 6 `addPerk`
+  (0x4a9240), 7 `removePerk` (0x4a9320 → 0x66d9f0), 8 `addPerkSelf`
+  (0x4a92b0, on the user); 9 `healSelf` (0x4a93e0: a hit on the user with
+  `dmg = −|v · raw|`).
+- [I] Port choices: help and buff actions other than `heal` only carry
+  their effects (no damage, no experience); the AoE lists are walked in id
+  order; the taunt guard passes; a self-target summon is placed along the
+  user's facing; missiles compute their hit when they land; the knockback
+  flight is not simulated (its other effects apply at once); a unit
   killed by no hero keeps its purse on the corpse for a rogue; corpse theft
   uses "dead unit still in the world" for Death state 4; the enemy code of the
   sensor lists follows the world's war table (scripts change it).

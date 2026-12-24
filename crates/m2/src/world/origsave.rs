@@ -568,6 +568,14 @@ fn read_behaviour(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> us
                 }
             }
         }
+        // EmotionsManager Load 0x4ed9b0: `{emotion "name"}` sets the
+        // current emotion only (previous and time keep their defaults).
+        if let Some(name) = quoted(en, ".emotiocons").and_then(|n| n.child("emotion")).and_then(|c| c.value(0)).and_then(Value::as_str) {
+            let em = super::emotion::NAMES.iter().position(|n| n.eq_ignore_ascii_case(name)).map(|i| i as u8);
+            if let Some(e) = w.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).and_then(|u| u.emotions.as_mut()) {
+                e.cur = em;
+            }
+        }
     }
     if !unknown.is_empty() {
         notes.push(format!("unit tasks the port does not have, started afresh: {unknown:?}"));

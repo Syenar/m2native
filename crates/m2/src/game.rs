@@ -122,6 +122,8 @@ pub struct Game {
     pub bars_all: bool,
     /// Alt is held: every bar shows (ReplaceHealthBarMode 0x628570).
     pub bars_alt: bool,
+    /// The `show_emotions` option (0x9bbdcc): mood icons over heroes.
+    pub show_emotions: bool,
     /// The selection marker under the selected entity.
     marker: crate::selection::Marker,
     /// The entity under the cursor.
@@ -485,6 +487,7 @@ impl Game {
             bars,
             bars_all: settings.bars_mode() == crate::options::BarsMode::All,
             bars_alt: false,
+            show_emotions: settings.bool("game_specific/show_emotions"),
             marker: Default::default(),
             hovered: None,
             orig_template: None,
@@ -955,6 +958,37 @@ impl Game {
         out
     }
 
+    /// The mood icons over the heroes (M2FlagViewPainter 0x592f60 ->
+    /// 0x58fdf0 / 0x58fc20, `world::emotion`): ff_atlas frame `0x20 +
+    /// index` (texture/fx/billboards/mood/<name>.dds) at the
+    /// `head_fx_point` bone, skipped under the fog, inside a building or
+    /// without the bone. Size `m2FlagSize` (64) times the distance scale
+    /// of `m2FlagScale` (1.0 .. 1.13 over 0..50 m, 0x5937d0), raised by
+    /// `m2FlagEmoteOffset` y (0.62 sizes) [I: the parallel-camera units of
+    /// 0x5937d0 taken as screen pixels]; the alpha of 0x58fc20.
+    fn draw_emoticons(&self, gui: &mut Gui, v: &View, w: u32, h: u32, clip: m2_ui::Rect, out: &mut m2_ui::DrawList) {
+        const FLAG_SIZE: f32 = 64.0;
+        const SCALE: (f32, f32) = (1.0, 1.13);
+        const EMOTE_OFFSET_Y: f32 = 0.62;
+        let eye = self.cam.cam.eye();
+        for e in self.world.ents.values() {
+            if !e.alive || e.inside.is_some() || !self.world.seen(e) {
+                continue;
+            }
+            let Some((name, alpha)) = self.world.emoticon(e.id) else { continue };
+            let Some(m) = self.models.bone_world(e.id, "head_fx_point") else { continue };
+            let head = Vec3::from(m[3]);
+            let Some((x, y)) = Self::project(v, head, w, h) else { continue };
+            let d = (head - eye).length().clamp(0.0, 50.0);
+            let s = SCALE.0 + d * 0.02 * (SCALE.1 - SCALE.0);
+            let half = FLAG_SIZE * s * 0.5;
+            let cy = y - EMOTE_OFFSET_Y * FLAG_SIZE * s;
+            let a = (alpha * 255.0).round() as u32;
+            let color = (a << 24) | 0x00ff_ffff;
+            gui.draw_image_file(&self.vfs, &format!("texture/fx/billboards/mood/{name}.dds"), [x - half, cy - half, x + half, cy + half], color, clip, out);
+        }
+    }
+
     /// The HUD over the frame.
     pub fn hud_list(&mut self, gui: &mut Gui) -> m2_ui::DrawList {
         let vfs = self.vfs.clone();
@@ -994,6 +1028,9 @@ impl Game {
             };
             let color = if self.sel == Some(f.id) { 0xffff_ffff } else { 0xffe0_e0e0 };
             gui.draw_image_file(&self.vfs, &format!("texture/fx/billboards/factionflags/flag_{kind}_bl.dds"), [x0 - ht * 0.35, y0 - ht, x0 + ht * 0.35, y0], color, clip, &mut under);
+        }
+        if self.show_emotions {
+            self.draw_emoticons(gui, &v, w, h, clip, &mut under);
         }
         let bars = self.scene_bars(w, h);
         if let Some(bw) = self.bars.window(&bars, (w as i32, h as i32)) {

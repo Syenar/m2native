@@ -96,7 +96,9 @@ pub enum Effect {
     AddPerk(String),
     RemovePerk(String),
     AddPerkSelf(String),
-    Summon(String),
+    /// `Summon {name; cap; removePets}` (0x4a6590 effect type 2): the
+    /// def to spawn and the live-pet cap (0x4a1cc0; 0 = none).
+    Summon { name: String, cap: u32 },
 }
 
 /// One `Action` of unit_actions.xml.
@@ -111,6 +113,10 @@ pub struct ActionDef {
     pub ranged: bool,
     pub missile_velocity: f32,
     pub aoe_radius: f32,
+    /// `location "self"` (0x4a6590: UnitAction static +0x30 = 0, anything
+    /// else 1): the AoE is centred on the user, else on the target
+    /// (0x4a3440).
+    pub location_self: bool,
     pub cool_down: f32,
     pub mana_cost: f32,
     pub min_unit_level: u32,
@@ -193,7 +199,7 @@ impl ActionsDb {
                     }
                     for s in e.children_named("Summon") {
                         if let Some(n) = tv_s(s, "name") {
-                            effects.push(Effect::Summon(n.to_owned()));
+                            effects.push(Effect::Summon { name: n.to_owned(), cap: tv_f(s, "cap").unwrap_or(0.0).max(0.0) as u32 });
                             break;
                         }
                     }
@@ -230,6 +236,7 @@ impl ActionsDb {
                     ranged: tv_b(a, "ranged"),
                     missile_velocity: tv_f(a, "missile_velocity").unwrap_or(m2_sim::combat::MISSILE_VELOCITY),
                     aoe_radius: tv_f(a, "aoe_radius").unwrap_or(0.0),
+                    location_self: tv_s(a, "location") == Some("self"),
                     cool_down: tv_f(a, "cool_down").unwrap_or(0.0),
                     mana_cost: tv_f(a, "mana_cost").unwrap_or(0.0),
                     min_unit_level: tv_f(a, "minUnitLevel").unwrap_or(0.0) as u32,

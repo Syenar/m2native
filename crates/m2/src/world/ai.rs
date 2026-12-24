@@ -447,6 +447,10 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
     if let Some(event) = start_ask(t.kind) {
         w.events.push(super::Event::Ask { unit: id, event });
     }
+    // OnStart (slot 22) sets the task's emotion (0x4edc30).
+    if let Some(em) = super::emotion::on_start(t.kind) {
+        w.set_emotion(id, em);
+    }
     let now = w.now();
     let Some(e) = w.ents.get(&id) else { return };
     let (pos, home) = (e.pos, e.home.and_then(|h| w.ents.get(&h)).map(|h| h.approach.unwrap_or(h.pos)));
@@ -1096,6 +1100,12 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                                 Purpose::Collect | Purpose::Pay => 1.5,
                             };
                             enter(w, id, b);
+                            // The movements' OnEnter (slot 3: 0x513c10,
+                            // 0x4c4f00, 0x429950, 0x428ff0) clear the
+                            // emotion; CollectDutyMovement does not.
+                            if *purpose != Purpose::Collect {
+                                w.set_emotion(id, None);
+                            }
                             *until = now + (secs * 1000.0) as i64;
                             Status::Working
                         }
@@ -1335,6 +1345,10 @@ impl UnitEnv<'_> {
     /// Stop a task: its walk, its fight, the building it is in.
     fn halt(&mut self, mut t: Task) {
         let id = self.id;
+        // OnFinish (slot 23) of the emotion tasks clears it (0x4edc30).
+        if t.started && super::emotion::clears_on_finish(t.kind) {
+            self.w.set_emotion(id, None);
+        }
         if let Some(mut f) = t.fight.take() {
             if let Some(mut wk) = f.walk.take() {
                 stop_walk(self.w, id, &mut wk);

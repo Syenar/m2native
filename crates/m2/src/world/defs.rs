@@ -37,6 +37,8 @@ pub struct DefData {
     /// The def has a `Mana` extender (Game::Mana vt 0x89af5c): actions
     /// with a mana cost need one (0x4a2190).
     pub mana: bool,
+    /// The def has the `.emotiocons` property (EmotionsManager 0x4ed860).
+    pub emotions: bool,
     /// Per action: in the ActionManager from the start (the upgrade-only
     /// ones are off until their level is built).
     pub actions_on: Vec<bool>,
@@ -322,6 +324,7 @@ impl Defs {
             level,
             actions,
             mana: def.component("Mana").is_some(),
+            emotions: def.nodes.iter().any(|n| n.name.eq_ignore_ascii_case(".emotiocons")),
             anims,
             view_radius,
             behaviour: EntityBehaviour::from_def(&def),
