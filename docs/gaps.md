@@ -1,9 +1,9 @@
 # What still separates m2native from Majesty 2
 
-A read-only survey of main at `e1ff816` (2026-12-23) against the original
+A read-only survey of main at `2d44edb` (2026-12-23) against the original
 Majesty 2 Collection (base game and the three expansions). It lists what the
 port does and does not do, ranked by how much a player would notice. It
-updates the survey of `d492207` with this round's merges; "Change since last survey" at the end
+updates the survey of `e1ff816` with this round's merges; "Change since last survey" at the end
 gives the old and new counts.
 
 ## How this was made
@@ -124,7 +124,8 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 | Monster healers, casters and summons | partial | heal and buff targets are class-independent (ability.rs); summons and AoE casts are not done (§1) | (in §1) |
 | Siege rules: spawned monster levels (Level::SetLevel 0x56a820), death-to-gone times (UnitDeath phases, `corpse_ms`), destroyed buildings removed after 14 s and houses rebuilt, lair exits of door-less lairs | done-verified | [O+R] missions.md §8.1: 14 monster kinds at the game's levels; dead-to-gone medians within one quant (skeleton 30.5/30.57 s, guard 4.27/4.37, peasants 7.44/7.37 and 4.46/4.37); houses and castle gone 14.0 s after health 0; lair units within 0.3 m; `siege_replay` | – |
 | City value (`building_value`), peasant and taxer safety stay and exit (PeasantExit 0x4e4cf0, TaxerExit 0x4e39f0), AttackEntity / AttackEntityInZone reactions | done-unverified | [O] missions.md §8.1; `DefData::building_value`, `ai::attack_keeps` | – |
-| Mission-scale fights against the game | partial | [R] castle falls: single_03 at 796 s (game 774 s, +2.8 %); single_02 at 1072 s (game 809 s, +32 %, inside 2 SE of the 3 game runs). Castle repairs every 2nd quant [R]; attack swings chain at the clip end [R]; the repair mood cap follows the Home list [O]; sleeping monsters wake only on hits [O+R]; pursuit of plain attacks ends after 10 s [O 0x507f10, 0x5080e0, 0x50c790] (playthrough.md, rounds 5 and 6). Open: zone orders chase without a time limit [I]; the wolves' re-pick of targets | M |
+| Mission-scale fights against the game | partial | [R] castle falls: single_03 at 802 s (game 774 s, +3.6 %); single_02 at 1032 s (game 902 s over 4 game runs, +14.5 %, inside tolerance). Castle repairs every 2nd quant [R]; attack swings chain at the clip end [R]; the repair mood cap follows the Home list [O]; sleeping monsters wake only on hits [O+R]; pursuit of plain attacks ends after 10 s [O 0x507f10, 0x5080e0, 0x50c790]; the wolves' target pick and wave pattern match the trace [R]; AttackEntity's keep-or-switch (0x50c4d0, +0x32 flag included) confirmed [R]; the zone reaction radius r [O] (playthrough.md, rounds 5 to 8). Open: single_02's later average fall; the pursuit limit of zone fights [I] | M |
+| Guards fight only in their patrol zone | done-verified | [O+R] guards attack only through PatrolTask's AttackEntityInZone [O 0x526a90, 0x527120; R recording 36960], not through the sight reaction; the patrol zone takes the post's def GuardPoint radii (castles 15 / 20, guard towers 12 / 18, lairs and guilds 20 / 25) [O] (playthrough.md, rounds 7 and 8; missions.md §8.1.1) | – |
 | HeroMonster sleep and wake | done-verified | [O+R] sleeping monsters wake only when hit; recording 39156 (single_03 in the real game) (playthrough.md, round 5) | – |
 
 ## 3. UI / HUD
@@ -202,8 +203,8 @@ marked [R] below).
 | Message box with tutorial video (`{Video …}`, 5 uses) | done-unverified | msgbox.rs plays the clip with its sound (m2-video) | – |
 | Map objects as script targets (single_02's `place_temple` tags) | done-unverified | tagged map objects are kept as world entities (`World::load`, world/mod.rs; playthrough.md "Port fixes"; missions.md §8) | – |
 | single_01 winnable in live play | done-unverified | buildings are attacked (§1, §2); `install_single_01_destroying_the_houses_wins`; the headless assist run wins, the fair bot loses at 19 game minutes (playthrough.md); no recorded win | S (verify) |
-| All 58 missions played headless to a win or loss | done-unverified | playthrough.md (`e1ff816`): `--assist` wins 58/58 (every mission script completable), the fair bot 3/58 (44 losses, 11 time-outs); bot limits, not port bugs | – |
-| Headless playthrough harness (`--autoplay`, `--playthrough`) with desync and save/load checks | done-unverified | autoplay.rs (`autoplay_smoke`, `playthrough_all`); 116 runs: 0 panics, hangs, desyncs, save/load mismatches, script errors, `Event::Unsupported` (playthrough.md) | – |
+| All 58 missions played headless to a win or loss | done-unverified | playthrough.md (`2d44edb`): `--assist` wins 58/58 (every mission script completable), the fair bot 4/58 (48 losses, 6 time-outs); assist keeps the quest buildings the castle does not sell (03_exp02's towers); bot limits, not port bugs | – |
+| Headless playthrough harness (`--autoplay`, `--playthrough`) with desync and save/load checks | done-unverified | autoplay.rs (`autoplay_smoke`, `playthrough_all`); 116 runs (fair 4/58, assist 58/58, `2d44edb`): 0 panics, hangs, desyncs, save/load mismatches, script errors, `Event::Unsupported` (playthrough.md) | – |
 | Buildings on place markers (`place_tradepost` permit body) | partial | `probe_fits` takes land under a body-permitting object [I]; a destroyed trade post keeps its site and marker, so it can be rebuilt; open: the game's respawn (TradepostsObserver 0x670430: 10 s delay and 5 s fade [I]), markers moved to `@` zones (0x430b90) (playthrough.md "Not done") | S |
 | Script `Spawn` of building defs | done-unverified | spawned as buildings keeping their spawner (08_exp_03's `null_spawner` runs) (playthrough.md) | – |
 | Campaign flow: map, open levels, completion, briefing | done-unverified | saves.md §5; menu.rs | – |
@@ -283,14 +284,14 @@ marked [R] below).
 
 ## Totals
 
-There are 158 rows. A row with two statuses (such as "done-verified /
-partial") counts under both (16 rows), so the statuses add up to 174.
+There are 159 rows. A row with two statuses (such as "done-verified /
+partial") counts under both (16 rows), so the statuses add up to 175.
 "Not applicable" rows describe something the original does not have; they
 are counted apart.
 
 | Status | Rows |
 |---|---|
-| done-verified | 45 |
+| done-verified | 46 |
 | done-unverified | 86 |
 | partial | 31 |
 | missing | 8 |
@@ -298,28 +299,31 @@ are counted apart.
 
 ## Change since last survey
 
-Before this update (`d492207`, 156 rows): 43 done-verified, 86
-done-unverified, 31 partial, 8 missing, 4 not applicable. Now (`e1ff816`,
-158 rows): 45 done-verified, 86 done-unverified, 31 partial, 8 missing, 4
-not applicable (old → new: 43 → 45, 86 → 86, 31 → 31, 8 → 8, 4 → 4).
+Before this update (`e1ff816`, 158 rows): 45 done-verified, 86
+done-unverified, 31 partial, 8 missing, 4 not applicable. Now (`2d44edb`,
+159 rows): 46 done-verified, 86 done-unverified, 31 partial, 8 missing, 4
+not applicable (old → new: 45 → 46, 86 → 86, 31 → 31, 8 → 8, 4 → 4).
 
-* Newly verified against the real game: the castle repair rate (every 2nd
-  quant), and HeroMonster sleep and wake (sleeping monsters wake only on
-  hits).
-* Castle falls: single_03 at 796 s (game 774 s, +2.8 %), single_02 at
-  1072 s (game 809 s, +32 %, inside 2 SE of the 3 game runs). Attack swings
-  chain at the clip end, the repair mood cap follows the Home list, and
-  plain attacks stop pursuing after 10 s; the castle repair rate moved from
-  partial to done-verified.
-* 2 more rows: HeroMonster sleep and wake (done-verified) and attack
-  pursuit limit (partial: zone orders still chase without a limit).
+* Newly verified against the real game: guards fight only through
+  PatrolTask's AttackEntityInZone (0x526a90, 0x527120; recording 36960),
+  not on sight, in a patrol zone with their post's def GuardPoint radii
+  (castles 15 / 20, guard towers 12 / 18, lairs and guilds 20 / 25).
+* Castle falls: single_02 at 1032 s (game 902 s over 4 game runs,
+  +14.5 %, inside tolerance; still open), single_03 at 802 s (game 774 s,
+  +3.6 %). The wolves' target pick and wave pattern match the trace, and
+  AttackEntity's keep-or-switch (0x50c4d0, +0x32 flag included) is
+  confirmed [R]; the zone reaction radius is read from the exe [O].
+* Playthrough rerun: fair bot 4/58, assist 58/58; 0 panics, hangs,
+  desyncs, save/load mismatches and script errors over 116 runs. Assist
+  now keeps the quest buildings the castle does not sell (03_exp02).
+* 1 more row: guards fight only in their patrol zone (done-verified).
 
 ## Top 10 biggest gaps (by what a player notices now)
 
-1. **Battles still run differently.** single_02's castle falls at 1072 s
-   (game 809 s, +32 %, inside 2 SE of the 3 game runs); single_03's at
-   796 s (game 774 s, +2.8 %). Zone orders chase without a time limit [I]
-   and the wolves' re-pick of targets is open. The synced random draws
+1. **Battles still run differently.** single_02's castle falls at 1032 s
+   (game 902 s over 4 game runs, +14.5 %, inside tolerance, its later
+   average fall open); single_03's at 802 s (game 774 s, +3.6 %). Zone
+   fights chase without a time limit [I]. The synced random draws
    differ from ~95 s on. Hero abilities
    (ShooterAbility), AoE heals, summons and the knockback flight are
    missing. **Plan:** diff a whole siege run unit by unit for the deaths;
