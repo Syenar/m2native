@@ -575,7 +575,13 @@ range.
 
 `tools/oracle/record_rng.js` probes every reader of the synced generator
 and charges each step of its counter to the site that made it, per quant
-(`<tmp>/m2oracle-<pid>-rng.jsonl`). `M2_RNG_LOG=1 m2 --headless --siege
+(`<tmp>/m2oracle-<pid>-rng.jsonl`). Until round G it charged every step to
+the last probe passed, so steps made by unprobed code after a probed
+function returned were put on that function (render 0x100134f0's 16,871
+below). It now probes module functions at entry and exit and gembase's
+xRnd exports with their caller, and charges steps made outside any probed
+function to `other`; the module counts below are from the old script and
+must be recorded again before they are trusted. `M2_RNG_LOG=1 m2 --headless --siege
 DIR` prints the port's draws by source line (`m2_sim::num::draw_sites`).
 Recording `rng-single_03-54328-rng.jsonl` (not committed).
 

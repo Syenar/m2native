@@ -2234,10 +2234,10 @@ fn install_sim_speed_single_03() {
 }
 
 #[test]
-fn install_print_tradepost_markers() {
+fn install_print_permit_markers() {
     let Some(vfs) = m2_game::install::vfs() else { return };
     let w = World::load(std::sync::Arc::new(vfs), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
-    for e in w.ents.values().filter(|e| e.def.name.contains("place_")) {
-        eprintln!("MARKER {} {} {:.2} {:.2}", e.id, e.def.name, e.pos.x, e.pos.y);
+    for (c, r) in &w.permits {
+        eprintln!("MARKER {:.2} {:.2} r {:.2}", c.x, c.y, r);
     }
 }
