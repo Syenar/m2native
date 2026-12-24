@@ -34,7 +34,18 @@ const units = new Map();
 Interceptor.attach(ptr(0x4ebb90), { onEnter() { try { const o = this.context.ecx.add(0x14).readPointer(); units.set(o.toString(), o); } catch (e) {} } });
 const living = (sub) => [...units.values()].filter((e) => { try { const h = ext(e, HEALTH); return !h.isNull() && h.add(0x1c).readFloat() > 0 && (nameOf(e) || '').indexOf(sub) >= 0; } catch (x) { return false; } });
 const selCtl = new NativeFunction(ptr(0x574a50), 'pointer', [], 'mscdecl', { exceptions: 'propagate' });
-const select = new NativeFunction(ptr(0x6287a0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
+// 0x6287a0 is thiscall on the control's +0x108 sub-object, not on the
+// control: its caller 0x6241d0 does `call 0x574a50; lea ecx,[eax+0x108];
+// push entity; call 0x6287a0` (RET 4) [O, REA assembly]. Round E passed the
+// control itself and faulted at 0x96d4.
+const selectRaw = new NativeFunction(ptr(0x6287a0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
+const select = (ctl, e) => selectRaw(ctl.add(0x108), e);
+// The message box's OK: Game::Ui::CloseM2MsgBox's vtable slot 0x8a3828
+// holds 0x5de8f0 -> 0x5de750 (cdecl, no args), which hides the box window
+// (0x5de260(0) on the singleton 0x5de320) and sends event 0x6ddd35 with the
+// box id (singleton +0x24); eAtom_Message_Box (ctor 0x6eac80) handles that
+// event and its next run (0x6ea810) lets the script go on [O].
+const closeBox = new NativeFunction(ptr(0x5de750), 'void', [], 'mscdecl', { exceptions: 'propagate' });
 // The RTTI class name of xSceneControl::Current() (its vtable[-1] is the
 // MSVC complete object locator, +0xc its type descriptor, name at +8).
 let curExp = null;
@@ -109,6 +120,8 @@ function special(cmd) {
     const ev = Memory.alloc(0x40); evCtor(ev, 0x6ad0e5, d); evSend(ev);
     return 'selev ' + nameOf(e);
   }
+  // `okbox`: press OK on the shown message box.
+  if (cmd === 'okbox') { closeBox(); return 'okbox'; }
   // `selcastle`: select the castle (opens its build menu).
   if (cmd === 'selcastle') {
     const ctl = selCtl(); const c = castle();

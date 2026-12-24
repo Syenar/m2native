@@ -161,14 +161,14 @@ marked [R] below).
 | Hint panel timing and slide, entity, perk and zone hints | done-unverified | timing and entity hints done; the panel sizes to its text (0x5c37b0/0x5c32e0); reveal is off in the shipped skin and holdtime is for messages only [O]; tag hints (0x5c4ad0), the perk hint with its `defence_LIST` rows (GUIPerkHint 0x5c8990 -> 0x5c5300) and the zone hint (ZoneName 0x5c6870) [O]; not compared with frames (hud.md) | – |
 | Hero list panel (all heroes) | done-unverified | panels.rs (EntityListPanel exe@0x5d19b0) | – |
 | Hero list: parties, in-building and goods filters, slide animation | done-unverified | filter, parties, slide and party-member clicks done (hud.md "Hero list"); the in-building and goods filters are no-ops in the original too [O] | – |
-| Quest log (`quest_log`, QuestlogWindow, J) | done-verified / partial | [R] frame, lists, title, status and counter labels, tagged-text width and 22 px description lines; two-line quest titles now step by the font's tallest glyph, 23 px (Font+0x28, 0x7c6b80, 0x7e1c00) [O]; the frame read 22 [R], to recheck | S |
+| Quest log (`quest_log`, QuestlogWindow, J) | done-verified | [R] frame, lists, title, status and counter labels, tagged-text width and 22 px description lines; two-line quest titles now step by the font's tallest glyph, 23 px (Font+0x28, 0x7c6b80, 0x7e1c00) [O]; rechecked: the wrapped main-quest title in single_01 steps 23 px at 3840x2160 (cap tops 884/907, baselines 896/919) [R, run 57044] | S |
 | Quest log counters (remaining tags/days/raws), focus button | done-unverified | questlog.rs (`quest_counter_remain`: tags, days, raws); the focus button has no handler in the game either [O] | – |
 | Event log (deaths, builds, upgrades, heroes, research, quests; click to focus) | done-unverified | panels.rs (EventLogPanel exe@0x5cf630) | – |
 | Event log: gold income, castle attacked, low treasury, lords, building and hero joins | done-unverified | hud.md "Event log" [O] | – |
 | Flag list panel | done-unverified | bpanels.rs `FLAG_LIST` (FlagListPanel 0x728330, fill 0x728440) | – |
 | Production queue display and cancel | done-unverified | bpanels.rs `LIST_production` (DeleteProductionRequestUserAction 0x636060), Command 60 CancelProduction; refund at the current price [I] | – |
 | Graveyard, party, lord list and Hall of Lords panels | done-unverified | bpanels.rs: `GRAVEYARD` (0x5c9320), `panel_party_manager` (0x5b5ad0), `Lord_selection` (0x5bfc10); the game has no party drag and drop (only item clicks and the no-op PanelDragAction) [O] | – |
-| Options window (pages, sliders, counters, presets, Accept/Cancel/Default; volumes, window mode, bar mode, shadow type applied) | done-verified / partial | [R] frame, tabs, sliders, check boxes, buttons; V-sync box greyed; slider track done [R]; no grey backdrop | S |
+| Options window (pages, sliders, counters, presets, Accept/Cancel/Default; volumes, window mode, bar mode, shadow type applied) | done-verified / partial | [R] frame, tabs, sliders, check boxes, buttons; V-sync box greyed; slider track done [R]; backdrop: on opening in game the scene is darkened uniformly to ~0.5 in all channels (half-black veil, as the port) [R, run 57044]; a later frame showed the scene gone (dark gradient), cause not found | S |
 | Options the renderer does not use | done-unverified | applied: gamma, vsync, texture filtering, anisotropy, glow, lights quality, texture quality, antialiasing (4× MSAA), refraction; model quality has nothing to act on (no shipped def uses `lod_class`) [O]; FX quality acts only on ps.dll particle_system emitters, which the port does not run [O] (hud.md "Options") | – |
 | Profiles window (create, delete, select) | not applicable | the game never shows it: `but_profiles` is hidden and "PROFILES" is referenced only by the window's registration and singleton; there is no first-run flow [O] (hud.md) | – |
 | Loading screen (`loading_scr`) | done-unverified | loadscr.rs [O 0x407bd0]: background panels, multiplayer `#uiWaiting`; `#uiLoadCaching` is the wait for xIo's cache thread (0x407e20, event 0x32f1), which the port, reading its paks synchronously, does not have [O] | – |
@@ -180,7 +180,7 @@ marked [R] below).
 | Scene dimmed under the quest log, menus and message boxes | done-verified | [R] under a message box the port dims to 0.498, the game to 0.50 (visual-compare.md); menus dim through their own layouts | – |
 | Lists, scroll bars, edit boxes, progress bars, counters; 3-D portrait | partial | ui.md "Not done"; progress bar tint is `color` AND `bar_color` [O] | M |
 | Keyboard focus, tab order, hot keys, WASD camera | partial | hot keys as the game's fixed set (hud.md "Hot keys"); MENU_INGAME's first button focused as in the game [R]; the game has no Tab navigation (`tabOrder` +0x176c is only loaded and saved, 0x7815b0/0x781c80) [O]; the general focus rules are not traced | S |
-| Panel dragging, UI effects and fades | partial | dragging done as the GUI manager's (0x7942d0, 0x7c04e0; PanelDragAction's execute 0x5b3890 is empty) [O] (ui.md "Dragging"); screen fades are cinema.rs's ScreenFader; GUI component effects (StartEffect vt+0x60) have no caller found by REA [O] | S |
+| Panel dragging, UI effects and fades | partial | dragging done as the GUI manager's (0x7942d0, 0x7c04e0; PanelDragAction's execute 0x5b3890 is empty) [O] (ui.md "Dragging"); screen fades are cinema.rs's ScreenFader; GUI component effects are started on every show/hide of a component with `effect_enabled` (0x7bd220 → vt+0x60, a virtual call the xrefs missed) [O]; FADE done on the interface clock, instant in shots and tests; SCROLL_* types not done (ui.md "Effects") | S |
 | Runtime texts (counters, names, hint text), localized unit names (LocalizeUnitName) | done-unverified | ui.md; `<green>`/`<red>` dropped as the game's text engine does (0x7da1a0) [O, by reading]; hero and tavern personal names with their synced draws (0x568240; hud.md "Personal names"; draw counts consistent with the recorded roll gaps [R]); not yet seen on a real card | S |
 | Cursors (GUICursor, programmable cursor, magnet cursor) | done-unverified | the game's bitmap cursor done; magnet cursor done (magnet.rs: box 0x574bb0, tests 0x576a80/0x577cd0/0x577000, filter 0x43add0, order 0x43ad00, sites 0x43af20) [O]; pieces' volumes not tested (the game sends a piece on to its building, 0x5753f0); not compared with a recording (hud.md) | – |
 | Game-speed switcher and pause widgets | done-unverified | +/− and Space (GameSpeedSwitcher exe@0x6247e0) | – |
@@ -231,7 +231,7 @@ marked [R] below).
 | World sounds once left out: building doors, chest opening, caravan events, briefing voice, hero skill sounds (`snd_effect.xml`) | done-verified / done-unverified | building doors [R] 40 of 42 (record_sound.js); chest opening, caravan sounds, briefing voice and effect sounds from the trace, placement [I] (audio.md) | – |
 | Event-log voices (VoiceNotifier) | not applicable | the original does not voice the event log [O] (audio.md) | – |
 | Music driver per frame (action and fallback music) | done-unverified | audio.rs [O] | – |
-| Miles inner mix loop, ramps, resampler | partial | audio.md Gaps (approximated); [R] sample +0x72c is mss32 0x2114ec63 in every mixer call (12,025 of 12,025), a dispatcher into 96 per-format kernels (table 0x2114ea2b); the kernels (format 0x23: 0x2114c358) are not functions in REA's analysis and were not read | M |
+| Miles inner mix loop, ramps, resampler | done-unverified | audio.md Gaps (read in Round E); [R] sample +0x72c is mss32 0x2114ec63 in every mixer call (12,025 of 12,025), a dispatcher into 96 per-format kernels (table 0x2114ea2b); [O] kernel 0x2114c358 (format 0x23, read through REA seeds) is a plain `acc += s * gain` per side; the gain ramp is 0x2112fe90's 32 frames in 16.16 steps, now ported (test gain_ramps_like_0x2112fe90); [O] the final pass (MIXER_copy 0x2114edff: `>> 11`, saturate) and the filtered resampler (0x2114df8d: interpolation from the frame before, box average when downsampling, step rounded and snapped within 0x83) are ported (tests steps_round_and_snap_to_unity, downsampling_averages_like_0x2114df8d); stereo-source kernels not read, no recorded output compared | M |
 | Theora video, bit-exact on all 37 movies | done-verified | video.md Validation | – |
 | Menu movie | done-unverified | menu.rs `open_movie` | – |
 | Movie sound in the front end; video inside GUI controls (0x63a570) | done-unverified | moviesound.rs: movie sound in the menu, campaign, outros, message-box clips and aftermath | – |
@@ -285,15 +285,15 @@ marked [R] below).
 ## Totals
 
 There are 159 rows. A row with two statuses (such as "done-verified /
-partial") counts under both (17 rows), so the statuses add up to 176.
+partial") counts under both (16 rows), so the statuses add up to 175.
 "Not applicable" rows describe something the original does not have; they
 are counted apart.
 
 | Status | Rows |
 |---|---|
 | done-verified | 46 |
-| done-unverified | 99 |
-| partial | 21 |
+| done-unverified | 100 |
+| partial | 19 |
 | missing | 4 |
 | not applicable | 6 |
 
@@ -359,6 +359,6 @@ not applicable (old → new: 45 → 46, 86 → 86, 31 → 31, 8 → 8, 4 → 4).
 10. **Multiplayer leftovers.** Traffic is tagged, not encrypted; no rate
     limits; no recording of the original's MP to compare. **Effort:** M.
 
-Just below the top 10: chest pickup fx; the Miles inner mix loop (the
-per-format kernels behind mss32 0x2114ec63); caravan income against a recording; the 3-D audio mix accuracy;
+Just below the top 10: chest pickup fx; the Miles mix against recorded
+output (the loops are ported, not compared); caravan income against a recording; the 3-D audio mix accuracy;
 the first public release.
