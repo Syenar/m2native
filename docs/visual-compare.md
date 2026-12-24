@@ -346,3 +346,34 @@ still filtered (record_hud.js, `hud-58476.jsonl`): 25 buildings, of which
 the micropayment table holds guild_ice_mage (state 0x9b7a, shown) and
 guild_death_knight (0xfffe, hidden). Closing the box needs its button's
 handler, not a DirectInput key.
+
+## Round E: refraction pair, chimney smoke, hero card
+
+One real-game run on single_01 (sandboxed profile, hidden) and four port
+shots, one process at a time.
+
+* Refraction: port pair with the option on and off (`M2NATIVE_PROFILE`
+  sandbox profiles), `lunord_temple_aura` + `fireball_explosion` at the
+  castle: with it on, the scene inside the aura's quad is bent (edges of
+  the castle and ground shift, up to 183 levels in one channel; the
+  towers in front of the quad stay sharp, as the layer tests the scene
+  depth). No real-game pair: no refraction effect is on screen at
+  single_01's start.
+* Chimney smoke [R]: record_vis.js saw units enter buildings from 3.5 s
+  game time (0x535270 via 0x56c434, counts 1 to 4) and leave later
+  (0x5352d0 via 0x56bbad); the count never went back to 0 in 76 s, so the
+  houses stay PEOPLE_INSIDE and smoke, as the real start frames show. The
+  port's start shot after 60 s shows the same smoke on its houses. The
+  houses stand elsewhere in the two (peasant houses are placed at run
+  time), so this is a feature match, not a frame match.
+* Castle door torches and the hero card: not compared. The mission's first
+  message box stayed open in the real game (neither `dikey 0x1c` nor
+  closebox.js closed it) and covers the castle door; calling the
+  selection (0x6287a0) from a script faulted (access violation at 0x96d4)
+  although the current control was the GameEntitySelectionControl.
+  The port's card (`--fxdemo --select hero_hunter --card`) draws; it shows
+  "Level 8" on the card and "Level 1" in the unit panel at once (the demo
+  sets the level directly; reported, not changed).
+
+Counts: 7 real frames, 4 port shots; 1 matched (chimney smoke), 1 checked
+in the port only (refraction), 2 not compared (door torches, hero card).

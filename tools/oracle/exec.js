@@ -100,6 +100,21 @@ function special(cmd) {
     if (ctl.isNull()) return 'select: current control is ' + currentControl() + ', not the selection control';
     select(ctl, e); return 'selected ' + nameOf(e) + ' ' + e;
   }
+  // `selev castle|NAME [i]`: send the selection event 0x6ad0e5 with the
+  // entity (what 0x575520 sends after selecting), without the control.
+  if ((m = /^selev\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
+    const e = m[1] === 'castle' ? castle() : living(m[1])[parseInt(m[2] || '0', 10)];
+    if (!e || e.isNull()) return 'selev ' + m[1] + ': none';
+    const d = Memory.alloc(16); d.writePointer(e);
+    const ev = Memory.alloc(0x40); evCtor(ev, 0x6ad0e5, d); evSend(ev);
+    return 'selev ' + nameOf(e);
+  }
+  // `selcastle`: select the castle (opens its build menu).
+  if (cmd === 'selcastle') {
+    const ctl = selCtl(); const c = castle();
+    if (ctl.isNull()) return 'selcastle: current control is ' + currentControl();
+    select(ctl, c); return 'selected castle ' + nameOf(c);
+  }
   if ((m = /^castlehp\s+([\d.]+)$/.exec(cmd))) {
     const c = castle(); const h = ext(c, HEALTH);
     const max = h.add(0x24).readFloat(); setHp(h, max * parseFloat(m[1]), 1);

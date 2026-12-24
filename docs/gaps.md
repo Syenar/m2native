@@ -231,7 +231,7 @@ marked [R] below).
 | World sounds once left out: building doors, chest opening, caravan events, briefing voice, hero skill sounds (`snd_effect.xml`) | done-verified / done-unverified | building doors [R] 40 of 42 (record_sound.js); chest opening, caravan sounds, briefing voice and effect sounds from the trace, placement [I] (audio.md) | – |
 | Event-log voices (VoiceNotifier) | not applicable | the original does not voice the event log [O] (audio.md) | – |
 | Music driver per frame (action and fallback music) | done-unverified | audio.rs [O] | – |
-| Miles inner mix loop, ramps, resampler | partial | audio.md Gaps (approximated); needs a live read of the sample's +0x72c field | M |
+| Miles inner mix loop, ramps, resampler | partial | audio.md Gaps (approximated); [R] sample +0x72c is mss32 0x2114ec63 in every mixer call (12,025 of 12,025), a dispatcher into 96 per-format kernels (table 0x2114ea2b); the kernels (format 0x23: 0x2114c358) are not functions in REA's analysis and were not read | M |
 | Theora video, bit-exact on all 37 movies | done-verified | video.md Validation | – |
 | Menu movie | done-unverified | menu.rs `open_movie` | – |
 | Movie sound in the front end; video inside GUI controls (0x63a570) | done-unverified | moviesound.rs: movie sound in the menu, campaign, outros, message-box clips and aftermath | – |
@@ -244,7 +244,7 @@ marked [R] below).
 | Def scale (`{xform scale}`) on scene, units, gear, buildings and obstacles | done-verified | [R] castle size, door, start camera, selection marker (visual-compare.md Fixed 1) | – |
 | Nation colours on building pieces (`*nati_*`, Kingdom+0xf4) | done-verified | [R] the player's blue roofs (ev_0c472e80…); simple materials coloured, within 3 % of the game [R] | – |
 | Skinned unit models with clips | done-unverified | models.rs | – |
-| Dynamic effects: missiles, hit splash, action effects, spell gfx, level-up, building fire and smoke, fx meshes | done-verified / partial | visuals.rs; [R] fires and smoke at their bones on the damaged castle in both; fires growing with damage are not a feature [O 0x547320]; fx mesh colour fixed and the level-up star compared [R]; fx mesh animation [I]; missiles fly the game's ballistic arc [R: 23 flights, within ~1 cm] but end at the chest, the game's one step short | S |
+| Dynamic effects: missiles, hit splash, action effects, spell gfx, level-up, building fire and smoke, fx meshes | done-verified / done-unverified | visuals.rs; [R] fires and smoke at their bones on the damaged castle in both; fires growing with damage are not a feature [O 0x547320]; fx mesh colour fixed and the level-up star compared [R]; fx mesh animation [I]; missiles fly the game's ballistic arc [R: 23 flights, within ~1 cm] and stop on their last whole step short of the chest, a track under one step not drawn [O 0x7234d0]; spell gfx traced (`player_spell_gfx` at the cast point, 10 s cap [O 0x5ad350]; `target_gfx` on each target's root [O 0x47f400]) but not compared with real frames | S |
 | Hero equipment on the model (ItemsAttachment) and texture modifiers (M2TexModManager) | done-unverified | render/game-fx.md; VisualPatchesManager (exe@0x722280) mesh swaps and Randomizer painters missing | M |
 | Unit shadows | done-unverified | models.rs; a real shadow seen [R], no pixel comparison | – |
 | Death: corpses, fades, BuildingDeath debris and ruins | done-unverified | corpse fade, ruin fade, falling pieces and `building_broken_parts` dust (render/game-fx.md); the fall is scripted, not rigid-body physics [I]; corpse fade not compared | – |
@@ -252,7 +252,7 @@ marked [R] below).
 | Fog of war fades, one-second entity fade | done-unverified | render/fog.md; oracle_fog checks the explore cells | – |
 | Glow post-process, local lights, animated UVs (water scroll), refraction, skeleton-shape particles | done-unverified | glow (luminosity and glow-target sprites), local lights (simplified [I]), UV animation on map entities, units and fx meshes (19 water defs scroll), fx mesh animation frames, fog on fx meshes, the refraction layer (scale 0.05) and building state effects done; local-light shadows not needed (the original has none); not compared with frames | – |
 | Animation blending (`anim.inc` blend and pose), `.anm` key flags, AnimatedDoll requests | done-unverified | models.rs (render/game-fx.md) | – |
-| Frame captures of the original to compare | done-verified / partial | grab.js + `--shot --camera` (visual-compare.md); [R] level-up, missiles, corpse timing matched, lava scroll roughly matched (lava sits under fog); hero card not compared | S |
+| Frame captures of the original to compare | done-verified / partial | grab.js + `--shot --camera` (visual-compare.md); [R] level-up, missiles, corpse timing matched, lava scroll roughly matched (lava sits under fog); chimney smoke [R: peasants enter houses from 3.5 s, PEOPLE_INSIDE from the first entry; the port's houses smoke too]; refraction on/off pair in the port (the layer bends the scene behind `lunord_temple_aura`); hero card not compared (the game's select call 0x6287a0 faults from a script, and the start message box stays open, hiding the castle door) | S |
 
 ## 7. Multiplayer
 
@@ -292,8 +292,8 @@ are counted apart.
 | Status | Rows |
 |---|---|
 | done-verified | 46 |
-| done-unverified | 97 |
-| partial | 23 |
+| done-unverified | 98 |
+| partial | 22 |
 | missing | 4 |
 | not applicable | 6 |
 
@@ -357,6 +357,6 @@ not applicable (old → new: 45 → 46, 86 → 86, 31 → 31, 8 → 8, 4 → 4).
     limits; the flag counter cannot be edited; no recording of the
     original's MP to compare. **Effort:** M.
 
-Just below the top 10: chest pickup fx; the Miles inner mix loop (needs a
-live read of sample +0x72c); caravan income against a recording; the 3-D audio mix accuracy;
+Just below the top 10: chest pickup fx; the Miles inner mix loop (the
+per-format kernels behind mss32 0x2114ec63); caravan income against a recording; the 3-D audio mix accuracy;
 the first public release.

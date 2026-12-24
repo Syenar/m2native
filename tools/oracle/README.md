@@ -51,6 +51,14 @@ other windows.
   * `record_missiles.js`: each Missile quant (0x7234d0): game ms, position
     before and after, start, aim, velocity, mode, slope and k, as JSON lines
     in `<tmp>/m2oracle-<pid>-missiles.jsonl` (render/game-fx.md "Missiles").
+  * `record_mixer.js`: where Miles' inner mix loop is (the function pointer
+    at sample +0x72c, logged as module + offset) and its first calls'
+    arguments, in `m2oracle-<pid>-mixer.log`.
+  * `record_vis.js`: VisialStateManager people-inside switches (0x535230:
+    count, caller, game ms) in `m2oracle-<pid>-vis.jsonl`.
+  * `exec.js` `control` names the current scene control; `select` and
+    `selcastle` say which control is current when it is not the selection
+    control; `selev castle|NAME` sends the selection event 0x6ad0e5 alone.
   * `record_death.js`: UnitDeath (0x553e90) phase and fade changes with the
     game ms, and when a corpse is last seen, in `m2oracle-<pid>-death.jsonl`.
   * `grab.js` writes the game ms (eQuantControl +0x40) with each grab;
