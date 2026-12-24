@@ -292,9 +292,9 @@ are counted apart.
 | Status | Rows |
 |---|---|
 | done-verified | 46 |
-| done-unverified | 93 |
+| done-unverified | 94 |
 | partial | 25 |
-| missing | 5 |
+| missing | 4 |
 | not applicable | 6 |
 
 ## Change since last survey
