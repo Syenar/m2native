@@ -508,6 +508,14 @@ impl MpMenu {
             }
             return MpAct::None;
         }
+        // Each box's `max_text_length` (0x7cf0f0): 140 for the chat, 16 for
+        // the game's name and password [O].
+        let (box_win, box_name) = match self.field {
+            Field::Chat => (&self.win, "new_message_text"),
+            Field::Name => (self.popup.as_ref().map_or(&self.win, |p| &p.0), "server_name_text"),
+            Field::Password => (self.popup.as_ref().map_or(&self.win, |p| &p.0), "server_pwd_text2"),
+        };
+        let max = box_win.root.find(box_name).map_or(32000, m2_ui::edit::max_text_length);
         for ch in t.chars() {
             let edit = match self.field {
                 Field::Chat => &mut self.chat_edit,
@@ -527,8 +535,9 @@ impl MpMenu {
                     }
                     self.send_chat();
                 }
-                c if !c.is_control() && edit.chars().count() < 60 => edit.push(c),
-                _ => {}
+                c => {
+                    m2_ui::edit::type_at_end(edit, c, max);
+                }
             }
         }
         self.fill_popup();

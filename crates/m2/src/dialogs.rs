@@ -393,7 +393,12 @@ impl Dialog {
                     self.edit.pop();
                 }
                 '\r' | '\n' => return self.save_clicked(gui, vfs),
-                c if !c.is_control() && self.edit.chars().count() < 60 && c != '"' && !"\\/:*?<>|".contains(c) => self.edit.push(c),
+                // `max_text_length` of the name box (64 in SAVE_GAME,
+                // 0x7cf0f0) [O]; the file-name characters are kept out [I].
+                c if c != '"' && !"\\/:*?<>|".contains(c) => {
+                    let max = self.win.root.find("new_save_name").map_or(64, m2_ui::edit::max_text_length);
+                    m2_ui::edit::type_at_end(&mut self.edit, c, max);
+                }
                 _ => {}
             }
         }

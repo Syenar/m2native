@@ -435,6 +435,25 @@ then `texture_frame` (0x7e90a0, 0x7ea150). `OptionsSlider` and `Counter`
 are drawn and stepped by `controls.rs`. `hint.rs` finds the tool tip under
 the cursor and places it as HintWindow 0x7edbe0 does. See docs/hud.md.
 
+**Edit boxes.** `Edit` (GUI::Edit, vftable 0x8cfe44; properties
+0x7ccb90, keys 0x7cf0f0, shown text 0x7ce270) [O exe decompile-all;
+vftable MCP read_bytes ev_e100938f…]. Keys are DirectInput codes: Enter
+and Escape give up the focus (0x793a40(-1)), Tab does nothing, Home / End
+/ Left / Right move the cursor (+0x178), Backspace and Delete erase before
+and at it, Ctrl+V and Shift+Insert paste the clipboard. A typed character
+(or the pasted text) goes in at the cursor only when the text's length plus
+its own is at most `max_text_length` (default 32000), so nothing is cut to
+fit; the text goes to the `text` property after each key. `UPPER_CASE`
+and `lower_case` change only the shown text, and a `password_mode` box
+skips them. The shipped boxes: the chat `new_message_text` 140, the save
+name `new_save_name` 64, `new_load_name` 32, the multiplayer game's name
+`server_name_text` and password `server_pwd_text2` 16. Port:
+`m2_ui::edit` (`EditLine`, `type_at_end`, `max_text_length`, `shown`);
+the chat, save and multiplayer boxes take their limits from the layout.
+[gap] the port's boxes type at the end only (no cursor keys, no caret),
+the select-all state +0x19c (cleared by a cursor key, replaced by the
+next typed key) is not done, nor what a password box shows.
+
 ## Dragging
 
 The GUI manager drags in its mouse handler (0x7942d0) [O]. A left press
@@ -495,8 +514,9 @@ tallest glyph, which the Font constructor 0x7e1c00 keeps as the largest
 
 - Component types beyond panels, buttons, labels, text, progress bars,
   sliders and counters are drawn only through their textures and captions.
-  Scroll bars, edit boxes, the minimap and the 3-D portrait have no
-  behaviour of their own yet.
+  `ScrollText`, the minimap and the 3-D portrait have no behaviour of
+  their own yet; edit boxes take typed text by the game's rules but
+  without a cursor (above). No layout has a separate scroll-bar control.
 - Effects (`effect_type`, fade timing): not drawn; no starter found (above).
 - `adjust_bounds` is read but not applied.
 - Keyboard input and tab order.

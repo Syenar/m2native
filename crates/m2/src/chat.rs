@@ -37,6 +37,9 @@ pub struct Chat {
     /// Shown at least once (the panel stays hidden in a single game).
     pub used: bool,
     dirty: bool,
+    /// The edit box's `max_text_length` (140 in GAME_WINDOW), read from
+    /// the layout by [`Chat::fill`].
+    max: Option<usize>,
 }
 
 impl Chat {
@@ -107,8 +110,9 @@ impl Chat {
                 '\u{8}' => {
                     self.edit.pop();
                 }
-                c if !c.is_control() && self.edit.chars().count() < 200 => self.edit.push(c),
-                _ => {}
+                c => {
+                    m2_ui::edit::type_at_end(&mut self.edit, c, self.max.unwrap_or(32000));
+                }
             }
         }
         self.dirty = true;
@@ -128,6 +132,9 @@ impl Chat {
 
     /// Fill the panel (0x5c0ef0, 0x5c0ce0) when something changed.
     pub fn fill(&mut self, win: &mut Window) {
+        if self.max.is_none() {
+            self.max = win.root.find("new_message_text").map(m2_ui::edit::max_text_length);
+        }
         if !std::mem::take(&mut self.dirty) || !self.used {
             return;
         }
