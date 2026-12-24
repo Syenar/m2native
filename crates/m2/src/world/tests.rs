@@ -2050,4 +2050,14 @@ fn install_attackers_take_building_force_points() {
     w.missile_aim(a1, b);
     assert_eq!(w.rng.counter, n + 1, "a stale level draws once");
     assert_eq!(w.ents[&a1].fighter.force_point.unwrap().slot, f1.slot, "the held slot stays");
+    // The approach (0x52c5b0 → 0x52c020(0)) takes a new point for the
+    // current level without a draw and walks to it.
+    let n = w.rng.counter;
+    let (pt, r) = w.approach_point(a1, b, m2_game::combat::Alignment::Harm).expect("an approach point");
+    assert_eq!(w.rng.counter, n, "the approach draws nothing");
+    let fp = w.ents[&a1].fighter.force_point.unwrap();
+    assert_eq!(fp.level, w.ents[&b].upgrade.unwrap_or(0));
+    let aim = w.missile_aim(a1, b);
+    assert!((aim[0] - pt.x).abs() < 1e-4 && (aim[1] - pt.y).abs() < 1e-4, "the missile aims at the approach point");
+    assert!(r > 0.0);
 }

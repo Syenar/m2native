@@ -832,7 +832,13 @@ fn fight(w: &mut World, id: Id, f: &mut Fight) -> Status {
             if let Some(mut wk) = f.walk.take() {
                 stop_walk(w, id, &mut wk);
             }
-            let mut wk = WalkTask::new(WalkParams { point: p2(tp), distance: (reach * 0.8 + t_radius + my_radius).max(0.5), stop_at_end: true });
+            // A building is approached at the attacker's force point
+            // (0x50c790 state 2 → 0x52c5b0) [O].
+            let (point, distance) = match w.approach_point(id, f.target, m2_game::combat::Alignment::Harm) {
+                Some((pt, r)) => (p2(pt), r.max(0.5)),
+                None => (p2(tp), (reach * 0.8 + t_radius + my_radius).max(0.5)),
+            };
+            let mut wk = WalkTask::new(WalkParams { point, distance, stop_at_end: true });
             with_mover(w, id, |mv, _| wk.on_start(mv));
             f.walk = Some(wk);
             f.repath = now + 700;

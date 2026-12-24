@@ -268,7 +268,7 @@ impl World {
     /// (0x4a2190), minimum unit level, melee/ranged by reach; for help and
     /// buff actions also the target groups, the class filter and a hurt
     /// target for heals, `ability::can_use`).
-    fn choose_action(&self, id: Id, target: Id, dist: f32, reach: (f32, f32), align: Alignment) -> Option<usize> {
+    pub(super) fn choose_action(&self, id: Id, target: Id, dist: f32, reach: (f32, f32), align: Alignment) -> Option<usize> {
         let e = self.ents.get(&id)?;
         let rpg = e.fighter.rpg.as_ref()?;
         let now = self.now();
@@ -469,6 +469,12 @@ impl World {
         if self.ents.get(&id).and_then(|e| e.fighter.force_point).is_some_and(|fp| fp.building == b) {
             return;
         }
+        self.assign_force_point(id, b);
+    }
+
+    /// 0x5488b0 itself: a new point at `b` for its current level.
+    fn assign_force_point(&mut self, id: Id, b: Id) {
+        let Some(t) = self.ents.get(&b) else { return };
         let level = t.upgrade.unwrap_or(0);
         let points = self.force_points(b, level);
         let Some(a) = self.ents.get(&id) else { return };
@@ -495,6 +501,33 @@ impl World {
         if let Some(e) = self.ents.get_mut(&id) {
             e.fighter.force_point = Some(ForcePoint { building: b, level, slot });
         }
+    }
+
+    /// The approach point at building `b` (0x52c5b0): the xy of
+    /// 0x52c020(0), the held force point when its level is the building's
+    /// current one, else a new one from 0x5488b0 (no draw) [O]; and the
+    /// distance to stop at around it: the radii sum (0x4f7c60) plus the
+    /// reach of the best action of the attacker's mode (0x52bbc0): melee
+    /// 0x4f7de0 (h2hDa), ranged 0x4f7f60 (dstDa) [O]. [I] the port's radii
+    /// are its mover radii (a building counts none), its best action is
+    /// `choose_action` at no distance. None: not a building, or no point.
+    pub(super) fn approach_point(&mut self, id: Id, b: Id, align: Alignment) -> Option<(m2_sim::loco::V2, f32)> {
+        if self.ents.get(&b)?.kind != super::Kind::Building {
+            return None;
+        }
+        self.take_force_point(id, b);
+        let level = self.ents[&b].upgrade.unwrap_or(0);
+        let stale = self.ents.get(&id)?.fighter.force_point.is_none_or(|fp| fp.building != b || fp.level != level);
+        if stale {
+            self.assign_force_point(id, b);
+        }
+        let fp = self.ents.get(&id)?.fighter.force_point?;
+        let p = *self.force_points(b, level).get(fp.slot as usize)?;
+        let reach = self.reach(id);
+        let ranged = self.choose_action(id, b, 0.0, (f32::MAX, f32::MAX), align).is_some_and(|i| self.ents[&id].def.actions[i].ranged);
+        let me = &self.ents[&id];
+        let my_radius = me.unit.as_ref().map_or(0.0, |u| u.motion.radius);
+        Some((m2_sim::loco::V2::new(p[0], p[1]), my_radius + if ranged { reach.1 } else { reach.0 }))
     }
 
     /// Where a missile of `id` aims at `target` (0x723ca0). A unit: its
