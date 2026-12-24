@@ -2201,3 +2201,24 @@ fn install_play_draws_single_03() {
     }
     assert!(passage > 0);
 }
+
+/// Wall time of 221 game seconds of single_03 (sim speed check).
+#[test]
+fn install_sim_speed_single_03() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = std::sync::Arc::new(vfs);
+    let dir = "map/single_missions/single_03";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 1).unwrap();
+    let t = std::time::Instant::now();
+    let mut n = 0u64;
+    while w.now() < 221_000 {
+        if w.mission.messages_open() > 0 || !w.script.boxes.is_empty() {
+            w.command(&crate::world::Command::CloseMessage);
+        }
+        w.quant(TICK_MS);
+        n += 1;
+    }
+    let s = t.elapsed().as_secs_f64();
+    eprintln!("SPEED {n} quants in {s:.2} s: {:.0} quants/s", n as f64 / s);
+}
