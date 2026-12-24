@@ -169,10 +169,12 @@ function special(cmd) {
   // the 0x603330 cost, +0x10 the build item (EDI), +0x14 [0xad07d0]. The
   // callback then builds the trade post or temple at the found site with
   // the game's own BuildingUserAction (0x464270) and ApplyUserAction.
-  // Then `m2KingdomAI 1`.
+  // Then `m2KingdomAI 1`. The hook sits on the 11-byte MOV at 0x67400b,
+  // just before the call (same ESP and ECX; Frida cannot hook the 2-byte
+  // `CALL EAX` at 0x674016) [O, REA instructions of 0x673e00].
   if (cmd === 'kaifix') {
     if (globalThis.kaiFix) return 'kaifix: already on';
-    globalThis.kaiFix = Interceptor.attach(ptr(0x674016), function () {
+    globalThis.kaiFix = Interceptor.attach(ptr(0x67400b), function () {
       const sp = this.context.esp, pl = this.context.ecx;
       pl.add(4).writePointer(sp.add(0x94).readPointer());
       pl.add(8).writePointer(sp.add(0x98).readPointer().add(0xf8));
