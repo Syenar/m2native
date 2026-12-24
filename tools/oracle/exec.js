@@ -96,10 +96,38 @@ const evSend = new NativeFunction(evBase.getExportByName('?Send@eEvent@@QAEXXZ')
 const uiMod = Process.getModuleByName('ui.dll');
 const inCtor = new NativeFunction(uiMod.getExportByName('??0eEvent@xInput@xUi@@QAE@W4eType@012@@Z'), 'pointer', ['pointer', 'uint32'], 'thiscall');
 const inProc = new NativeFunction(uiMod.getExportByName('?Process@eEvent@xInput@xUi@@QAEXXZ'), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' });
+const deskGet = new NativeFunction(uiMod.getExportByName('?Get@eDesktop@xUi@@SAPAV12@XZ'), 'pointer', []);
+let mousePos = null, mouseHooked = false;
+function hookMousePos() {
+  if (mouseHooked) return; mouseHooked = true;
+  const d = deskGet(); const fn = d.readPointer().add(0xc4).readPointer();
+  Interceptor.attach(fn, { onEnter(a) { this.out = a[0]; }, onLeave() { if (mousePos) { this.out.writeS32(mousePos[0]); this.out.add(4).writeS32(mousePos[1]); } } });
+}
 function uiKey(code, flags) { const e = Memory.alloc(0x40); inCtor(e, 1); e.writeU16(flags); e.add(4).writeU32(code); inProc(e); }
 function special(cmd) {
   let m;
   if ((m = /^dikey\s+(0x[0-9a-f]+|\d+)$/i.exec(cmd))) { const c = parseInt(m[1]); uiKey(c, 1); uiKey(c, 2); return 'dikey ' + m[1]; }
+  // `dikeydown C` / `dikeyup C`: only the press or only the release, to
+  // hold a key over the frames between (camera scroll keys).
+  if ((m = /^dikey(down|up)\s+(0x[0-9a-f]+|\d+)$/i.exec(cmd))) { const c = parseInt(m[2]); uiKey(c, m[1] === 'down' ? 1 : 2); return 'dikey' + m[1] + ' ' + m[2]; }
+  // `uimouse X Y` / `uimousedown X Y` / `uimouseup X Y` / `uiwheel X Y N`:
+  // the GUI's own mouse input (ui.dll eDesktop::ProcessInterface 0x10022120,
+  // REA decompile-all): type 2 events, flags 0x10 move, 1 down, 2 up (eDialog::OnMouse
+  // 0x1001eb40), code 0 the left button; type 3 the wheel (delta at +0x10).
+  // The position is what the desktop's vfunc +0xc4 (xUi::MousePosition) returns,
+  // overridden here to (X, Y) of a 1280x720 frame scaled to the window's client area.
+  if ((m = /^uimouse(|down|up)\s+(\d+)\s+(\d+)$/.exec(cmd)) || (m = /^ui(wheel)\s+(\d+)\s+(\d+)\s+(-?\d+)$/.exec(cmd))) {
+    hookMousePos();
+    const hw = findWin(Memory.allocUtf16String('GEM_MainWindow'), ptr(0)); const r = Memory.alloc(16); clientRect(hw, r);
+    const sw = r.add(8).readS32(), sh = r.add(12).readS32();
+    mousePos = [Math.round(sw * parseInt(m[2], 10) / 1280), Math.round(sh * parseInt(m[3], 10) / 720)];
+    const ev = (type, flags, code, d) => { const e = Memory.alloc(0x40); inCtor(e, type); e.writeU16(flags); e.add(4).writeU32(code); e.add(0x10).writeS32(d || 0); inProc(e); };
+    ev(2, 0x10, 0);
+    if (m[1] === 'down') ev(2, 1, 0);
+    if (m[1] === 'up') ev(2, 2, 0);
+    if (m[1] === 'wheel') ev(3, 0, 0, 120 * parseInt(m[4], 10));
+    return 'uimouse' + m[1] + ' ' + mousePos;
+  }
   if ((m = /^callv\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)$/i.exec(cmd))) {
     const o = ptr(m[1]).readPointer(); if (o.isNull()) return 'callv: null object';
     new NativeFunction(o.readPointer().add(parseInt(m[2], 16)).readPointer(), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(o);

@@ -402,3 +402,35 @@ camera):
 
 Counts: 5 real frames, 2 port shots; 1 matched (door torches), 2 not
 compared (hero card, castle panel).
+
+## Round 8: menu slide, card, felled trees (single_01)
+
+A hidden copy (pid 6248) ran the main menu and single_01. Its shots are in
+`target/av2shots/r8` and are not committed.
+
+* **MENU_SINGLE** [O]: `event 0x6ad05e` opens it. Full-frame bursts (about
+  550 ms a grab at 4K) show the panel at x 1135..1250, y 280..430 (1280x720)
+  missing in one grab and whole in the next, so no frames of the slide were
+  caught. record_scroll.js saw no call of 0x7b8e10. `key 27`, a click on
+  Back and `event 0x6c5693` all left the state at SelectMission. The Back
+  button is evBackToMainMenu 0x6ad02f [R: 0x59d560 registers SelectMission →
+  main menu on it, and evBack 0x6c5693 only from SelectMissionDialog].
+  grab.js bursts now take a box (about 150 ms a grab), and record_scroll.js
+  logs the transition start, 0x7b9500.
+* **Card** [O]: `selcastle` and `select hero_hunter` sent 0x6ad0e2 with one
+  item, but no card or castle panel showed. The handler's gates are in the
+  gaps.md row "Frame captures"; record_card.js logs them next time.
+* **Script** [R]: by 183 s the real game showed `#sg01_D2_Hero_text1` (the
+  ogres and the Mage). The port's shots showed `#sg01_D1_Hero_text1` (plan
+  of attack) at 47, 370 and 520 s. That is not a timing fault. D1 is the
+  "Mission start" trigger's box, and the trigger waits on it before it
+  spawns `first_ogre`. D2 comes from the `ogre_near_castle` trigger
+  (arrival of `first_ogre` in `ogre_appear`, then a 10 s delay). The real
+  run pressed OK on D1 (`okbox`) at the start; a port shot never closes
+  boxes unless told to. `--okbox-at S,..` now presses OK at given game
+  seconds, as exec.js `okbox` does. The real start camera is the one from
+  round 3: `--camera 13.0827,32.0303,4.17,0.3109,0.6,43.6`, at
+  `--size 3840x2160`, so the HUD has the same pixel size.
+* **Felled trees** [O]: no house came up over a tree in this run. A new
+  house rose northwest of the castle between 183 and 370 s on open ground.
+  The big tree east of the castle still stood at 520 s.

@@ -11,7 +11,7 @@
 //! ```text
 //! m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]
 //! m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]
-//!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo] [--aa MODE]] [--menu NAME] [--size WxH]
+//!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--close-boxes | --okbox-at S,..] [--fxdemo] [--aa MODE]] [--menu NAME] [--size WxH]
 //! m2 --map NAME --ticks N --headless      (the world tick alone; prints its state hash and explored share)
 //! m2 --headless --mp host|join [--map MP] ...  (a multiplayer player without a screen; docs/net.md)
 //! m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F]  (a bot plays one mission; docs/playthrough.md)
@@ -86,7 +86,7 @@ use painter::UiPainter;
 use world::{Command, Event};
 
 const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]\n       \
-                     m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo] [--aa MODE]] [--menu NAME] [--size WxH]\n       \
+                     m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--close-boxes | --okbox-at S,..] [--fxdemo] [--aa MODE]] [--menu NAME] [--size WxH]\n       \
                      m2 --map NAME --ticks N --headless\n       \
                      m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F] [--stall-minutes N] [--no-desync] [--no-save-check]\n       \
                      m2 --playthrough [--jobs N] [--minutes N] [--assist] [--out DIR] [--only S] [--wall S]\n       \
@@ -146,6 +146,10 @@ struct Opts {
     camera: Option<[f32; 6]>,
     /// Shots: the player closes every script message box at once.
     close_boxes: bool,
+    /// `--okbox-at S,S,..`: shots press OK on the oldest open box at these
+    /// game seconds, as the oracle's exec.js `okbox` (0x5de200) does in a
+    /// real run, so the script goes on as it did there.
+    okbox_at: Vec<f32>,
     /// `--mp host|join` (with `--headless`): play a multiplayer game.
     mp: Option<String>,
     mp_players: usize,
@@ -214,6 +218,7 @@ fn parse() -> Result<Opts> {
         cursor: None,
         camera: None,
         close_boxes: false,
+        okbox_at: Vec::new(),
         mp: None,
         mp_players: 2,
         mp_seconds: None,
@@ -248,6 +253,11 @@ fn parse() -> Result<Opts> {
             "--waiting" => o.waiting = Some(args.next().context("--waiting NAME:SECS,..")?),
             "--aftermath" => o.aftermath = Some(args.next().context("--aftermath win|lose")? == "win"),
             "--close-boxes" => o.close_boxes = true,
+            "--okbox-at" => {
+                let s = args.next().context("--okbox-at SECONDS,..")?;
+                o.okbox_at = s.split(',').map(|t| t.trim().parse()).collect::<Result<_, _>>().context("--okbox-at SECONDS,..")?;
+                o.okbox_at.sort_by(f32::total_cmp);
+            }
             "--place" => o.place = Some(args.next().context("--place RAW")?),
             "--bars" => o.bars = true,
             "--card" => o.card = true,
@@ -691,8 +701,16 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                 println!("fx {name}: not started");
             }
         }
+        let mut okbox = o.okbox_at.iter().copied().peekable();
         for _ in 0..o.ticks {
             game.frame(world::TICK_MS);
+            let now_s = game.world.now() as f32 / 1000.0;
+            while okbox.next_if(|&t| t <= now_s).is_some() {
+                if game.boxes.open() {
+                    println!("okbox at {now_s:.1} s");
+                    game.close_box();
+                }
+            }
             if o.fxdemo || !o.fx.is_empty() {
                 // Pose the units every frame: effects ride on their bones.
                 game.upload(&mut r);

@@ -71,13 +71,23 @@ other windows.
     `wheel X Y N` moves the pointer to (X, Y) of a 1280x720 frame and posts
     N WM_MOUSEWHEEL notches there (negative: down), e.g. over a card's
     description.
+  * `record_card.js`: follows event 0x6ad0e2 (selection → entity card)
+    through the interface handler 0x625060 and logs which gate stops it
+    (0x5747b0, GameWindow+0x48 states 4 and 2, item type 0x100) or that
+    0x623b10 / 0x5d8690 / 0x622d40 ran, with the item's fields and
+    GameWorkspace (DAT_00acfc34) +0xd0/+0xd1, in `m2oracle-<pid>-card.jsonl`.
   * `record_scroll.js`: the UI transition writer 0x7b8e10 (component,
     step argument, reverse flag +0x1815) and the rect properties it sets
     through 0x77e610 (property id named by its DAT_00a0d5xx slot, int and
-    float value), in `m2oracle-<pid>-scroll.jsonl`. `grab.js` takes
+    float value), in `m2oracle-<pid>-scroll.jsonl`; also each transition
+    start, 0x7b9500 (type string FADE/SCROLL_*, show flag, the start offset
+    left at +0x18a4). `grab.js` takes
     `burst NAME COUNT [STEP] [EVERY]` lines: COUNT grabs, one every EVERY
     frames, STEP times smaller (default 4), with the wall clock logged, to
-    see which way a panel slides.
+    see which way a panel slides; MENU_SINGLE's Back button is
+    evBackToMainMenu, `event 0x6ad02f` (0x59d560 registers SelectMission →
+    main menu on it; 0x6c5693 evBack only leaves SelectMissionDialog); four more numbers `X0 Y0 X1 Y1` (in a
+    1280x720 frame) keep only that box, so a small STEP stays fast.
   * `record_death.js`: UnitDeath (0x553e90) phase and fade changes with the
     game ms, and when a corpse is last seen, in `m2oracle-<pid>-death.jsonl`.
   * `grab.js` writes the game ms (eQuantControl +0x40) with each grab;
@@ -190,7 +200,13 @@ other windows.
     advisor's message boxes; posted window messages do not reach the game,
     which reads DirectInput), `cam` (log `xRender::cameraPerspective`:
     pitch +0xc, yaw +0x10, fov +0x14, distance +0x18, target +0x2c, eye
-    +0x3c). Unload and load `exec.js` again to run a new commands file.
+    +0x3c), `dikeydown CODE` / `dikeyup CODE` (hold a key over the frames
+    between), `uimouse X Y` / `uimousedown X Y` / `uimouseup X Y` /
+    `uiwheel X Y N` (the GUI's own mouse events through
+    eDesktop::ProcessInterface: type 2 with flags 0x10 move, 1 down, 2 up;
+    type 3 the wheel; the pointer position the desktop reports through its
+    vfunc +0xc4 is overridden to (X, Y) of a 1280x720 frame). Unload and
+    load `exec.js` again to run a new commands file.
     `click`/`key` (posted messages) and `callv` stay for reference; they do
     not work. `select` still faults (selection control 0x574a50).
   * `closebox.js` marks the script's message box atom closed (0x6ea810);
