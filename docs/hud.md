@@ -266,12 +266,32 @@ Not done: the graveyard's 3-D portrait, the lords' descriptions page.
   the system cursor is hidden. `busy` while loading, `cursor_flag_*`
   while placing a flag, `cursor_magic` while a spell waits for a target,
   `pick` over a selectable thing, else `default` [O names 0x88865c,
-  0x8aeb2c; I which when]. The magnet cursor (`cursor.con`
-  m2MagnetCursor*) is not done: it is the game's hover pick (0x575a60:
-  mouse position, candidates in a cube of side 2 × `m2MagnetCursorArea`
-  0x43b000, filter 0x43add0, depth order 0x43ad00, screen rectangle test
-  0x43ac00), where the port projects entities and takes the nearest within
-  a pixel radius (game.rs `pick`).
+  0x8aeb2c; I which when]. The hover pick is the
+  magnet cursor (`magnet.rs`, game.rs `pick`), described below.
+* Magnet cursor (hover pick 0x575c80 -> 0x574b10/0x574bb0 -> 0x575940 ->
+  0x43b000) [O]: the pick box is the mouse square of ± `(int)
+  m2MagnetCursorArea` px (0x43ab20 is the only reader of 0x9b1de4; static
+  75, `interface/cs/cursor.con` sets 5), depth 0..1. A thing whose pivot is
+  in the view is a candidate when its pivot projects into the box
+  (0x576a80, edges inclusive), the screen rectangle of one of its model's
+  selectable volumes overlaps the box (0x577cd0; a volume `{box X Y Z}` on
+  a bone, all of the box taken as its size [I]), or, for a building, its
+  `build_area` zone box does (0x577000: each side brought in by
+  `BldAreaScale` (0x9bac70) of the half size, height `max(hx, hy) ×
+  BldHeightScale` (0x9bac74); cursor.con 0.3 and 0.41). Flags count by
+  their sprite rectangle (0x593970/0x593d60/0x593e10). Filter 0x43add0:
+  chests always stay, other things under the fog go (0x59bf20) [the port
+  fog-tests living units too, I]. Order 0x43c710 with 0x43ad00: class (1
+  flag, 2 unit, 4 building, 0x10 chest, 0x40 zone, 0x80 not selectable,
+  0x100 other; 0x43d120), then the distance to the near plane rounded to
+  3 decimals half away from zero (0x43b1f0 / 0x43b180); the first wins.
+  `UnitArea`, `ChestArea` and `BuildAreaCoeff` are only written (setters
+  0x43bd30/0x43bd70/0x43bdb0, no reader) [O]. A building site (class
+  0x40, 0x575610 -> 0x43d010) is taken when nothing else is, and not when
+  a building stands in its circle (0x43af20: `sqrt(dx² + dy² + z²) <
+  radius`) [O]. Not done: building pieces are not sent on to their
+  building (0x5753f0) and the selection extender filters (0x464000) are
+  not traced.
 * Dimming under message boxes is GAME_MSG's own root (BG_WHITE in
   TRANS50DARK 0x80000000): background luminance 0.498 of the undimmed
   frame, the real game 0.50 [R visual-compare round 3]. Menus dim by their
@@ -384,15 +404,29 @@ every 1 s). `holdtime_message` (+0x14c) is used only by 0x5c5250, the
 control-leave path for a message hint (texts cleared, shown after
 `pretime_message`, hidden after `holdtime_message`); the port has no
 message hints, so it is not used [O]. Not done: the panel's background in
-the shots, perk and zone hints; the tool tip's width is the layout's. The
-perk hint is GUIPerkHint (ctor 0x5c5e80, vftable 0x8a0d2c, registered with
-the other hint subscribers at 0x5c4850): it takes a control whose tag is
-`perk{<name>}` (0x5c5ed0), looks the perk up by its tag id (0x5c8990 →
-0x66c1e0) and fills the panel through 0x5c5300: one `defence_LIST` row per
-non-zero modifier, icons `IMG_TTX_str/agi/int/sta`, `IMG_TTX_speed` (factor
-≠ 1), the three attacks and three defences, the value as `<green>* …
-</green>` or `<red>* …</red>` [O, `ev_fe0a0a13…`, `ev_4db68cab…`]. The
-port fills no hint list rows yet, so this waits for those.
+the shots; the tool tip's width is the layout's.
+
+Hint subscribers (registered at 0x5c4850: GUIInventaryHint, GUIPerkHint,
+GUIStandartHint, GUIActionHint, EntityName, EntityUnit; the zone list
+holds ZoneName) [O]. A control under the cursor with a `tag` (the deepest
+on the hit path) is read by 0x5c4ad0 as `name{} hotkey{} about{} extra{}`
+and shown when it has a name. GUIPerkHint (ctor 0x5c5e80, vftable
+0x8a0d2c) takes the tag `perk{<name>}` (0x5c5ed0) that the entity card's
+perk rows carry, sets the name `#<perk>_name` (GenerateEntityNameKey
+0x46eae0) and the about `#<perk>_desc` (0x5c6560), and fills `defence_LIST`
+(0x5c8990 -> 0x5c5300): `IMG_TTX_str/agi/int/sta` (no perk block gives
+them), `IMG_TTX_speed` when the factor is not 1 (`<green>* f</green>`
+above 1, else red), then `IMG_TTX_attack_melee/ranged/magic` and
+`IMG_TTX_deffence_melee/ranged/magic`, each when its whole part is not 0,
+as `<green>+N</green>` / `<red>N</red>` (0x63d220) [O,
+`ev_fe0a0a13…`, `ev_4db68cab…`]. The port adds the perk's blocks up
+(speed multiplied) [I: the dummy RPG context of 0x66c1e0 is not traced];
+a filled list takes its skin height in the panel. Zone hint (0x5c4ef0,
+ZoneName 0x5c6870, accept 0x5c5c80): for the building site under the
+magnet cursor that the player sees, the key `place_<name after @>`, and
+`place_<..>_<castle raw id>` with the player's castle (FindCastle
+0x63e810) when both its `_name` and `_desc` are in the string table; name
+and about as for a perk [O].
 
 ## Quest log (QuestlogWindow, `questlog.rs`)
 
@@ -454,9 +488,11 @@ session runs (0x4081a0 MP branch) [O]. `info_panel_vis` and
 (0x4083e0: playlist +0x11 background, +0x15 logo, +0x14 legal) [O,
 `ev_9316b32c…`]; `CONTENT_MSG` shows `#uiContentVerificationFailed`
 (0x880a04) only after a failed content check, which the port has not [O].
-Not done: the caching progress (`#uiLoadCaching`, raised by
-eDefaultSceneIODetector 0x407e20 on resource-cache events; the port has no
-cache step); the legal panel's text is not localized in the shipped data
+The caching progress (`#uiLoadCaching`) is eDefaultSceneIODetector
+0x407e20 on event 0x32f1: while xIo's cache thread runs (CacheGetStatus)
+the game raises its priority and moves the progress by the cached file
+count, sleeping 100 ms a step [O]; the port reads its paks synchronously
+and has no cache thread, so there is nothing to wait for. Not done: the legal panel's text is not localized in the shipped data
 (`#UILEGALPARADOX …`).
 
 ## Menus
@@ -477,8 +513,15 @@ for the tick; the margin as an offset, the port's text engine has no
 window (0x60be70..0x60c970: `profiles.list` with up to four `{profile n
 "name"}` and `{active n}`, Create with #uiProfileExist / #uiProfileCap,
 Delete with the #uiProfDelHeader confirmation) is not wired: the main
-menu's `but_profiles` is hidden in the skin and no code shows it [O], so
-the window only appears in the game's first-run flow.
+menu's `but_profiles` is hidden in the skin, and the only references to
+"PROFILES" (0x8a72e8) are the window's registration and singleton
+(0x62f9e0, 0x6336c0, 0x60c140, 0x60d1a0) [O, `ev_76e4dcda…`]; the profile
+list is read once (0x4adb00) with no first-run window. The game never
+shows the window, and the port does not either.
+
+Tab order: `tabOrder` is read into +0x176c (0x7815b0) and written back
+(0x781c80); nothing else reads that field [O], so the game has no Tab
+navigation, as in the port.
 
 `<green>`/`<red>` in captions: the game's text engine (0x7da1a0) knows
 only `font` and `block`, so these tags are dropped there as in the port
