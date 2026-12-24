@@ -29,6 +29,8 @@ pub struct DefData {
     pub rpg: Option<m2_def::RpgParams>,
     /// Class `hero` (health and dps grow with the level).
     pub hero: bool,
+    /// Has a `"Name"` extender (NameExtender: personal names, `names`).
+    pub name_ext: bool,
     /// The def's `Level` block.
     pub level: Level,
     /// The `ActionManager` actions, resolved in unit_actions.xml, then the
@@ -387,6 +389,7 @@ impl Defs {
             max_health,
             rpg: def.rpg.clone(),
             hero,
+            name_ext: def.component("Name").is_some(),
             level,
             actions,
             mana: def.component("Mana").is_some(),

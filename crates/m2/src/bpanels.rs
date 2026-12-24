@@ -187,7 +187,8 @@ fn unit48_row(gui: &Gui, name: String, raw: &str, level: u32, money: Option<(f32
     ListItem { captions: Vec::new(), textures: Vec::new(), vars }
 }
 
-/// A hero's shown name: the one given in the lords window, else its type.
+/// A hero's shown name: its NameExtender name (lords window or the
+/// generator 0x568240, `world::names`), else its type.
 fn hero_name(gui: &Gui, w: &World, id: Id, raw: &str) -> String {
     w.heroes.names.get(&id).cloned().unwrap_or_else(|| entity_name(gui, raw))
 }

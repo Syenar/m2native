@@ -426,23 +426,7 @@ impl Gui {
     /// Load the skin and the localized strings.
     pub fn load(vfs: &Vfs) -> Result<Gui, SkinError> {
         let skin = Skin::load(vfs)?;
-        let mut loc = match vfs.read("locdata.md") {
-            Ok(d) => Localization::from_locdata(&d).map_err(|e| SkinError::Bad("locdata.md".into(), e.to_string()))?,
-            Err(_) => Localization::default(),
-        };
-        let (mut kc, mut vc) = (1, 5);
-        if let Ok(cols) = vfs.read("loccolumns.xml").map_err(|_| ()).and_then(|d| xml::parse(&d).map_err(|_| ())) {
-            if let Some(lc) = cols.child("LocalizationColumns") {
-                kc = lc.text_of("i_key").and_then(|v| v.parse().ok()).unwrap_or(kc);
-                vc = lc.text_of("i_value").and_then(|v| v.parse().ok()).unwrap_or(vc);
-            }
-        }
-        let tables: Vec<String> = vfs.names().into_iter().filter(|n| n.starts_with("localization/") && n.ends_with(".loctable.xml")).map(str::to_owned).collect();
-        for t in tables {
-            if let Ok(d) = vfs.read(&t) {
-                loc.add_loctable(&d, kc, vc);
-            }
-        }
+        let loc = Localization::load(vfs)?;
         Ok(Gui { skin, loc, store: TextureStore::default(), tuvs: HashMap::new(), fonts: HashMap::new(), missing: BTreeSet::new() })
     }
 

@@ -260,7 +260,8 @@ pub struct Heroes {
     pub casting: BTreeMap<usize, Id>,
     /// Unit +0x28 lord_id (the mission it was made a lord in).
     pub lord_ids: BTreeMap<Id, String>,
-    /// Names given in the lords window (NameExtender).
+    /// NameExtender names: generated at spawn (`names`) or given in the
+    /// lords window.
     pub names: BTreeMap<Id, String>,
     /// Party reactions to relay next quant: (sender, a, enemy).
     pub relays: Vec<(Id, bool, Id)>,

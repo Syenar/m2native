@@ -215,6 +215,7 @@ impl World {
             mood_factor: 1.0,
             repair_claim: None,
         };
+        self.name_spawned(&e);
         self.ents.insert(id, e);
         self.raise_obstacles(id);
         self.events.push(Event::Spawned(id));
