@@ -193,6 +193,13 @@ impl World {
     pub fn strike_as(&mut self, id: Id, target: Id, dist: f32, align: Alignment) -> Strike {
         let now = self.now();
         let Some(e) = self.ents.get(&id) else { return Strike::Idle };
+        // When the clip ends this quant, the next swing starts in the same
+        // quant from the clip's end time, so the cadence is the clip
+        // length and not rounded up to whole quants. [R: game hit
+        // intervals, single_03 16180: serpent median 2290 ms for a 2.200 s
+        // clip, skeleton 2236 ms for clips averaging 2.256 s, guard 1857
+        // ms for 1.730 s; the port had 2400, 2200/2600 and 1800/2000]
+        let mut start = now;
         if let Some(sw) = e.fighter.swing.clone() {
             if !sw.hit_done && now >= sw.hit_at {
                 if let Some(s) = self.ents.get_mut(&id).and_then(|e| e.fighter.swing.as_mut()) {
@@ -203,10 +210,11 @@ impl World {
                     return Strike::Killed;
                 }
             }
-            if now >= sw.end_at {
-                self.ents.get_mut(&id).unwrap().fighter.swing = None;
+            if now < sw.end_at {
+                return Strike::Busy;
             }
-            return Strike::Busy;
+            self.ents.get_mut(&id).unwrap().fighter.swing = None;
+            start = sw.end_at;
         }
         let reach = self.max_reach(id, target);
         let Some(i) = self.choose_action(id, target, dist, reach, align) else { return Strike::Idle };
@@ -230,9 +238,9 @@ impl World {
             f.mana = (f.mana - cost).clamp(0.0, f.max_mana);
             f.mana_dropped = true;
         }
-        f.ready[i] = now + cd;
+        f.ready[i] = start + cd;
         f.swings = f.swings.wrapping_add(1);
-        f.swing = Some(Swing { action: i, target, hit_at: now + (hit * 1000.0) as i64, end_at: now + (dur * 1000.0).max(100.0) as i64, duration: dur, hit_done: false });
+        f.swing = Some(Swing { action: i, target, hit_at: start + (hit * 1000.0) as i64, end_at: start + (dur * 1000.0).max(100.0) as i64, duration: dur, hit_done: false });
         Strike::Busy
     }
 

@@ -76,7 +76,9 @@ pub enum Body {
     Attack,
     Sleep { until: i64 },
     /// RepairBuildingTask: walk to the building, then raise its health.
-    Repair { walk: Option<WalkTask> },
+    /// `skip`: this quant adds no health (the game repairs every second
+    /// quant).
+    Repair { walk: Option<WalkTask>, skip: bool },
     /// AttackQuest (0x506610): fight the flag's target until it or the
     /// order is gone.
     AttackQuest,
@@ -574,7 +576,7 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
                 with_mover(w, id, |mv, _| wk.on_start(mv))?;
                 Some(wk)
             });
-            t.body = Body::Repair { walk };
+            t.body = Body::Repair { walk, skip: false };
         }
         _ => t.body = Body::Idle,
     }
@@ -1020,7 +1022,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 Status::Done
             }
         }
-        Body::Repair { walk } => {
+        Body::Repair { walk, skip } => {
             let Some(b) = t.target else { return Status::Failed };
             let Some((alive, hp, max)) = w.ents.get(&b).map(|b| (b.alive, b.hp, b.max_hp)) else { return Status::Failed };
             if !alive || hp >= max {
@@ -1042,12 +1044,20 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                     }
                 }
             } else {
-                // RepairBuildingTask (0x51bb70): each quant adds
-                // f32(delta * m2Repair_Speed) to the building's health.
-                let step = (w.clock.delta * w.task_set.repair_speed) as f32;
-                if let Some(e) = w.ents.get_mut(&b) {
-                    e.hp = (e.hp + step).min(e.max_hp);
+                // RepairBuildingTask (0x51bb70): a repairing quant adds
+                // f32(delta * m2Repair_Speed) to the building's health. [R:
+                // the game adds on every second quant of a repairer (349 of
+                // 350 gaps between one peasant's adds are two quants; castle
+                // 600 -> 1339 in about 36 s), so about 22.5 health a second;
+                // I: which quant of the two, and why, is not read: the
+                // port alternates from the first repairing quant.]
+                if !*skip {
+                    let step = (w.clock.delta * w.task_set.repair_speed) as f32;
+                    if let Some(e) = w.ents.get_mut(&b) {
+                        e.hp = (e.hp + step).min(e.max_hp);
+                    }
                 }
+                *skip = !*skip;
                 Status::Working
             }
         }

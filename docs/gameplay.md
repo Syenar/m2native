@@ -1859,7 +1859,10 @@ MCP address_name ev_aae269cfbdd5f424485e1d952a257c907a8ab5a48bcfcc137f9d6a63f8b8
    which **draws synced RNG** (§6.8). The starting health of a bought building is not
    traced [U]; health comes from the RPG row named in `{"Health" {value_new {rpg_building}}}`.
 3. **Construction progress is health.** There is no separate progress value. Each
-   repairing peasant adds `f32(delta * m2Repair_Speed)` per quant through Health.Add
+   repairing peasant adds `f32(delta * m2Repair_Speed)` on every second quant [R: a
+   rendering-agent recording, 349 of 350 gaps between one peasant's adds are two quants,
+   so about 22.5 health a second; castle 600 -> 1339 in about 36 s; I: why, and which of
+   the two quants, is not read; the port alternates from the first repairing quant] through Health.Add
    (0x443070 -> 0x443010: f32(value + amount) clamped by 0x442f50 on a copy of the bounds;
    then SetValue 0x56d260 stores it, again through 0x442f50, unless Health +0x2d or +0x2e is
    set, and raises event 0x6ad122 with the change), as long as

@@ -1156,7 +1156,12 @@ ghosts; recordings `combat4a/4b-55792.jsonl`) gives [R]:
   among harm actions that target enemies, are off cooldown, within `minUnitLevel`, whose
   mana cost the unit's Mana holds (0x4a2190, gameplay.md §6.19) and are in reach (h2hDa / dstDa edge to edge). The clip of the action's
   FSM tag (`action_effects.xml` `animation`) times the hit at its first `ATTACK` frame
-  and frees the unit at its end, so the cadence is the clip [I: AI latency not added].
+  and frees the unit at its end, so the cadence is the clip: the next swing starts in the
+  quant the clip ends, timed from the clip's end, not from the quant [R: game hit intervals
+  on single_03 (16180) are the clip lengths plus 0-130 ms: serpent 2290 ms median for a
+  2.200 s clip, skeleton 2236 for clips averaging 2.256 s, guard 1857 for 1.730 s].
+  The game picks among the clips of a `{random}` work state at random; the port takes them
+  in turn [I: whether that draw is synced is not read].
 - Ranged actions fly a missile at `missile_velocity` and apply the hit on landing.
 - ComputeHit/ApplyHit as above with `m2LevelUpSpeed` 6; level ups re-read the RPG blocks
   and SetMax keeping the ratio (`Event::LevelUp`). AddPerk effects start perks;
