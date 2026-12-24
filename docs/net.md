@@ -519,7 +519,9 @@ Nothing leaves 127.0.0.1: the tests start a local MQTT broker
 * IPv4 only (as m2online).
 * From the game: races (SelectRaceMonster, Monster Kingdom edition only) are
   carried in the lobby but not applied; BUTTON_sendTEAM is team chat, and no
-  alliance setting was found; the flag counter is shown, not edited. The
+  alliance setting was found. The host steps the flag-limit counter
+  (COUNTER_flag_count, 15..30; 0x5eaf70 parses its text into 0x9b40e0 on
+  the host [O]); LABEL_flag_count keeps its layout caption. The
   in-game chat panel, the waiting window with the host's kick, the lobby
   kick and the end-screen statistics are in (docs/hud.md "Multiplayer in
   the game").
