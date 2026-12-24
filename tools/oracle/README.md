@@ -193,7 +193,13 @@ other windows.
     advisor's message boxes; posted window messages do not reach the game,
     which reads DirectInput), `cam` (log `xRender::cameraPerspective`:
     pitch +0xc, yaw +0x10, fov +0x14, distance +0x18, target +0x2c, eye
-    +0x3c). Unload and load `exec.js` again to run a new commands file.
+    +0x3c), `dikeydown CODE` / `dikeyup CODE` (hold a key over the frames
+    between), `uimouse X Y` / `uimousedown X Y` / `uimouseup X Y` /
+    `uiwheel X Y N` (the GUI's own mouse events through
+    eDesktop::ProcessInterface: type 2 with flags 0x10 move, 1 down, 2 up;
+    type 3 the wheel; the pointer position the desktop reports through its
+    vfunc +0xc4 is overridden to (X, Y) of a 1280x720 frame). Unload and
+    load `exec.js` again to run a new commands file.
     `click`/`key` (posted messages) and `callv` stay for reference; they do
     not work. `select` still faults (selection control 0x574a50).
   * `closebox.js` marks the script's message box atom closed (0x6ea810);
