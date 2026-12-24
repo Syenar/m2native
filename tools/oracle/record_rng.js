@@ -20,7 +20,17 @@ const SITES = [0x40a949,0x411dd3,0x411e03,0x413dab,0x4140d6,0x414199,0x414345,0x
 // Functions of other modules that step the randomizer (their own import of
 // it; REA decompile-all, 'randomizer_exref'), probed at their entry; image
 // base 0x10000000, rebased to the loaded module. Labelled 'module:address'.
-const MODULE_SITES = { 'scene.dll': [0x10013300,0x1002bca0,0x10031c70,0x100326a0,0x10032ca0,0x10032ee0,0x1004ec10,0x1005d850,0x10067680,0x1006ada0,0x10074170,0x1008d990,0x100b1e00,0x100bb110,0x100bb1b0,0x100bb2d0,0x100bbdd0,0x100bbe90,0x100bc1f0,0x100bc730,0x100c9d80,0x100cac20,0x100cb5c0,0x100cb850,0x100d8410,0x100e2dd0,0x100e3050,0x100ee4c0,0x100ef890,0x100efa40,0x100eff80,0x100f0090,0x100ff970,0x100ffb10], 'render.dll': [0x10011860,0x100127c0,0x10012b60,0x10012c50,0x10013470,0x100134f0,0x10014db0,0x10018590,0x100196e0,0x1004a2a0,0x1004a550] };
+const MODULE_SITES = { 'scene.dll': [0x10013300,0x1002bca0,0x10031c70,0x100326a0,0x10032ca0,0x10032ee0,0x1004ec10,0x1005d850,0x10067680,0x1006ada0,0x10074170,0x1008d990,0x100b1e00,0x100bb110,0x100bb1b0,0x100bb2d0,0x100bbdd0,0x100bbe90,0x100bc1f0,0x100bc730,0x100c9d80,0x100cac20,0x100cb5c0,0x100cb850,0x100d8410,0x100e2dd0,0x100e3050,0x100ee4c0,0x100ef890,0x100efa40,0x100eff80,0x100f0090,0x100ff970,0x100ffb10], 'render.dll': [0x10011860,0x100127c0,0x10012b60,0x10012c50,0x10013470,0x100134f0,0x10014db0,0x10018590,0x100196e0,0x1004a2a0,0x1004a550],
+  // Round H: the other modules whose functions read gembase's randomizer
+  // import (randomizer_exref in REA decompile-all of ps.dll, features.dll,
+  // app.dll, geometry.dll, Multiplayer.dll). pf.dll steps a generator of
+  // its own (DAT_10023104) and audio.dll uses xRnd::std, so they stay out.
+  // Round G charged 43,664 load steps to 'other' with these unprobed.
+  'ps.dll': [0x100048c0,0x10006d70,0x100070d0,0x10007280,0x10007460,0x10007c30,0x100085e0,0x100086f0,0x10009c30],
+  'features.dll': [0x100046c0,0x10005d10,0x10005ef0,0x1000bd60,0x1000be80,0x1000be90,0x10014540,0x1001b5d0,0x10020250,0x10021990,0x10024b20,0x10025fa0,0x100317c0,0x10035f10],
+  'app.dll': [0x1000ead0,0x1000ec90],
+  'geometry.dll': [0x100077d0,0x10007890],
+  'Multiplayer.dll': [0x1001f360] };
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const out = new File(dir + '/m2oracle-' + Process.id + '-rng.jsonl', 'w');
 const nowPtr = ptr(0x87d090);
@@ -72,7 +82,8 @@ const enterExit = (site) => ({
   onLeave() { settle(); last = 'other'; },
 });
 for (const m in MODULE_SITES) {
-  const mod = Process.getModuleByName(m);
+  const mod = Process.findModuleByName(m);
+  if (!mod) { bad.push(m + ': not loaded'); continue; }
   for (const a of MODULE_SITES[m]) {
     const site = m.split('.')[0] + ':0x' + a.toString(16);
     try {

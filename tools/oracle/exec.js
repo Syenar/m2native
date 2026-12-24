@@ -258,6 +258,83 @@ function special(cmd) {
       return 'buildat ' + m[1] + ' at ' + m[2] + ',' + m[3] + ' kingdom ' + ki + ' seller ' + nameOf(seller) + ' ' + seller.add(0xa8).readU16() + ' (handle ' + h.readU32() + ')';
     } catch (e) { return 'buildat failed at ' + stage + (seller ? ' (seller ' + nameOf(seller) + ')' : '') + ': ' + e; }
   }
+  // `upgrade NAME`: start the next upgrade of every building whose name
+  // holds NAME (the castle too), the way the Kingdom Bot does it (0x6732f0)
+  // and the helper 0x464490 [O, REA decompile-all]: MakeUpgradeAction ctor
+  // 0x635a70 (thiscall, one argument: the building; it keeps the
+  // building's object id +0xa8 at +4 and its kingdom descriptor at +0x10,
+  // whose record +0x14 it counts at +0x28), Game::ApplyUserAction (import
+  // 0x87c84c; the apply 0x635bd0 finds the building again by its id and,
+  // unless the extender at index [0xa0ebec] (0x4131a0) has +0x74 set, runs
+  // GotoNextUpgrade 0x53bcf0 on the Upgrades extender (index [0xa0ebf4],
+  // 0x413300), which pays and raises level +0x208 when 0x53bc70 answers 0
+  // (1: no slot left, 5 and others: a prerequisite), the descriptor
+  // reference dropped and UserAction's dtor (import 0x87c8b4). The ctor
+  // must end in RET 4 (C2 04 00 at 0x635bc4, the last bytes of its range
+  // 0x635a70-0x635bc6); the command checks that first. Prints the Upgrades
+  // level (+0x208) before and after.
+  if ((m = /^upgrade\s+(\S+)$/.exec(cmd))) {
+    const ep = ptr(0x635bc4);
+    if (ep.readU8() !== 0xc2 || ep.add(1).readU16() !== 4) return 'upgrade: 0x635bc4 is not RET 4, not calling';
+    const ctor = new NativeFunction(ptr(0x635a70), 'pointer', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
+    const apply = new NativeFunction(ptr(0x87c84c).readPointer(), 'void', ['pointer'], 'mscdecl', { exceptions: 'propagate' });
+    const dtor = new NativeFunction(ptr(0x87c8b4).readPointer(), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' });
+    const lvl = (e) => { const u = (ptr(0xa0ebf8).readU8() & 1) ? ext(e, 0xa0ebf4) : ptr(0); return u.isNull() ? '-' : u.add(0x208).readU32(); };
+    const bl = seGet(ptr(0xacad98)); const r = [];
+    for (let p = bl.add(0x38).readPointer(), end = bl.add(0x3c).readPointer(); p.compare(end) < 0; p = p.add(4)) {
+      const e = p.readPointer(); if (e.isNull() || (nameOf(e) || '').indexOf(m[1]) < 0) continue;
+      const before = lvl(e); let stage = 'ctor';
+      try {
+        const act = Memory.alloc(0x40);
+        ctor(act, e); stage = 'apply';
+        apply(act); stage = 'release';
+        const kd = act.add(0x14).readPointer(); kd.add(0x28).writeS32(kd.add(0x28).readS32() - 1);
+        dtor(act);
+        r.push(nameOf(e) + ' ' + e.add(0xa8).readU16() + ' level ' + before + ' -> ' + lvl(e));
+      } catch (x) { r.push(nameOf(e) + ' failed at ' + stage + ': ' + x); }
+    }
+    return 'upgrade: ' + (r.length ? r.join(', ') : 'no building holds ' + m[1]);
+  }
+  // `bldinfo NAME`: health, max health and Upgrades level of every building
+  // whose name holds NAME, changing nothing (a site stands below its max).
+  if ((m = /^bldinfo\s+(\S+)$/.exec(cmd))) {
+    const bl = seGet(ptr(0xacad98)); const r = [];
+    for (let p = bl.add(0x38).readPointer(), end = bl.add(0x3c).readPointer(); p.compare(end) < 0; p = p.add(4)) {
+      const e = p.readPointer(); if (e.isNull() || (nameOf(e) || '').indexOf(m[1]) < 0) continue;
+      const h = ext(e, HEALTH); const u = (ptr(0xa0ebf8).readU8() & 1) ? ext(e, 0xa0ebf4) : ptr(0);
+      r.push(nameOf(e) + ' ' + e.add(0xa8).readU16() + ' at ' + [e.add(0x54).readFloat().toFixed(2), e.add(0x58).readFloat().toFixed(2)] +
+        (h.isNull() ? '' : ' hp ' + h.add(0x1c).readFloat().toFixed(1) + ' of ' + h.add(0x24).readFloat()) + ' level ' + (u.isNull() ? '-' : u.add(0x208).readU32()));
+    }
+    return 'bldinfo: ' + r.join('; ');
+  }
+  // `spawnat RAW KINGDOM N X Y`: m2SpawnCrowd at a chosen point. The
+  // console's SpawnCrowdUserAction ctor 0x560610 (thiscall: std::string*
+  // raw, std::string* kingdom name, count; RET 0xC at 0x5606be, checked)
+  // puts the point under the cursor (ScreenToWorld) at +0x3c..+0x44; it is
+  // overwritten before Game::ApplyUserAction, whose apply 0x5622c0 spawns
+  // there (the ground height from LandAltitude; with N > 1 each one is
+  // moved by two synced draws, so use N = 1 to leave the generator alone)
+  // [O, REA decompile-all]. The two strings are left (a small leak). For
+  // 12_trade_posts: `spawnat hero_warrior player_kingdom 1 75.88 -72.61`
+  // puts a player unit in zone `nearport` (circle r 20), which wins quest
+  // visitport and launches supportcaravan.
+  if ((m = /^spawnat\s+(\S+)\s+(\S+)\s+(\d+)\s+(-?[\d.]+)\s+(-?[\d.]+)$/.exec(cmd))) {
+    const ep = ptr(0x5606be);
+    if (ep.readU8() !== 0xc2 || ep.add(1).readU16() !== 0xc) return 'spawnat: 0x5606be is not RET 0xC, not calling';
+    let stage = 'ctor';
+    try {
+      const raw = Memory.alloc(0x1c), kn = Memory.alloc(0x1c);
+      strCtor(raw, Memory.allocUtf8String(m[1])); strCtor(kn, Memory.allocUtf8String(m[2]));
+      const act = Memory.alloc(0x60);
+      new NativeFunction(ptr(0x560610), 'pointer', ['pointer', 'pointer', 'pointer', 'int'], 'thiscall', { exceptions: 'propagate' })(act, raw, kn, parseInt(m[3], 10));
+      act.add(0x3c).writeFloat(parseFloat(m[4])); act.add(0x40).writeFloat(parseFloat(m[5])); act.add(0x44).writeFloat(0);
+      stage = 'apply';
+      new NativeFunction(ptr(0x87c84c).readPointer(), 'void', ['pointer'], 'mscdecl', { exceptions: 'propagate' })(act);
+      stage = 'dtor';
+      new NativeFunction(ptr(0x87c8b4).readPointer(), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(act);
+      return 'spawnat ' + m[1] + ' x' + m[3] + ' for ' + m[2] + ' at ' + m[4] + ',' + m[5];
+    } catch (e) { return 'spawnat failed at ' + stage + ': ' + e; }
+  }
   // `places [PREFIX]`: every entity whose name starts with PREFIX
   // (default place_) and its position, by xEntity::Find (import 0x87df30)
   // over every u16 object id.
