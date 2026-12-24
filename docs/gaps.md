@@ -276,7 +276,7 @@ marked [R] below).
 | Install discovery (Steam, GOG, Heroic, Wine), settings, updater, `m2native://` links | done-unverified | distribution.md; m2-launch tests | – |
 | Borderless fullscreen with Alt+Enter | done-unverified | main.rs | – |
 | Choosing the edition (base or expansion) from a GUI | done-unverified | launcher.rs, like the original's Launcher (Launcher.cpp 0x40e4f0) [O]; `expansion=` in m2native.ini and `--expansion` | – |
-| CI and release workflows | partial | .github/workflows committed, release never run; no tag | S |
+| CI and release workflows | done-unverified | ci.yml builds and runs the in-process tests on Windows, Linux (now with libasound2-dev for cpal) and macOS, clippy reported only; release.yml packages m2launch, m2 (added), m2tool, m2view, m2net, m2relay per target with the manifest and SHA256SUMS and uploads them only to a draft pre-release (by hand with `draft`, or on a `v*` tag), never publishing (distribution.md "The workflows"); neither has run yet, no tag | S |
 | First release, macOS `.app`, code signing, graphical launcher | missing | MILESTONES M8 | M |
 | Resolution, video presets and key bindings kept in the profile | done-unverified | options.rs (`m2_options.set`, `key_bindings`); most quality options now applied (§3) | – |
 | Map and mission editor (M2Editor.exe, editor GameStates) | missing (out of scope) | exe GameStateEditor* | – |
@@ -293,8 +293,8 @@ are counted apart.
 | Status | Rows |
 |---|---|
 | done-verified | 46 |
-| done-unverified | 104 |
-| partial | 15 |
+| done-unverified | 105 |
+| partial | 14 |
 | missing | 4 |
 | not applicable | 6 |
 

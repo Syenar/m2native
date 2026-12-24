@@ -180,7 +180,8 @@ section 8).
   from the launcher, as m2online does.
 * [x] `m2native://join/ROOM` links from the server browser.
 * [x] GitHub Actions: CI on windows-latest, macos-latest and ubuntu-latest; a
-  release workflow that builds and packages every target and publishes a
-  pre-release with checksums (committed, not run yet).
+  release workflow that builds and packages every target with checksums and
+  uploads them to a draft pre-release for a maintainer to publish (committed,
+  not run yet).
 * [ ] First release; a macOS `.app` bundle (needed for links there) and code
   signing; a graphical launcher once there is a GUI (M5).

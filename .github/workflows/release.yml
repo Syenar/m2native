@@ -1,6 +1,14 @@
-# Build the release archives for every target and publish them as a GitHub
-# pre-release when a tag vX.Y.Z is pushed. Run by hand (workflow_dispatch) it only
-# builds the archives and keeps them as workflow artifacts.
+# Build the release archives for every target (the installer/updater artifacts
+# m2launch installs) and SHA256SUMS. Nothing is ever published by this workflow:
+#
+# * run by hand (workflow_dispatch) it builds the archives and keeps them as
+#   workflow artifacts; with `draft` ticked it also uploads them to a *draft*
+#   pre-release named after the workspace version, without creating the tag
+#   (GitHub creates the tag only when someone publishes the draft);
+# * a pushed tag vX.Y.Z does the same, the draft pointing at that tag.
+#
+# m2launch ignores drafts, so no install updates until a maintainer reviews the
+# draft and publishes it by hand.
 #
 # The archives follow the conventions m2launch's updater checks (see
 # docs/distribution.md): m2native-<target>.zip on Windows, .tar.gz elsewhere,
@@ -13,6 +21,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      draft:
+        description: "Also upload the archives to a draft pre-release (not published, no tag)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -67,14 +80,22 @@ jobs:
 
       - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libxkbcommon-dev libwayland-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libxkbcommon-dev libwayland-dev libasound2-dev
 
+      # The in-process tests, as in ci.yml.
       - name: Test
         if: ${{ !matrix.cross }}
-        run: cargo test --workspace --release --locked
+        shell: bash
+        run: >-
+          cargo test --workspace --release --locked --
+          --test-threads=1
+          --skip three_players_three_minutes
+          --skip desync_is_found
+          --skip a_desync_is_mended_by_a_sync_restore
+          --skip a_refused_sync_restore_ends_the_game
 
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p m2-launch -p m2tool -p m2view -p m2-net --bins
+        run: cargo build --release --locked --target ${{ matrix.target }} -p m2 -p m2-launch -p m2tool -p m2view -p m2-net --bins
 
       - name: Smoke test
         if: ${{ !matrix.cross }}
@@ -100,7 +121,7 @@ jobs:
           stage=dist/stage
           mkdir -p "$stage"
           files=()
-          for p in m2launch m2tool m2view m2net m2relay; do
+          for p in m2launch m2 m2tool m2view m2net m2relay; do
             cp "target/$TARGET/release/$p$exe" "$stage/"
             files+=("$p$exe")
           done
@@ -127,10 +148,32 @@ jobs:
           path: dist/m2native-${{ matrix.target }}.*
           if-no-files-found: error
 
-  publish:
-    name: publish
-    needs: [version, build]
-    if: github.ref_type == 'tag'
+  checksums:
+    name: checksums
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum m2native-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m2native-SHA256SUMS
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+
+  draft:
+    name: draft release
+    needs: [version, checksums]
+    if: github.ref_type == 'tag' || inputs.draft
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -140,19 +183,27 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Checksums
-        working-directory: dist
-        run: |
-          sha256sum m2native-* > SHA256SUMS
-          cat SHA256SUMS
-
-      # Pre-releases are how m2native ships for now; m2launch takes them unless
-      # prerelease=0 is set.
-      - name: Create the release
+      # Pre-releases are how m2native ships for now (m2launch takes them
+      # unless prerelease=0 is set), but only once published: a draft is
+      # invisible to m2launch. Publishing is left to a maintainer.
+      - name: Create the draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --verify-tag --prerelease --generate-notes \
-            --title "m2native ${{ needs.version.outputs.version }}"
+          set -euo pipefail
+          ls -l dist
+          tag="v$VERSION"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            verify=--verify-tag
+          else
+            verify=""
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::a release $tag already exists (draft or not); delete the draft or bump the version"
+            exit 1
+          fi
+          gh release create "$tag" dist/* $verify \
+            --draft --prerelease --target "$GITHUB_SHA" --generate-notes \
+            --title "m2native $VERSION"
