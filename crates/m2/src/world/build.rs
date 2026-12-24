@@ -119,7 +119,20 @@ impl World {
 
     pub(crate) fn seller_commodity(&self, seller: Id, t: CommodityType, f: impl Fn(&Commodity) -> bool) -> Option<&Commodity> {
         let s = self.ents.get(&seller)?;
-        self.shops.by_entity(&s.def.name)?.list(t).iter().find(|c| f(c))
+        let shop = self.shops.by_entity(&s.def.name).filter(|sh| self.version_ok(sh.version))?;
+        shop.list(t).iter().find(|c| self.version_ok(c.version) && f(c))
+    }
+
+    /// 0x40afa0: a version of an expansion (1..=3) shows only in that
+    /// edition or a later one; the original and the paypacks always show.
+    /// Commodities pass it for themselves and their shop (0x58c8b0) [O].
+    pub fn version_ok(&self, v: m2_game::economy::trading::Version) -> bool {
+        let n = v as i32;
+        let ed = match self.vfs.edition() {
+            m2_vfs::Edition::Base => 0,
+            m2_vfs::Edition::Expansion(e) => e as i32,
+        };
+        !(1..=3).contains(&n) || n <= ed
     }
 
     /// GetCost (0x4ce130): the price raised for each one the kingdom has.
@@ -138,6 +151,11 @@ impl World {
             return OfferState::HIDDEN;
         };
         let CommodityKind::Building { max_count, prerequisites, .. } = &c.kind else { return OfferState::HIDDEN };
+        // 0x4cf230: the shop of the building sold passes the version test
+        // too (a temple of an expansion stays out of the original game).
+        if self.shops.by_entity(raw).is_some_and(|sh| !self.version_ok(sh.version)) {
+            return OfferState::HIDDEN;
+        }
         let cost = self.building_price(k, c);
         let room = max_count.is_none_or(|m| (self.owned(k, raw).count() as i64) < m);
         OfferState::of(self.treasury(Some(k)) >= cost && room && self.prerequisites_met(k, prerequisites), cost)

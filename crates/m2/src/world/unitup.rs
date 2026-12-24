@@ -44,8 +44,8 @@ pub struct PendingUpgrade {
 impl World {
     /// Unit-upgrade commodities of any shop whose base is `base` (0x4494b0).
     fn upgrades_for<'a>(&'a self, base: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
-        self.shops.shops.iter().flat_map(|s| s.list(CommodityType::UnitUpgrade)).filter_map(move |c| match &c.kind {
-            CommodityKind::UnitUpgrade { base_entity, target_entity } if base_entity.eq_ignore_ascii_case(base) => Some((c.name.as_str(), target_entity.as_str())),
+        self.shops.shops.iter().filter(|s| self.version_ok(s.version)).flat_map(|s| s.list(CommodityType::UnitUpgrade)).filter_map(move |c| match &c.kind {
+            CommodityKind::UnitUpgrade { base_entity, target_entity } if self.version_ok(c.version) && base_entity.eq_ignore_ascii_case(base) => Some((c.name.as_str(), target_entity.as_str())),
             _ => None,
         })
     }
@@ -54,9 +54,9 @@ impl World {
     /// the upgrade's target (0x449990).
     fn upgrade_seller(&self, k: usize, base: &str, name: &str) -> Option<(Id, String)> {
         self.ents.values().filter(|b| b.kind == Kind::Building && b.alive && !b.in_build && b.kingdom == Some(k)).find_map(|b| {
-            let shop = self.shops.by_entity(&b.def.name)?;
+            let shop = self.shops.by_entity(&b.def.name).filter(|s| self.version_ok(s.version))?;
             shop.list(CommodityType::UnitUpgrade).iter().find_map(|c| match &c.kind {
-                CommodityKind::UnitUpgrade { base_entity, target_entity } if c.name.eq_ignore_ascii_case(name) && base_entity.eq_ignore_ascii_case(base) => Some((b.id, target_entity.clone())),
+                CommodityKind::UnitUpgrade { base_entity, target_entity } if self.version_ok(c.version) && c.name.eq_ignore_ascii_case(name) && base_entity.eq_ignore_ascii_case(base) => Some((b.id, target_entity.clone())),
                 _ => None,
             })
         })
@@ -177,7 +177,7 @@ impl World {
     /// price (0x621160 reads price list 4, entry 0).
     fn temp_commodity(&self, building: Id) -> Option<(String, f32, f32)> {
         let b = self.ents.get(&building)?;
-        let c = self.shops.by_entity(&b.def.name)?.list(CommodityType::TemporaryAction).first()?;
+        let c = self.shops.by_entity(&b.def.name).filter(|s| self.version_ok(s.version))?.list(CommodityType::TemporaryAction).first().filter(|c| self.version_ok(c.version))?;
         let CommodityKind::TemporaryAction { action, work_time, .. } = &c.kind else { return None };
         Some((action.clone(), work_time.unwrap_or(0.0), c.money()))
     }
@@ -223,5 +223,23 @@ impl World {
             a.elapsed = st(sum);
             ents.get(id).is_some_and(|b| b.alive) && sum < a.life as f64
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use m2_game::economy::trading::Version;
+
+    /// 0x40afa0: expansion versions above the mounted edition are hidden.
+    #[test]
+    fn install_version_filter() {
+        let Some(full) = m2_game::install::vfs() else { return };
+        let path = std::env::var("M2_GAME").unwrap_or_else(|_| r"D:\SteamLibrary\steamapps\common\Majesty 2 Collection".into());
+        let base = m2_vfs::Vfs::mount_install(std::path::Path::new(&path), m2_vfs::Edition::Base).unwrap();
+        let w = super::World::load(std::sync::Arc::new(base), "map/single_missions/single_01", 0.0, 1).unwrap();
+        assert!(w.version_ok(Version::Original) && w.version_ok(Version::Paypack1));
+        assert!(!w.version_ok(Version::Expansion1) && !w.version_ok(Version::Expansion3));
+        let w = super::World::load(std::sync::Arc::new(full), "map/single_missions/single_01", 0.0, 1).unwrap();
+        assert!(w.version_ok(Version::Expansion3));
     }
 }
