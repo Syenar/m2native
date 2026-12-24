@@ -282,8 +282,9 @@ impl World {
     /// `aoe_radius` above 0 the gather of 0x4a3440 ([`World::aoe_targets`]);
     /// BuildHits (0x4a2960) keeps at most 30 of them, living, passing the
     /// class filter (0x4a2290) and only when the action has an effect
-    /// (+0x68). A ranged action sends one missile per hit (0x4a3280), else
-    /// the hits apply at once (0x4a9390). Returns true when `target` died.
+    /// (+0x68). A ranged action's missile carries all the hits to the
+    /// target (0x4a3280) and they land together, else the hits apply at
+    /// once (0x4a9390). Returns true when `target` died.
     fn release(&mut self, id: Id, target: Id, action: usize, duration: f64) -> bool {
         let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) else { return false };
         let act = a.def.actions[action].clone();
@@ -304,16 +305,23 @@ impl World {
         }
         let mut killed = false;
         let now = self.now();
+        // A ranged action's missile flies to the action's target with the
+        // whole hit list (0x4a3280 gets the target and the BuildHits list),
+        // so every hit lands together [O]; [R] runs 4112 and 44092: the
+        // hits of one AoE execute (beastmaster heal_beast and enrage, dark
+        // priest pestilence) share one landing time whatever each target's
+        // distance. The port keeps one record per hit with that time.
+        let lands = {
+            let (a, te) = (&self.ents[&id], &self.ents[&target]);
+            let v = act.missile_velocity.max(1.0);
+            now + (super::nav::dist(a.pos, te.pos) / v * 1000.0) as i64
+        };
         for t in targets.into_iter().take(MAX_HITS) {
             let Some(te) = self.ents.get(&t) else { continue };
             if !te.alive || !(act.filter.is_empty() || act.filter.iter().any(|c| te.has_class(c))) {
                 continue;
             }
             if act.ranged {
-                let a = &self.ents[&id];
-                let d = super::nav::dist(a.pos, te.pos);
-                let v = act.missile_velocity.max(1.0);
-                let lands = now + (d / v * 1000.0) as i64;
                 self.missiles.push(Missile { attacker: id, target: t, action, lands, duration });
             } else if self.apply_hit(id, t, action, duration) && t == target {
                 killed = true;

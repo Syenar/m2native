@@ -1201,7 +1201,9 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   0x4a2960: at most 30 hits, the dead skipped (Death +0x18), only with an
   effect (+0x68) and passing the class filter 0x4a2290, ComputeHit
   0x4d2730 and the per-type hit test. Harm actions add the weapon
-  enchants (0x4a2010). Ranged: one missile per hit (0x4a3280), else the
+  enchants (0x4a2010). Ranged: `gunsCount` missiles to the action's target, each
+  carrying the whole hit list, so all hits land together (0x4a3280; [R] runs 4112
+  and 44092: one landing time for every hit of an AoE execute), else the
   hits apply at once (0x4a9390 → 0x4a8e30: nothing on a dead target or one
   inside a building; a knockback runs first and defers the rest when it
   throws). Then the mana cost and the cooldown.
