@@ -40,12 +40,30 @@ const selCtl = new NativeFunction(ptr(0x574a50), 'pointer', [], 'mscdecl', { exc
 // control itself and faulted at 0x96d4.
 const selectRaw = new NativeFunction(ptr(0x6287a0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
 const select = (ctl, e) => selectRaw(ctl.add(0x108), e);
-// The message box's OK: Game::Ui::CloseM2MsgBox's vtable slot 0x8a3828
-// holds 0x5de8f0 -> 0x5de750 (cdecl, no args), which hides the box window
-// (0x5de260(0) on the singleton 0x5de320) and sends event 0x6ddd35 with the
-// box id (singleton +0x24); eAtom_Message_Box (ctor 0x6eac80) handles that
-// event and its next run (0x6ea810) lets the script go on [O].
-const closeBox = new NativeFunction(ptr(0x5de750), 'void', [], 'mscdecl', { exceptions: 'propagate' });
+// What a left click does after picking (keyup 0x576220) [O, REA assembly]:
+// OnSelect 0x5752c0 on ctl+0x108 pushes the item into the selection list
+// (ctl+0x138, items of 0x18 bytes from ctl+0x13c), then, when that list is
+// not empty, 0x576690 sends event 0x6ad0e2 with {ctl+0x138, mode
+// ctl+0x104}. The in-game interface (ctor 0x6247e0, handler 0x625060) opens
+// the card on that event: FUN_00623b10(first item, item type) unless the
+// type is 0x100. 0x6287a0 -> 0x575520 sends 0x6ad0e5 instead, which that
+// handler does not open the card for, so `select` alone showed nothing [R].
+const selChanged = new NativeFunction(ptr(0x576690), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' });
+function openCard(ctl) {
+  const list = ctl.add(0x138);
+  const b = list.add(4).readPointer(); const e = list.add(8).readPointer();
+  if (b.isNull() || b.equals(e)) return 'card: selection list empty';
+  const d = Memory.alloc(8); d.writePointer(list); d.add(4).writeU32(ctl.add(0x104).readU32());
+  selChanged(d); return 'card: sent 0x6ad0e2, ' + e.sub(b).toInt32() / 0x18 + ' item(s)';
+}
+// The message box's OK: 0x5de200 (cdecl, no args) closes the box held by
+// the ManagerWindows singleton (0x5dee90, "WR_singlet") and sends event
+// 0x6ddd35 with its id (singleton +0x34); eAtom_Message_Box (ctor 0x6eac80)
+// handles that event and its next run (0x6ea810) lets the script go on [O].
+// It closes single_01's opening box [R, interface agent's run]. 0x5de750
+// (CloseM2MsgBox's slot 0x8a3828 -> 0x5de8f0) works on another singleton
+// (0x5de320) and does not close it [R].
+const closeBox = new NativeFunction(ptr(0x5de200), 'void', [], 'mscdecl', { exceptions: 'propagate' });
 // The RTTI class name of xSceneControl::Current() (its vtable[-1] is the
 // MSVC complete object locator, +0xc its type descriptor, name at +8).
 let curExp = null;
@@ -71,6 +89,7 @@ const u32m = Process.getModuleByName('user32.dll');
 const postMsg = new NativeFunction(u32m.getExportByName('PostMessageW'), 'int', ['pointer', 'uint', 'uint', 'uint'], 'stdcall');
 const findWin = new NativeFunction(u32m.getExportByName('FindWindowW'), 'pointer', ['pointer', 'pointer'], 'stdcall');
 const clientRect = new NativeFunction(u32m.getExportByName('GetClientRect'), 'int', ['pointer', 'pointer'], 'stdcall');
+const toScreen = new NativeFunction(u32m.getExportByName('ClientToScreen'), 'int', ['pointer', 'pointer'], 'stdcall');
 const evBase = Process.getModuleByName('base.dll');
 const evCtor = new NativeFunction(evBase.getExportByName('??0eEvent@@IAE@KPBVeEventData@@@Z'), 'pointer', ['pointer', 'uint32', 'pointer'], 'thiscall');
 const evSend = new NativeFunction(evBase.getExportByName('?Send@eEvent@@QAEXXZ'), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' });
@@ -94,6 +113,19 @@ function special(cmd) {
     postMsg(hw, 0x200, 0, lp); setTimeout(() => postMsg(hw, 0x200, 0, lp), 150); setTimeout(() => postMsg(hw, 0x201, 1, lp), 350); setTimeout(() => postMsg(hw, 0x202, 0, lp), 500);
     return 'click ' + x + ',' + y;
   }
+  // `wheel X Y N`: the pointer to (X, Y) of a 1280x720 frame, then N wheel
+  // notches (WM_MOUSEWHEEL, 120 each; negative scrolls down; screen
+  // coordinates in lParam).
+  if ((m = /^wheel\s+(\d+)\s+(\d+)\s+(-?\d+)$/.exec(cmd))) {
+    const hw = findWin(Memory.allocUtf16String('GEM_MainWindow'), ptr(0)); const r = Memory.alloc(16); clientRect(hw, r);
+    const x = Math.round(r.add(8).readS32() * parseInt(m[1], 10) / 1280), y = Math.round(r.add(12).readS32() * parseInt(m[2], 10) / 720);
+    const pt = Memory.alloc(8); pt.writeS32(x); pt.add(4).writeS32(y); toScreen(hw, pt);
+    const lp = ((y & 0xffff) << 16) | (x & 0xffff), slp = ((pt.add(4).readS32() & 0xffff) << 16) | (pt.readS32() & 0xffff);
+    const n = parseInt(m[3], 10), wp = (((n < 0 ? -120 : 120) & 0xffff) << 16) >>> 0;
+    postMsg(hw, 0x200, 0, lp);
+    for (let i = 0; i < Math.abs(n); i++) setTimeout(() => postMsg(hw, 0x20a, wp, slp), 200 + i * 150);
+    return 'wheel ' + n + ' at ' + x + ',' + y;
+  }
   if ((m = /^key\s+(\d+)$/.exec(cmd))) {
     const hw = findWin(Memory.allocUtf16String('GEM_MainWindow'), ptr(0)); const vk = parseInt(m[1], 10);
     postMsg(hw, 0x100, vk, 1); setTimeout(() => postMsg(hw, 0x101, vk, 0xc0000001), 150);
@@ -103,13 +135,15 @@ function special(cmd) {
   if ((m = /^gui\s+(\S+)$/.exec(cmd))) return null; // rewritten below
   if ((m = /^select\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
     const l = living(m[1]); const e = l[parseInt(m[2] || '0', 10)];
-    if (!e) return 'select ' + m[1] + ': none of ' + units.size;
+    // Units are seen as 0x4ebb90 runs on them, which misses those already
+    // there when exec.js loads: load it before the mission starts.
+    if (!e) return 'select ' + m[1] + ': none of ' + units.size + ' units seen (load exec.js before the units appear)';
     const ctl = selCtl();
     // 0x574a50 is a dynamic cast of xSceneControl::Current() to
     // GameEntitySelectionControl: null while another control is current
     // (round 5 failed so). Name that control from its RTTI.
     if (ctl.isNull()) return 'select: current control is ' + currentControl() + ', not the selection control';
-    select(ctl, e); return 'selected ' + nameOf(e) + ' ' + e;
+    select(ctl, e); return 'selected ' + nameOf(e) + ' ' + e + '; ' + openCard(ctl);
   }
   // `selev castle|NAME [i]`: send the selection event 0x6ad0e5 with the
   // entity (what 0x575520 sends after selecting), without the control.
@@ -120,13 +154,17 @@ function special(cmd) {
     const ev = Memory.alloc(0x40); evCtor(ev, 0x6ad0e5, d); evSend(ev);
     return 'selev ' + nameOf(e);
   }
-  // `okbox`: press OK on the shown message box.
+  // `call0 0xADDR`: call a cdecl function with no arguments.
+  if ((m = /^call0\s+(0x[0-9a-f]+)$/i.exec(cmd))) { new NativeFunction(ptr(m[1]), 'void', [], 'mscdecl', { exceptions: 'propagate' })(); return 'called ' + m[1]; }
+  // `card`: open the card of the current selection (event 0x6ad0e2).
+  if (cmd === 'card') { const ctl = selCtl(); return ctl.isNull() ? 'card: current control is ' + currentControl() : openCard(ctl); }
+  // `okbox`: press OK on the shown message box (0x5de200).
   if (cmd === 'okbox') { closeBox(); return 'okbox'; }
   // `selcastle`: select the castle (opens its build menu).
   if (cmd === 'selcastle') {
     const ctl = selCtl(); const c = castle();
     if (ctl.isNull()) return 'selcastle: current control is ' + currentControl();
-    select(ctl, c); return 'selected castle ' + nameOf(c);
+    select(ctl, c); return 'selected castle ' + nameOf(c) + '; ' + openCard(ctl);
   }
   if ((m = /^castlehp\s+([\d.]+)$/.exec(cmd))) {
     const c = castle(); const h = ext(c, HEALTH);

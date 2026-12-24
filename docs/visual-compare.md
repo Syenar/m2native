@@ -384,3 +384,21 @@ shots, one process at a time.
 
 Counts: 7 real frames, 4 port shots; 1 matched (chimney smoke), 1 checked
 in the port only (refraction), 2 not compared (door torches, hero card).
+
+Second run (single_01, exec.js `okbox`, `selcastle`, `select hero_hunter`;
+port `--shot --close-boxes --ticks 60` at 3840x2160 from the same start
+camera):
+* The opening box closes with `okbox` (0x5de200), and `select` no longer
+  faults now that it runs on the control's +0x108 sub-object.
+* Castle door torches [R]: one small flame on each side of the castle door
+  in both, same place and size (crop of the door at 3840x2160).
+* Hero card and castle panel: not compared. The select calls ran (the
+  current control stayed the GameEntitySelectionControl) but neither the
+  hero card nor the castle's build panel opened in the real game, so
+  0x6287a0 alone does not open them.
+* Seen in passing: the real start has a peasant house east of the castle
+  where the port has a large tree, and guards walking by the towers (the
+  real frame is 48 s in, the port's 3 s).
+
+Counts: 5 real frames, 2 port shots; 1 matched (door torches), 2 not
+compared (hero card, castle panel).

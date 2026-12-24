@@ -5,6 +5,7 @@
 //! docs/gameplay.md, section 6, lists the addresses.
 
 pub mod data;
+pub mod effects;
 pub mod exec;
 pub mod finder;
 pub mod prereq;
