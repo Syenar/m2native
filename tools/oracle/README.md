@@ -77,7 +77,8 @@ other windows.
     float value), in `m2oracle-<pid>-scroll.jsonl`. `grab.js` takes
     `burst NAME COUNT [STEP] [EVERY]` lines: COUNT grabs, one every EVERY
     frames, STEP times smaller (default 4), with the wall clock logged, to
-    see which way a panel slides.
+    see which way a panel slides; four more numbers `X0 Y0 X1 Y1` (in a
+    1280x720 frame) keep only that box, so a small STEP stays fast.
   * `record_death.js`: UnitDeath (0x553e90) phase and fade changes with the
     game ms, and when a corpse is last seen, in `m2oracle-<pid>-death.jsonl`.
   * `grab.js` writes the game ms (eQuantControl +0x40) with each grab;
