@@ -356,16 +356,8 @@ impl World {
             // [I] no clip: one hit a second.
             _ => (0.5, 1.0),
         };
-        let cd = (a.cool_down as f64 * 1000.0) as i64;
-        let cost = a.mana_cost;
+        // Mana and cooldown are charged at the ATTACK frame ([`World::release`]).
         let f = &mut self.ents.get_mut(&id).unwrap().fighter;
-        // Execute 0x4a3820: a mana cost above 1e-6 is spent (0x4a4640 with
-        // -cost) when the unit has a Mana extender, then the cooldown.
-        if cost > 1e-6 && f.has_mana {
-            f.mana = (f.mana - cost).clamp(0.0, f.max_mana);
-            f.mana_dropped = true;
-        }
-        f.ready[i] = start + cd;
         f.swings = f.swings.wrapping_add(1);
         f.swing = Some(Swing { action: i, target, hit_at: start + (hit * 1000.0) as i64, end_at: start + (dur * 1000.0).max(100.0) as i64, duration: dur, hit_done: false });
         Strike::Busy
@@ -382,6 +374,26 @@ impl World {
     fn release(&mut self, id: Id, target: Id, action: usize, duration: f64) -> bool {
         if !self.ents.contains_key(&id) || !self.ents.contains_key(&target) {
             return false;
+        }
+        // Execute 0x4a3820 ends (0x4a3aec..0x4a3b83, whatever the hit list
+        // held) by spending a mana cost above 1e-6 (0x4a4640 with -cost)
+        // when the unit has a Mana extender and stamping the cooldown at
+        // +0x2c from the current time [O]; only a missing target returns
+        // before that. [R] run 43700: the stamp of each dark priest summon
+        // is the summon's time + 20000 ms, so casts come cooldown + cast
+        // time apart (23.5 s); the port armed both at the swing start.
+        {
+            let now = self.now();
+            let e = self.ents.get_mut(&id).unwrap();
+            let (cd, cost) = (e.def.actions[action].cool_down, e.def.actions[action].mana_cost);
+            let f = &mut e.fighter;
+            if cost > 1e-6 && f.has_mana {
+                f.mana = (f.mana - cost).clamp(0.0, f.max_mana);
+                f.mana_dropped = true;
+            }
+            if let Some(r) = f.ready.get_mut(action) {
+                *r = now + (cd as f64 * 1000.0) as i64;
+            }
         }
         self.take_force_point(id, target);
         let (a, t) = (&self.ents[&id], &self.ents[&target]);

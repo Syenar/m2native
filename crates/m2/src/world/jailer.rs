@@ -94,6 +94,8 @@ impl JailerWorld for Castle<'_> {
     /// else its hire list must sell the hero's type. [I] that set is the
     /// building's visitors (the loader skips `attachedunit` and
     /// `visitingunit`; +0x84 / +0xa8 taken in that order): the units inside.
+    /// [R] runs 31792 / 27872 put that in doubt: one spawned warrior guild's
+    /// set held 71 `objectNNN_l1_dust_` / `l1_base_` parts (gaps.md row 107).
     fn can_join(&self, b: Id, u: Id) -> bool {
         let visitors = self.w.ents.values().any(|e| e.alive && e.inside == Some(b));
         if visitors && self.w.ents.get(&b).is_some_and(|e| e.upgrade.unwrap_or(0) < 1) {
