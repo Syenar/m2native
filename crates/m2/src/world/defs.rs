@@ -91,6 +91,13 @@ pub struct DefData {
     /// from the root, the first match), bind pose, model space times the
     /// def scale [O; the game reads the animated pose].
     pub missile_point: Option<[f32; 3]>,
+    /// A building's missile bones (0x4a2330: every bone of the root's tree
+    /// whose name contains `p_missile`, with the level 0x53ad00 reads),
+    /// model space times the def scale [O].
+    pub missile_points: Vec<(u8, [f32; 3])>,
+    /// The `chest_fx_point` bone missiles aim at (0x52b9d0), bind pose,
+    /// model space times the def scale [O].
+    pub chest_point: Option<[f32; 3]>,
     /// Bounding radius of the obstacles (selection and spacing).
     pub radius: f32,
     /// `{xform scale S}` of the def (1 without one). The entity's world
@@ -338,6 +345,8 @@ impl Defs {
         let mut volumes = Vec::new();
         let mut attack_points = Vec::new();
         let mut missile_point = None;
+        let mut missile_points = Vec::new();
+        let mut chest_point = None;
         let (obstacles, door) = match &mdl {
             Some(doc) => {
                 let sk = Skeleton::parse(doc);
@@ -348,6 +357,13 @@ impl Defs {
                     let n = b.name.to_ascii_lowercase();
                     if missile_point.is_none() && n == "p_missile" {
                         missile_point = Some(w.pos.map(|v| v * scale));
+                    }
+                    if chest_point.is_none() && n == "chest_fx_point" {
+                        chest_point = Some(w.pos.map(|v| v * scale));
+                    }
+                    if n.contains("p_missile") {
+                        let level = n.find("_l").and_then(|i| n.as_bytes().get(i + 2)).filter(|c| c.is_ascii_digit()).map_or(0, |c| c - b'0');
+                        missile_points.push((level, w.pos.map(|v| v * scale)));
                     }
                     if n.contains("attack_p") {
                         let level = n.find("_l").and_then(|i| n.as_bytes().get(i + 2)).filter(|c| c.is_ascii_digit()).map_or(0, |c| c - b'0');
@@ -454,6 +470,8 @@ impl Defs {
             door,
             attack_points,
             missile_point,
+            missile_points,
+            chest_point,
             radius,
             scale,
             fog: m2_render::fog::FogDef::load(vfs, Some(&path)),

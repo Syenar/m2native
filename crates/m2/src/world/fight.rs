@@ -420,24 +420,7 @@ impl World {
             if act.ranged {
                 let (start, aim, speed) = *flight.get_or_insert_with(|| {
                     let aim = self.missile_aim(id, target);
-                    let a = &self.ents[&id];
-                    let (dx, dy) = (aim[0] - a.pos.x, aim[1] - a.pos.y);
-                    let l = (dx * dx + dy * dy).sqrt();
-                    let start = match a.def.missile_point.filter(|_| a.kind != super::Kind::Building) {
-                        // The `p_missile` bone (0x4a3280 spawns the missile
-                        // at its position) [O]: model x along the
-                        // shooter's facing, y to its left, z up; [I] the
-                        // bind pose and a shooter facing its aim.
-                        Some(b) => {
-                            let (fx, fy) = if l > 1e-6 { (dx / l, dy / l) } else { (a.fwd.x, a.fwd.y) };
-                            [a.pos.x + fx * b[0] - fy * b[1], a.pos.y + fy * b[0] + fx * b[1], a.z + b[2]]
-                        }
-                        None => {
-                            let ahead = if l > 1e-6 { MISSILE_START_AHEAD.min(l) / l } else { 0.0 };
-                            [a.pos.x + dx * ahead, a.pos.y + dy * ahead, a.z + MISSILE_START_HEIGHT]
-                        }
-                    };
-                    (start, aim, act.missile_velocity)
+                    (self.missile_start(id, target, aim), aim, act.missile_velocity)
                 });
                 self.missiles.push(Missile { attacker: id, target: t, to: target, action, duration, born: now, start, pos: start, aim, speed });
             } else if self.apply_hit(id, t, action, duration) && t == target {
@@ -516,6 +499,46 @@ impl World {
         }
     }
 
+    /// Where a missile of `id` starts (0x4a3030 → 0x4a3280) [O]. A unit:
+    /// its `p_missile` bone, model x along the shooter's facing ([I] bind
+    /// pose, the shooter facing its aim). A building: its missile bones
+    /// (0x4a2330) of a level at most the current upgrade (below it while
+    /// in_build, Building +0x74), sorted by 0x4a3e20: the bone whose
+    /// shooter→bone and bone→target-entity directions (xy) agree most comes first,
+    /// ties keep the earlier bone; one gun (no weapon has `gunsCount`), so
+    /// the first. [I] neither: 1 m towards the aim, 1.5 m up (the game
+    /// sends no missile).
+    fn missile_start(&self, id: Id, target: Id, aim: [f32; 3]) -> [f32; 3] {
+        let a = &self.ents[&id];
+        let tp = self.ents.get(&target).map_or([aim[0], aim[1]], |t| [t.pos.x, t.pos.y]);
+        let (dx, dy) = (aim[0] - a.pos.x, aim[1] - a.pos.y);
+        let l = (dx * dx + dy * dy).sqrt();
+        let (fx, fy) = if l > 1e-6 { (dx / l, dy / l) } else { unit_xy(a.fwd.x, a.fwd.y) };
+        if a.kind == super::Kind::Building {
+            let (bx, by) = unit_xy(a.fwd.x, a.fwd.y);
+            let up = a.upgrade.unwrap_or(0);
+            let mut best: Option<(f32, [f32; 3])> = None;
+            for &(lv, p) in &a.def.missile_points {
+                let lv = lv as i64;
+                if if a.in_build { up <= lv } else { up < lv } {
+                    continue;
+                }
+                let w = [a.pos.x + bx * p[0] - by * p[1], a.pos.y + by * p[0] + bx * p[1], a.z + p[2]];
+                let key = sort_key(w, [a.pos.x, a.pos.y], tp);
+                if best.is_none_or(|(k, _)| key > k) {
+                    best = Some((key, w));
+                }
+            }
+            if let Some((_, w)) = best {
+                return w;
+            }
+        } else if let Some(b) = a.def.missile_point {
+            return [a.pos.x + fx * b[0] - fy * b[1], a.pos.y + fy * b[0] + fx * b[1], a.z + b[2]];
+        }
+        let ahead = if l > 1e-6 { MISSILE_START_AHEAD.min(l) / l } else { 0.0 };
+        [a.pos.x + dx * ahead, a.pos.y + dy * ahead, a.z + MISSILE_START_HEIGHT]
+    }
+
     /// The approach point at building `b` (0x52c5b0): the xy of
     /// 0x52c020(0), the held force point when its level is the building's
     /// current one, else a new one from 0x5488b0 (no draw) [O]; and the
@@ -555,7 +578,15 @@ impl World {
         let Some(t) = self.ents.get(&target) else { return [0.0; 3] };
         let centre = [t.pos.x, t.pos.y, t.z + MISSILE_AIM_HEIGHT];
         if t.kind != super::Kind::Building {
-            return centre;
+            // 0x52b9d0: the `chest_fx_point` bone, else the entity's
+            // position [O]; model x along the target's facing [I bind pose].
+            return match t.def.chest_point {
+                Some(c) => {
+                    let (fx, fy) = unit_xy(t.fwd.x, t.fwd.y);
+                    [t.pos.x + fx * c[0] - fy * c[1], t.pos.y + fy * c[0] + fx * c[1], t.z + c[2]]
+                }
+                None => [t.pos.x, t.pos.y, t.z],
+            };
         }
         let level = t.upgrade.unwrap_or(0);
         let points = self.force_points(target, level);
@@ -1012,3 +1043,26 @@ mod missile_tests {
         assert!(m.progress() > 0.75 && m.progress() <= 1.0);
     }
 }
+
+/// A facing as a unit xy vector (+x when it has no length).
+fn unit_xy(x: f32, y: f32) -> (f32, f32) {
+    let l = (x * x + y * y).sqrt();
+    if l > 1e-6 { (x / l, y / l) } else { (1.0, 0.0) }
+}
+
+/// 0x4a3e20's key of a missile bone at `b`: the dot of the unit xy
+/// directions shooter→bone and bone→target; a direction shorter than
+/// DAT_009b4bc0 is K (0, 0, 1) [O].
+fn sort_key(b: [f32; 3], shooter: [f32; 2], target: [f32; 2]) -> f32 {
+    let dir = |x: f32, y: f32| {
+        let n = x * x + y * y;
+        if n <= SORT_EPS { [0.0, 0.0, 1.0] } else { let r = 1.0 / n.sqrt(); [x * r, y * r, 0.0] }
+    };
+    let u = dir(b[0] - shooter[0], b[1] - shooter[1]);
+    let v = dir(target[0] - b[0], target[1] - b[1]);
+    u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
+}
+
+/// DAT_009b4bc0 = 1e-10, the zero-length threshold of 0x4a3e20 (REA
+/// read_bytes ev_01719db4a87e45e76f33175757873a25d1a893d401cad17311ef3088b99c5088) [O].
+const SORT_EPS: f32 = 1e-10;

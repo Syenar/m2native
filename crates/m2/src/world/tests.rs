@@ -2073,3 +2073,20 @@ fn install_hunter_missile_point() {
     let want = [-0.031 * 1.3, 0.725 * 1.3, 1.031 * 1.3];
     assert!(b.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01), "{b:?}");
 }
+
+/// Missiles aim at the target's `chest_fx_point` (0x52b9d0); a tower's
+/// start is its best-aligned `p_missile` bone of its level (0x4a2330,
+/// 0x4a3e20).
+#[test]
+fn install_chest_aim_and_tower_start() {
+    let Some(mut w) = single_01(3) else { return };
+    let p = w.ents.values().find(|e| e.kind == Kind::Building).map(|e| e.pos).unwrap();
+    let h = w.spawn_unit_at("hero_warrior", near_spot(&w, p, 12.0), w.player, None).expect("spawn");
+    let c = w.ents[&h].def.chest_point.expect("hero_warrior has chest_fx_point");
+    assert!((c[2] - 1.38 * 1.2).abs() < 0.02, "{c:?}");
+    let aim = w.missile_aim(h, h);
+    assert!((aim[2] - (w.ents[&h].z + c[2])).abs() < 1e-4);
+    let tower = w.defs.get(&w.vfs, "tower_guard").expect("tower_guard def");
+    let l0 = tower.missile_points.iter().filter(|p| p.0 == 0).count();
+    assert_eq!(l0, 8, "tower_guard has 8 level-0 missile bones");
+}
