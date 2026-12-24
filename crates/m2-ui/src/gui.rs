@@ -95,6 +95,42 @@ pub enum UiEvent {
     Sound(String),
 }
 
+/// Where a ScrollText's bar and its parts are (see
+/// [`Gui::scroll_text_bar`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrollBarGeom {
+    pub bar: Rect,
+    pub dec: Rect,
+    pub inc: Rect,
+    pub track: Rect,
+    pub slider: Rect,
+    /// The bar's `size`: the text's height less the box's.
+    pub size: i32,
+    /// Track pixels per position (+0x1880).
+    pub ratio: f32,
+    /// `step_size` of the ScrollBar.
+    pub step: i32,
+    /// dec, inc, back and slider textures.
+    pub textures: [String; 4],
+}
+
+impl ScrollBarGeom {
+    /// One step of 0x7e0120 from `pos` toward `dir`: max(step_size,
+    /// size × step_size / 100), clamped to 0..size by 0x7dfb20.
+    pub fn step_from(&self, pos: i32, dir: i32) -> i32 {
+        let step = self.step.max(self.size * self.step / 100);
+        (pos + dir * step).clamp(0, self.size)
+    }
+
+    /// The position whose slider top is at `y`.
+    pub fn pos_at(&self, y: i32) -> i32 {
+        if self.ratio <= 0.0 {
+            return 0;
+        }
+        (((y - self.track.y) as f32 / self.ratio) as i32).clamp(0, self.size)
+    }
+}
+
 /// Hover, press and focus, as paths of child indices from the root.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InputState {
@@ -107,6 +143,9 @@ pub struct InputState {
     /// The component being dragged (+0x34) and the last mouse position the
     /// drag moved from (0xb5ac04/0xb5ac08) [O].
     pub drag: Option<(Vec<usize>, (i32, i32))>,
+    /// A ScrollText whose bar slider is held, and where in the slider it
+    /// was taken (pixels from its top) [I].
+    pub bar_drag: Option<(Vec<usize>, i32)>,
     /// The screen size of the last [`Window::layout`], to lay out again after
     /// a drag moved a panel.
     pub size: (i32, i32),
@@ -134,6 +173,25 @@ impl Window {
         self.root.set_var(alias, value)
     }
 
+    /// The path of the first component named `name` (pre-order).
+    pub fn path_of(&self, name: &str) -> Option<Vec<usize>> {
+        fn walk(c: &Component, name: &str, path: &mut Vec<usize>) -> bool {
+            if c.name.eq_ignore_ascii_case(name) {
+                return true;
+            }
+            for (i, ch) in c.children.iter().enumerate() {
+                path.push(i);
+                if walk(ch, name, path) {
+                    return true;
+                }
+                path.pop();
+            }
+            false
+        }
+        let mut path = Vec::new();
+        walk(&self.root, name, &mut path).then_some(path)
+    }
+
     pub fn component(&self, path: &[usize]) -> Option<&Component> {
         let mut c = &self.root;
         for &i in path {
@@ -142,7 +200,7 @@ impl Window {
         Some(c)
     }
 
-    fn component_mut(&mut self, path: &[usize]) -> Option<&mut Component> {
+    pub fn component_mut(&mut self, path: &[usize]) -> Option<&mut Component> {
         let mut c = &mut self.root;
         for &i in path {
             c = c.children.get_mut(i)?;
@@ -196,6 +254,42 @@ impl Window {
         let found = walk(&self.root, &mut path);
         self.input.focus = found.then_some(path);
         found
+    }
+
+    /// Tab (0x7942d0 → 0x793e10) [O]: the focus moves to the next
+    /// component of the focus list that is itself `visible` and `active`,
+    /// wrapping after the last; the list is every `wants_focus` component
+    /// in tree order (0x7c0dd0: the component, then its children). With
+    /// no focus the search starts at the first. Returns whether the focus
+    /// moved.
+    pub fn focus_next(&mut self) -> bool {
+        fn walk(c: &Component, path: &mut Vec<usize>, out: &mut Vec<(Vec<usize>, bool)>) {
+            if c.props.bool("wants_focus") && !path.is_empty() {
+                let ok = c.props.bool_or("visible", true) && c.active();
+                out.push((path.clone(), ok));
+            }
+            for (i, ch) in c.children.iter().enumerate() {
+                path.push(i);
+                walk(ch, path, out);
+                path.pop();
+            }
+        }
+        let mut list = Vec::new();
+        walk(&self.root, &mut Vec::new(), &mut list);
+        let cur = self.input.focus.as_ref().and_then(|f| list.iter().position(|(p, _)| p == f));
+        let n = list.len();
+        let start = cur.map_or(0, |i| i + 1);
+        for k in 0..n {
+            let i = (start + k) % n;
+            if Some(i) == cur {
+                break;
+            }
+            if list[i].1 {
+                self.input.focus = Some(list[i].0.clone());
+                return true;
+            }
+        }
+        false
     }
 
     /// Button look for a component given the input state.
@@ -674,11 +768,21 @@ impl Gui {
             // up by `current_slider_pos` [I].
             let (tr, tclip) = if kind == "SCROLLTEXT" {
                 let r = c.client;
-                (Rect { y: r.y - c.props.int("current_slider_pos"), h: r.h + c.props.int("current_slider_pos"), ..r }, clip.intersect(&r))
+                let (w, _) = self.scroll_text_bar(vfs, c);
+                let pos = c.props.int("current_slider_pos");
+                (Rect { y: r.y - pos, h: r.h + pos, w, ..r }, clip.intersect(&Rect { w, ..r }))
             } else {
                 (c.client, clip)
             };
             self.draw_text(vfs, &shown, &font, color, tr, &opts, tclip, list);
+        }
+        if kind == "EDIT" {
+            self.draw_edit_marks(vfs, c, &text, &font, clip, list);
+        }
+        if kind == "SCROLLTEXT" {
+            if let (_, Some(g)) = self.scroll_text_bar(vfs, c) {
+                self.draw_scroll_bar(vfs, &g, clip, list);
+            }
         }
         let inner = if c.props.bool("clip") { clip.intersect(&c.client) } else { clip };
         for (i, child) in c.children.iter().enumerate() {
@@ -686,6 +790,45 @@ impl Gui {
             self.draw_component(vfs, win, child, path, inner, list);
             path.pop();
         }
+    }
+
+    /// An `Edit`'s selection and caret (0x7cd2f0) [O]: both stand on the
+    /// client's bottom and are the font's tallest glyph high (Font+0x28).
+    /// With all selected (+0x190c) a `selection_color` fill at alpha 0x80
+    /// covers the text; otherwise the caret, a fill a quarter as wide as
+    /// the font's widest capital `A`..`Y` (0x7e1aa0), stands after the
+    /// text up to the cursor (+0x18ec, 0x7ce270) and blinks every
+    /// `inputCursorBlinkTime` (0.6 s, settings.xml `Mouse`, read by
+    /// 0x78dd50) while the box has the focus. The port's owner sets
+    /// `caret` (-1 for none) and `select_all` (`edit::EditLine::show`).
+    /// [I] the caret's colour is `font_color`; the blink runs on the
+    /// interface clock from 0 and is steady without it (shots).
+    fn draw_edit_marks(&mut self, vfs: &Vfs, c: &Component, text: &str, font: &str, clip: Rect, list: &mut DrawList) {
+        let caret = c.props.get("caret").map_or(-1, Value::as_int);
+        let select = c.props.bool("select_all");
+        if caret < 0 && !select {
+            return;
+        }
+        let Some(f) = self.font(vfs, font) else { return };
+        let kerning = c.props.int("kerning");
+        let r = c.client;
+        let bottom = (r.y + r.h) as f32;
+        let top = bottom - f.max_height();
+        let width = |s: &str| s.chars().map(|ch| f.advance(ch, kerning)).sum::<f32>();
+        if select && !text.is_empty() {
+            let color = (self.color(&c.props.str("selection_color")) & 0x00FF_FFFF) | 0x8000_0000;
+            list.cmds.push(DrawCmd::Fill { dst: [r.x as f32, top, r.x as f32 + width(text), bottom], color, clip });
+            return;
+        }
+        let on = !self.timed || (self.clock / 600.0) as i64 % 2 == 0;
+        if caret < 0 || !on {
+            return;
+        }
+        let before: String = text.chars().take(caret as usize).collect();
+        let x = r.x as f32 + width(&before);
+        let widest = ('A'..'Z').map(|ch| f.glyph_width(ch)).max().unwrap_or(0);
+        let color = self.color(&c.props.str("font_color"));
+        list.cmds.push(DrawCmd::Fill { dst: [x, top, x + (widest / 4) as f32, bottom], color, clip });
     }
 
     /// A `ProgressBar`'s bar and frame over its background (GUI::ProgressBar,
@@ -873,9 +1016,208 @@ impl Gui {
         self.text_height(c)
     }
 
+    /// The bar of a `ScrollText` (GUI::ScrollText 0x795680, its ScrollBar
+    /// child +0x18b4 aligned `AL_RIGHT AL_CLIENT` by 0x794ba0) [O exe
+    /// decompile-all, assembly via REA]. The layout 0x795d10 narrows the
+    /// label by the bar's width when `scroll_bar_visible` is set, measures
+    /// the text there (0x7c6250) and shows the bar (+0x18bc) when the text
+    /// is taller than the box; the label then keeps the narrowed width, and
+    /// the bar's `size` is the text's height less the box's. The ScrollBar
+    /// (vftable 0x8d0fb0; class defaults `SCROLLBAR` in dpv.xml: width 20,
+    /// step_size 5, the M2_SCROLL_V_* textures) puts `dec_button` at the
+    /// top and `inc_button` at the bottom at their textures' sizes
+    /// (adjust_bounds, 0x7e0430), the back panel between them (top = the
+    /// button's height, height = H − 2 × that, the button's width) and the
+    /// slider, centred across, at ftol(pos × (track − slider) / size), or
+    /// track − slider from `size` on (0x7df3f0). Returns the text's width
+    /// and the bar when shown. [I] the slider's offset counts from the
+    /// track's top; ftol truncates.
+    pub fn scroll_text_bar(&mut self, vfs: &Vfs, c: &Component) -> (i32, Option<ScrollBarGeom>) {
+        let r = c.client;
+        let d = self.skin.defaults.get("SCROLLBAR").cloned().unwrap_or_default();
+        let bw = d.get("width").map_or(20, Value::as_int);
+        let flag = c.props.bool_or("scroll_bar_visible", true);
+        let narrowed = if flag { r.w - bw } else { r.w };
+        self.caption_height(vfs, c);
+        let th = self.text_height_in(c, narrowed);
+        if !flag || th <= r.h {
+            return (r.w, None);
+        }
+        let tex = |n: &str| d.str(n).trim().to_owned();
+        let (inc, dec, back, slider) = (tex("inc_button_texture"), tex("dec_button_texture"), tex("back_texture"), tex("slider_texture"));
+        let (btw, bth) = self.unit_size(vfs, &inc).unwrap_or((bw, bw));
+        let (sw, sh) = self.unit_size(vfs, &slider).unwrap_or((bw, bw));
+        let bar = Rect { x: r.x + r.w - bw, y: r.y, w: bw, h: r.h };
+        let track = Rect { x: bar.x, y: bar.y + bth, w: btw, h: bar.h - 2 * bth };
+        let size = th - r.h;
+        let pos = c.props.int("current_slider_pos");
+        let ratio = (track.h - sh) as f32 / size as f32;
+        let off = if pos >= size { track.h - sh } else { (ratio * pos as f32) as i32 };
+        let g = ScrollBarGeom {
+            bar,
+            dec: Rect { x: bar.x, y: bar.y, w: btw, h: bth },
+            inc: Rect { x: bar.x, y: bar.y + bar.h - bth, w: btw, h: bth },
+            track,
+            slider: Rect { x: bar.x + (btw - sw) / 2, y: track.y + off, w: sw, h: sh },
+            size,
+            ratio,
+            step: d.get("step_size").map_or(5, Value::as_int),
+            textures: [dec, inc, back, slider],
+        };
+        (narrowed, Some(g))
+    }
+
+    /// 0x795ae0: when a ScrollText's text is taller than its box, put its
+    /// bar at the end (`size`, through 0x7dfb20 and 0x7c6000). The chats
+    /// call it after adding a line (0x46a6a0 lobby, 0x5c13f0 in game) [O].
+    /// Run it after a layout. Returns whether the position changed.
+    pub fn scroll_text_to_end(&mut self, vfs: &Vfs, win: &mut Window, name: &str) -> bool {
+        let Some(path) = win.path_of(name) else { return false };
+        let Some(c) = win.component(&path) else { return false };
+        if !c.kind.eq_ignore_ascii_case("ScrollText") {
+            return false;
+        }
+        match self.scroll_text_bar(vfs, c) {
+            (_, Some(g)) => self.set_slider(win, &path, g.size),
+            _ => false,
+        }
+    }
+
+    fn draw_scroll_bar(&mut self, vfs: &Vfs, g: &ScrollBarGeom, clip: Rect, list: &mut DrawList) {
+        let [dec, inc, back, slider] = &g.textures;
+        for (t, r) in [(back, g.track), (dec, g.dec), (inc, g.inc), (slider, g.slider)] {
+            if !t.is_empty() {
+                self.draw_texture(vfs, t, r, 0xFFFF_FFFF, clip, list);
+            }
+        }
+    }
+
+    /// The mouse wheel over a `ScrollText`: the wheel reaches its bar
+    /// (secondary vftable 0x8d0f6c +0x20 = 0x7e0330), which aims its target
+    /// (+0x1888) 5 × `wheel_size` past the position (+0x1878), down for a
+    /// backward notch. The next layout (vt+0x3c = 0x7e0120) moves the
+    /// position one step of max(step_size, size × step_size / 100) toward
+    /// the target, and 0x7dfb20, which clamps it to 0..size, sets the
+    /// target to it too, so a notch moves the text one step [O assembly].
+    /// The label's offset (+0x1860, `current_slider_pos`) follows the bar
+    /// (0x795750 → 0x7c6000). Returns whether a ScrollText under (x, y)
+    /// moved. [I] each notch is its own step.
+    pub fn wheel_scroll_text(&mut self, vfs: &Vfs, win: &mut Window, x: i32, y: i32, notches: i32) -> bool {
+        match self.scroll_text_at(win, x, y) {
+            Some(path) => self.scroll_text_by(vfs, win, &path, notches),
+            None => false,
+        }
+    }
+
+    fn scroll_text_at(&self, win: &Window, x: i32, y: i32) -> Option<Vec<usize>> {
+        fn find(c: &Component, x: i32, y: i32, path: &mut Vec<usize>, best: &mut Option<Vec<usize>>) {
+            if c.props.get("visible").is_some() && !c.props.bool("visible") {
+                return;
+            }
+            if c.kind.eq_ignore_ascii_case("ScrollText") && c.client.contains(x, y) {
+                *best = Some(path.clone());
+            }
+            for (i, ch) in c.children.iter().enumerate() {
+                path.push(i);
+                find(ch, x, y, path, best);
+                path.pop();
+            }
+        }
+        let mut best = None;
+        find(&win.root, x, y, &mut Vec::new(), &mut best);
+        best
+    }
+
+    /// [`Gui::wheel_scroll_text`] for the hovered component: the nearest
+    /// `ScrollText` at or above it.
+    pub fn wheel_scroll_hovered(&mut self, vfs: &Vfs, win: &mut Window, notches: i32) -> bool {
+        let Some(mut path) = win.input.hover.clone() else { return false };
+        loop {
+            if win.component(&path).is_some_and(|c| c.kind.eq_ignore_ascii_case("ScrollText")) {
+                return self.scroll_text_by(vfs, win, &path, notches);
+            }
+            if path.pop().is_none() {
+                return false;
+            }
+        }
+    }
+
+    fn scroll_text_by(&mut self, vfs: &Vfs, win: &mut Window, path: &[usize], notches: i32) -> bool {
+        let Some(c) = win.component(path) else { return false };
+        let wheel = c.props.get("wheel_size").map_or(25, Value::as_int);
+        let (_, Some(g)) = self.scroll_text_bar(vfs, c) else { return false };
+        let old = c.props.int("current_slider_pos");
+        let mut pos = old;
+        for _ in 0..notches.unsigned_abs() {
+            // target − position = 5 × wheel × (forward ? −1 : +1)
+            let dir = (wheel * 5).signum() * if notches > 0 { -1 } else { 1 };
+            pos = g.step_from(pos, dir);
+        }
+        self.set_slider(win, path, pos)
+    }
+
+    fn set_slider(&mut self, win: &mut Window, path: &[usize], pos: i32) -> bool {
+        let Some(c) = win.component_mut(path) else { return false };
+        let old = c.props.int("current_slider_pos");
+        c.props.set("current_slider_pos", Value::Int(pos));
+        pos != old
+    }
+
+    /// The mouse on a ScrollText's bar; true when the bar took the event.
+    /// A press on `dec_button` / `inc_button` moves the position by
+    /// size × step_size / 100 at once (0x7dff10: 1 = back, 0 = on); a
+    /// press on the back panel aims the target at the pressed point and
+    /// the next layout takes one step there (0x7dfd80 kind 2, then
+    /// 0x7e0120); the slider follows the mouse while held, at once
+    /// (0x7e00b0 kind 3 sets position and target). [I] the pressed
+    /// point is converted with the track's ratio, keeping where the
+    /// slider was taken, and the buttons act on the press, not on repeat.
+    pub fn scroll_bar_input(&mut self, vfs: &Vfs, win: &mut Window, input: Input) -> bool {
+        match input {
+            Input::Down { x, y, button: MouseButton::Left } => {
+                let Some(path) = self.scroll_text_at(win, x, y) else { return false };
+                let Some(c) = win.component(&path) else { return false };
+                let (_, Some(g)) = self.scroll_text_bar(vfs, c) else { return false };
+                if !g.bar.contains(x, y) {
+                    return false;
+                }
+                let pos = c.props.int("current_slider_pos");
+                let page = g.size * g.step / 100;
+                if g.dec.contains(x, y) {
+                    self.set_slider(win, &path, (pos - page).clamp(0, g.size));
+                } else if g.inc.contains(x, y) {
+                    self.set_slider(win, &path, (pos + page).clamp(0, g.size));
+                } else if g.slider.contains(x, y) {
+                    win.input.bar_drag = Some((path, y - g.slider.y));
+                } else if g.track.contains(x, y) {
+                    let target = g.pos_at(y - g.slider.h / 2);
+                    let dir = (target - pos).signum();
+                    if dir != 0 {
+                        self.set_slider(win, &path, g.step_from(pos, dir));
+                    }
+                }
+                true
+            }
+            Input::Move { y, .. } => {
+                let Some((path, grab)) = win.input.bar_drag.clone() else { return false };
+                let Some(c) = win.component(&path) else { return false };
+                let (_, Some(g)) = self.scroll_text_bar(vfs, c) else { return false };
+                self.set_slider(win, &path, g.pos_at(y - grab));
+                true
+            }
+            Input::Up { button: MouseButton::Left, .. } => win.input.bar_drag.take().is_some(),
+            _ => false,
+        }
+    }
+
     /// [`Gui::caption_height`] with the fonts loaded so far only (a font
     /// not drawn yet counts as missing).
     pub fn text_height(&self, c: &Component) -> i32 {
+        self.text_height_in(c, c.client.w)
+    }
+
+    /// [`Gui::text_height`] laid out in `width` pixels.
+    pub fn text_height_in(&self, c: &Component, width: i32) -> i32 {
         let font = c.props.str("font");
         let shown = self.loc.resolve(&c.props.str("caption")).to_owned();
         if shown.is_empty() || font.is_empty() {
@@ -905,7 +1247,7 @@ impl Gui {
                 }
             }
         }
-        let lines = text::layout(&runs, &fonts, &o, c.client.w as f32);
+        let lines = text::layout(&runs, &fonts, &o, width as f32);
         let line_h = |l: &text::Line| {
             l.runs
                 .iter()
@@ -1171,5 +1513,79 @@ mod effect_tests {
         assert_eq!(g.effect_alpha(&c, false), None);
         assert_eq!(g.effect_alpha(&c, true), None);
         assert_eq!(scale_alpha(0x80ff_0000, 0.5), 0x40ff_0000);
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+
+    fn focusable(name: &str) -> Component {
+        let mut c = Component::new("Button");
+        c.name = name.into();
+        c.props.set("wants_focus", Value::Bool(true));
+        c
+    }
+
+    /// 0x793e10: Tab walks the `wants_focus` components in tree order,
+    /// passing over hidden or inactive ones, and wraps.
+    #[test]
+    fn tab_moves_the_focus_in_tree_order() {
+        let mut root = Component::new("Panel");
+        let mut a = focusable("a");
+        a.children.push(focusable("a1"));
+        let mut b = focusable("b");
+        b.props.set("visible", Value::Bool(false));
+        let mut c = focusable("c");
+        c.props.set("active", Value::Bool(false));
+        root.children = vec![a, b, c, focusable("d")];
+        let mut w = Window { name: "W".into(), path: String::new(), root, report: BuildReport::default(), input: InputState::default() };
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            assert!(w.focus_next());
+            order.push(w.input.focus.clone().unwrap());
+        }
+        assert_eq!(order, vec![vec![0], vec![0, 0], vec![3], vec![0]]);
+    }
+}
+
+#[cfg(test)]
+mod scroll_bar_tests {
+    use super::*;
+
+    fn geom(size: i32) -> ScrollBarGeom {
+        let track = Rect { x: 0, y: 20, w: 20, h: 100 };
+        ScrollBarGeom {
+            bar: Rect { x: 0, y: 0, w: 20, h: 140 },
+            dec: Rect { x: 0, y: 0, w: 20, h: 20 },
+            inc: Rect { x: 0, y: 120, w: 20, h: 20 },
+            track,
+            slider: Rect { x: 0, y: 20, w: 20, h: 20 },
+            size,
+            ratio: (track.h - 20) as f32 / size as f32,
+            step: 5,
+            textures: Default::default(),
+        }
+    }
+
+    /// 0x7e0120: one step of max(step_size, size × step_size / 100),
+    /// clamped to 0..size by 0x7dfb20.
+    #[test]
+    fn a_step_is_the_larger_of_step_size_and_a_share_of_size() {
+        assert_eq!(geom(40).step_from(0, 1), 5);
+        assert_eq!(geom(400).step_from(0, 1), 20);
+        assert_eq!(geom(400).step_from(390, 1), 400);
+        assert_eq!(geom(400).step_from(10, -1), 0);
+        assert_eq!(geom(400).step_from(10, 0), 10);
+    }
+
+    /// The slider's top maps back through the track's ratio (+0x1880).
+    #[test]
+    fn the_slider_position_maps_through_the_track() {
+        let g = geom(160);
+        assert_eq!(g.pos_at(20), 0);
+        assert_eq!(g.pos_at(60), 80);
+        assert_eq!(g.pos_at(500), 160);
+        assert_eq!(g.pos_at(-5), 0);
     }
 }

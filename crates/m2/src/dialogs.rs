@@ -76,7 +76,7 @@ pub struct Dialog {
     pub sel: Option<usize>,
     scroll: usize,
     /// The save name being typed (SAVE_GAME's `new_save_name`).
-    pub edit: String,
+    pub edit: m2_ui::edit::EditLine,
     msg: Option<(Window, Confirm)>,
     /// A picture over a component: (component, vfs path).
     image: Option<(String, String)>,
@@ -145,7 +145,7 @@ impl Dialog {
             progress: None,
             sel: None,
             scroll: 0,
-            edit: String::new(),
+            edit: Default::default(),
             msg: None,
             image: None,
             last_click: None,
@@ -239,8 +239,10 @@ impl Dialog {
                 set(&mut self.win, "but_delete", "active", Value::Bool(s.is_some()));
                 set(&mut self.win, "but_load", "active", Value::Bool(s.is_some()));
                 if matches!(self.kind, Kind::Save) {
-                    caption(&mut self.win, "new_save_name", &self.edit);
-                    set(&mut self.win, "new_save_name", "text", Value::Str(self.edit.clone()));
+                    // The port types into the box without a click [I].
+                    if let Some(e) = self.win.root.find_mut("new_save_name") {
+                        self.edit.show(e, true);
+                    }
                 }
             }
             Kind::Campaigns => {
@@ -389,11 +391,13 @@ impl Dialog {
         }
         for ch in text.chars() {
             match ch {
-                '\u{8}' => {
-                    self.edit.pop();
-                }
                 '\r' | '\n' => return self.save_clicked(gui, vfs),
-                c if !c.is_control() && self.edit.chars().count() < 60 && c != '"' && !"\\/:*?<>|".contains(c) => self.edit.push(c),
+                // `max_text_length` of the name box (64 in SAVE_GAME,
+                // 0x7cf0f0) [O]; the file-name characters are kept out [I].
+                c if c != '"' && !"\\/:*?<>|".contains(c) => {
+                    let max = self.win.root.find("new_save_name").map_or(64, m2_ui::edit::max_text_length);
+                    self.edit.key(m2_ui::edit::EditKey::from_char(c), max);
+                }
                 _ => {}
             }
         }
@@ -403,6 +407,10 @@ impl Dialog {
 
     /// The mouse wheel scrolls the list a row per notch.
     pub fn wheel(&mut self, gui: &mut Gui, vfs: &Vfs, notches: i32) {
+        // A ScrollText under the mouse takes the wheel (0x7e0330).
+        if gui.wheel_scroll_hovered(vfs, &mut self.win, notches) {
+            return;
+        }
         if let Some(o) = &mut self.options {
             o.wheel(&mut self.win, gui, vfs, notches);
             self.win.layout(self.size.0, self.size.1);
@@ -423,14 +431,14 @@ impl Dialog {
         if self.kind == Kind::Save {
             // LoadDlgItemSelectedAction: the row's name goes into the name box [I].
             if let Some(s) = self.saves.get(i) {
-                self.edit = s.info.name.clone();
+                self.edit = m2_ui::edit::EditLine::new(s.info.name.clone());
             }
         }
         self.refresh(gui, vfs);
     }
 
     fn save_clicked(&mut self, gui: &mut Gui, vfs: &Vfs) -> Act {
-        let name = self.edit.trim().to_owned();
+        let name = self.edit.text.trim().to_owned();
         if name.is_empty() {
             return Act::None;
         }
@@ -493,6 +501,9 @@ impl Dialog {
             return (evs, Act::None);
         }
         let evs = self.win.handle(input);
+        if gui.scroll_bar_input(vfs, &mut self.win, input) {
+            return (evs, Act::None);
+        }
         if let Some(o) = &mut self.options {
             let a = o.input(&mut self.win, gui, vfs, input, &evs);
             self.win.layout(self.size.0, self.size.1);
