@@ -187,6 +187,11 @@ other windows.
     BuildingUserAction (0x464270) and ApplyUserAction, as the Kingdom Bot's
     placer callback 0x4a0b30 does, without the bot: for example a trade post
     on a `place_tradepost` marker, to record build, destroy and respawn.
+    The seller is the player's castle, as BuildInZoneAction (0x602120)
+    does; a building the castle's list hides (a trade post before its
+    `market_1` prerequisite) fails with ECommodityNotFound.
+    `places [PREFIX]` lists the entities whose name starts with PREFIX
+    (default `place_`) and their positions.
   * `exec.js` `kaifix` hooks the Kingdom Bot's special-site branch
     (0x673e00 at 0x67400b, just before the `CALL EAX` at 0x674016) to fill its placer callback as the normal branch
     does (0x4a0af0), so `m2KingdomAI 1` then builds trade posts and temples

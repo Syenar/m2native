@@ -580,8 +580,18 @@ the last probe passed, so steps made by unprobed code after a probed
 function returned were put on that function (render 0x100134f0's 16,871
 below). It now probes module functions at entry and exit and gembase's
 xRnd exports with their caller, and charges steps made outside any probed
-function to `other`; the module counts below are from the old script and
-must be recorded again before they are trusted. `M2_RNG_LOG=1 m2 --headless --siege
+function to `other`; the module counts in the table below are from the old
+script. Round G recording (single_03, pid 34128, boxes closed, 221 game
+seconds, `roundG-rng-single_03-34128`, not committed) [R]: 267,480 steps;
+by level start (t < 1 s) `other` 43,664, scene 0x100ffb10 37,664, the
+grass clearing 0x545cbc 14,066, scene 0x10013300 639, render 0x100134f0
+215 and 0x10014db0 205 (the same as record_loaddraws.js), PassageCost
+0x100ef890 52. Over the whole run: 0x4b63fe 73,884 and 0x4b68c5 73,500,
+`other` 43,760, scene 0x100ffb10 37,672, 0x545cbc 14,205, 0x54302e /
+0x54305a / 0x54308b 5,370 each, PassageCost 4,445, the place finder
+0x685750 1,932, scene 0x10013300 828. `other` (steps outside every probed
+exe site and module function, none through gembase's one xRnd export) is
+almost all at load and is still to be split. `M2_RNG_LOG=1 m2 --headless --siege
 DIR` prints the port's draws by source line (`m2_sim::num::draw_sites`).
 Recording `rng-single_03-54328-rng.jsonl` (not committed).
 

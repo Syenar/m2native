@@ -880,6 +880,15 @@ impl MissionWorld for Adapter<'_> {
         (self.w.now() as f64 / (LONG_DAY as f64 * 1000.0)) as i64
     }
 
+    /// The days counter's deadline (0x677a90 sends 0x6ad085 there), or a
+    /// day from now while it restarts.
+    fn next_day_ms(&self, now: i64) -> i64 {
+        match self.w.days.deadline {
+            0 => now + (LONG_DAY as f64 * 1000.0) as i64,
+            d => d.max(now),
+        }
+    }
+
     /// `entity/css/NAME.def`: `{css <commands>}`; its camera keys go to the
     /// screen and the cut-scene mode lasts as long as they do.
     fn css_commands(&mut self, name: &str) -> Option<Vec<m2_game::mission::Cmd>> {

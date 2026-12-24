@@ -2233,11 +2233,35 @@ fn install_sim_speed_single_03() {
     eprintln!("SPEED {n} quants in {s:.2} s: {:.0} quants/s", n as f64 / s);
 }
 
+/// single_01 with the opening box closed late. mission_start waits on the
+/// box, then `delay_days 1` and `delay_days 2` before the ogre's
+/// Waypoint. SC_DaysDelay (0x6eb5f0) starts its own days counter when it is
+/// reached (vt+0x10 = 0x7074a0: on, current 0) and the counter adds one on
+/// each new-day event 0x6ad085 (0x707460), so a delay counts day
+/// boundaries, not 45 s spans [O, REA Frida disassembly]. A box closed
+/// before the first boundary (45 s) gives the order at day 3 (135 s), as in
+/// the rendering run, whose OK went in about 38 s (exec.js `okbox` 150
+/// frames of ~65 ms before its 47.7 s clock) [R]; closed at 47 s it comes
+/// a day later.
 #[test]
-fn install_print_permit_markers() {
+fn install_single_01_ogre_order_after_a_late_box() {
     let Some(vfs) = m2_game::install::vfs() else { return };
-    let w = World::load(std::sync::Arc::new(vfs), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
-    for (c, r) in &w.permits {
-        eprintln!("MARKER {:.2} {:.2} r {:.2}", c.x, c.y, r);
+    let vfs = Arc::new(vfs);
+    for (close_at, from, to) in [(38_000, 134_000, 137_000), (47_000, 179_000, 182_500)] {
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        let mut ordered = None;
+        for _ in 0..(200 * 1000 / TICK_MS) {
+            w.quant(TICK_MS);
+            if w.now() >= close_at {
+                while w.mission.close_message() {}
+            }
+            let ogre = w.ents.values().find(|e| e.alive && e.tags.iter().any(|t| t.eq_ignore_ascii_case("first_ogre")));
+            if ordered.is_none() && ogre.is_some_and(|o| o.unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::WaypointBold)) {
+                ordered = Some(w.now());
+                break;
+            }
+        }
+        eprintln!("box closed at {close_at} ms: ogre ordered at {ordered:?} ms");
+        assert!(ordered.is_some_and(|t| (from..=to).contains(&t)), "box at {close_at}: order at {ordered:?}");
     }
 }

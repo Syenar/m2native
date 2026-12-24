@@ -45,6 +45,12 @@ pub trait MissionWorld {
     fn day_seconds(&self) -> f64;
     /// The current game day (for `Counter {type days}`).
     fn day(&self) -> i64;
+    /// Game time (ms) of the next new-day event (0x6ad085) after `now`.
+    /// By default the next multiple of the day length.
+    fn next_day_ms(&self, now: i64) -> i64 {
+        let day = (self.day_seconds() * 1000.0) as i64;
+        (now.div_euclid(day.max(1)) + 1) * day.max(1)
+    }
     /// Is this kingdom name the local player's (`player`, or its descriptor)?
     fn is_player_kingdom(&self, name: &str) -> bool;
     /// The commands of cut-scene `name` (`entity/css/NAME.def`, its `{css
@@ -405,8 +411,17 @@ impl Mission {
                         return;
                     }
                 }
+                // SC_DaysDelay (0x6eb5f0) starts a days counter of its own
+                // when reached (0x7074a0: on, current 0); the counter adds one
+                // on each new-day event 0x6ad085 (0x707460) and the delay
+                // ends when it reaches `d` [O]. So it waits for `ceil(d)`
+                // new-day events (the next one, then a day length apart
+                // [I: the restart quant is left out]), not `d` whole days: a box closed at 38 s and one closed at once
+                // both give day 3 (135 s) after `delay_days 1` +
+                // `delay_days 2`.
                 Cmd::DelayDays(d) => {
-                    t.wait_until = now + (d * w.day_seconds() * 1000.0).max(0.0) as i64;
+                    let day = (w.day_seconds() * 1000.0) as i64;
+                    t.wait_until = if d <= 0.0 { now } else { w.next_day_ms(now) + (d.ceil() as i64 - 1) * day };
                     if t.wait_until > now {
                         return;
                     }

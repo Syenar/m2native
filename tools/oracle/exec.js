@@ -214,37 +214,62 @@ function special(cmd) {
     return 'kaifix on';
   }
   // `buildat RAW X Y [K]`: put down building RAW at (X, Y) for kingdom K
-  // of the kingdom list (SE_Get(0xacfeec) +0x18; default 0) the way the
-  // Kingdom Bot's placer callback 0x4a0b30 does [O, REA instructions of
+  // of the kingdom list (SE_Get(0xacfeec) +0x18; default the player's,
+  // index +0x24, as the apply 0x636a30 checks) the way the
+  // Kingdom Bot's placer callback 0x4a0b30 and BuildInZoneAction 0x602120
+  // do [O, REA instructions and Frida disassembly of
   // 0x4a0b30 and 0x464270]: BuildingUserAction ctor 0x464270 (thiscall;
-  // xRaw::eId*, Vec3*, the castle entity, whose u16 +0xa8 becomes +4, and
+  // eTag*, Vec3*, the seller (the castle), whose object id u16 +0xa8 becomes +4, and
   // the kingdom's handle from 0x4b16a0), Game::ApplyUserAction (import
-  // 0x87c84c), the eId reference the ctor took dropped again (+8 object
-  // +0x28) and Game::UserAction's dtor (import 0x87c8b4). The eId is found
-  // by name in xRaw::Descs() (import 0x87dc74, std::map<eId, eDesc>; VC8
-  // tree: head at +4, nodes {left, parent, right, value at +0xc}). Use a
-  // place marker's position (the port's map lists them) for a trade post.
+  // 0x87c84c), the tag reference the ctor took dropped again (+8 record
+  // +0x28) and Game::UserAction's dtor (import 0x87c8b4). The first
+  // argument is not an xRaw::eId (a std::string, seen in the game) but an
+  // eTag, one pointer to a record counted at +0x28 (0x4a0b30 passes
+  // item+0x2c), made by eTag(const char*) (gembase 0x10002560) and freed by
+  // ~eTag (0x10002870) [O, Frida in the game]. For a trade post use a
+  // place_tradepost marker's position (`places` lists them).
   if ((m = /^buildat\s+(\S+)\s+(-?[\d.]+)\s+(-?[\d.]+)(?:\s+(\d+))?$/.exec(cmd))) {
-    const descs = new NativeFunction(ptr(0x87dc74).readPointer(), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
-    const cstr = new NativeFunction(ptr(0x87dd5c).readPointer(), 'pointer', ['pointer'], 'thiscall', { exceptions: 'propagate' });
-    const head = descs.add(4).readPointer();
-    let id = null, seen = 0; const stack = [head.add(4).readPointer()];
-    while (stack.length && !id) {
-      const n = stack.pop(); if (n.isNull() || n.equals(head)) continue; seen++;
-      if (cstr(n.add(0xc)).readCString() === m[1]) id = n.add(0xc);
-      stack.push(n.readPointer(), n.add(8).readPointer());
+    let stage = 'tag', seller = null;
+    try {
+      const gb = Process.getModuleByName('gembase.dll').base.sub(0x10000000);
+      const id = Memory.alloc(16);
+      new NativeFunction(gb.add(0x10002560), 'pointer', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(id, Memory.allocUtf8String(m[1]));
+      stage = 'kingdom';
+      const ks = seGet(ptr(0xacfeec)); const ki = m[4] !== undefined ? parseInt(m[4], 10) : ks.add(0x24).readS32(); const k = ks.add(0x18).readPointer().add(4 * ki).readPointer();
+      const h = Memory.alloc(4);
+      new NativeFunction(ptr(0x4b16a0), 'pointer', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(k, h);
+      stage = 'ctor';
+      const pos = Memory.alloc(12); pos.writeFloat(parseFloat(m[2])); pos.add(4).writeFloat(parseFloat(m[3])); pos.add(8).writeFloat(0);
+      // The seller is the castle, as BuildInZoneAction (0x622200) builds a
+      // trade post on its site; the apply 0x636a30 finds it by its object id
+      // (+0xa8, xEntity::Find 0x87df30) and asks its EntitySeller for the
+      // commodity (0x58a9f0; ECommodityNotFound while the castle's list
+      // hides it, e.g. a trade post before its market_1 prerequisite) [O].
+      seller = castle();
+      stage = 'ctor';
+      const act = Memory.alloc(0x40);
+      new NativeFunction(ptr(0x464270), 'pointer', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(act, id, pos, seller, h);
+      stage = 'apply';
+      new NativeFunction(ptr(0x87c84c).readPointer(), 'void', ['pointer'], 'mscdecl', { exceptions: 'propagate' })(act);
+      stage = 'release';
+      const raw = act.add(8).readPointer(); raw.add(0x28).writeS32(raw.add(0x28).readS32() - 1);
+      new NativeFunction(ptr(0x87c8b4).readPointer(), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(act);
+      new NativeFunction(gb.add(0x10002870), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(id);
+      return 'buildat ' + m[1] + ' at ' + m[2] + ',' + m[3] + ' kingdom ' + ki + ' seller ' + nameOf(seller) + ' ' + seller.add(0xa8).readU16() + ' (handle ' + h.readU32() + ')';
+    } catch (e) { return 'buildat failed at ' + stage + (seller ? ' (seller ' + nameOf(seller) + ')' : '') + ': ' + e; }
+  }
+  // `places [PREFIX]`: every entity whose name starts with PREFIX
+  // (default place_) and its position, by xEntity::Find (import 0x87df30)
+  // over every u16 object id.
+  if ((m = /^places(?:\s+(\S+))?$/.exec(cmd))) {
+    const find = new NativeFunction(ptr(0x87df30).readPointer(), 'pointer', ['pointer'], 'mscdecl', { exceptions: 'propagate' });
+    const oid = Memory.alloc(4); const r = [];
+    for (let i = 1; i < 0xffff; i++) {
+      oid.writeU16(i); const e = find(oid); if (e.isNull()) continue;
+      const nm = nameOf(e) || ''; if (nm.indexOf(m[1] || 'place_') !== 0) continue;
+      r.push(nm + ' ' + i + ' ' + [e.add(0x54).readFloat().toFixed(2), e.add(0x58).readFloat().toFixed(2)].join(','));
     }
-    if (!id) return 'buildat: no raw ' + m[1] + ' among ' + seen;
-    const ks = seGet(ptr(0xacfeec)); const k = ks.add(0x18).readPointer().add(4 * parseInt(m[4] || '0', 10)).readPointer();
-    const h = Memory.alloc(4);
-    new NativeFunction(ptr(0x4b16a0), 'pointer', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(k, h);
-    const pos = Memory.alloc(12); pos.writeFloat(parseFloat(m[2])); pos.add(4).writeFloat(parseFloat(m[3])); pos.add(8).writeFloat(0);
-    const act = Memory.alloc(0x40); const c = castle();
-    new NativeFunction(ptr(0x464270), 'pointer', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(act, id, pos, c, h);
-    new NativeFunction(ptr(0x87c84c).readPointer(), 'void', ['pointer'], 'mscdecl', { exceptions: 'propagate' })(act);
-    const raw = act.add(8).readPointer(); raw.add(0x28).writeS32(raw.add(0x28).readS32() - 1);
-    new NativeFunction(ptr(0x87c8b4).readPointer(), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(act);
-    return 'buildat ' + m[1] + ' at ' + m[2] + ',' + m[3] + ' kingdom ' + (m[4] || '0') + ' (' + k + ', id ' + act.add(4).readU16() + ', handle ' + h.readU32() + ')';
+    return 'places: ' + r.join('; ');
   }
   // `selcastle`: select the castle (opens its build menu).
   if (cmd === 'selcastle') {
