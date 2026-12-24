@@ -108,6 +108,11 @@ pub enum Body {
 }
 
 /// A fight: the target and the chase.
+/// `Fight::pursue_until` of an unlimited pursuit (AttackEntityStaticParams
+/// +5 = 1: 0x4282d0(1, …) from the crazy hero draw 0x4e64b0, the order
+/// executor 0x4b4e40 and AttackQuest 0x505c90 / 0x505d50) [O].
+pub const UNLIMITED: i64 = i64::MAX;
+
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Fight {
     pub target: Id,
@@ -120,9 +125,12 @@ pub struct Fight {
     pub chase: bool,
     /// PursueTask OnStart 0x507f10: a pursuit ends after
     /// `m2PursueTask_LimitTime` (10 s) unless the AttackEntity static
-    /// params ask for an unlimited one (+5, default 0, ctor 0x4282b0);
-    /// Process 0x5080e0 then returns 0 and AttackEntity Process 0x50c790
-    /// ends with 2 (no `.black_out`) [O]. 0 = not pursuing.
+    /// params ask for an unlimited one (+5, default 0, ctor 0x4282b0;
+    /// 0x50c790 copies +0x18d into PursueStaticParams +0xc); Process
+    /// 0x5080e0 then returns 0 and AttackEntity Process 0x50c790 ends
+    /// with 2, or first waits the attacker's `.black_out` time (0x50d420,
+    /// 0x420760 at +0x180) [O]. 0 = not pursuing, > 0 the deadline,
+    /// [`UNLIMITED`] an unlimited pursuit, < 0 blacked out until -value.
     #[serde(default)]
     pub pursue_until: i64,
 }
@@ -313,7 +321,7 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
             if !(me.has_class("hero") || me.has_class("monster") || u.class == Some(m2_game::tasks::framework::BehaviourClass::HeroMonster)) {
                 return None;
             }
-            let crazy = matches!(params, TaskParams::Attack { a: true, .. });
+            let crazy = matches!(params, TaskParams::Attack { b: true, .. });
             super::ability::attack_target(w, id, crazy).map(Some)
         }
         K::HealEntity => super::ability::heal_target(w, id).map(Some),
@@ -542,9 +550,12 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
         }
         K::AttackEntity => {
             let target = t.target.or_else(|| super::ability::attack_target(w, id, false));
+            // AttackEntityStaticParams +5 (0x4282d0's first argument):
+            // an unlimited pursuit [O].
+            let pursue_until = if matches!(t.params, TaskParams::Attack { a: true, .. }) { UNLIMITED } else { 0 };
             match target {
                 Some(target) => {
-                    t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: false, pursue_until: 0 });
+                    t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: false, pursue_until });
                     t.body = Body::Attack;
                 }
                 None => t.body = Body::Idle,
@@ -797,7 +808,10 @@ fn settle(w: &mut World, id: Id, purpose: Purpose, b: Id) {
 
 /// One fight step: chase into reach, then swing (World::strike).
 ///
-/// `zone`: a zone order's fight (AttackEntityInZone). Its pursuit is lost
+/// `zone`: a zone order's fight (AttackEntityInZone). Its AttackEntity
+/// gets no static params (0x50ac70 calls SetParams 0x50bb80 with none),
+/// so it keeps the ctor's (0x4282b0: +5 = 0) and its pursuit has the
+/// time limit like a plain attack's [O]. Its pursuit is also lost
 /// when the walk to the target fails (PursueTask Process 0x5080e0 returns
 /// the walk sub-task's status, 2 on a failed walk [O]); the fight then
 /// ends Failed for the zone to re-pick.
@@ -806,6 +820,14 @@ fn fight(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
     let Some(t) = w.ents.get(&f.target) else { return Status::Done };
     if !attackable(t) {
         return Status::Done;
+    }
+    // Blacked out after a pursuit ran out of time: wait, then end (the
+    // +0x180 timer, 0x50c790) [O].
+    if f.pursue_until < 0 {
+        if let Some(mut wk) = f.walk.take() {
+            stop_walk(w, id, &mut wk);
+        }
+        return if now >= -f.pursue_until { Status::Done } else { Status::Working };
     }
     let tp = t.pos;
     let t_radius = if t.is_unit() { t.unit.as_ref().map_or(0.5, |u| u.motion.radius) } else { t.def.radius };
@@ -825,12 +847,16 @@ fn fight(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
         return Status::Failed;
     }
     if !swinging && d > reach {
-        if !f.chase {
+        if (!f.chase || zone) && f.pursue_until != UNLIMITED {
             if f.pursue_until == 0 {
                 f.pursue_until = now + (w.task_set.pursue_limit_time * 1000.0) as i64;
             } else if now >= f.pursue_until {
                 if let Some(mut wk) = f.walk.take() {
                     stop_walk(w, id, &mut wk);
+                }
+                if let Some(ms) = w.ents[&id].def.black_out_ms.filter(|ms| *ms > 0) {
+                    f.pursue_until = -(now + ms);
+                    return Status::Working;
                 }
                 return Status::Done;
             }
@@ -862,7 +888,9 @@ fn fight(w: &mut World, id: Id, f: &mut Fight, zone: bool) -> Status {
         }
         return Status::Working;
     }
-    f.pursue_until = 0;
+    if f.pursue_until != UNLIMITED {
+        f.pursue_until = 0;
+    }
     if let Some(mut wk) = f.walk.take() {
         stop_walk(w, id, &mut wk);
         let _ = with_mover(w, id, |mv, _| mv.rotate(p2(tp)));

@@ -130,6 +130,10 @@ pub struct DefData {
     pub grave: bool,
     /// How long a dead unit stays in the world (ms): see [`corpse_ms`].
     pub corpse_ms: i64,
+    /// `{".black_out" {time T}}` (Game::BlackOut, reader 0x50ba30, getter
+    /// 0x50d420), in ms: how long AttackEntity waits after its pursuit ran
+    /// out of time before it ends (0x50c790 → 0x420760) [O].
+    pub black_out_ms: Option<i64>,
     /// The `building` extender's `building_value` (Building+0x24, 0
     /// without one) and the Upgrades slots' values (+0x1c), for the city
     /// value (0x543a90).
@@ -339,6 +343,11 @@ impl Defs {
         self.index.path(&name.to_ascii_lowercase())
     }
 
+    /// A def already loaded.
+    pub fn peek(&self, name: &str) -> Option<Rc<DefData>> {
+        self.cache.get(&name.to_ascii_lowercase()).cloned().flatten()
+    }
+
     pub fn get(&mut self, vfs: &Vfs, name: &str) -> Option<Rc<DefData>> {
         let key = name.to_ascii_lowercase();
         if let Some(d) = self.cache.get(&key) {
@@ -517,6 +526,7 @@ impl Defs {
             parts_builder: def.component("parts_builder").is_some(),
             grave: def.component("grave_extender").is_some(),
             corpse_ms,
+            black_out_ms: def.component(".black_out").and_then(|n| m2_game::sdl::f32_of(n, "time")).map(|t| (t * 1000.0) as i64),
             guard_point: def.component("guard_point").map(|n| {
                 let f = |k: &str| n.child(k).and_then(|c| c.value(0)).and_then(Value::as_f64).map(|v| v as f32);
                 let mut gp = m2_game::tasks::misc::GuardPoint::default();

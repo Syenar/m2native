@@ -355,21 +355,49 @@ reads them as bits only.
 
 ### 7.5 Not read (rebuilt as at a mission start, and printed on load)
 
-Threads standing in a list no template thread of the save stands in
-(`randomizer`), and message-box waits no template thread stands before:
-the frame numbers are the compiled script's node numbers, and a command's
-node count depends on its action's parameter list, not on the properties
-written (mission_start: `Spawn` 9 with 5 or 6 properties, `Set spawn prog`
-5, `Waypoint` 5, `Go safety building` 3, `Message box` 6, `delay` /
-`delay_days` 2) [S: frame differences of the game's mission_start threads],
-because each action is turned into script text by its own generator
-(103 of them in Majesty2.exe, e.g. 0x6eb5a0 writes `{sc_delay_days N}`)
-and that text is compiled by script.dll; the node numbers are the nodes of
-that text [O]. Numbering a list m2 has no thread for needs those
-generators ported (or the generated text recorded with Frida) [U]. Outer
-`delay_days` frame counters are copied from the template [U: 0 in four
-saves, 2 in two later ones]. Rest orders keep no progress. The day timer's
-half-day phase restarts from the read state.
+The day timer's half-day phase restarts from the read state.
+
+### 7.6 Thread numbering, outer counters, rest progress (written by m2)
+
+Threads with no template thread of the save at their command (the
+`randomizer`, message-box waits) are written from the script's atom
+numbers (orignodes.rs) [O, through REA decompile-all of scene.dll and
+script.dll]: scene.dll compiles each trigger in file order into one atom
+collection, its action list (0x100d63b0) and then its condition
+(0x100d6ab0), commented and `{disabled}` triggers too; every atom made
+takes the next collection index (eAtom::eAtom 0x1001a870 → eCollection
+AtomAdd 0x10017ec0), the block first and then each argument value
+(LoadValue 0x10018930). A list counts 3 + its commands, a condition 2 + its
+term (1 when empty). A command counts as its exe class's parameters (one
+pair of vtable slots each in the constructor): `Spawn` (zone / random
+zone) 9, `Set spawn prog` 5, `Waypoint` 5, `Go safety building` 3 (zone
+5), `Fog of war` 3, `Update spawner` 4, `Health lock` 4 (class 5),
+`camera.linked_trajectory` 3 (script 2), `music` 5, `Message box` 6,
+`Change player gold` 3, `Update quest` 3, `css.play` 2, `Lose mission` 2,
+`delay` / `delay_days` 2, `if` / `while` 1 + condition + body; terms
+`Arrival` 4 (tagged) or 3 (player unit), `Building exist` 6, `Annihilation`
+2, `Random` 4, `or` / `and` 1 + their terms, `!` 1 more. Eval frames: the
+root, root + 2, the commands after the current one (last first, "id 0 0 0",
+a delay's frame with a fifth 0), then the current one ("id 0 1 0 state");
+`{data error}` fills the data stack to commands + 2 − frames. Checked: the
+numbers reproduce every frame of the saves' mission_start, 4houses and
+5houses threads [S]; the randomizer's (root 351, commands 354 / 363 / 365
+/ 370 / 380) and 2houses' box (218) are predictions [I] until a game save
+holds them; the round trip test reads them back [R: m2's own writer].
+A command or term with no known count (or a thread inside a nested block)
+is still left out and named in the notes.
+
+Outer `delay_days` counters: DaysScriptCounter (0x707570) Load (0x707420)
+calls Start and then sets the count, and the day event (0x6ad085, handler
+0x707460) raises every started counter, so every pending `delay_days`
+frame of a loaded thread counts the days since the load [O]; m2 writes
+the template's value plus the days played since (0 in four saves, 2 in two
+later ones: loaded and played two days [S]).
+
+Rest orders: CommodityRest (0x442bd0) heals while progress × the resting
+time is below the healing time, so the progress is the elapsed time over
+the resting time [O / I]; a kept rest order is written with the template's
+progress advanced by the time played since the load (below 1).
 
 `skeleton_base` (scene.dll `entity_skeleton_base.cpp`, load 0x100142d0):
 bone poses of skinned entities (`{state id {"bone/position" …}

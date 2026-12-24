@@ -193,31 +193,66 @@ impl World {
         p.buildings.iter().all(built) && p.inventions.iter().all(|i| self.invented(k, i))
     }
 
-    /// 0x486aa0 (from the commodity checks 0x4cf230, 0x440f90, 0x444c50):
-    /// a prerequisite building at level L can still be had. For each one a
-    /// shop sells, the commodity's max upgrade (+0x408) and the mission's
-    /// `upgrades_limitations` `max_up_level` (read only here, through
-    /// 0x539b50; none = no limit) must reach L, or the commodity is hidden
-    /// [O]. Not ported: the commodity's own visibility (vt+0x38), the
-    /// check of buildings no shop sells, and the recursion into the
-    /// prerequisites of level L (0x53c6d0) [I].
+    /// 0x486aa0 (from the commodity checks 0x4cf230, 0x440f90, 0x444c50;
+    /// also slot 0x1c of the prerequisites vtable 0x88aaf0): every
+    /// prerequisite building at level L can still be had [O, assembly]:
+    /// * no shop sells it (0x449730 finds no seller): a building of that
+    ///   kind in the world whose upgrade cap (+0x210, when set; the cap
+    ///   0x53bb40 reads first [I: set from the def's max upgrade]) + 1 is
+    ///   below L makes it unreachable;
+    /// * else, for each commodity selling it (shop order): the commodity
+    ///   must show (vt+0x38 [I: taken as the version, micropayment and
+    ///   reachability checks m2 applies to a building offer]), its max
+    ///   upgrade (+0x408) and the mission's `upgrades_limitations`
+    ///   `max_up_level` (through 0x539b50; none = no limit) must reach L;
+    ///   then, when L > 1 and the building has upgrades, the answer is
+    ///   that of the prerequisites of its upgrade to L (0x53c6d0 with
+    ///   L - 2: false when it has no such upgrade), and the prerequisites
+    ///   after this one are not looked at (the function returns there).
     pub fn prereq_reachable(&self, p: &Prerequisites) -> bool {
-        p.buildings.iter().all(|s| {
+        self.prereq_reachable_at(p, 0)
+    }
+
+    fn prereq_reachable_at(&self, p: &Prerequisites, depth: u32) -> bool {
+        if depth > 8 {
+            return true;
+        }
+        for s in &p.buildings {
             let (name, level) = split_level(s);
             let l = level.unwrap_or(1);
-            let shop_max = self.shops.all(CommodityType::Buildings).filter_map(|(_, c)| match &c.kind {
-                CommodityKind::Building { entity, max_upgrade, .. } if entity.eq_ignore_ascii_case(name) => Some(*max_upgrade),
-                _ => None,
-            });
-            let mut sold = false;
-            for m in shop_max {
-                sold = true;
-                if m.is_some_and(|m| (m as i64) < l) {
+            let sold: Vec<&Commodity> = self
+                .shops
+                .all(CommodityType::Buildings)
+                .filter(|(_, c)| matches!(&c.kind, CommodityKind::Building { entity, .. } if entity.eq_ignore_ascii_case(name)))
+                .map(|(_, c)| c)
+                .collect();
+            if sold.is_empty() {
+                let low = self.ents.values().any(|e| e.kind == Kind::Building && e.def.name.eq_ignore_ascii_case(name) && e.def.upgrades.as_ref().is_some_and(|u| u.max_upgrade >= 0 && (u.max_upgrade as i64) + 1 < l));
+                if low {
                     return false;
                 }
+                continue;
             }
-            !sold || self.script.upgrade_limits.get(&name.to_ascii_lowercase()).is_none_or(|m| *m >= l)
-        })
+            for c in sold {
+                let CommodityKind::Building { max_upgrade, prerequisites, upgrade_prerequisites, .. } = &c.kind else { continue };
+                let shown = self.version_ok(c.version) && micropayment_shown(name) && self.prereq_reachable_at(prerequisites, depth + 1);
+                let limit = self.script.upgrade_limits.get(&name.to_ascii_lowercase()).copied().unwrap_or(i64::MAX);
+                if !shown || max_upgrade.is_some_and(|m| m < l) || limit < l {
+                    return false;
+                }
+                let slots = self.defs.peek(name).and_then(|d| d.upgrades.as_ref().map(|u| u.slots.len() as i64)).unwrap_or(0);
+                if l > 1 && slots > 0 {
+                    // 0x53c6d0: upgrade index L - 2 (the shop's
+                    // `Upgrades prerequsity` entry L - 1).
+                    if l - 2 >= slots {
+                        return false;
+                    }
+                    let up = upgrade_prerequisites.iter().find(|(k, _)| *k == l - 1).map(|(_, p)| p.clone()).unwrap_or_default();
+                    return self.prereq_reachable_at(&up, depth + 1);
+                }
+            }
+        }
+        true
     }
 
     /// 0x43e660 (on the commodity's prerequisites, from 0x4cf230): the
@@ -335,13 +370,12 @@ impl World {
             CommodityKind::Building { entity, max_upgrade, .. } if entity.eq_ignore_ascii_case(&e.def.name) => *max_upgrade,
             _ => None,
         });
-        // The mission's `upgrades_limitations` (`max_up_level`, the level the
-        // building may reach) [I: read like the shop's max upgrade].
+        // The upgrade count (0x53bb40): the entity's cap (+0x210) when set,
+        // else the mission's `upgrades_limitations` `max_up_level` - 1
+        // (0x53cad0, the limit's other reader), else every slot [O].
         let mission_max = self.script.upgrade_limits.get(&e.def.name.to_ascii_lowercase()).copied();
-        let max = (def.slots.len() as i64)
-            .min(if def.max_upgrade >= 0 { def.max_upgrade as i64 } else { i64::MAX })
-            .min(shop_max.map_or(i64::MAX, |m| m - 1))
-            .min(mission_max.map_or(i64::MAX, |m| m - 1));
+        let cap = if def.max_upgrade >= 0 { def.max_upgrade as i64 } else { mission_max.map_or(i64::MAX, |m| m - 1) };
+        let max = (def.slots.len() as i64).min(cap).min(shop_max.map_or(i64::MAX, |m| m - 1));
         let Some(slot) = def.slots.get(cur as usize).filter(|_| cur < max) else { return OfferState::HIDDEN };
         let cost: f32 = slot.cost.iter().filter(|(r, _)| r.eq_ignore_ascii_case("money")).map(|(_, v)| *v).sum();
         let pre = self.shops.all(CommodityType::Buildings).find_map(|(_, c)| match &c.kind {
