@@ -513,8 +513,16 @@ vftable) aims the target (+0x1888) 5 × `wheel_size` past the position,
 down for a backward notch; 0x7e0120 then moves the position one step of
 max(step_size, size × step_size / 100) toward the target and 0x7dfb20,
 which clamps it to 0..size, sets the target to it as well, so a notch is
-one step. The buttons move it by size × step_size / 100 at once
-(0x7dff10); a press on the back panel aims the target at the point
+one step. The bar's four ScrollSubscribers (vftable 0x8d1054, made by
+0x7e0430 for inc 0, dec 1, back 2, slider 3) take the press (slot 3,
+0x7e15f0 → 0x7dfd80), the release (slot 4, 0x7e1610: target = position)
+and the click (slot 5, 0x7e1630 → 0x7dff10). A press on `inc_button` /
+`dec_button` aims the target at `size` / 0, which the next layout turns
+into one step; the click then moves the position by size × step_size /
+100. Holding a button does not repeat: the step sets the target back to
+the position, and neither SCROLLBAR nor Button has a repeat property.
+The buttons are GUI Buttons whose `highlight_texture` is the bar's
+`*_button_highlight_texture` (M2_SCROLL_V_BUTTON_*_P). A press on the back panel aims the target at the point
 (0x7dfd80 kind 2, one step); the slider drag sets it at once (0x7e00b0).
 0x795ae0 puts a text taller than the box at its end; the chats call it
 after adding a line (0x46a6a0, 0x5c13f0), and the card's tab change puts
@@ -523,12 +531,14 @@ Port: `Gui::scroll_text_bar` gives the narrowed width and the bar's
 parts, the draw lays the text in that width and draws the back, buttons
 and slider; `wheel_scroll_text` / `wheel_scroll_hovered` take the steps
 above (the dialogs and the in-game HUD give the wheel to a hovered
-ScrollText first); `scroll_bar_input` takes presses on the buttons and
-track and drags the slider (dialogs, HUD); `scroll_text_to_end` follows
+ScrollText first); `scroll_bar_input` takes presses and clicks on the
+buttons (the highlight under the mouse) and presses on the track, and drags the slider (dialogs, HUD); `scroll_text_to_end` follows
 new chat lines (HUD chat, lobby and fraction chat). [I] the slider's
 offset counts from the track's top, ftol truncates, each notch is its own
 step, a track press steps toward the point under the slider's middle,
-the buttons act on the press (no repeat) and do not highlight.
+slot 3 is the press and slot 5 the click (the Edit's slot 3, 0x7cc230,
+takes the focus), a click needs the release on the same button, and the
+highlight shows whenever the mouse is over the button.
 
 ## Dragging
 
@@ -608,8 +618,7 @@ tallest glyph, which the Font constructor 0x7e1c00 keeps as the largest
 - Component types beyond panels, buttons, labels, text, progress bars,
   sliders and counters are drawn only through their textures and captions.
   The minimap's click: hud.md "Minimap"; there is no 3-D portrait
-  (hud.md); `ScrollText` and its bar: above (the button repeat and
-  highlight are not done). No layout has a separate scroll-bar control.
+  (hud.md); `ScrollText` and its bar: above. No layout has a separate scroll-bar control.
 - Effects (`effect_type`, fade timing): not drawn; no starter found (above).
 - `adjust_bounds` is read but not applied.
 - Keyboard input reaches only the boxes and keys listed above.

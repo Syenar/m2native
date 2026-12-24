@@ -161,4 +161,15 @@ fn an_overflowing_scroll_text_shows_and_drives_its_bar() {
     assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Move { x, y: y + 2000 }));
     assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Up { x, y: y + 2000, button: MouseButton::Left }));
     assert_eq!(win.component(&path).unwrap().props.int("current_slider_pos"), g.size);
+    // The dec button: one step on the press, size x step_size / 100 more
+    // on the click; the highlight texture under the mouse.
+    let (x, y) = (g.dec.x + g.dec.w / 2, g.dec.y + g.dec.h / 2);
+    assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Down { x, y, button: MouseButton::Left }));
+    let after_press = g.step_from(g.size, -1);
+    assert_eq!(win.component(&path).unwrap().props.int("current_slider_pos"), after_press);
+    assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Up { x, y, button: MouseButton::Left }));
+    let after_click = (after_press - g.size * g.step / 100).max(0);
+    assert_eq!(win.component(&path).unwrap().props.int("current_slider_pos"), after_click);
+    assert_eq!(g.highlight[0], "M2_SCROLL_V_BUTTON_TOP_P");
+    assert_eq!(win.input.mouse, Some((x, y)));
 }

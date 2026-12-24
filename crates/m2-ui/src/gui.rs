@@ -112,6 +112,9 @@ pub struct ScrollBarGeom {
     pub step: i32,
     /// dec, inc, back and slider textures.
     pub textures: [String; 4],
+    /// dec and inc `highlight_texture`s (`*_button_highlight_texture`,
+    /// set on the buttons by 0x7e0430).
+    pub highlight: [String; 2],
 }
 
 impl ScrollBarGeom {
@@ -146,6 +149,12 @@ pub struct InputState {
     /// A ScrollText whose bar slider is held, and where in the slider it
     /// was taken (pixels from its top) [I].
     pub bar_drag: Option<(Vec<usize>, i32)>,
+    /// A ScrollText whose `dec_button` (-1) or `inc_button` (1) the left
+    /// button went down on, for the click on release [I].
+    pub bar_press: Option<(Vec<usize>, i32)>,
+    /// The last mouse position [`Gui::scroll_bar_input`] saw, for the bar
+    /// buttons' highlight.
+    pub mouse: Option<(i32, i32)>,
     /// The screen size of the last [`Window::layout`], to lay out again after
     /// a drag moved a panel.
     pub size: (i32, i32),
@@ -781,7 +790,7 @@ impl Gui {
         }
         if kind == "SCROLLTEXT" {
             if let (_, Some(g)) = self.scroll_text_bar(vfs, c) {
-                self.draw_scroll_bar(vfs, &g, clip, list);
+                self.draw_scroll_bar(vfs, &g, win.input.mouse, clip, list);
             }
         }
         let inner = if c.props.bool("clip") { clip.intersect(&c.client) } else { clip };
@@ -1045,6 +1054,7 @@ impl Gui {
         }
         let tex = |n: &str| d.str(n).trim().to_owned();
         let (inc, dec, back, slider) = (tex("inc_button_texture"), tex("dec_button_texture"), tex("back_texture"), tex("slider_texture"));
+        let highlight = [tex("dec_button_highlight_texture"), tex("inc_button_highlight_texture")];
         let (btw, bth) = self.unit_size(vfs, &inc).unwrap_or((bw, bw));
         let (sw, sh) = self.unit_size(vfs, &slider).unwrap_or((bw, bw));
         let bar = Rect { x: r.x + r.w - bw, y: r.y, w: bw, h: r.h };
@@ -1063,6 +1073,7 @@ impl Gui {
             ratio,
             step: d.get("step_size").map_or(5, Value::as_int),
             textures: [dec, inc, back, slider],
+            highlight,
         };
         (narrowed, Some(g))
     }
@@ -1083,8 +1094,13 @@ impl Gui {
         }
     }
 
-    fn draw_scroll_bar(&mut self, vfs: &Vfs, g: &ScrollBarGeom, clip: Rect, list: &mut DrawList) {
+    /// The bar's parts; a button under the mouse shows its
+    /// `highlight_texture` (the Button look, as [`Window::button_state`]).
+    fn draw_scroll_bar(&mut self, vfs: &Vfs, g: &ScrollBarGeom, mouse: Option<(i32, i32)>, clip: Rect, list: &mut DrawList) {
         let [dec, inc, back, slider] = &g.textures;
+        let over = |r: Rect, i: usize| !g.highlight[i].is_empty() && mouse.is_some_and(|(x, y)| r.contains(x, y));
+        let dec = if over(g.dec, 0) { &g.highlight[0] } else { dec };
+        let inc = if over(g.inc, 1) { &g.highlight[1] } else { inc };
         for (t, r) in [(back, g.track), (dec, g.dec), (inc, g.inc), (slider, g.slider)] {
             if !t.is_empty() {
                 self.draw_texture(vfs, t, r, 0xFFFF_FFFF, clip, list);
@@ -1164,15 +1180,38 @@ impl Gui {
     }
 
     /// The mouse on a ScrollText's bar; true when the bar took the event.
-    /// A press on `dec_button` / `inc_button` moves the position by
-    /// size × step_size / 100 at once (0x7dff10: 1 = back, 0 = on); a
-    /// press on the back panel aims the target at the pressed point and
-    /// the next layout takes one step there (0x7dfd80 kind 2, then
+    /// The bar's ScrollSubscribers (vftable 0x8d1054, made by 0x7e0430 for
+    /// inc 0, dec 1, back 2, slider 3) take the press (slot 3, 0x7e15f0 →
+    /// 0x7dfd80), the release (slot 4, 0x7e1610: target = position) and
+    /// the click (slot 5, 0x7e1630 → 0x7dff10) [O]. A press on
+    /// `inc_button` / `dec_button` aims the target at `size` / 0, so the
+    /// next layout (0x7e0120) takes one step that way, then 0x7dfb20 sets
+    /// the target to the position: holding a button does not repeat, and
+    /// SCROLLBAR and Button have no repeat property [O]. The click then
+    /// moves the position by size × step_size / 100 (0x7dff10: 0 = on,
+    /// 1 = back) [O]; [I] slot 3 is the press and slot 5 the click (the
+    /// Edit's slot 3, 0x7cc230, takes the focus), and the click needs the
+    /// release on the same button. A press on the back panel aims the
+    /// target at the pressed point and the next layout takes one step there (0x7dfd80 kind 2, then
     /// 0x7e0120); the slider follows the mouse while held, at once
     /// (0x7e00b0 kind 3 sets position and target). [I] the pressed
     /// point is converted with the track's ratio, keeping where the
-    /// slider was taken, and the buttons act on the press, not on repeat.
+    /// slider was taken.
     pub fn scroll_bar_input(&mut self, vfs: &Vfs, win: &mut Window, input: Input) -> bool {
+        let (Input::Move { x, y } | Input::Down { x, y, .. } | Input::Up { x, y, .. }) = input;
+        win.input.mouse = Some((x, y));
+        if let Input::Up { button: MouseButton::Left, .. } = input {
+            if let Some((path, dir)) = win.input.bar_press.take() {
+                let Some(c) = win.component(&path) else { return true };
+                let (_, Some(g)) = self.scroll_text_bar(vfs, c) else { return true };
+                let on = if dir < 0 { g.dec } else { g.inc };
+                if on.contains(x, y) {
+                    let pos = c.props.int("current_slider_pos");
+                    self.set_slider(win, &path, (pos + dir * (g.size * g.step / 100)).clamp(0, g.size));
+                }
+                return true;
+            }
+        }
         match input {
             Input::Down { x, y, button: MouseButton::Left } => {
                 let Some(path) = self.scroll_text_at(win, x, y) else { return false };
@@ -1182,11 +1221,10 @@ impl Gui {
                     return false;
                 }
                 let pos = c.props.int("current_slider_pos");
-                let page = g.size * g.step / 100;
-                if g.dec.contains(x, y) {
-                    self.set_slider(win, &path, (pos - page).clamp(0, g.size));
-                } else if g.inc.contains(x, y) {
-                    self.set_slider(win, &path, (pos + page).clamp(0, g.size));
+                if g.dec.contains(x, y) || g.inc.contains(x, y) {
+                    let dir = if g.dec.contains(x, y) { -1 } else { 1 };
+                    self.set_slider(win, &path, g.step_from(pos, dir));
+                    win.input.bar_press = Some((path, dir));
                 } else if g.slider.contains(x, y) {
                     win.input.bar_drag = Some((path, y - g.slider.y));
                 } else if g.track.contains(x, y) {
@@ -1565,6 +1603,7 @@ mod scroll_bar_tests {
             ratio: (track.h - 20) as f32 / size as f32,
             step: 5,
             textures: Default::default(),
+            highlight: Default::default(),
         }
     }
 
