@@ -707,6 +707,50 @@ impl Network {
     /// build the BSP and make a node for every leaf.
     fn build_block(&mut self, bx: usize, by: usize, rng: &mut Lcg) {
         let bi = self.block_index(bx, by);
+        let mut g = self.block_segments(bx, by);
+        let n = g.len();
+        let mut tree = Vec::new();
+        build_bsp(&mut tree, &mut g, 0, n, rng);
+        self.place_tree(bx, by, bi, tree);
+    }
+
+    /// The BSP draws of block (bx, by) only, as [`Self::build_block`] makes
+    /// them, without keeping the tree (for a network searched by nobody).
+    pub fn block_draws(&self, bx: usize, by: usize, rng: &mut Lcg) {
+        let mut g = self.block_segments(bx, by);
+        let n = g.len();
+        build_bsp(&mut Vec::new(), &mut g, 0, n, rng);
+    }
+
+    /// [`Self::build`]'s draws only.
+    pub fn build_draws(&self, rng: &mut Lcg) {
+        for y in 0..self.ny {
+            for x in 0..self.nx {
+                self.block_draws(x, y, rng);
+            }
+        }
+    }
+
+    /// [`Self::apply_pending`]'s draws only (the queue merged and emptied as
+    /// there).
+    pub fn apply_pending_draws(&mut self, rng: &mut Lcg) {
+        if self.pending.is_empty() {
+            return;
+        }
+        self.merge_pending();
+        for r in std::mem::take(&mut self.pending) {
+            for y in r[1]..=r[3] {
+                for x in r[0]..=r[2] {
+                    self.block_draws(x as usize, y as usize, rng);
+                }
+            }
+        }
+    }
+
+    /// The block's edges, cut by its geometry obstacles (first half of
+    /// 0x100f8bc0).
+    fn block_segments(&self, bx: usize, by: usize) -> Vec<Seg> {
+        let bi = self.block_index(bx, by);
         let mut g = self.blocks[bi].edges.clone();
         for k in 0..self.blocks[bi].obstacles.len() {
             let oi = self.blocks[bi].obstacles[k];
@@ -742,9 +786,11 @@ impl Network {
                 i = i.wrapping_add(1);
             }
         }
-        let n = g.len();
-        let mut tree = Vec::new();
-        build_bsp(&mut tree, &mut g, 0, n, rng);
+        g
+    }
+
+    /// Second half of 0x100f8bc0: a node for every leaf of `tree`.
+    fn place_tree(&mut self, bx: usize, by: usize, bi: usize, mut tree: Vec<TreeNode>) {
         for t in 0..tree.len() {
             for side in 0..2 {
                 let child = if side == 0 { tree[t].neg } else { tree[t].pos };

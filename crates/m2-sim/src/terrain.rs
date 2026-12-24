@@ -104,6 +104,12 @@ pub struct Field {
 }
 
 impl Field {
+    /// The cost walks' view of the field (`m2_sim::cost`): the cells' class
+    /// and slope words.
+    pub fn cost_grid(&self) -> crate::cost::CostGrid {
+        crate::cost::CostGrid { spacing: self.cell, off: self.off, w: self.w as i32, h: self.h as i32, cells: self.cells.iter().map(|c| c.bits).collect() }
+    }
+
     pub fn cell(&self, x: usize, y: usize) -> Cell {
         self.cells[y * self.w + x]
     }

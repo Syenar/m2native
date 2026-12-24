@@ -1447,7 +1447,7 @@ fn raise(w: &mut World, raw: &str, p: V2, k: usize) -> Id {
 /// 7.5 s after opening. Save and load mid-way continue identically.
 #[test]
 fn install_hero_opens_a_chest() {
-    let Some(mut w) = single_01(21) else { return };
+    let Some(mut w) = single_01(24) else { return };
     w.quant(TICK_MS);
     let k = w.player.unwrap();
     quiet(&mut w);
@@ -2103,13 +2103,23 @@ fn install_greater_werewolf_summons_wolves() {
     let Some(ww) = w.spawn_unit_at("beast_greater_werewolf", near_spot(&w, V2::new(p.x + 60.0, p.y + 60.0), 3.0), None, None) else { panic!("spawn") };
     assert!(w.ents[&ww].def.actions.iter().any(|a| a.name == "greater_werewolf_summon"));
     assert_eq!(super::ability::buff_target(&w, ww), Some(ww), "itself, the only fellow with a usable buff");
+    let i = w.ents[&ww].def.actions.iter().position(|a| a.name == "greater_werewolf_summon").unwrap();
+    let cd = (w.ents[&ww].def.actions[i].cool_down as f64 * 1000.0) as i64;
     let mut most = 0;
+    let mut stamped = 0;
     for _ in 0..(90_000 / TICK_MS) {
         w.quant(TICK_MS);
         let n = w.ents.get(&ww).map_or(0, |e| e.fighter.pets.iter().filter(|p| w.ents.get(p).is_some_and(|e| e.alive)).count());
+        if n > most {
+            // The cooldown runs from the summon (Execute 0x4a3820 stamps
+            // +0x2c at its end) [O]; [R] run 24064: stamp = summon + 30000.
+            let left = w.ents[&ww].fighter.ready[i] - w.now();
+            assert!((cd - 2 * TICK_MS as i64..=cd).contains(&left), "cooldown {left} ms left at the summon, want {cd}");
+            stamped += 1;
+        }
         most = most.max(n);
     }
-    assert!(most >= 1, "no wolf summoned");
+    assert!(most >= 1 && stamped >= 1, "no wolf summoned");
     assert!(most <= 4, "the cap is 4");
 }
 
@@ -2160,4 +2170,65 @@ fn install_tutorial_lair_is_reached_once_the_rubble_is_cleared() {
     let mut rng = Lcg::new(1);
     w.nav.apply(&mut rng);
     assert!(reach(&w), "no path to the lair after the rubble is cleared");
+}
+
+/// The level-load synced draws of single_03 against the game's (missions.md
+/// §8.2, rng-single_03-54328): grass clearing 14,066, the networks' BSP
+/// 64,768. The port makes 14,037 and 61,192.
+#[test]
+fn install_load_draws_single_03() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let w = World::load(std::sync::Arc::new(vfs), "map/single_missions/single_03", 0.0, 1).unwrap();
+    eprintln!("load draws {} grass grid {:?}", w.rng.counter, w.grass);
+    assert!((74_000..=79_000).contains(&w.rng.counter));
+}
+
+
+/// The play draws of single_03 by port source line over 221 game seconds
+/// (compare missions.md §8.2: PassageCost 5,122 in the game).
+#[test]
+fn install_play_draws_single_03() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = std::sync::Arc::new(vfs);
+    let dir = "map/single_missions/single_03";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 1).unwrap();
+    m2_sim::num::draw_sites::enable(true);
+    let c0 = w.rng.counter;
+    while w.now() < 221_000 {
+        if w.mission.messages_open() > 0 || !w.script.boxes.is_empty() {
+            w.command(&crate::world::Command::CloseMessage);
+        }
+        w.quant(TICK_MS);
+    }
+    m2_sim::num::draw_sites::enable(false);
+    let mut sites = m2_sim::num::draw_sites::take();
+    sites.sort_by(|a, b| b.1.cmp(&a.1));
+    let passage: u64 = sites.iter().filter(|(k, _)| k.contains("cost.rs")).map(|s| s.1).sum();
+    eprintln!("play draws {} (synced {}), passage {passage}", sites.iter().map(|s| s.1).sum::<u64>(), w.rng.counter - c0);
+    for (k, n) in sites.iter().take(20) {
+        eprintln!("  {n:>8} {k}");
+    }
+    assert!(passage > 0);
+}
+
+/// Wall time of 221 game seconds of single_03 (sim speed check).
+#[test]
+fn install_sim_speed_single_03() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = std::sync::Arc::new(vfs);
+    let dir = "map/single_missions/single_03";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 1).unwrap();
+    let t = std::time::Instant::now();
+    let mut n = 0u64;
+    while w.now() < 221_000 {
+        if w.mission.messages_open() > 0 || !w.script.boxes.is_empty() {
+            w.command(&crate::world::Command::CloseMessage);
+        }
+        w.quant(TICK_MS);
+        n += 1;
+    }
+    let s = t.elapsed().as_secs_f64();
+    eprintln!("SPEED {n} quants in {s:.2} s: {:.0} quants/s", n as f64 / s);
 }

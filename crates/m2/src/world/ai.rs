@@ -177,6 +177,7 @@ pub fn label(kind: TaskKind) -> &'static str {
 /// The unit's mover: path handles on the world's network.
 pub struct WMover<'a> {
     nav: &'a Nav,
+    pass: super::nav::Passage<'a>,
     hm: &'a m2_terrain::Heightmap,
     water: f32,
     m: &'a mut Motion,
@@ -189,7 +190,7 @@ impl Mover for WMover<'_> {
         let dest = V2::new(point.0, point.1);
         let r = self.nav.rect;
         let ok = dest.x > r[0] && dest.y > r[1] && dest.x < r[2] && dest.y < r[3] && self.hm.ground(dest.x, dest.y) > self.water - 0.25;
-        self.m.walk(self.nav, self.pos, self.fwd, dest, distance, ok)
+        self.m.walk(self.nav, self.pos, self.fwd, dest, distance, ok, Some(&mut self.pass))
     }
     fn rotate(&mut self, point: P2) -> MoveHandle {
         self.m.rotate(V2::new(point.0, point.1))
@@ -204,11 +205,12 @@ impl Mover for WMover<'_> {
 
 /// Run `f` with the unit's mover and the task generator.
 pub(super) fn with_mover<R>(w: &mut World, id: Id, f: impl FnOnce(&mut WMover<'_>, &mut Lcg) -> R) -> Option<R> {
-    let World { nav, ents, heightmap, water, task_rng, .. } = w;
+    let World { nav, ents, heightmap, water, task_rng, rng, cost_grid, nav_profile, .. } = w;
     let e = ents.get_mut(&id)?;
     let (pos, fwd) = (e.pos, e.fwd);
     let m = &mut e.unit.as_mut()?.motion;
-    let mut mv = WMover { nav, hm: heightmap, water: *water, m, pos, fwd };
+    let pass = super::nav::Passage { grid: cost_grid, tabs: super::nav::Passage::tables(nav_profile), rng };
+    let mut mv = WMover { nav, pass, hm: heightmap, water: *water, m, pos, fwd };
     Some(f(&mut mv, task_rng))
 }
 
