@@ -232,6 +232,23 @@ pub struct Component {
     /// Original left/top/width/height kept while an alignment overrides
     /// them, put back when the alignment becomes `AL_NONE` (0x7be280).
     saved: [Option<i32>; 4],
+    /// Show/hide effect state, kept by the draw (`Gui::draw`).
+    pub fx: std::cell::Cell<Fx>,
+}
+
+/// A component's show/hide effect (StartEffect 0x7bc590, started by the
+/// property refresh 0x7bd220 when `visible` changes on a component with
+/// `effect_enabled`): the visibility last drawn and the running fade.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Fx {
+    /// `visible` at the last draw (None before the first).
+    pub seen: Option<bool>,
+    /// A fade runs: from `start` (Gui clock, ms) for `len` ms, in when
+    /// `showing`, out otherwise.
+    pub active: bool,
+    pub showing: bool,
+    pub start: f64,
+    pub len: f64,
 }
 
 /// Problems met while building components.
@@ -260,6 +277,7 @@ impl Component {
             regions: Vec::new(),
             clamped: false,
             saved: [None; 4],
+            fx: std::cell::Cell::new(Fx::default()),
         }
     }
 

@@ -472,8 +472,16 @@ So effects do run whenever such a component is shown or hidden. Game code
 also writes `effect_enabled` on list rows (0x5c3b10, 0x5c9280, 0x604390,
 …). StartEffect 0x7bc590 stores `effect_time` × 0.001 s as the length
 (+0x5ff), the hide-after flag (+0x1815), resets the elapsed time and, for
-FADE, starts the children with property 0xa0cd80 set too. The port has no
-effects yet: a shown component appears at once [gap].
+FADE, starts the children with property 0xa0cd80 set too. Port
+(`Gui::effect_alpha`): a component with `effect_enabled` whose `visible`
+changed since the last draw starts a FADE of `effect_time` ms (1000 by
+default); its subtree is drawn with alpha elapsed / time when shown and the
+reverse when hidden, and a hidden one is drawn until the fade ends. The
+clock is the shown frames' time (`Gui::advance`, called by the interactive
+loop); without it (tests, `--shot`) effects complete at once, so shots are
+unchanged. [gap] SCROLL_RIGHT (7 components in the shipped layouts; all others are FADE) shows or hides at once;
+[I] children fade with their parent's alpha rather than starting their own
+effects (0xa0cd80 not identified).
 The screen fades
 (`m2FadeIn` / `m2FadeOut`) are the ScreenFader in cinema.rs.
 
