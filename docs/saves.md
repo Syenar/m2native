@@ -322,7 +322,7 @@ reads them as bits only.
 | --- | --- | --- |
 | `mission.sav` = a `.mi` with the save's entities, kingdoms, treasuries, diplomacy, tags, zones | `World::load_docs` with `map.sav` | [S] |
 | `{"quant_control" {quant N}}` (+0x40, game ms; also sets the global quant) | `clock.time_ms` | [R `ev_494ab1d0…`; S] |
-| `quant_control {speed}` | not set; noted | [R `ev_494ab1d0…`] |
+| `quant_control {speed}` (scene.dll Store 0x100c9ce0 writes the top of the speed stack, Load 0x100ca1a0 `BeginSpeed(S, 20)`) | `Command::Speed` | [R `ev_494ab1d0…`, scene decompile-all] |
 | `days_counter {timer F}`: eQuantTimer, seconds left, negative = not armed; load `deadline = now - round(F * -1000)` (gembase 0x1000fbc0, store 0x1000fb80) | `DaysCounter::load` | [R gembase decompile; S: 0 < left ≤ 45 s] |
 | `health {value_new {max} {current}}`: `max` only when not the prototype's, `current` only below `max` (0x56ced0 / 0x56d2e0) | `hp`, `max_hp` | [R exe decompile; S] |
 | `level {maxlevel} {currentlevel} {currentexperience}` (0x56a9e0; `currentlevel` → +0x1c, experience → +0x24) | `fighter.level`, `level` | [R exe decompile; S] |
@@ -339,7 +339,12 @@ reads them as bits only.
 | Save | m2 | Label |
 | --- | --- | --- |
 | `trigger.script_threads {inherited {thread …}}` (script.dll scene writer 0x100d6700, loader 0x100d64e0, eInstance::Load 0x10017a50, eStack load 0x100166a0): a thread's eval frames name the suspending command it waits on — every `delay`, `delay_days` and message box splits its list, a thread at the i-th of S such commands has S−i five-valued frames; the data stack holds a box's title, text, picture, kingdom, a delay's argument, `delay_days`' days counted | `Mission::resume` at that command: a message box is shown again and waited on, `delay_days` keeps its deadline, `delay` restarts | [R decompile; S: 6 of 6 threads of the three saves, 4 of 5 in later game saves] |
-| one thread inside nested `if`/loop frames (`[0, 2, 93, 91, …]`) | not restored, noted | [U] |
+| threads inside nested `if`/loop frames (`[0, 2, 93, 91, …]`): within one action list the number of eval frames plus leading `{data error}` entries stays the same, a later command's frame chain is a prefix of an earlier one's, the deepest frame reads `N 0 1 0 state` (`delay`: seconds waited as a float, `delay_days`: days counted, box: −1) | `Mission::resume` at that command; a `delay` resumes with `d − state` seconds left | [S: mission_start at its 1st, 3rd, 4th suspending commands (21+2, 16+7, 11+12 frames + errors), 5 of 5 threads of a later game save] |
+| `spawner_extender {sp_executor / sp_global_executor NAME CLASS {spawned_entities {smart_cont {entity_id X}…}} {first_execute b}}` (Store 0x688d40; Lair store 0x68b7a0 list and `first_execute`, City store 0x68fac0 list only; timers not saved) | `SpawnerExtender` rebuilt by name, the lists filled, so homes are not filled again after a load | [R `ev_c164ffd7…986b`; S: after 600 ticks from the day-10 save only script bears and AI-hired hunters are new] |
+| `behaviour` (Load 0x4b4550 / Store 0x4b5c20): `is_start` +0x30, `is_force` +0x31, `is_attack_mode` +0x33, `is_safety_mode` +0x34, `is_lock_safety_mode` +0x35, `use_speed_elixir` +0x36, `safety_timer` +0x40 / `updatetimer` +0x44 as seconds from now (0 none), `current_task` +0x1c (name from vt+0x14), `new_strategy` +0x60, `current_strategy` +0x64, `fighter` +0x68, `attack_target` +0x38 | unit flags, timers, strategies, target; the task resumed with its target (`target`/`buildingid`/`entityid` inside it) | [R exe decompile-all; S: names resolve] task names m2 has no task for are noted |
+| `entity_seller {orderindex} {tradeorder NAME TYPE 1 {"callback dda serializing" {"Callback name" RecruitHeroOrderCallback / InventionOrderCallback …}} {Progress} {"Payer ID"} {"Order id"} {"Commodity type"}}` (seller store 0x589600, load 0x589bc0, TradeOrder store 0x44b110); `state.sav production_manager {order SELLER {type "recruit"/"invent"} {started} {seller} {commodity_type} {commodity_id} {purse} {trade_order} {uid}}` (registered 0x8692f0) | recruit orders → the guild's hire list, inventions → `magic.labs` research, with progress | [R exe decompile-all; S] other types (`rest`, BuyRestOrderCallback) kept as template text, noted |
+| `autofog_zones` (store 0x5331e0, layer 4: `{not_opened …}`) | the zones still closed | [R decompile] format beyond single_01 (no zones there) [U] |
+| `musicstorer {playlist NAME {pausemin} {pausemax} {playposi} {songs "" …}}` (song names without `.mp3`) | the playlist started again (`Event::Music` / `Event::Ambient`) | [S] position in the song [U] |
 | items: `m2inventory {allitems}` — Weapon 0x58d380 (`w_base`, `weapon_name`), Armour 0x64ac40 (`type class grade`), HealthPotion 0x650400 / ManaPotion 0x64f620 (`bottle_base {cost}`, `effect`), Elixir 0x64dfb0 (`perk`, `type`), Enchant 0x4f8ff0 (`base_inventory`, `name`, `perk`, `type`), Artefact 0x64ce10 (`name`, `perk`) | `fighter.items` | [R instructions `ev_27b57fd2…eae7`, `ev_1b12ce88…ab6c`, bytes `ev_6cf44bc9…50e`, `ev_5251c314…082d`, `ev_d1515df6…bbe5`; S: item count per unit] |
 | `actionmanager {actions {action {name}}}` | `fighter.active` | [S] |
 | `motivator {current_motive} {source_motives}` | unit motive values | [S] |
@@ -350,19 +355,22 @@ reads them as bits only.
 
 ### 7.5 Not read (rebuilt as at a mission start, and printed on load)
 
-`production_manager` orders, unit tasks and behaviour state (`behaviour
-{current_task}`), `musicstorer`, `autofog_zones`, `skeleton_base`, game
-speed. The day timer's half-day phase and AI tasks restart from the read
-state. The world gets the port's own random seed.
+`skeleton_base`, production orders other than recruiting and inventing,
+task kinds m2 has no task for, threads standing in a list no template
+thread of the save stands in (`randomizer`), message-box waits no
+template thread stands before. The day timer's half-day phase restarts
+from the read state. The world gets the port's own random seed.
 
 ### 7.7 Thumbnail
 
 `sshot.dds`: 256 × 256 DXT1, one level, 32896 bytes, header flags 0x1007,
 pixel format FOURCC `DXT1`, caps 0x1000 [S]; the game grabs the screen
 (Majesty2.exe 0x613740 `tmp_sshot.dds`, 0x6150d0 `/sshot.dds`, 0x66fc00
-`sshot.dds`) [R decompile]. m2 writes the map's `mission_image.dds`
-scaled to 256 × 256 (`m2_origsave::sshot`), not a rendered frame [U: the
-game shows it only in its load list].
+`sshot.dds`) [R decompile]. With a renderer (`m2 --shot OUT.png
+[--orig-load DIR] --orig-save DIR`) m2 writes the rendered scene without
+the interface, its middle square scaled to 256 × 256; headless it writes
+the map's `mission_image.dds` scaled (`m2_origsave::sshot`) [S: the game
+loaded both; it shows the picture only in its load list].
 
 ### 7.8 Writing
 
@@ -383,10 +391,30 @@ rest byte for byte; floats like the game's `%g`):
   purse, items), listed in their home and guild; treasuries, `days_counter`,
   quests `launched`/`state`. Bodies the template shows dying stay as they
   were.
-* `state.sav`: camera, `game_statistic`, `helper/triggers`, and the script
-  threads standing where a thread of the template stood (their text is
-  copied: the game's compiled node numbers are known only from such a
-  thread); others are dropped with a note.
+  Spawner lists (`spawned_entities`: ids alive in m2 or dead in the
+  template) and `first_execute`; `current_task` left out when m2's task is
+  not the one read (the game picks one on its next update); the seller's
+  recruit/invent `tradeorder`s rebuilt (template text kept for an order
+  still running, new ones with `Order id` `<prefix>_<orderindex>`,
+  `orderindex` moved on); `quant_control {speed}` when not 1;
+  `autofog_zones`. Buildings put up in play are written with their parts:
+  the ground stamp (`building {stamp}`, `xform scale` of the `.def`), one
+  entity per `"structure" {place DUMMY NAME}` linked to the building at
+  DUMMY, the scaffolds of the levels built left out and named in `placer
+  {state DUMMY {unlinked}}` [S: the game's level-1 warrior guild: l0/l1
+  scaffolds unlinked, 219 linked parts]. The pieces of a building gone in
+  play go with it: the game stops loading at a piece whose
+  `buildingpiece {ownerbuilding}` is missing ("Building piece …: missing
+  owner building!", BuildingPiece load 0x540880, then ExitProcess(1))
+  [R decompile; S: Frida hook on ExitProcess, oracle run].
+* `state.sav`: camera, `game_statistic`, `helper/triggers`,
+  `production_manager` (orders of the sellers m2 wrote rebuilt, template
+  text reused by `trade_order` id, new ones with a synthesized `uid`), and
+  the script threads: a template thread of the same list at or before the
+  command is cut to that command's frame depth (the node numbers are known
+  only from such a thread), the deepest frame's state and the data stack
+  set from m2's wait; threads with no such template thread are dropped
+  with a note.
 * `info.sav`, `kingdoms.fogmap.tga`, `sshot.dds`.
 
 Live check [S, hidden oracle copies, `tools/oracle/sandbox.js` +
@@ -402,16 +430,31 @@ game play ~1500 frames and quick saves (0x4ac480).
 | the game's own day-7 save (control) | yes | day 7 → 9 | written, read by m2 |
 | m2's write of it, 0 ticks (mission layer byte-identical to the template) | yes | day 7 → 9 | written (2927 entities), read by m2 |
 | m2's write after 600 ticks (30 units added by m2, positions, health, purses changed) | yes | day 8 → 10 | written; the 30 m2 units are in it; read by m2 |
+| m2's write after 2400 ticks of the day-10 save (spawner lists, tasks, orders, a synthesized `mission_start` thread at `delay 240`) | yes (after the piece fix) | day 10 → 12 | written; the thread went on to its next `delay 90`; read by m2 (106 lines equal) |
+| the same with a warrior guild bought by m2 and a rendered thumbnail (`--shot`) | yes | day 10 → 12 | written; the guild kept with its 220 linked parts; read by m2 (104 lines equal) |
+
+Before the piece fix every save written after 2400 ticks (also by the
+round-1 writer) ended the game while loading: a destroyed guild_hunter
+(0xc61) had been left out but its pieces kept [S: crash hook evidence
+`ev_103bb8db…7a162`, loads `ev_3aec9519…e475`, `ev_78a395f5…a6a1`].
 
 A first writer that added `health`/`level` blocks the game had left out
 (prototype defaults) loaded but made the game's next save throw
 `xScene::eManager operation was not completed (scene_manager.cpp, 88)`; the
 writer now leaves out what the load gave.
 
-Not written [U]: unit tasks and behaviour, production orders, threads the
-template has no copy of, buildings put up in play beyond their root entity,
-the game's own spawner objects. Buildings and units the port added get ids
-from the port's counter (0xf8xx in the test); the game kept them.
+Not written [U]: task details beyond leaving out a changed `current_task`,
+threads with no template thread before them in their list, `musicstorer`
+changes, other order types. Buildings and units the port added get ids
+from the port's counter (0xf8xx in the test), building parts ids above
+every id in use; the game kept them.
+
+The game's logs (`Documents\majesty2\M2_Debug.log`, `M2_Error.log`)
+cannot be pointed at the sandbox: `LogManager::GetStdLogFileName`
+(0x4b2bd0) builds the name from `xIo::ProfilePath` once and the log
+object (0x7509e0 → 0x750c30) opens it while the game starts, before Frida
+attaches. `tools/oracle/keeplogs.ps1 -Save DIR` / `-Restore DIR` copy
+them away and back (restore only when no Majesty2.exe runs).
 
 ### 7.9 Tests
 
@@ -428,6 +471,11 @@ from the port's counter (0xf8xx in the test); the game kept them.
   experience, purses, homes, item counts, treasuries, day, clock, triggers
   and the player's statistics equal. Run on the three saves and on the
   game's quick saves of m2-written saves (reverse round trip).
+* `m2` `world::origwrite::thread_tests::threads_made_from_an_earlier_position`
+  (`M2_THREAD_PAIR=A;B`, B a later game save of the same game): every
+  thread of B made from A's earlier thread of the list equals B's but for
+  the deepest state and outer `delay_days` counters [S: 5 pairs, 10
+  threads].
 * `m2tool orig-cat SAVEDIR map|mission|state` prints a layer.
 * `saves::tests::original_saves_listed_read_only`: listing, no delete, not
   a quick-save slot.
