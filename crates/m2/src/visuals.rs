@@ -293,6 +293,8 @@ pub struct Visuals {
     timed: Vec<(FxKey, i64)>,
     /// Lasting item fx per unit: (fx name, bone, key).
     item_fx: HashMap<Id, Vec<(String, String, FxKey)>>,
+    /// The temporary-action fx per building (World::temp_action_fx).
+    temp_fx: HashMap<Id, FxKey>,
     seed: u32,
     /// Effects started on units since the sound last took them: (fx name,
     /// position), for snd_effect.xml (sound::WorldSound::effect_sounds).
@@ -346,6 +348,22 @@ impl Visuals {
                     self.spawn_at(fx, vfs, name, matrix(Vec3::from_array(*at)));
                 }
                 _ => {}
+            }
+        }
+        // A bought temporary action's `FXName` stands at the building while
+        // the action lasts (0x5657f0 / 0x5658b0).
+        self.temp_fx.retain(|b, k| {
+            let keep = w.temp_action_fx(*b).is_some();
+            if !keep {
+                fx.stop(*k);
+            }
+            keep
+        });
+        let ids: Vec<Id> = w.heroes.temp_actions.keys().copied().filter(|b| !self.temp_fx.contains_key(b)).collect();
+        for b in ids {
+            let (Some(name), Some(e)) = (w.temp_action_fx(b), w.ents.get(&b)) else { continue };
+            if let Some(k) = self.spawn_at(fx, vfs, &name, matrix(Vec3::new(e.pos.x, e.pos.y, e.z))) {
+                self.temp_fx.insert(b, k);
             }
         }
         let now = w.now();

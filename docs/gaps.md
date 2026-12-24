@@ -152,7 +152,7 @@ marked [R] below).
 | Selection panel: castle citizens list (`LIST_sitizens`) and `+50` income; the port's stray row of six small slots | done-unverified | citizens and `+N` income done (bpanels.rs, 0x5d6520, money line 0x5d7c30) [O], `+50` green; the six slots were the magic panel backdrop `spellpanel` at its layout width with no spell; the game hides it then (0x5beeb0) [O], gone in the port shot | – |
 | Unit and building info card: stats, description, visitors, tenants | done-unverified | hud.md "Entity card"; panels.rs (EntityCardPanel exe@0x5d9d70, fill @0x5da300); no hero card grabbed from the game (Frida fault) | – |
 | Info card: backpack, actions, merchandise, perks, tax collector page, lord marks, personal hero names | done-unverified | backpack, actions, merchandise, perks, tax collector page, lord and leader marks done (panels.rs, hud.md "Entity card") [O] | – |
-| Building state actions: CheckUpgradeUnitAction, CheckBuildSpellAction, CheckActivateMTowerAction | partial | upgrade-unit action done (Command 61); build-spell and activate-magic-tower buttons and purchase done (Command 62); the warrior guild's `magic_call_to_arms` casts its self summon `Pets cast count` (4) times: three `warrior_student` (cap 3), removed with the action after 30 s (removePets, 0x5657f0 / 0x70d6f0 / 0x4a1d30) [O]; the magic tower's `magic_tower_guard_attack` is not added to the tower at run time and the `FXName` fx is not shown [I] | S |
+| Building state actions: CheckUpgradeUnitAction, CheckBuildSpellAction, CheckActivateMTowerAction | done-unverified | upgrade-unit action done (Command 61); build-spell and activate-magic-tower buttons and purchase done (Command 62); the warrior guild's `magic_call_to_arms` casts its self summon `Pets cast count` (4) times: three `warrior_student` (cap 3), removed with the action after 30 s (removePets, 0x5657f0 / 0x70d6f0 / 0x4a1d30) [O]; the bought action joins the ActionManager for its `Work time` (0x5657f0 → 0x70d110, removed by 0x5658b0 → 0x70c900): the magic tower shoots `magic_tower_guard_attack` for 225 s, and the `FXName` fx (0x5654b0, no casts) stands at the building meanwhile [O]; test hud `install_spell_and_tower_actions` | S |
 | Health and mana bars over units (SceneBars, `m2HpBarsMode`, Alt) | done-unverified | bars.rs (exe@0x5ab3e0, @0x5aac30) | – |
 | Selection marker (`selection_unit` decal, `select_building`) | done-verified | [R] castle marker size and corners (visual-compare.md Fixed 1, matched list) | – |
 | Hover highlight | not applicable | not a feature of the original: what looked like one is the selection marker [O] (hud.md) | – |
@@ -292,8 +292,8 @@ are counted apart.
 | Status | Rows |
 |---|---|
 | done-verified | 46 |
-| done-unverified | 99 |
-| partial | 20 |
+| done-unverified | 100 |
+| partial | 19 |
 | missing | 4 |
 | not applicable | 6 |
 

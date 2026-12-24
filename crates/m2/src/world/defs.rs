@@ -180,6 +180,10 @@ pub struct Defs {
     /// `Healing time` of the shops' `rest` commodity (seconds to heal fully
     /// inside a building; CommodityRest 0x442bd0).
     pub rest_healing_time: f32,
+    /// Per shop entity (lower case): the actions of its `temporary_action`
+    /// commodities, which the holder adds to the ActionManager when bought
+    /// (0x5657f0 → 0x70d110) [O].
+    temp_actions: HashMap<String, Vec<String>>,
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -298,8 +302,17 @@ fn find_node<'a>(nodes: &'a [Node], name: &str) -> Option<&'a Node> {
 
 impl Defs {
     pub fn new(vfs: &Vfs) -> Defs {
-        let rest_healing_time = m2_game::economy::trading::Shops::load(vfs)
-            .ok()
+        let shops = m2_game::economy::trading::Shops::load(vfs).ok();
+        let mut temp_actions: HashMap<String, Vec<String>> = HashMap::new();
+        for sh in shops.iter().flat_map(|s| s.shops.iter()) {
+            for c in sh.list(m2_game::economy::trading::CommodityType::TemporaryAction) {
+                if let m2_game::economy::trading::CommodityKind::TemporaryAction { action, .. } = &c.kind {
+                    temp_actions.entry(sh.entity_id.to_ascii_lowercase()).or_default().push(action.to_ascii_lowercase());
+                }
+            }
+        }
+        let rest_healing_time = shops
+            .as_ref()
             .and_then(|s| {
                 s.shops.iter().flat_map(|sh| sh.list(m2_game::economy::trading::CommodityType::Rest)).find_map(|c| match c.kind {
                     m2_game::economy::trading::CommodityKind::Rest { healing_time, .. } => healing_time,
@@ -317,6 +330,7 @@ impl Defs {
             bottles: Rc::new(Bottles::load(vfs)),
             perk_items: Rc::new(m2_game::items::PerkItems::load(vfs)),
             rest_healing_time,
+            temp_actions,
         }
     }
 
@@ -399,6 +413,16 @@ impl Defs {
         let mut actions: Vec<ActionDef> = actions_of(&def).iter().filter_map(|a| self.actions.get(a).cloned()).collect();
         let mut actions_on = vec![true; actions.len()];
         for name in upgrades.iter().flat_map(|u| u.slots.iter()).flat_map(|s| s.add_action.iter()) {
+            if !actions.iter().any(|a| a.name.eq_ignore_ascii_case(name)) {
+                if let Some(a) = self.actions.get(name) {
+                    actions.push(a.clone());
+                    actions_on.push(false);
+                }
+            }
+        }
+        // Temporary actions the building can buy (0x70d110 when bought),
+        // switched off until then.
+        for name in self.temp_actions.get(&def.name.to_ascii_lowercase()).into_iter().flatten() {
             if !actions.iter().any(|a| a.name.eq_ignore_ascii_case(name)) {
                 if let Some(a) = self.actions.get(name) {
                     actions.push(a.clone());

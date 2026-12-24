@@ -1829,5 +1829,23 @@ mod unit_upgrade_tests {
         assert_eq!(w.temp_action_offer(guild).offer, Offer::Active);
         // removePets: the students go with the action.
         assert_eq!(students(&w), 0);
+        // The magic tower's action joins its ActionManager while it lasts
+        // (0x5657f0 → 0x70d110; 0x5658b0 → 0x70c900), with its FXName.
+        let on = |w: &crate::world::World| {
+            let e = &w.ents[&tower];
+            let i = e.def.actions.iter().position(|a| a.name == "magic_tower_guard_attack").expect("listed");
+            e.fighter.active[i]
+        };
+        assert!(!on(&w));
+        w.ents.get_mut(&tower).unwrap().in_build = false;
+        let _ = w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 1000.0);
+        assert!(w.buy_temp_action(tower));
+        assert!(on(&w));
+        assert!(w.temp_action_fx(tower).is_some(), "the tower's FXName");
+        for _ in 0..(226_000 / crate::world::TICK_MS) {
+            w.quant(crate::world::TICK_MS);
+        }
+        assert!(!on(&w));
+        assert!(w.temp_action_fx(tower).is_none());
     }
 }
