@@ -1382,7 +1382,8 @@ impl World {
                 let fights = matches!(
                     self.ents[&id].unit.as_ref().and_then(|u| u.class),
                     Some(TaskClass::Hero | TaskClass::HeroMonster | TaskClass::SecurityGuardMonster)
-                ) || self.ents[&id].def.has_class("guard");
+                );
+                // Guards look only through PatrolTask's zone (ai.rs, Patrol) [O][R].
                 let busy = self.ents[&id].unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.fight.is_some() || t.kind == m2_game::behaviour::ids::TaskKind::AttackEntity);
                 // A sleeper does not look around: it wakes only when hit
                 // (HeroMonster React 0x4e56b0 from notify 0x47). single_03's

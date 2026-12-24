@@ -381,8 +381,8 @@ mod tests {
 
     /// The castle's fall time against every real-game recording of the
     /// mission in `M2_SIEGE_RECORDINGS` (`*-single_0N-<pid>-siege.jsonl`).
-    /// A siege is chaotic (the game's own single_02 castle fell at 523, 833
-    /// and 1071 s: house sites, decoys and repairs differ run to run), so the
+    /// A siege is chaotic (the game's own single_02 castle fell at 523, 833,
+    /// 1071 and 1179 s: house sites, decoys and repairs differ run to run), so the
     /// port's mean over twelve seeds is held to the game's mean, within 10 %
     /// or two standard errors of the game's mean, whichever is wider.
     #[test]

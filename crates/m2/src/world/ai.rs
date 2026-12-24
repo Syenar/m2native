@@ -71,7 +71,10 @@ pub enum Body {
     Waiting(WaitingTask),
     Hunting(HuntingTask),
     Search(SearchAdventureTask),
-    Patrol { route: Vec<P2>, i: usize, walk: Option<WalkTask>, until: i64 },
+    /// PatrolTask (0x526a90): GuardTask's walk round the post, and its
+    /// AttackEntityInZone sub-task (`zone`: the centre) with the fight
+    /// in `Task::fight`.
+    Patrol { route: Vec<P2>, i: usize, walk: Option<WalkTask>, until: i64, #[serde(default)] post: Option<P2>, #[serde(default)] zone: Option<V2> },
     Visit { purpose: Purpose, walk: Option<WalkTask>, until: i64 },
     Attack,
     Sleep { until: i64 },
@@ -493,7 +496,7 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
                 guard_route(&mut u.guard_point, p2(post), &mut rng)
             };
             w.task_rng = rng;
-            t.body = Body::Patrol { route, i: 0, walk: None, until: 0 };
+            t.body = Body::Patrol { route, i: 0, walk: None, until: 0, post: Some(p2(post)), zone: None };
         }
         K::Sleep => {
             let secs = w.task_set.sleep_stand_time + w.task_set.sleep_sleep_time;
@@ -955,6 +958,15 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
             }
         }
     }
+    // PatrolTask's zone drops a target beyond the external radius alike.
+    if let (Some(f), Body::Patrol { zone: Some(c), .. }) = (&t.fight, &t.body) {
+        let ext = w.ents[&id].unit.as_ref().map_or(10.0, |u| u.guard_point.guard_radius);
+        if !w.ents.get(&f.target).is_some_and(|e| dist(e.pos, *c) < ext) {
+            if let Some(mut wk) = t.fight.take().and_then(|f| f.walk) {
+                stop_walk(w, id, &mut wk);
+            }
+        }
+    }
     if let Some(mut f) = t.fight.take() {
         let s = fight(w, id, &mut f);
         if s == Status::Working {
@@ -963,7 +975,7 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
         }
         // The fight was a sub-task of a roam: the roam ends with it. A
         // quest goes on (its Process looks at the target and the order).
-        if !matches!(t.body, Body::AttackQuest | Body::Guard { .. } | Body::Scripted(_)) {
+        if !matches!(t.body, Body::AttackQuest | Body::Guard { .. } | Body::Scripted(_) | Body::Patrol { zone: Some(_), .. }) {
             t.ok = s == Status::Done;
             return s;
         }
@@ -989,7 +1001,45 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
             w.task_rng = rng;
             roam(w, id, t, r, enemy, &mut s.sub)
         }
-        Body::Patrol { route, i, walk, until } => {
+        Body::Patrol { route, i, walk, until, post, zone } => {
+            // PatrolTask Process 0x527120 [O]: in the zone phase the
+            // sub-task (AttackEntityInZone, 0x50aa30) picks the next target
+            // within the zone radius of its centre; with none left, it
+            // ends and GuardTask starts over (0x427d00: OnStart 0x528220
+            // draws a new round). In the guard phase, a guard within the
+            // post's guard radius tries a zone round its own position
+            // (0x526d00: static params 0x427fc0 with the GuardPoint's zone
+            // radius +0x20 and guard radius +0x24, getters 0x5277a0 and
+            // 0x5277e0) every quant. Guards fight only so: the game's
+            // single_02 guards ran PatrolTask/GuardTask or
+            // PatrolTask/AttackEntityInZoneTask, never a bare
+            // AttackEntity (record_town.js, town-single_02-36960) [R].
+            let gp = w.ents[&id].unit.as_ref().map(|u| u.guard_point).unwrap_or_default();
+            if let Some(c) = *zone {
+                if let Some(e) = super::ability::zone_target(w, id, c, gp.zone_radius) {
+                    t.fight = Some(Fight { target: e, walk: None, repath: 0, give_up: now + 30_000, chase: true, pursue_until: 0 });
+                    return Status::Working;
+                }
+                *zone = None;
+                let mut rng = w.task_rng;
+                let p = post.unwrap_or(p2(w.ents[&id].pos));
+                *route = guard_route(&mut w.ents.get_mut(&id).unwrap().unit.as_mut().unwrap().guard_point, p, &mut rng);
+                w.task_rng = rng;
+                *i = 0;
+                *until = 0;
+                return Status::Working;
+            }
+            let me = w.ents[&id].pos;
+            if post.is_some_and(|p| dist(me, V2 { x: p.0, y: p.1 }) <= gp.guard_radius) {
+                if let Some(e) = super::ability::zone_target(w, id, me, gp.zone_radius) {
+                    if let Some(mut wk) = walk.take() {
+                        stop_walk(w, id, &mut wk);
+                    }
+                    *zone = Some(me);
+                    t.fight = Some(Fight { target: e, walk: None, repath: 0, give_up: now + 30_000, chase: true, pursue_until: 0 });
+                    return Status::Working;
+                }
+            }
             if let Some(wk) = walk {
                 match walk_status(w, id, wk) {
                     Status::Working => Status::Working,
