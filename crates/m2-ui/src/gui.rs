@@ -676,8 +676,9 @@ impl Gui {
     /// component has `effect_enabled`, a FADE of `effect_time` ms (1000 by
     /// default, 0x7ba6d0) starts: alpha elapsed / time when shown, the
     /// reverse when hidden, the component drawn until it ends. Returns the
-    /// alpha while a fade runs. [gap] other effect types (SCROLL_*) are
-    /// shown or hidden at once.
+    /// alpha while a fade runs. SCROLL_* components are shown or hidden at
+    /// once: the shipped ones never change their own `visible`, so the game
+    /// never starts them either (ui.md "Effects") [R].
     fn effect_alpha(&self, c: &Component, vis: bool) -> Option<f32> {
         let mut fx = c.fx.get();
         let prev = fx.seen.replace(vis);

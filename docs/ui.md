@@ -720,12 +720,20 @@ to 1) writes `left` (LEFT), `right` (RIGHT), `top` (TOP) or `bottom`
 (BOTTOM) as ftol(k × D) while showing (+0x1815 = 0) and ftol((1 − k) × D)
 while hiding, D the kept value; LEFT and TOP clear `align` again. At the
 end (0x7bc8c0) `align` is put back from +0x1818. The draw (0x7c1130) skips
-a hidden component once its effect is done. [gap] Not ported: read
-literally, a show moves the component from offset 0 to −size (out of its
-place) and a hide brings it in, and with `align` cleared the meaning of
-`right` and `bottom` was not traced, so the direction needs a real-game
-check. SCROLL_RIGHT (7 components in the shipped layouts; all others are
-FADE) shows or hides at once;
+a hidden component once its effect is done. No shipped SCROLL effect ever
+starts, so the port shows and hides these components at once, as the game
+does. Of the 154 interface layouts (all dumped from the VFS and scanned),
+the only components with a SCROLL type are `panel_window` of MENU_MAIN,
+MENU_SINGLE, MENU_CAMPAIGN, MENU_MULTIPLAYER and MENU_EXTRAZ, plus
+`panel_window6` of MENU_MAIN, all SCROLL_RIGHT, 1000 ms, `effect_enabled`.
+The seventh is LORD_TRANSFER's `action_LIST`, whose effect is off. All of
+them are always `visible`: opening or closing a menu shows or hides the
+window's root (FADE, with `effect_enabled` off), not the panel. The exe
+names no `panel_window` [O string search], and `SCROLL_RIGHT` is used only by
+the type parser (0x7b90f3) and by 0x7b9500 itself [O xrefs]. So 0x7bd220
+never sees their `visible` change. A real-game check confirms it: opening and
+closing MENU_SINGLE ran neither 0x7b9500 nor 0x7b8e10, and the menu
+appeared and went with no transition [R].
 [I] children fade with their parent's alpha rather than starting their own
 effects (0xa0cd80 not identified).
 The screen fades
