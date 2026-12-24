@@ -1227,9 +1227,15 @@ impl App {
             }
         }
         match loaded {
-            Ok(game) => {
+            Ok(mut game) => {
                 apply_texture_quality(&self.vfs, &self.settings);
-                let mut r = Renderer::new(g.device.clone(), g.queue.clone(), &game.scene);
+                // The upload takes seconds too: the network stays polled.
+                let scene = &game.scene;
+                let new = || Renderer::new(g.device.clone(), g.queue.clone(), scene);
+                let mut r = match game.mp.as_mut() {
+                    Some(net) => crate::mpnet::MpNet::polling_while(&mut [net], new),
+                    None => new(),
+                };
                 apply_shadows(&mut r, &self.settings);
                 if let Some((img, _)) = &game.hud.minimap {
                     g.painter.update_image("minimap", img);
