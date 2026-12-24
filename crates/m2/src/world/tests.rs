@@ -2043,3 +2043,28 @@ fn install_a_new_building_flattens_its_ground() {
     assert_eq!(r.ground(mid), w.ground(mid));
     assert_eq!(r.terrain.cells, w.terrain.cells);
 }
+
+/// 11_tutorial: the river's one ford is closed by a rock fall (the entities
+/// tagged `zaval`, "rubble"); the cast_spell quest's victory reaction
+/// deletes them (`Delete entity {type tag} {Tag zaval}`, then css
+/// `11_zaval_razobran`), and only then does a path lead from the castle to
+/// the wolf lair across the shallow water (MAP0 `shallow_water`, cost 1.5).
+#[test]
+fn install_tutorial_lair_is_reached_once_the_rubble_is_cleared() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/11_tutorial", 0.0, 1).unwrap();
+    let castle = w.ents.values().find(|e| e.alive && e.has_class("castle") && e.kingdom == w.player).unwrap();
+    let from = castle.approach.unwrap_or(castle.pos);
+    let lair = w.ents.values().find(|e| e.def.name == "logovo_wolf").unwrap().pos;
+    let goal = V2::new(lair.x + 8.0, lair.y);
+    let reach = |w: &World| w.nav.path(from, goal, 0.8).and_then(|p| p.last().copied()).is_some_and(|e| nav::dist(e, goal) < 1.0);
+    assert!(!reach(&w), "the ford is open before the rubble goes");
+    let rubble: Vec<Id> = w.ents.values().filter(|e| e.alive && super::script::has_tag(e, "zaval")).map(|e| e.id).collect();
+    assert_eq!(rubble.len(), 13);
+    for id in rubble {
+        w.kill(id, None);
+    }
+    let mut rng = Lcg::new(1);
+    w.nav.apply(&mut rng);
+    assert!(reach(&w), "no path to the lair after the rubble is cleared");
+}

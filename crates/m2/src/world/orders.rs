@@ -266,7 +266,7 @@ fn enemy_near(w: &World, id: Id, c: V2, r: f32) -> Option<Id> {
         .map(|e| e.id)
 }
 
-fn fight_on(w: &World, target: Id, chase: bool) -> Fight {
+pub(super) fn fight_on(w: &World, target: Id, chase: bool) -> Fight {
     Fight { target, walk: None, repath: 0, give_up: w.now() + 30_000, chase, pursue_until: 0 }
 }
 
