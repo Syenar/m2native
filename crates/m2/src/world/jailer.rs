@@ -12,9 +12,8 @@
 //!
 //! Every castle gets both events (events are global). [I]: the occupants
 //! are the units inside the castle in entity id order; FindHome takes the
-//! first own living guild (id order) whose hire list sells the type; the
-//! free-slot test (Building +0xb0, 0x543a40) is not modelled; notify 0x56
-//! ends the unit's stay inside.
+//! first own living guild (id order) whose hire list sells the type;
+//! notify 0x56 ends the unit's stay inside.
 
 use m2_game::buildings::guards::jailer::{self, JailerWorld};
 use m2_game::economy::trading::{CommodityKind, CommodityType};
@@ -90,7 +89,16 @@ impl JailerWorld for Castle<'_> {
             None => false,
         }
     }
+    /// 0x449ef0 [O]: refused while the building's second unit set
+    /// (Building +0xa8, size +0xb0) is non-empty at upgrade level < 1;
+    /// else its hire list must sell the hero's type. [I] that set is the
+    /// building's visitors (the loader skips `attachedunit` and
+    /// `visitingunit`; +0x84 / +0xa8 taken in that order): the units inside.
     fn can_join(&self, b: Id, u: Id) -> bool {
+        let visitors = self.w.ents.values().any(|e| e.alive && e.inside == Some(b));
+        if visitors && self.w.ents.get(&b).is_some_and(|e| e.upgrade.unwrap_or(0) < 1) {
+            return false;
+        }
         self.w.ents.get(&u).is_some_and(|e| self.w.sells_unit(b, &e.def.name))
     }
     fn notify_leave(&mut self, u: Id) {

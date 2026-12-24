@@ -227,10 +227,10 @@ pub struct Flight {
     pub attacker: Id,
     pub target: Id,
     pub action: usize,
-    pub lands: i64,
+    /// The world missile's send time (with attacker and target its key).
+    pub born: i64,
     pub model: String,
     pub from: Vec3,
-    pub start: i64,
     pub fx: Vec<FxKey>,
     /// Where it is now and the way it points.
     pub pos: Vec3,
@@ -293,6 +293,8 @@ pub struct Visuals {
     timed: Vec<(FxKey, i64)>,
     /// Lasting item fx per unit: (fx name, bone, key).
     item_fx: HashMap<Id, Vec<(String, String, FxKey)>>,
+    /// The temporary-action fx per building (World::temp_action_fx).
+    temp_fx: HashMap<Id, FxKey>,
     seed: u32,
     /// Effects started on units since the sound last took them: (fx name,
     /// position), for snd_effect.xml (sound::WorldSound::effect_sounds).
@@ -346,6 +348,22 @@ impl Visuals {
                     self.spawn_at(fx, vfs, name, matrix(Vec3::from_array(*at)));
                 }
                 _ => {}
+            }
+        }
+        // A bought temporary action's `FXName` stands at the building while
+        // the action lasts (0x5657f0 / 0x5658b0).
+        self.temp_fx.retain(|b, k| {
+            let keep = w.temp_action_fx(*b).is_some();
+            if !keep {
+                fx.stop(*k);
+            }
+            keep
+        });
+        let ids: Vec<Id> = w.heroes.temp_actions.keys().copied().filter(|b| !self.temp_fx.contains_key(b)).collect();
+        for b in ids {
+            let (Some(name), Some(e)) = (w.temp_action_fx(b), w.ents.get(&b)) else { continue };
+            if let Some(k) = self.spawn_at(fx, vfs, &name, matrix(Vec3::new(e.pos.x, e.pos.y, e.z))) {
+                self.temp_fx.insert(b, k);
             }
         }
         let now = w.now();
@@ -433,11 +451,11 @@ impl Visuals {
     fn missiles(&mut self, w: &World, models: &Models, fx: &mut Effects, vfs: &Vfs) {
         let now = w.now();
         let key = |a: Id, t: Id, l: i64| (a, t, l);
-        let live: HashSet<_> = w.missiles.iter().map(|m| key(m.attacker, m.target, m.lands)).collect();
+        let live: HashSet<_> = w.missiles.iter().map(|m| key(m.attacker, m.target, m.born)).collect();
         // Landed (or gone): the riding fx end.
         let mut landed = Vec::new();
         self.flights.retain(|f| {
-            let keep = live.contains(&key(f.attacker, f.target, f.lands));
+            let keep = live.contains(&key(f.attacker, f.target, f.born));
             if !keep {
                 landed.push(f.clone());
             }
@@ -450,13 +468,13 @@ impl Visuals {
         }
         self.landed = landed;
         for m in &w.missiles {
-            if self.flights.iter().any(|f| key(f.attacker, f.target, f.lands) == key(m.attacker, m.target, m.lands)) {
+            if self.flights.iter().any(|f| key(f.attacker, f.target, f.born) == key(m.attacker, m.target, m.born)) {
                 continue;
             }
             let Some(a) = w.ents.get(&m.attacker) else { continue };
             let afx = a.def.actions.get(m.action).and_then(|x| self.looks.action(&x.name)).cloned().unwrap_or_else(|| ActionFx { missile: DEFAULT_MISSILE.into(), ..Default::default() });
             let from = bone_of(models, w, m.attacker, MISSILE_BONE).map(|b| Vec3::from(b[3])).unwrap_or(Vec3::new(a.pos.x, a.pos.y, a.z + 1.5));
-            let mut f = Flight { attacker: m.attacker, target: m.target, action: m.action, lands: m.lands, model: afx.missile.to_ascii_lowercase(), from, start: now, fx: Vec::new(), pos: from, dir: Vec3::X, hidden: false, track: 0.0 };
+            let mut f = Flight { attacker: m.attacker, target: m.target, action: m.action, born: m.born, model: afx.missile.to_ascii_lowercase(), from, fx: Vec::new(), pos: from, dir: Vec3::X, hidden: false, track: 0.0 };
             place_flight(&mut f, w, models, now);
             f.hidden = f.track < MISSILE_STEP;
             let mat = flight_matrix(&f);
@@ -694,8 +712,7 @@ pub fn building_bone(b: &m2_world::Matrix34, rot: Mat3, at: Vec3) -> [[f32; 3]; 
 }
 
 /// Move a flight to `now`. Across the ground it goes straight from where
-/// it left to the target's chest at the pace that brings it there when the
-/// world lands it; its height follows the Missile extender's ballistic arc
+/// it left to the target's chest, as far along as the world's missile; its height follows the Missile extender's ballistic arc
 /// (0x7234d0 in mode 1, the constructor's default 0x723de0; the reader
 /// 0x723fd0 never changes it): with `d2` the squared ground distance from
 /// the start to the aim (re-taken every quant from the target's
@@ -708,8 +725,10 @@ fn place_flight(f: &mut Flight, w: &World, models: &Models, now: i64) {
     // It moves at constant speed and holds at its last step (`last_step`)
     // until the world lands the hit.
     let to = bone_of(models, w, f.target, SPLASH_BONE).map(|m| Vec3::from(m[3])).unwrap_or(f.pos);
-    let span = (f.lands - f.start).max(1) as f32;
-    let t = ((now - f.start) as f32 / span).clamp(0.0, 1.0);
+    // As far along as the world's missile (0x7234d0 steps); a landed one
+    // stays at its end.
+    let _ = now;
+    let t = w.missiles.iter().find(|m| (m.attacker, m.target, m.born) == (f.attacker, f.target, f.born)).map_or(1.0, |m| m.progress());
     let len = glam::Vec2::new(to.x - f.from.x, to.y - f.from.y).length();
     f.track = len;
     let t = t.min(last_step(len, MISSILE_STEP) / len.max(1e-6));
@@ -883,7 +902,7 @@ mod tests {
 
     #[test]
     fn flight_points_along_its_way() {
-        let f = Flight { attacker: 1, target: 2, action: 0, lands: 10, model: String::new(), from: Vec3::ZERO, start: 0, fx: vec![], pos: Vec3::new(1.0, 1.0, 0.0), dir: Vec3::new(0.0, 1.0, 0.0), hidden: false, track: 0.0 };
+        let f = Flight { attacker: 1, target: 2, action: 0, born: 10, model: String::new(), from: Vec3::ZERO, fx: vec![], pos: Vec3::new(1.0, 1.0, 0.0), dir: Vec3::new(0.0, 1.0, 0.0), hidden: false, track: 0.0 };
         let m = flight_matrix(&f);
         assert_eq!(m[0], [0.0, 1.0, 0.0]);
         assert_eq!(m[2], [0.0, 0.0, 1.0]);

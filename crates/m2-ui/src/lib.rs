@@ -21,6 +21,7 @@
 pub mod controls;
 pub mod draw;
 pub mod dynamic;
+pub mod edit;
 pub mod gui;
 pub mod hint;
 pub mod image;

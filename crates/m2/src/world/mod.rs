@@ -643,6 +643,21 @@ pub struct World {
     /// `place_temple`): centre and radius. Their obstacles do not stop a
     /// building being put there (map data, not saved).
     pub permits: Vec<(V2, f32)>,
+    /// Map entities of class `tree`: id and trunk position (map data, not
+    /// saved).
+    pub trees: Vec<(i64, V2)>,
+    /// Trees a building's WoodCutter spawn effect felled (0x42f8f0, see
+    /// m2_game::buildings::spawn::effects), by map id (saved).
+    pub felled: BTreeMap<i64, Fall>,
+}
+
+/// A felled map tree (0x65d850): when, and the spin its body got.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Fall {
+    /// Game ms of the felling; its SoftDeleter ends TREE_FADE_MS later.
+    pub at_ms: i64,
+    /// Angular velocity about a horizontal axis (x, y), rad/s.
+    pub spin: [f32; 2],
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -805,6 +820,7 @@ impl World {
         let mut owner_of: Vec<i64> = Vec::new();
         let mut max_id = 0i64;
         let mut permits = Vec::new();
+        let mut trees = Vec::new();
         for e in &all.entities {
             max_id = max_id.max(e.id.unwrap_or(0));
             let (Some(id), Some([x, y])) = (e.id, e.xy) else { continue };
@@ -829,6 +845,9 @@ impl World {
             }
             if d.permit_body && !d.obstacles.is_empty() {
                 permits.push((V2::new(x, y), d.radius * e.scale.max(1e-3)));
+            }
+            if d.classes.iter().any(|c| c.eq_ignore_ascii_case("tree")) {
+                trees.push((id, V2::new(x, y)));
             }
             let gameplay = d.is_building() && (d.spawner.is_some() || x0.nationality.is_some() || d.generator.is_some()) || d.loot_pickup;
             // A tagged map object stays too: scripts name it (34_skeleton_king's
@@ -1019,7 +1038,14 @@ impl World {
             script: mstate::ScriptState::load(&vfs_spells, docs),
             heroes: heroes::Heroes::new(&vfs_spells),
             permits,
+            trees,
+            felled: Default::default(),
         };
+        // Each map building ran WoodCutter as it entered the world (notify 7).
+        let ids: Vec<Id> = w.ents.keys().copied().collect();
+        for id in ids {
+            w.fell(id);
+        }
         let ids: Vec<Id> = w.ents.keys().copied().collect();
         for id in ids {
             w.place_approach(id);
@@ -1086,6 +1112,31 @@ impl World {
     pub fn walkable(&self, p: V2) -> bool {
         let r = self.nav.rect;
         p.x > r[0] + 1.0 && p.y > r[1] + 1.0 && p.x < r[2] - 1.0 && p.y < r[3] - 1.0 && self.ground(p) > self.water - 0.25 && !self.blocked(p)
+    }
+
+    /// WoodCutter (0x42f8f0) of building `id`: every map tree standing in
+    /// its `build_area` grown by half is knocked over (0x65d850), four synced
+    /// draws each. A tree still fading is hit again (it is an entity until
+    /// its SoftDeleter ends) and gets a new spin; its fade keeps running.
+    pub fn fell(&mut self, id: Id) {
+        use m2_game::buildings::spawn::effects::{fall_spin, fells, TREE_FADE_MS};
+        let Some(e) = self.ents.get(&id).filter(|e| e.kind == Kind::Building) else { return };
+        let Some(area) = e.def.build_area else { return };
+        let (pos, fwd) = ([e.pos.x, e.pos.y], [e.fwd.x, e.fwd.y]);
+        let now = self.now();
+        for k in 0..self.trees.len() {
+            let (t, p) = self.trees[k];
+            if !fells(pos, fwd, area, [p.x, p.y]) {
+                continue;
+            }
+            let at_ms = match self.felled.get(&t) {
+                Some(f) if now - f.at_ms >= TREE_FADE_MS => continue,
+                Some(f) => f.at_ms,
+                None => now,
+            };
+            let r = [self.rng.next_raw(), self.rng.next_raw(), self.rng.next_raw(), self.rng.next_raw()];
+            self.felled.insert(t, Fall { at_ms, spin: fall_spin(r) });
+        }
     }
 
     pub fn alloc_id(&mut self) -> Id {

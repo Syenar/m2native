@@ -805,7 +805,7 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                 d.missions = missions::single_missions(&vfs, &gui.loc);
                 d.saves = store.list_all(false);
                 if d.kind == Kind::Save {
-                    d.edit = saves::default_name(&missions::title(&vfs, &gui.loc, &game.world.dir), saves::now());
+                    d.edit = m2_ui::edit::EditLine::new(saves::default_name(&missions::title(&vfs, &gui.loc, &game.world.dir), saves::now()));
                 } else {
                     d.sel = (!d.saves.is_empty()).then_some(0);
                 }
@@ -1294,7 +1294,7 @@ impl App {
                         if kind == Kind::Save {
                             // 0x613850: the default name is the mission and the time.
                             let title = missions::title(&self.vfs, &self.gui.loc, &g.world.dir);
-                            d.edit = saves::default_name(&title, saves::now());
+                            d.edit = m2_ui::edit::EditLine::new(saves::default_name(&title, saves::now()));
                         } else {
                             d.sel = (!d.saves.is_empty()).then_some(0);
                         }
@@ -1684,7 +1684,9 @@ impl App {
                 }
             }
             Screen::Game(g, _) => {
-                let (evs, over) = g.hud.input(input);
+                // A ScrollText's bar under the mouse takes the event.
+                let bar = self.gui.scroll_bar_input(&self.vfs, &mut g.hud.win, input);
+                let (evs, over) = if bar { (Vec::new(), true) } else { g.hud.input(input) };
                 let acts: Vec<HudAction> = evs.iter().map(|e| g.hud.action(e)).collect();
                 let menu = acts.contains(&HudAction::Menu);
                 let quests = acts.contains(&HudAction::QuestLog);
@@ -2231,6 +2233,8 @@ impl ApplicationHandler for App {
                     Screen::Game(g, _) => match &mut g.overlay {
                         Some(d) => d.wheel(&mut self.gui, &self.vfs, notches),
                         None if g.cinema.locked() => {}
+                        // A ScrollText under the mouse takes the wheel (0x7e0330).
+                        None if self.gui.wheel_scroll_hovered(&self.vfs, &mut g.hud.win, notches) => {}
                         None => g.cam.cam.zoom_wheel(notches, self.modifiers.control_key(), self.modifiers.shift_key()),
                     },
                     Screen::Menu(m) => m.wheel(&mut self.gui, &self.vfs, notches),
@@ -2268,6 +2272,12 @@ impl ApplicationHandler for App {
                 let typed = match &event.logical_key {
                     Key::Named(NamedKey::Backspace) => Some("\u{8}".to_owned()),
                     Key::Named(NamedKey::Enter) => Some("\r".to_owned()),
+                    // The edit boxes' cursor keys (0x7cf0f0).
+                    Key::Named(NamedKey::ArrowLeft) => Some(m2_ui::edit::KEY_LEFT.to_string()),
+                    Key::Named(NamedKey::ArrowRight) => Some(m2_ui::edit::KEY_RIGHT.to_string()),
+                    Key::Named(NamedKey::Home) => Some(m2_ui::edit::KEY_HOME.to_string()),
+                    Key::Named(NamedKey::End) => Some(m2_ui::edit::KEY_END.to_string()),
+                    Key::Named(NamedKey::Delete) => Some(m2_ui::edit::KEY_DELETE.to_string()),
                     _ => event.text.as_ref().map(|t| t.to_string()),
                 };
                 // The loading screen over the loaded game: Enter or Space
@@ -2295,6 +2305,16 @@ impl ApplicationHandler for App {
                         }
                         if matches!(event.logical_key, Key::Named(NamedKey::Enter)) && !g.boxes.open() && !g.cinema.locked() {
                             g.hud.chat.toggle();
+                            return;
+                        }
+                    }
+                }
+                // Tab moves the focus of an open in-game window (0x7942d0 →
+                // 0x793e10) [O].
+                if matches!(event.logical_key, Key::Named(NamedKey::Tab)) {
+                    if let Screen::Game(g, _) = &mut self.screen {
+                        if let Some(d) = g.overlay.as_mut().filter(|d| d.kind != Kind::Save) {
+                            d.win.focus_next();
                             return;
                         }
                     }

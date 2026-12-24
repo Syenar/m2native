@@ -1201,7 +1201,12 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   0x4a2960: at most 30 hits, the dead skipped (Death +0x18), only with an
   effect (+0x68) and passing the class filter 0x4a2290, ComputeHit
   0x4d2730 and the per-type hit test. Harm actions add the weapon
-  enchants (0x4a2010). Ranged: one missile per hit (0x4a3280), else the
+  enchants (0x4a2010). Ranged (Missile extender, setup 0x723ca0 / 0x723420, quant 0x7234d0): each quant
+  the missile steps `delta · velocity` (the action's `missile_velocity`, +0x18, default 13) along the
+  chord to its arc point towards the aim, re-taken from the target every quant, and lands (its hits
+  apply) in the first quant whose step is longer than the ground distance left [O]. `gunsCount` missiles to the action's target, each
+  carrying the whole hit list, so all hits land together (0x4a3280; [R] runs 4112
+  and 44092: one landing time for every hit of an AoE execute), else the
   hits apply at once (0x4a9390 → 0x4a8e30: nothing on a dead target or one
   inside a building; a knockback runs first and defers the rest when it
   throws). Then the mana cost and the cooldown.
@@ -1214,7 +1219,12 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   9 summons], so the pet appears on the user's spot), in the
   user's kingdom, golem ProtectEntityTask(user, 12, 15) via 0x4d2bf0, at
   most 3 a hit, into the pet list; CanUse's cap 0x4a1cc0 refuses once the
-  living pets reach `cap`); 3 `theft` (0x4a8e00 → the steal 0x4d2fd0); 4
+  living pets reach `cap`) [R: run 43508, single_01, two player dark
+  priests at level 1: `darkpriest_summon_skeleton` (cooldown 20, cap 3)
+  summoned three skeletons each, 23.6–23.8 s apart for one priest
+  (23.5 s, then 88 s, for the other), each on its summoner's spot, and no
+  fourth in the 627 s recorded while the three lived; the pets have no
+  lifetime (alive ≥ 300 s later)]; 3 `theft` (0x4a8e00 → the steal 0x4d2fd0); 4
   `taunt` (0x4a8fe0: unless the Perks guard 0x66c780 `test_taunt` refuses,
   0x4d2ab0 switches a living target with a Behaviour to golem and
   AttackEntityTask(user)); 5 `knockback` (0x4a9060, 4.7); 6 `addPerk`
@@ -1223,7 +1233,7 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   `dmg = −|v · raw|`).
 - [I] Port choices: help and buff actions other than `heal` only carry
   their effects (no damage, no experience); the AoE lists are walked in id
-  order; the taunt guard passes; missiles compute their hit when they land; the knockback
+  order; the taunt guard passes; missiles compute their hit when they land (0x7234d0 lands it when a step passes the aim or it is at or above the height limit DAT_00a0b84c = 200.0; DAT_00a0b850 = 1e-10 is its zero-step threshold; REA read_bytes ev_91f290fb85bc02617a07af6b84a6a036af209955ea0fb3dee2e9a6cd942eaa2d: 0xa0b84c, 8 bytes `00004843 fee6db2e`) [O]; a unit's missile starts at its `p_missile` bone (0x4a3030 finds it from the root bone, 0x4a3280 spawns the missile at its position; no bone, no missile) [O], in the port the bind pose times the def scale with model x along the direction to the aim and y to the left [I: the game reads the animated pose]; [R] 147 shots of hunters, liches, goblin archers, beastmasters, taxers and marksmen at units standing still (runs 4112 / 44092, velocity 13): 50 % land in the recorded quant and 91 % within one (the fitted 1 m offset gave 31 % / 81 %), mean error −0.02 / −0.17 quants. A building's missiles start at its missile bones (0x4a2330: every bone whose name contains `p_missile` with a level, from the 0x53ad00 parse, of at most the current upgrade, or below it while in_build) sorted by 0x4a3e20 (zero-length threshold DAT_009b4bc0 = 1e-10, REA read_bytes ev_01719db4a87e45e76f33175757873a25d1a893d401cad17311ef3088b99c5088; the largest dot of the xy directions shooter→bone and bone→target first; one gun, as no weapon sets `gunsCount`) [O]; [R] 127 tower_guard / tower_dwarf shots at standing units: 48 % in the recorded quant and 92 % within one (the 1 m start: 39 % / 87 %; the fit takes level 0 and the facing +x). Units without the bone start 1 m towards the aim, 1.5 m up [I] (the game sends no missile). The missile aims at the target's `chest_fx_point` bone, else at its position (0x52b9d0) [O], bind pose with model x along the target's facing [I]; [R] on the 147 unit shots it scores 40 % exact / 91 % within one (target facing the shooter), against 50 % / 91 % for the earlier 1 m aim, so the remaining error is elsewhere (bind poses, the first quant) and at a building's force point [O]: the building's model bones named `attack_p…` whose level (the digit after `_l`, 0x53ad00) is the building's current upgrade (BuildingForcePoints, Building+0x104, collected by 0x433410/0x433840). The attacker takes one when its target is set (0x52bf90 → 0x5488b0): the point with the fewest holders, then the nearest in xy, first on ties (insertion sort 0x54d720), and keeps {level, point} (Attacker +0x2c/+0x30) until it stops (0x544210 frees it). The missile setup 0x52c020(1) aims at the held point while the upgrade is unchanged, else makes one synced draw `(s>>8) % n` over the current level's points (none → no draw) and keeps the held slot. Building targets are not re-aimed in flight (0x723420 re-aims only targets without the Building extender). The approach 0x52c5b0 (AttackEntity 0x50c790 state 2) walks to the xy of 0x52c020(0): the held point while its level is current, else a new one from 0x5488b0 (no draw), and stops within the radii sum (0x4f7c60) plus the reach of the best action of the attacker's mode (0x52bbc0): melee 0x4f7de0 (h2hDa), ranged 0x4f7f60 (dstDa) [O]; ported in `World::approach_point` for the fight chase ([I] the port's mover radii, a building counting none; the best action is `choose_action` at no distance). [I] the port takes the point at the first release or approach at the building, counts holders instead of the game's counters, and aims at the centre when the level has no point. [R] run 4112: 99 mks_hero_lich shots at unique_fatherfrost_temple (13 m from its centre) fit the default velocity 13 to the nearest force point at 0.7 m rms (the centre would need 20–30 m/s); `mks_hero_lich_basic_attack` has no `missile_velocity` (Monster Kingdom unit_actions) [O]; the knockback
   flight is the fitted ballistic throw above; a perk with an
   `Imunity2Specials` block refuses a taunt (the bearman's two recorded
   refusals, run 31532 [R]); a unit
@@ -2102,6 +2112,51 @@ ev_9cfdc72022945774b3ac112de592ac26f8235a7349ae3464364e46adf9012c4c (0x545cc4: L
 divide by 200 through `mul 0x51eb851f` and `imul 0xc8`, `fimul` of the remainder into ST0, `_ftol`,
 `fcomp [0xacb13c]`).
 
+### 6.8.1 Trees under a new building (BuildingSpawnEffect_WoodCutter)
+
+The same spawn path also sends event 0x6ad10f with the building (end of 0x54e8b0) [O].
+`building_spawn_effects` (ctor 0x5397d0; 0x539730 makes one effect per factory in the list at
+DAT_00a0f6dc: WoodCutter 0x42f380, DonkeyKiller, EntityPreparer) runs slot 3 of each effect on
+it (0x5396d0 -> 0x539640) [O]. WoodCutter's slot 3 is 0x42f8f0 (vftable 0x8843c8): it takes the
+building's `build_area` zone (none: "Can't find build area zone in building"), grows both half
+extents of the oriented box by 1.5, intersects the scene with it (0x42f8a0, `_IntersectMain`
+mask 1) and calls 0x65d850 on the `tree_extender` (`Game::Nature::Tree`, id DAT_00a0f0dc, name
+0x65dec0) of every hit entity [O].
+
+0x65d850 ("FallDown") [O]:
+
+1. Unless the tree already has a `SoftDeleter`, it gets one (0x745080 -> 0x744ff0) with the
+   tree's FadeTime: the run ends `round(FadeTime * 1000)` ms on; 0x744ca0 draws the entity at
+   `max(1 - (FadeTime - left) / FadeTime, 0.01)` and deletes it at the end. Every tree def says
+   `{FadeTime 9}` (`properties/tree.inc` and 24 more) [O, game data].
+2. With no `position` in the current notify script, three synced draws make a direction
+   `((r >> 8) - 8388608 + 0.5) * 2^-23` each (constants 0x9c381c, 1.1920929e-07), taken as z, y,
+   x in draw order; it is normalised in 3-D, and below |d|² = 1e-10 (0x9c3818) the x, y of K
+   (0, 0) are used.
+3. The pillar simulator gets flag 8 and SimulationTry(owner, 1, "FallDown") runs; on success a
+   fourth draw is made, then with |d.xy|² <= 1e-5 the axis is I's (1, 0) unscaled, else d.xy is
+   scaled to `(r4 >> 8) * 7.490141e-08 + 1.0681416` rad/s. The body's angular velocity is
+   K x (d.x, d.y, 0) = (-d.y, d.x, 0) (the top moves along d), linear damping 0.
+
+The spawn path runs for every building that enters the world: notify 7 of the building extender
+(0x54b080 -> 0x547850) [O], taken to be the start each entity gets, map-loaded or spawned [I]. A
+tree still fading is still an entity, so a second building over it hits it again (four more
+draws, a new spin; its SoftDeleter is kept) [O by the code path].
+
+Port: `m2_game::buildings::spawn::effects` (`fells`, `fall_spin`, `fall_angle`,
+`fade_opacity`) and `World::fell` (at load for the map's buildings, in `spawn_building_at`).
+The draws come from `World::rng` in the game's order; `World::felled` (saved, STATE_VERSION 26)
+keeps each tree's felling time and spin. The tree's static draws are hidden from the felling on,
+and `game::falling_trees` draws a copy of them turned about the foot and faded for 9 s. [I]: the
+hit is the trunk point inside the box (the trunk cylinder is left out); trees are visited in map
+order (`_IntersectMain`'s order is not read); SimulationTry is taken to succeed (every tree has
+`simulator.pillar {able 1}`); the topple is a rod of the tree's height turning about its foot
+under gravity from the drawn spin, stopping at 90° (physics.dll's pillar body is not read). In
+single_01 no map building stands over a tree; the felled trees come from spawned buildings (the
+east peasant house of the real game stands where the port kept a tree). Tests:
+`woodcutter_box_is_half_as_big_again`, `the_box_turns_with_the_building`,
+`the_spin_follows_the_draws`, `the_tree_falls_and_fades`.
+
 ### 6.9 Brownie (building mood, Game::Utils::Brownie at Building +0x28)
 
 Ctor 0x4c8f00 [O]: mood 80, lower bound 0, no upper bound, scale max 100, factor 1.0.
@@ -2318,8 +2373,9 @@ Tags: [O] observed in decompile/asm (address given),
   castle Home occupants (Home ext +0x24..+0x28) from LAST to FIRST; each hero (tag "hero", 0x572060)
   for which Unit::FindHome (0x7172c0, units area) succeeds gets notify 0x56 (leave safe building).
 - [O] 0x6ad11c "guild member deleted" (Guild::UnitsList 0x4135c0 on event 0x32e7; data = dead unit's
-  owner building): occupants FIRST to LAST, no stop; each hero the building can take (0x449ef0: hire
-  list contains its type and, when Building +0xb0 is set, >= 1 free slot) gets notify 0x56, then that
+  owner building): occupants FIRST to LAST, no stop; each hero the building can take (0x449ef0: refused while
+  Building +0xb0, the size of the unit set at +0xa8, is non-zero and the upgrade level (0x543a40) is < 1;
+  else the hire list must contain its type) gets notify 0x56, then that
   building as owner (0x716fc0). [O] 0x449ef0 has no kingdom check and every castle gets the event
   ([I] a hero in one kingdom's castle could join another kingdom's guild).
 - Port (`world/jailer.rs` over `guards::jailer`): 0x6ad110 after each completed construction,
@@ -2352,7 +2408,10 @@ Tags: [O] observed in decompile/asm (address given),
   "Can't upgrade sewers: current level is maximum"; else the owner entity is deleted and
   `levels[current+1]` spawned at the same position/direction/manager, with kingdom (creating
   entitynationality, 0x65c980), copied levels, level + 1 and the terrain flag. Spawn failure: warning
-  "model not found". [U] who sends GotoNextUpgrade to sewers. [I] the new entity's own NC_Spawn may run
+  "model not found". [O] the only caller of 0x53d420 is that DDA handler (REA xrefs
+  ev_c64c30a4ad1baa705f146ad251a11304b635976e9a7569251f7c8cd5334be599: one reference, 0x53d937 in
+  0x53d8c0), the inspector's editor button (components.md: `Editor functions: GotoNextUpgrade`), so sewers
+  never change level in play; the port leaves the chain out. [I] the new entity's own NC_Spawn may run
   before the flag is copied.
 - Data [O, install test]: 9 nodes: sewers (levels "", sewers_l1), sewers_king ("", sewers_king_l1),
   sewers_l1, sewers_king_l1, sewers_collector, mks_laystall_big, mks_laystall_small (empty),
@@ -4015,6 +4074,7 @@ Recorded on single_01 in one hidden game (Majesty2.exe at its image base, scene.
 | Prizes and gold (5.4.3, 7.4.4, 7.4.5) | `oracle_targets` | 1 flag payout, 94 splits, 85 takes, 421 GiveMoney | protect and explore payouts; building cash machine takes |
 | Areas (2) | `oracle_areas` (`M2_AREAS_RECORDING`) | 1,485 area costs, 148,514 sums | calls with a walker entity; class flags |
 | Abilities (4.3.5) | `oracle_abilities` (`M2_ABILITIES_RECORDING`) | run 7140 (single_01, Kingdom Bot, crowds of rats, priests and rogues, 536 game s): 5,035 tower targets = the first living entity of the sensor's enemy list; 2,714 tower retries ≥ 800 ms after an empty gather (most 810–1010 ms, by the quant length); 202 HealEntity hand-overs in mode 1 at ≤ 90 % health (max exactly 90.0 %); 18 BuffEntity hand-overs in mode 2 (warrior and mage self-buffs); 134 Execute mana spends `mana − cost` to the bit (hero_cleric heals, cost 15; closes the mana-spending gap of 6.19); 14 steals, all from corpses (ratman 5, zombie 10, guard skeleton 15, a fallen fellow rogue 25), one GiveMoney each | building thefts (none chosen: the `unit ×7` theft relation), heal amounts (applied when the missile lands, not logged), AoE heals, summons |
+| Summons (4.3.5) | – (scratchpad analysis of `actions-43508.jsonl`) | run 43508 (single_01, Kingdom Bot, guilds spawned by console, 627 game s): 6 self-target `darkpriest_summon_skeleton` summons by two player dark priests, three each (cap 3), 23.5–23.8 s apart (cooldown 20 s), pet on the summoner's spot, none while the cap was full; skeletons alive ≥ 300 s | lich summon (level 10 not reached), greater werewolf (its def is only in the expansion data, where this setup crashed at 133 s, an engine assert `Cannot find 'Building' extender` from the getters 0x429590 / 0x4c4de0), the magic tower purchase (the scripted DoInvent call 0x5aeea0 faulted), the jailer test 0x449ef0 (not reached) |
 | Building health (6.5) | `oracle_buildings` (`M2_BUILDINGS_RECORDING`, `;`) | 19,337 calls with their draws, 18,004 with the direction | fire-threshold draws (8.4 item 4) |
 | Place finder (6.11) | `oracle_finder` (`M2_FINDER_RECORDING`) | 21 requests and shuffles, 2,998 place tests, 20 deliveries, the table build | a search that runs off the table |
 | Prices and Pay (7.2) | `oracle_economy` (`M2_ECONOMY_RECORDING`) | 25 building prices, 40 payments | taxes and duty (8.5.2), income and days (8.5.3) |

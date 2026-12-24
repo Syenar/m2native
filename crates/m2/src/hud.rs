@@ -396,10 +396,13 @@ impl Hud {
         self.minimap = Some((img, rect));
     }
 
-    /// The minimap's screen rectangle.
+    /// The minimap's screen rectangle: `PANEL_minimap` 10 px in on every
+    /// side (0x5e11f0 passes 10 to 0x5e0880, which adds it to the panel's
+    /// screen origin and takes twice it from its size; the draw 0x5e1db0
+    /// and the click 0x5e1270 both use it) [O assembly].
     fn minimap_rect(&self) -> Option<Rect> {
         self.minimap.as_ref()?;
-        self.win.root.find("PANEL_minimap").map(|c| c.frame)
+        self.win.root.find("PANEL_minimap").map(|c| Rect { x: c.frame.x + 10, y: c.frame.y + 10, w: c.frame.w - 20, h: c.frame.h - 20 })
     }
 
     /// World position under a minimap pixel.
@@ -1052,7 +1055,7 @@ impl Hud {
 
     /// Fill the hero list, event log, entity card, hint panel and tool tip
     /// (each frame; the lists only change when their rows do).
-    pub fn fill_panels(&mut self, gui: &Gui, vfs: &Vfs, w: &World) {
+    pub fn fill_panels(&mut self, gui: &mut Gui, vfs: &Vfs, w: &World) {
         if std::mem::take(&mut self.card_default) {
             if let Some((id, _)) = self.panels.card {
                 self.panels.open_card(w, id);
@@ -1075,6 +1078,9 @@ impl Hud {
         self.chat.fill(&mut self.win);
         self.waiting.fill(&mut self.win);
         self.win.layout(self.size.0, self.size.1);
+        if self.chat.used && std::mem::take(&mut self.chat.scroll_end) {
+            gui.scroll_text_to_end(vfs, &mut self.win, "chat_text");
+        }
         if self.aftermath.is_none() {
             self.panels.fill_hint(&self.win, gui, vfs, self.size);
         } else {
@@ -1829,5 +1835,23 @@ mod unit_upgrade_tests {
         assert_eq!(w.temp_action_offer(guild).offer, Offer::Active);
         // removePets: the students go with the action.
         assert_eq!(students(&w), 0);
+        // The magic tower's action joins its ActionManager while it lasts
+        // (0x5657f0 → 0x70d110; 0x5658b0 → 0x70c900), with its FXName.
+        let on = |w: &crate::world::World| {
+            let e = &w.ents[&tower];
+            let i = e.def.actions.iter().position(|a| a.name == "magic_tower_guard_attack").expect("listed");
+            e.fighter.active[i]
+        };
+        assert!(!on(&w));
+        w.ents.get_mut(&tower).unwrap().in_build = false;
+        let _ = w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 1000.0);
+        assert!(w.buy_temp_action(tower));
+        assert!(on(&w));
+        assert!(w.temp_action_fx(tower).is_some(), "the tower's FXName");
+        for _ in 0..(226_000 / crate::world::TICK_MS) {
+            w.quant(crate::world::TICK_MS);
+        }
+        assert!(!on(&w));
+        assert!(w.temp_action_fx(tower).is_none());
     }
 }
