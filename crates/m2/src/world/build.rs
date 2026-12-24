@@ -156,6 +156,9 @@ impl World {
         if self.shops.by_entity(raw).is_some_and(|sh| !self.version_ok(sh.version)) {
             return OfferState::HIDDEN;
         }
+        if !micropayment_shown(raw) {
+            return OfferState::HIDDEN;
+        }
         let cost = self.building_price(k, c);
         let room = max_count.is_none_or(|m| (self.owned(k, raw).count() as i64) < m);
         OfferState::of(self.treasury(Some(k)) >= cost && room && self.prerequisites_met(k, prerequisites), cost)
@@ -646,5 +649,30 @@ impl World {
     /// on an upgrade].
     pub fn upgraded_map_building(&self, e: &super::Ent) -> bool {
         !e.spawned && e.kind == Kind::Building && e.alive && e.upgrade.unwrap_or(0) > self.map_upgrade.get(&e.id).copied().unwrap_or(0)
+    }
+}
+
+/// The micropayment content filter of the build menus (0x484ae0, table
+/// filled by 0x484c60: type 3 = `guild_ice_mage`, `guild_death_knight`):
+/// a building in the table shows only when its shop state (0x7f56a0, read
+/// from `resource/gameData/smp/majesty2.ks` by 0x46ff00) is 0x1013 or
+/// 0x9b7a and 0x485320 agrees [O]; any other building passes. The states
+/// are the install's purchases; this install's (record_hud.js, run 58476,
+/// castle menu of single_01): ice mage guild 0x9b7a (shown, 0x485320 true),
+/// death knight guild 0xfffe (hidden) [R]. [I] the port takes those
+/// states for every install (majesty2.ks is not decoded).
+pub const MICROPAYMENT_STATES: [(&str, u32); 2] = [("guild_ice_mage", 0x9b7a), ("guild_death_knight", 0xfffe)];
+
+pub fn micropayment_shown(raw: &str) -> bool {
+    MICROPAYMENT_STATES.iter().find(|(n, _)| n.eq_ignore_ascii_case(raw)).is_none_or(|(_, st)| matches!(*st, 0x1013 | 0x9b7a))
+}
+
+#[cfg(test)]
+mod micropayment_tests {
+    #[test]
+    fn death_knight_guild_hidden_ice_mage_shown() {
+        assert!(super::micropayment_shown("guild_ice_mage"));
+        assert!(!super::micropayment_shown("guild_death_knight"));
+        assert!(super::micropayment_shown("guild_warrior"));
     }
 }
