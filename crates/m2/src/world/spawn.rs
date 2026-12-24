@@ -228,6 +228,7 @@ impl World {
         };
         self.name_spawned(&e);
         self.ents.insert(id, e);
+        self.flatten_ground(id);
         self.raise_obstacles(id);
         self.events.push(Event::Spawned(id));
         Some(id)

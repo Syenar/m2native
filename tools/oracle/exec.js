@@ -140,6 +140,18 @@ function special(cmd) {
     for (const e of living(m[1])) { const h = ext(e, HEALTH); if (h.isNull()) continue; setHp(h, h.add(0x24).readFloat() * parseFloat(m[2]), 1); r.push(nameOf(e)); }
     return 'unithp: ' + r.join(', ');
   }
+  // `bldhp NAME FRAC`: every building in the scene building list
+  // (SE_Get(0xacad98) +0x38..+0x3c, as 0x416a30 walks it) whose name holds
+  // NAME to FRAC of its maximum health (0 destroys it).
+  if ((m = /^bldhp\s+(\S+)\s+([\d.]+)$/.exec(cmd))) {
+    const bl = seGet(ptr(0xacad98)); const r = [];
+    for (let p = bl.add(0x38).readPointer(), end = bl.add(0x3c).readPointer(); p.compare(end) < 0; p = p.add(4)) {
+      const e = p.readPointer(); if (e.isNull() || (nameOf(e) || '').indexOf(m[1]) < 0) continue;
+      const h = ext(e, HEALTH); if (h.isNull() || h.add(0x1c).readFloat() <= 0) continue;
+      setHp(h, h.add(0x24).readFloat() * parseFloat(m[2]), 1); r.push(nameOf(e) + ' ' + [e.add(0x54).readFloat().toFixed(2), e.add(0x58).readFloat().toFixed(2)]);
+    }
+    return 'bldhp: ' + r.join(', ');
+  }
   if ((m = /^exp\s+(\S+)\s+([\d.]+)$/.exec(cmd))) {
     const r = [];
     for (const e of living(m[1])) { const l = ext(e, LEVEL); if (l.isNull()) continue; addExp(l, parseFloat(m[2])); r.push(nameOf(e) + ' lvl ' + l.add(0x1c).readS32()); }

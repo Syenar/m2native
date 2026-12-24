@@ -2112,3 +2112,52 @@ fn install_greater_werewolf_summons_wolves() {
     assert!(most >= 1, "no wolf summoned");
     assert!(most <= 4, "the cap is 4");
 }
+
+/// A building put down in play flattens the land under its `build_area`
+/// to its own height (0x54e8b0) and the path network's terrain regions
+/// there follow the new land; a save keeps the changed samples.
+#[test]
+fn install_a_new_building_flattens_its_ground() {
+    let Some(mut w) = single_01(5) else { return };
+    let k = w.player.unwrap();
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let before = w.nav.obstacles;
+    let id = raise(&mut w, "market", V2::new(c.x + 30.0, c.y), k);
+    let e = &w.ents[&id];
+    let [cx, cy, _, _] = e.def.build_area.expect("a build area");
+    let mid = V2::new(e.pos.x + e.fwd.x * cx - e.fwd.y * cy, e.pos.y + e.fwd.y * cx + e.fwd.x * cy);
+    assert!(!w.land.is_empty(), "samples changed");
+    assert!((w.ground(mid) - e.z).abs() < 0.02, "ground {} under a building at {}", w.ground(mid), e.z);
+    assert!(w.nav.edited && w.nav.obstacles != 0, "{before} -> {}", w.nav.obstacles);
+    let bytes = w.state().unwrap();
+    let mut r = single_01(5).unwrap();
+    r.apply_state(&bytes).unwrap();
+    assert_eq!(r.land, w.land);
+    assert_eq!(r.ground(mid), w.ground(mid));
+    assert_eq!(r.terrain.cells, w.terrain.cells);
+}
+
+/// 11_tutorial: the river's one ford is closed by a rock fall (the entities
+/// tagged `zaval`, "rubble"); the cast_spell quest's victory reaction
+/// deletes them (`Delete entity {type tag} {Tag zaval}`, then css
+/// `11_zaval_razobran`), and only then does a path lead from the castle to
+/// the wolf lair across the shallow water (MAP0 `shallow_water`, cost 1.5).
+#[test]
+fn install_tutorial_lair_is_reached_once_the_rubble_is_cleared() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/11_tutorial", 0.0, 1).unwrap();
+    let castle = w.ents.values().find(|e| e.alive && e.has_class("castle") && e.kingdom == w.player).unwrap();
+    let from = castle.approach.unwrap_or(castle.pos);
+    let lair = w.ents.values().find(|e| e.def.name == "logovo_wolf").unwrap().pos;
+    let goal = V2::new(lair.x + 8.0, lair.y);
+    let reach = |w: &World| w.nav.path(from, goal, 0.8).and_then(|p| p.last().copied()).is_some_and(|e| nav::dist(e, goal) < 1.0);
+    assert!(!reach(&w), "the ford is open before the rubble goes");
+    let rubble: Vec<Id> = w.ents.values().filter(|e| e.alive && super::script::has_tag(e, "zaval")).map(|e| e.id).collect();
+    assert_eq!(rubble.len(), 13);
+    for id in rubble {
+        w.kill(id, None);
+    }
+    let mut rng = Lcg::new(1);
+    w.nav.apply(&mut rng);
+    assert!(reach(&w), "no path to the lair after the rubble is cleared");
+}

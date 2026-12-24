@@ -154,11 +154,16 @@ fn offer(w: &World, id: Id, kind: allure::TaskKind, cands: Vec<Id>, skip: bool) 
 /// of the town zone this way (targets-single_02-25544: 31 AttackEntityInZone
 /// allures; the best was taken, not the nearest to the centre).
 pub fn zone_target(w: &World, id: Id, center: m2_sim::loco::V2, r: f32) -> Option<Id> {
+    zone_target_but(w, id, center, r, None)
+}
+
+/// [`zone_target`] without `lost`, the target a pursuit just lost.
+pub fn zone_target_but(w: &World, id: Id, center: m2_sim::loco::V2, r: f32, lost: Option<Id>) -> Option<Id> {
     let me = w.ents.get(&id)?;
     let cands: Vec<Id> = w
         .ents
         .values()
-        .filter(|e| e.id != id && attackable(e) && super::ai::at_war(w, me.kingdom, e.kingdom) && super::nav::dist(e.pos, center) <= r)
+        .filter(|e| e.id != id && Some(e.id) != lost && attackable(e) && super::ai::at_war(w, me.kingdom, e.kingdom) && super::nav::dist(e.pos, center) <= r)
         .map(|e| e.id)
         .collect();
     pick(w, id, allure::TaskKind::AttackEntityInZoneTask, cands, false)

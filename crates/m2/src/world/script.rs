@@ -437,7 +437,8 @@ impl MissionWorld for Adapter<'_> {
                 let all = p.str("type").is_some_and(|s| s.to_ascii_lowercase().starts_with("all"));
                 !list.is_empty() && if all { pass == list.len() } else { pass > 0 }
             }
-            // SC_FlagExist{Raw,Tag,Zone} (0x700060 / 0x700ad0 / 0x700a50): a
+            // SC_FlagExist{Raw,Tag,Zone} (raw 0x700060; entity walk 0x700ad0, prize
+            // functor 0x700a50): a
             // flag of the kingdom, of the type, worth at least `cost`, on a
             // matching entity (or in the zone) [O].
             "flag exist" => {
@@ -452,7 +453,15 @@ impl MissionWorld for Adapter<'_> {
                     let t = f.target.and_then(|t| w.ents.get(&t));
                     match ty.as_str() {
                         "zone" => zone.is_some_and(|z| in_zone(f.pos, z)),
-                        "raw" => t.is_some_and(|t| raws.iter().any(|r| t.def.name.eq_ignore_ascii_case(r))),
+                        // The raw walk 0x700060 -> 0x700ad0 visits every entity whose
+                        // raw matches, all of them when no raw is given (the eId is
+                        // then invalid and the test skipped), and the functor
+                        // 0x700a50 asks each for the kingdom's prize of that flag
+                        // type (orders 0x429440 for attack / protect, the flag
+                        // entity's own extender 0x4d0ee0 / 0x4d0ea0 for explore and
+                        // fear) [O]: so with no raw any such flag counts
+                        // (11_tutorial's quest "flag").
+                        "raw" => raws.is_empty() || t.is_some_and(|t| raws.iter().any(|r| t.def.name.eq_ignore_ascii_case(r))),
                         _ => t.is_some_and(|t| has_tag(t, &tag)),
                     }
                 })
