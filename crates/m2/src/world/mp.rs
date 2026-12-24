@@ -139,6 +139,7 @@ impl World {
             | Command::ApproveParty { tavern, .. } => owns(self, tavern),
             Command::SummonLord { hall, .. } => owns(self, hall),
             Command::CancelProduction { building, .. } => owns(self, building),
+            Command::UpgradeUnit { hero, .. } => owns(self, hero),
         };
         if !ok {
             return;

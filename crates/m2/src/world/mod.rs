@@ -35,6 +35,7 @@ pub mod quest;
 pub mod save;
 pub mod script;
 pub mod spawn;
+pub mod unitup;
 #[cfg(test)]
 mod tests;
 
@@ -250,6 +251,9 @@ pub enum Command {
     /// `index` of `building`'s production list (the hires, then the
     /// research) and refund what was paid for it.
     CancelProduction { building: Id, index: u8 },
+    /// UpgradeUnitActionUserAction (0x636c40): hero class upgrade
+    /// `upgrade` (a `unit_upgrade` commodity) for `hero` (`unitup`).
+    UpgradeUnit { hero: Id, upgrade: String },
 }
 
 /// Little-endian reader of a command's bytes.
@@ -391,6 +395,11 @@ impl Command {
                 v.extend_from_slice(&building.to_le_bytes());
                 v.push(*index);
             }
+            Command::UpgradeUnit { hero, upgrade } => {
+                v.push(61);
+                v.extend_from_slice(&hero.to_le_bytes());
+                s(&mut v, upgrade);
+            }
         }
         v
     }
@@ -421,6 +430,7 @@ impl Command {
             47 => Command::DisbandParty { kingdom: r.u8()?, party: r.u32()? },
             48 => Command::SummonLord { hall: r.u32()?, mission: r.str()? },
             60 => Command::CancelProduction { building: r.u32()?, index: r.u8()? },
+            61 => Command::UpgradeUnit { hero: r.u32()?, upgrade: r.str()? },
             _ => return None,
         };
         r.end(c)
@@ -1144,6 +1154,9 @@ impl World {
             Command::SkipCinematic => self.skip_cinematic(),
             Command::CancelProduction { building, index } => {
                 self.cancel_production(*building, *index as usize);
+            }
+            Command::UpgradeUnit { hero, upgrade } => {
+                self.upgrade_unit(*hero, upgrade);
             }
             c => self.hero_command(c),
         }

@@ -268,6 +268,8 @@ pub struct Heroes {
     pub roster: LordRoster,
     /// Next crowd time of each building with an `entityspawner` (ms).
     pub crowds: BTreeMap<Id, i64>,
+    /// DelayedUnitUpgrade of each hero being upgraded (`unitup`).
+    pub upgrades: BTreeMap<Id, super::unitup::PendingUpgrade>,
     #[serde(skip)]
     pub c: Consts,
 }
@@ -309,6 +311,10 @@ impl Heroes {
         }
         if self.party_counter != 0 {
             h.u32(self.party_counter);
+        }
+        for (id, u) in &self.upgrades {
+            h.u32(*id);
+            h.f32(u.elapsed);
         }
     }
 }
@@ -1320,6 +1326,7 @@ impl World {
     /// The quant of these systems (before the units think).
     pub(super) fn heroes_quant(&mut self, now: i64) {
         self.loot_quant();
+        self.unit_upgrade_quant();
         self.party_relays(now);
         self.party_quant();
     }

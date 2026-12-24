@@ -1,0 +1,160 @@
+//! Hero class upgrades (warrior → paladin / blademaster, ...): the
+//! `unit_upgrade` price lists of shops.set (`{"Base entity" hero_warrior}
+//! {"Target entity" hero_blademaster}`), the hero menu's
+//! CheckUpgradeUnitAction / UpgradeUnitAction and the DelayedUnitUpgrade
+//! swap.
+//!
+//! * CheckUpgradeUnitAction (vt 0x8a990c, ctor 0x629a50, execute 0x621810)
+//!   [O]: visible when any shop's unit-upgrade commodity has the hero's
+//!   def as its base (0x4494b0); active when a ready building of the
+//!   hero's kingdom sells the button's commodity for that base (0x449990:
+//!   the hero not knocked back, not dead, not inside), the kingdom can buy
+//!   it (0x58a9f0, type 2) and the hero is not casting.
+//! * UpgradeUnitActionUserAction execute 0x636c40 [O]: the same search,
+//!   then a buy of type 2 (0x574290) with BuyUnitUpgradeOrderCallback
+//!   (0x581450); the commodities have no production time, so the order
+//!   completes at once [I] and OnComplete (0x5817c0) puts a
+//!   DelayedUnitUpgrade of `m2UnitUpgradeDelay` (0.5 s) on the hero.
+//! * The price (CommodityUnitUpgrade::GetCost 0x4cd430): the target's
+//!   recruit cost scaled by the hero's level ([`unit_upgrade_cost`]).
+//! * The swap (0x564720): a unit of the target def at the hero's place,
+//!   owned by the selling guild, with its name, level (unless locked or
+//!   out of range), tags and lord id; `m2DefaultUpgradedUnitTreasures`
+//!   gold on its card; the old unit is deleted.
+
+use m2_game::buildings::hire::upgrade::{carried_level, UpgradeSettings};
+use m2_game::economy::prices::unit_upgrade_cost;
+use m2_game::economy::trading::{CommodityKind, CommodityType};
+use m2_game::economy::treasure::{Keeper, Kind as Treasure};
+use m2_sim::num::st;
+use serde::{Deserialize, Serialize};
+
+use super::build::{Offer, OfferState};
+use super::{Event, Id, Kind, World};
+
+/// A DelayedUnitUpgrade on a hero (+0x18 delay, +0x1c elapsed, +0x20
+/// target, +0x3c guild).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingUpgrade {
+    pub target: String,
+    pub guild: Id,
+    pub elapsed: f32,
+}
+
+impl World {
+    /// Unit-upgrade commodities of any shop whose base is `base` (0x4494b0).
+    fn upgrades_for<'a>(&'a self, base: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+        self.shops.shops.iter().flat_map(|s| s.list(CommodityType::UnitUpgrade)).filter_map(move |c| match &c.kind {
+            CommodityKind::UnitUpgrade { base_entity, target_entity } if base_entity.eq_ignore_ascii_case(base) => Some((c.name.as_str(), target_entity.as_str())),
+            _ => None,
+        })
+    }
+
+    /// The ready building of `k` that sells upgrade `name` for `base`, and
+    /// the upgrade's target (0x449990).
+    fn upgrade_seller(&self, k: usize, base: &str, name: &str) -> Option<(Id, String)> {
+        self.ents.values().filter(|b| b.kind == Kind::Building && b.alive && !b.in_build && b.kingdom == Some(k)).find_map(|b| {
+            let shop = self.shops.by_entity(&b.def.name)?;
+            shop.list(CommodityType::UnitUpgrade).iter().find_map(|c| match &c.kind {
+                CommodityKind::UnitUpgrade { base_entity, target_entity } if c.name.eq_ignore_ascii_case(name) && base_entity.eq_ignore_ascii_case(base) => Some((b.id, target_entity.clone())),
+                _ => None,
+            })
+        })
+    }
+
+    /// CommodityUnitUpgrade::GetCost (0x4cd430): the first `units`
+    /// commodity for the target in the shops, scaled by the hero's level.
+    pub fn unit_upgrade_price(&self, hero: Id, target: &str) -> f32 {
+        let recruit = self
+            .shops
+            .shops
+            .iter()
+            .flat_map(|s| s.list(CommodityType::Units))
+            .find(|c| matches!(&c.kind, CommodityKind::Unit { entity, .. } if entity.eq_ignore_ascii_case(target)))
+            .map(|c| c.base_cost())
+            .unwrap_or_default();
+        let level = self.ents.get(&hero).map(|e| e.level as i32);
+        let s = m2_game::economy::consts::Settings::shipped();
+        unit_upgrade_cost(&recruit, level, &s).map_or(0.0, |t| t.get(Treasure::Money))
+    }
+
+    /// CheckUpgradeUnitAction for `hero` and upgrade commodity `name`.
+    pub fn unit_upgrade_offer(&self, hero: Id, name: &str) -> OfferState {
+        let Some(e) = self.ents.get(&hero).filter(|e| e.is_unit() && e.kingdom.is_some()) else { return OfferState::HIDDEN };
+        if self.upgrades_for(&e.def.name).next().is_none() {
+            return OfferState::HIDDEN;
+        }
+        let k = e.kingdom.unwrap();
+        let usable = e.alive && e.hp > 0.0 && e.inside.is_none() && !self.heroes.upgrades.contains_key(&hero);
+        let Some((_, target)) = self.upgrade_seller(k, &e.def.name, name).filter(|_| usable) else {
+            return OfferState { offer: Offer::Inactive, cost: None };
+        };
+        let cost = self.unit_upgrade_price(hero, &target);
+        OfferState::of(self.treasury(Some(k)) >= cost, cost)
+    }
+
+    /// UpgradeUnitActionUserAction (0x636c40): pay and start the delayed
+    /// swap.
+    pub fn upgrade_unit(&mut self, hero: Id, name: &str) -> bool {
+        if self.unit_upgrade_offer(hero, name).offer != Offer::Active {
+            return false;
+        }
+        let e = &self.ents[&hero];
+        let k = e.kingdom.unwrap();
+        let Some((guild, target)) = self.upgrade_seller(k, &e.def.name.clone(), name) else { return false };
+        let cost = self.unit_upgrade_price(hero, &target);
+        if self.kingdoms.list[k].add(Treasure::Money, -cost).is_err() {
+            return false;
+        }
+        self.heroes.upgrades.insert(hero, PendingUpgrade { target, guild, elapsed: 0.0 });
+        true
+    }
+
+    /// DelayedUnitUpgrade quants (0x564720): due after the delay; blocked
+    /// (retried) while the guild is gone or the hero is dead.
+    pub(super) fn unit_upgrade_quant(&mut self) {
+        if self.heroes.upgrades.is_empty() {
+            return;
+        }
+        let set = UpgradeSettings::default();
+        let dt = self.clock.delta;
+        let ids: Vec<Id> = self.heroes.upgrades.keys().copied().collect();
+        for id in ids {
+            if !self.ents.contains_key(&id) {
+                self.heroes.upgrades.remove(&id);
+                continue;
+            }
+            let p = self.heroes.upgrades.get_mut(&id).unwrap();
+            let sum = dt as f64 + p.elapsed as f64;
+            p.elapsed = st(sum);
+            if sum < set.delay as f64 {
+                continue;
+            }
+            let p = p.clone();
+            let old = &self.ents[&id];
+            if !old.alive || old.hp <= 0.0 || !self.ents.get(&p.guild).is_some_and(|g| g.alive) {
+                continue;
+            }
+            let (pos, kingdom, level, tags) = (old.pos, old.kingdom, old.level, old.tags.clone());
+            let Some(new) = self.spawn_unit_at(&p.target, pos, kingdom, Some(p.guild)) else { continue };
+            self.heroes.upgrades.remove(&id);
+            if let Some(n) = self.heroes.names.remove(&id) {
+                self.heroes.names.insert(new, n);
+            }
+            if let Some(l) = self.heroes.lord_ids.remove(&id) {
+                self.heroes.lord_ids.insert(new, l);
+            }
+            self.party_member_gone(id);
+            self.ents.remove(&id);
+            let ne = &self.ents[&new];
+            let lv = &ne.fighter.level;
+            if carried_level(level, lv.locked, lv.max as i64).is_some() {
+                self.set_level(new, level);
+            }
+            let ne = self.ents.get_mut(&new).unwrap();
+            ne.tags = tags;
+            ne.gold = set.treasures;
+            self.events.push(Event::Died(id));
+        }
+    }
+}
