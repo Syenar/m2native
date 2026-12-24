@@ -36,7 +36,7 @@ use super::defs::{DefData, Defs};
 use super::{fight, fog, Ent, Id, World};
 
 /// Version of the state layout; a save of another version is refused.
-pub const STATE_VERSION: u32 = 23;
+pub const STATE_VERSION: u32 = 26;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -96,6 +96,7 @@ struct StateOut<'a> {
     heroes: &'a super::heroes::Heroes,
     mp: &'a Option<super::mp::MpState>,
     stats: &'a crate::stats::Stats,
+    felled: &'a BTreeMap<i64, super::Fall>,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +131,7 @@ struct StateIn {
     heroes: super::heroes::Heroes,
     mp: Option<super::mp::MpState>,
     stats: crate::stats::Stats,
+    felled: BTreeMap<i64, super::Fall>,
 }
 
 /// The map folder and seed a state was saved with, without loading it.
@@ -181,6 +183,7 @@ impl World {
             heroes: &self.heroes,
             mp: &self.mp,
             stats: &self.stats,
+            felled: &self.felled,
         };
         postcard::to_allocvec(&out).map_err(|e| anyhow!("save state: {e}"))
     }
@@ -215,7 +218,7 @@ impl World {
         self.rng_std = s.rng_std;
         self.task_rng = s.task_rng;
         self.ents = s.ents;
-        self.fell_all();
+        self.felled = s.felled;
         self.next_id = s.next_id;
         self.kingdoms = s.kingdoms;
         self.player = s.player;

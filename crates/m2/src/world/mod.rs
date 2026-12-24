@@ -640,9 +640,17 @@ pub struct World {
     /// saved).
     pub trees: Vec<(i64, V2)>,
     /// Trees a building's WoodCutter spawn effect felled (0x42f8f0, see
-    /// m2_game::buildings::spawn::effects); worked out again from the
-    /// buildings after a load, not saved.
-    pub felled: std::collections::BTreeSet<i64>,
+    /// m2_game::buildings::spawn::effects), by map id (saved).
+    pub felled: BTreeMap<i64, Fall>,
+}
+
+/// A felled map tree (0x65d850): when, and the spin its body got.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Fall {
+    /// Game ms of the felling; its SoftDeleter ends TREE_FADE_MS later.
+    pub at_ms: i64,
+    /// Angular velocity about a horizontal axis (x, y), rad/s.
+    pub spin: [f32; 2],
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -1017,7 +1025,11 @@ impl World {
             trees,
             felled: Default::default(),
         };
-        w.fell_all();
+        // Each map building ran WoodCutter as it entered the world (notify 7).
+        let ids: Vec<Id> = w.ents.keys().copied().collect();
+        for id in ids {
+            w.fell(id);
+        }
         let ids: Vec<Id> = w.ents.keys().copied().collect();
         for id in ids {
             w.place_approach(id);
@@ -1079,26 +1091,28 @@ impl World {
         p.x > r[0] + 1.0 && p.y > r[1] + 1.0 && p.x < r[2] - 1.0 && p.y < r[3] - 1.0 && self.ground(p) > self.water - 0.25 && !self.nav.blocked(p)
     }
 
-    /// WoodCutter (0x42f8f0) of building `id`: the map trees standing in
-    /// its `build_area` grown by half are felled.
+    /// WoodCutter (0x42f8f0) of building `id`: every map tree standing in
+    /// its `build_area` grown by half is knocked over (0x65d850), four synced
+    /// draws each. A tree still fading is hit again (it is an entity until
+    /// its SoftDeleter ends) and gets a new spin; its fade keeps running.
     pub fn fell(&mut self, id: Id) {
+        use m2_game::buildings::spawn::effects::{fall_spin, fells, TREE_FADE_MS};
         let Some(e) = self.ents.get(&id).filter(|e| e.kind == Kind::Building) else { return };
         let Some(area) = e.def.build_area else { return };
         let (pos, fwd) = ([e.pos.x, e.pos.y], [e.fwd.x, e.fwd.y]);
-        for (t, p) in &self.trees {
-            if m2_game::buildings::spawn::effects::fells(pos, fwd, area, [p.x, p.y]) {
-                self.felled.insert(*t);
+        let now = self.now();
+        for k in 0..self.trees.len() {
+            let (t, p) = self.trees[k];
+            if !fells(pos, fwd, area, [p.x, p.y]) {
+                continue;
             }
-        }
-    }
-
-    /// The felled trees of every building in the world (at load: each
-    /// building ran WoodCutter when it entered the world).
-    pub fn fell_all(&mut self) {
-        self.felled.clear();
-        let ids: Vec<Id> = self.ents.keys().copied().collect();
-        for id in ids {
-            self.fell(id);
+            let at_ms = match self.felled.get(&t) {
+                Some(f) if now - f.at_ms >= TREE_FADE_MS => continue,
+                Some(f) => f.at_ms,
+                None => now,
+            };
+            let r = [self.rng.next_raw(), self.rng.next_raw(), self.rng.next_raw(), self.rng.next_raw()];
+            self.felled.insert(t, Fall { at_ms, spin: fall_spin(r) });
         }
     }
 

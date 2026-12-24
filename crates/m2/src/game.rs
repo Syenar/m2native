@@ -678,6 +678,7 @@ impl Game {
             None => Dynamic::default(),
         };
         self.models.build(&self.vfs, r, &self.world, &self.visuals, &mut d);
+        falling_trees(&self.scene, &self.world, &mut d);
         // The building being placed, finished, where it would stand.
         if let (Some((_, raw)), Some(p)) = (self.hud.placing.clone(), self.pointer) {
             let vfs = self.vfs.clone();
@@ -714,7 +715,7 @@ impl Game {
             .iter()
             .filter(|(_, e)| !e.spawned && (e.ruined.is_some() || damaged_static(e) || self.world.upgraded_map_building(e)))
             .fold(0usize, |h, (id, e)| h.wrapping_mul(31).wrapping_add(*id as usize + 1).wrapping_mul(31).wrapping_add(health_step(e)).wrapping_mul(31).wrapping_add(e.upgrade.unwrap_or(0) as usize));
-        let gone = self.world.felled.iter().fold(gone, |h, t| h.wrapping_mul(31).wrapping_add(*t as usize + 7));
+        let gone = self.world.felled.keys().fold(gone, |h, t| h.wrapping_mul(31).wrapping_add(*t as usize + 7));
         if seen != self.fog_seen || gone != self.ruins_hidden {
             self.fog_seen = seen;
             self.ruins_hidden = gone;
@@ -1161,7 +1162,7 @@ pub fn hide_ruins(scene: &Scene, world: &crate::world::World, hidden: &mut [bool
         let wid = *id as crate::world::Id;
         let ruined = world.ents.get(&wid).is_some_and(|e| !e.spawned && e.ruined.is_some());
         // A tree a building's WoodCutter felled (0x42f8f0).
-        let ruined = ruined || world.felled.contains(id);
+        let ruined = ruined || world.felled.contains_key(id);
         // An upgraded map building is drawn with the units, at its level.
         let upgraded = || {
             let owner = scene.piece_owner.get(id).map_or(wid, |o| *o as crate::world::Id);
@@ -1181,6 +1182,56 @@ pub fn hide_ruins(scene: &Scene, world: &crate::world::World, hidden: &mut [bool
                 *h = true;
             }
         }
+    }
+}
+
+/// Felled map trees while their SoftDeleter runs: the tree's own static
+/// draws (hidden in the static scene, see [`hide_ruins`]) copied into the
+/// dynamic geometry, turned about the foot along the spin and faded
+/// (m2_game::buildings::spawn::effects::{fall_angle, fade_opacity}).
+pub fn falling_trees(scene: &Scene, world: &World, d: &mut Dynamic) {
+    use m2_game::buildings::spawn::effects::{fade_opacity, fall_angle, TREE_FADE_MS};
+    let now = world.now();
+    for (id, f) in &world.felled {
+        let t = now - f.at_ms;
+        if !(0..TREE_FADE_MS).contains(&t) {
+            continue;
+        }
+        let Some((_, draws)) = scene.entity_draws.iter().find(|(e, _)| e == id) else { continue };
+        let Some((_, p)) = world.trees.iter().find(|(e, _)| e == id) else { continue };
+        if let (Some(fog), Some(player)) = (&world.fog, world.player) {
+            if fog.fogged(player, p.x, p.y) {
+                continue;
+            }
+        }
+        let foot = Vec3::new(p.x, p.y, world.ground(*p));
+        let used = || draws.clone().flat_map(|k| {
+            let dr = &scene.draws[k];
+            scene.indices[dr.first_index as usize..(dr.first_index + dr.index_count) as usize].iter().map(|&i| &scene.vertices[i as usize])
+        });
+        let top = used().map(|v| v.pos[2]).fold(foot.z, f32::max);
+        let w0 = (f.spin[0] * f.spin[0] + f.spin[1] * f.spin[1]).sqrt();
+        let axis = Vec3::new(f.spin[0], f.spin[1], 0.0).normalize_or(Vec3::Y);
+        let rot = glam::Mat3::from_axis_angle(axis, fall_angle(t as f32 / 1000.0, w0, top - foot.z));
+        let first = d.draws.len();
+        for k in draws.clone() {
+            let dr = &scene.draws[k];
+            let base = d.indices.len() as u32;
+            for &i in &scene.indices[dr.first_index as usize..(dr.first_index + dr.index_count) as usize] {
+                let mut v = scene.vertices[i as usize];
+                v.pos = (rot * (Vec3::from(v.pos) - foot) + foot).into();
+                v.normal = (rot * Vec3::from(v.normal)).normalize_or_zero().into();
+                let tg = (rot * Vec3::new(v.tangent[0], v.tangent[1], v.tangent[2])).normalize_or_zero();
+                v.tangent = [tg.x, tg.y, tg.z, v.tangent[3]];
+                d.indices.push(d.vertices.len() as u32);
+                d.vertices.push(v);
+            }
+            let mut nd = dr.clone();
+            nd.first_index = base;
+            nd.center = (rot * (Vec3::from(dr.center) - foot) + foot).into();
+            d.draws.push(nd);
+        }
+        crate::models::fade_draws(d, first, fade_opacity(t, TREE_FADE_MS));
     }
 }
 

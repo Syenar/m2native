@@ -2110,19 +2110,42 @@ DAT_00a0f6dc: WoodCutter 0x42f380, DonkeyKiller, EntityPreparer) runs slot 3 of 
 it (0x5396d0 -> 0x539640) [O]. WoodCutter's slot 3 is 0x42f8f0 (vftable 0x8843c8): it takes the
 building's `build_area` zone (none: "Can't find build area zone in building"), grows both half
 extents of the oriented box by 1.5, intersects the scene with it (0x42f8a0, `_IntersectMain`
-mask 1) and calls 0x65d850 on the `tree_extender` (id DAT_00a0f0dc, name 0x65dec0) of every hit
-entity [O]. 0x65d850 knocks the tree over: three synced draws give a fall direction when the
-notify has no `position`, the pillar simulator gets flag 8, and a fourth draw sets the spin when
-SimulationTry succeeds [O]; `tree_extender {FadeTime 9}` fades it.
+mask 1) and calls 0x65d850 on the `tree_extender` (`Game::Nature::Tree`, id DAT_00a0f0dc, name
+0x65dec0) of every hit entity [O].
+
+0x65d850 ("FallDown") [O]:
+
+1. Unless the tree already has a `SoftDeleter`, it gets one (0x745080 -> 0x744ff0) with the
+   tree's FadeTime: the run ends `round(FadeTime * 1000)` ms on; 0x744ca0 draws the entity at
+   `max(1 - (FadeTime - left) / FadeTime, 0.01)` and deletes it at the end. Every tree def says
+   `{FadeTime 9}` (`properties/tree.inc` and 24 more) [O, game data].
+2. With no `position` in the current notify script, three synced draws make a direction
+   `((r >> 8) - 8388608 + 0.5) * 2^-23` each (constants 0x9c381c, 1.1920929e-07), taken as z, y,
+   x in draw order; it is normalised in 3-D, and below |d|² = 1e-10 (0x9c3818) the x, y of K
+   (0, 0) are used.
+3. The pillar simulator gets flag 8 and SimulationTry(owner, 1, "FallDown") runs; on success a
+   fourth draw is made, then with |d.xy|² <= 1e-5 the axis is I's (1, 0) unscaled, else d.xy is
+   scaled to `(r4 >> 8) * 7.490141e-08 + 1.0681416` rad/s. The body's angular velocity is
+   K x (d.x, d.y, 0) = (-d.y, d.x, 0) (the top moves along d), linear damping 0.
 
 The spawn path runs for every building that enters the world: notify 7 of the building extender
-(0x54b080 -> 0x547850) [O], taken to be the start each entity gets, map-loaded or spawned [I].
-The port (`m2_game::buildings::spawn::effects::fells`, `World::fell` on load, on
-`spawn_building_at` and after a save is applied) stops drawing such map trees at once; the hit is
-the trunk point inside the box (the trunk cylinder is left out), and the fall, the fade and the
-draws are not reproduced [I]. In single_01 no map building stands over a tree; the felled trees
-come from spawned buildings (the east peasant house of the real game stands where the port kept
-a tree). Tests: `woodcutter_box_is_half_as_big_again`, `the_box_turns_with_the_building`.
+(0x54b080 -> 0x547850) [O], taken to be the start each entity gets, map-loaded or spawned [I]. A
+tree still fading is still an entity, so a second building over it hits it again (four more
+draws, a new spin; its SoftDeleter is kept) [O by the code path].
+
+Port: `m2_game::buildings::spawn::effects` (`fells`, `fall_spin`, `fall_angle`,
+`fade_opacity`) and `World::fell` (at load for the map's buildings, in `spawn_building_at`).
+The draws come from `World::rng` in the game's order; `World::felled` (saved, STATE_VERSION 26)
+keeps each tree's felling time and spin. The tree's static draws are hidden from the felling on,
+and `game::falling_trees` draws a copy of them turned about the foot and faded for 9 s. [I]: the
+hit is the trunk point inside the box (the trunk cylinder is left out); trees are visited in map
+order (`_IntersectMain`'s order is not read); SimulationTry is taken to succeed (every tree has
+`simulator.pillar {able 1}`); the topple is a rod of the tree's height turning about its foot
+under gravity from the drawn spin, stopping at 90° (physics.dll's pillar body is not read). In
+single_01 no map building stands over a tree; the felled trees come from spawned buildings (the
+east peasant house of the real game stands where the port kept a tree). Tests:
+`woodcutter_box_is_half_as_big_again`, `the_box_turns_with_the_building`,
+`the_spin_follows_the_draws`, `the_tree_falls_and_fades`.
 
 ### 6.9 Brownie (building mood, Game::Utils::Brownie at Building +0x28)
 

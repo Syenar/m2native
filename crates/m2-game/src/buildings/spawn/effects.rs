@@ -24,12 +24,85 @@
 //!   no `position`), flag 8, and, when SimulationTry succeeds, a fourth draw
 //!   for the spin [O]; the tree then fades (`tree_extender {FadeTime 9}`).
 //!
-//! The port removes such a tree from the drawing at once; the fall, the fade
-//! and the randomizer draws are not reproduced [I], and the hit is the tree's
-//! trunk point inside the box (the trunk's cylinder volume is left out) [I].
+//! - 0x65d850 runs `SoftDeleter` (0x745080 -> 0x744ff0, unless the tree has
+//!   one) with the tree's FadeTime: it ends `round(FadeTime * 1000)` ms on
+//!   and 0x744ca0 draws the tree at `max(left / FadeTime, 0.01)`, then
+//!   deletes it [O]. Every tree def says `{FadeTime 9}` (`properties/tree.inc`
+//!   and 24 more defs) [O, game data].
+//!
+//! The port draws the same RNG values in the same order ([`fall_spin`]),
+//! hides the tree's static model, and draws it falling and fading for
+//! FadeTime. The hit is the tree's trunk point inside the box (the trunk's
+//! cylinder volume is left out), the trees are visited in map order (the
+//! order of `_IntersectMain` is not read), SimulationTry is taken to succeed
+//! (every tree has `simulator.pillar {able 1}`), and the topple itself
+//! (physics.dll's pillar body under gravity) is modelled as a rod turning
+//! about its foot ([`fall_angle`]) [I].
 
 /// WoodCutter's growth of the `build_area` half extents (0x42f8f0: `* 1.5`).
 pub const AREA_GROWTH: f32 = 1.5;
+
+/// FadeTime of every tree def (`tree_extender {FadeTime 9}`), seconds.
+pub const TREE_FADE_S: f32 = 9.0;
+/// The SoftDeleter's run, ms (0x744ff0: `round(fade * 1000)`).
+pub const TREE_FADE_MS: i64 = 9000;
+
+/// The draw `((r >> 8) - 2^23 + 0.5) * 2^-23` (0x65d850; constants at
+/// 0x9c381c = 8388608.0 and 1.1920929e-07): uniform in [-1, 1).
+fn signed_unit(r: u32) -> f32 {
+    (((r >> 8) as f32 - 8388608.0) + 0.5) * 1.1920929e-07
+}
+
+/// 0x65d850 without a `position` in the notify: the spin (angular velocity,
+/// rad/s, about a horizontal axis; z is 0) the tree's body gets from the
+/// four synced draws `r` in order. Draws 1..3 are z, y, x of a direction
+/// in the cube; below |d|² = 1e-10 (0x9c3818) the direction is K's x, y
+/// (0, 0). Draw 4 is made whether or not it is used: with |d.xy|² <= 1e-5
+/// the spin axis comes from I (1, 0, 0) unscaled, else d.xy is scaled to
+/// `(r4 >> 8) * 7.490141e-08 + 1.0681416` (1.068..2.325 rad/s). The spin is
+/// K x (d.x, d.y, 0) = (-d.y, d.x, 0), so the top moves along d [O].
+pub fn fall_spin(r: [u32; 4]) -> [f32; 2] {
+    let (z, y, x) = (signed_unit(r[0]), signed_unit(r[1]), signed_unit(r[2]));
+    let l2 = x * x + y * y + z * z;
+    let (mut dx, mut dy) = if l2 <= 1e-10 { (0.0, 0.0) } else { let k = 1.0 / l2.sqrt(); (x * k, y * k) };
+    let h2 = dx * dx + dy * dy;
+    if h2 <= 1e-5 {
+        dx = 1.0;
+        dy = 0.0;
+    } else {
+        let k = ((r[3] >> 8) as f32 * 7.490141e-08 + 1.0681416) / h2.sqrt();
+        dx *= k;
+        dy *= k;
+    }
+    [-dy, dx]
+}
+
+/// The tree's lean (radians from upright) `t` s after it was felled with
+/// spin `w0` rad/s, as a rod of length `len` m turning about its foot under
+/// gravity (`θ'' = 3g / (2 len) · sin θ`), stopping on the ground at π/2
+/// [I: the pillar body lives in physics.dll, not read]. Fixed 10 ms steps,
+/// so the same `t` always gives the same angle.
+pub fn fall_angle(t: f32, w0: f32, len: f32) -> f32 {
+    let k = 3.0 * 9.81 / (2.0 * len.max(0.5));
+    let (mut a, mut w) = (0.0f32, w0.abs());
+    let steps = (t.max(0.0) / 0.01) as u32;
+    for _ in 0..steps {
+        w += k * a.sin() * 0.01;
+        a += w * 0.01;
+        if a >= std::f32::consts::FRAC_PI_2 {
+            return std::f32::consts::FRAC_PI_2;
+        }
+    }
+    a
+}
+
+/// SoftDeleter's opacity (0x744ca0) `ms` after the start of a `total_ms` run.
+pub fn fade_opacity(ms: i64, total_ms: i64) -> f32 {
+    let left = (total_ms - ms) as f32 / 1000.0;
+    let total = total_ms as f32 / 1000.0;
+    let done = ((total - left) / total.max(1.1920929e-07)).max(1.1920929e-07);
+    (1.0 - done).max(0.01)
+}
 
 /// Whether WoodCutter (0x42f8f0) of a building at `pos` facing `fwd` fells a
 /// tree whose trunk stands at `tree`. `area` is the building's `build_area`
@@ -65,6 +138,36 @@ mod tests {
         assert!(!fells(at, x, area, [45.83, 43.75 + 0.5055 + 5.41]));
         assert!(fells(at, x, area, [45.83, 43.75 - 4.89]));
         assert!(!fells(at, x, area, [45.83, 43.75 - 4.91]));
+    }
+
+    #[test]
+    fn the_spin_follows_the_draws() {
+        // z, y, x = 0, 0, +0.5 (r>>8 = 0x800000 gives +0.5 * 2^-23 ~ 0):
+        // x = (0xC00000 - 2^23 + 0.5) * 2^-23 ~ 0.5 -> d = (1, 0) after the
+        // 3-D normalisation; r4 = 0 gives |w| = 1.0681416 about +y.
+        let mid = 0x8000_0000u32;
+        let w = fall_spin([mid, mid, 0xC000_0000, 0]);
+        assert!(w[0].abs() < 1e-5 && (w[1] - 1.0681416).abs() < 1e-5, "{w:?}");
+        // All draws at the middle: |d|² ~ 3·(2^-24)² > 1e-10? No: below,
+        // so d = K's (0, 0) and the spin comes from I: (0, 1).
+        let w = fall_spin([mid, mid, mid, 0xffff_ffff]);
+        assert_eq!(w, [0.0, 1.0]);
+        // The top of the range: r4 >> 8 = 2^24 - 1.
+        let w = fall_spin([mid, 0xffff_ff00, mid, 0xffff_ffff]);
+        let m = (w[0] * w[0] + w[1] * w[1]).sqrt();
+        assert!((m - (16777215.0 * 7.490141e-08 + 1.0681416)).abs() < 1e-4, "{m}");
+        assert!(w[0] < 0.0 && w[1].abs() < 1e-5, "top moves along +y: {w:?}");
+    }
+
+    #[test]
+    fn the_tree_falls_and_fades() {
+        assert_eq!(fall_angle(0.0, 1.5, 12.0), 0.0);
+        let a1 = fall_angle(0.5, 1.5, 12.0);
+        assert!(a1 > 0.75 && a1 < std::f32::consts::FRAC_PI_2, "{a1}");
+        assert_eq!(fall_angle(3.0, 1.5, 12.0), std::f32::consts::FRAC_PI_2);
+        assert_eq!(fade_opacity(0, TREE_FADE_MS), 1.0 - 1.1920929e-07);
+        assert!((fade_opacity(4500, TREE_FADE_MS) - 0.5).abs() < 1e-6);
+        assert_eq!(fade_opacity(9000, TREE_FADE_MS), 0.01);
     }
 
     #[test]
