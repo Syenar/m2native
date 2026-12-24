@@ -161,14 +161,14 @@ marked [R] below).
 | Hint panel timing and slide, entity, perk and zone hints | done-unverified | timing and entity hints done; the panel sizes to its text (0x5c37b0/0x5c32e0); reveal is off in the shipped skin and holdtime is for messages only [O]; tag hints (0x5c4ad0), the perk hint with its `defence_LIST` rows (GUIPerkHint 0x5c8990 -> 0x5c5300) and the zone hint (ZoneName 0x5c6870) [O]; not compared with frames (hud.md) | – |
 | Hero list panel (all heroes) | done-unverified | panels.rs (EntityListPanel exe@0x5d19b0) | – |
 | Hero list: parties, in-building and goods filters, slide animation | done-unverified | filter, parties, slide and party-member clicks done (hud.md "Hero list"); the in-building and goods filters are no-ops in the original too [O] | – |
-| Quest log (`quest_log`, QuestlogWindow, J) | done-verified / partial | [R] frame, lists, title, status and counter labels, tagged-text width and 22 px description lines; two-line quest titles now step by the font's tallest glyph, 23 px (Font+0x28, 0x7c6b80, 0x7e1c00) [O]; the frame read 22 [R], to recheck | S |
+| Quest log (`quest_log`, QuestlogWindow, J) | done-verified | [R] frame, lists, title, status and counter labels, tagged-text width and 22 px description lines; two-line quest titles now step by the font's tallest glyph, 23 px (Font+0x28, 0x7c6b80, 0x7e1c00) [O]; rechecked: the wrapped main-quest title in single_01 steps 23 px at 3840x2160 (cap tops 884/907, baselines 896/919) [R, run 57044] | S |
 | Quest log counters (remaining tags/days/raws), focus button | done-unverified | questlog.rs (`quest_counter_remain`: tags, days, raws); the focus button has no handler in the game either [O] | – |
 | Event log (deaths, builds, upgrades, heroes, research, quests; click to focus) | done-unverified | panels.rs (EventLogPanel exe@0x5cf630) | – |
 | Event log: gold income, castle attacked, low treasury, lords, building and hero joins | done-unverified | hud.md "Event log" [O] | – |
 | Flag list panel | done-unverified | bpanels.rs `FLAG_LIST` (FlagListPanel 0x728330, fill 0x728440) | – |
 | Production queue display and cancel | done-unverified | bpanels.rs `LIST_production` (DeleteProductionRequestUserAction 0x636060), Command 60 CancelProduction; refund at the current price [I] | – |
 | Graveyard, party, lord list and Hall of Lords panels | done-unverified | bpanels.rs: `GRAVEYARD` (0x5c9320), `panel_party_manager` (0x5b5ad0), `Lord_selection` (0x5bfc10); the game has no party drag and drop (only item clicks and the no-op PanelDragAction) [O] | – |
-| Options window (pages, sliders, counters, presets, Accept/Cancel/Default; volumes, window mode, bar mode, shadow type applied) | done-verified / partial | [R] frame, tabs, sliders, check boxes, buttons; V-sync box greyed; slider track done [R]; no grey backdrop | S |
+| Options window (pages, sliders, counters, presets, Accept/Cancel/Default; volumes, window mode, bar mode, shadow type applied) | done-verified / partial | [R] frame, tabs, sliders, check boxes, buttons; V-sync box greyed; slider track done [R]; backdrop: on opening in game the scene is darkened uniformly to ~0.5 in all channels (half-black veil, as the port) [R, run 57044]; a later frame showed the scene gone (dark gradient), cause not found | S |
 | Options the renderer does not use | done-unverified | applied: gamma, vsync, texture filtering, anisotropy, glow, lights quality, texture quality, antialiasing (4× MSAA), refraction; model quality has nothing to act on (no shipped def uses `lod_class`) [O]; FX quality acts only on ps.dll particle_system emitters, which the port does not run [O] (hud.md "Options") | – |
 | Profiles window (create, delete, select) | not applicable | the game never shows it: `but_profiles` is hidden and "PROFILES" is referenced only by the window's registration and singleton; there is no first-run flow [O] (hud.md) | – |
 | Loading screen (`loading_scr`) | done-unverified | loadscr.rs [O 0x407bd0]: background panels, multiplayer `#uiWaiting`; `#uiLoadCaching` is the wait for xIo's cache thread (0x407e20, event 0x32f1), which the port, reading its paks synchronously, does not have [O] | – |
@@ -285,7 +285,7 @@ marked [R] below).
 ## Totals
 
 There are 159 rows. A row with two statuses (such as "done-verified /
-partial") counts under both (17 rows), so the statuses add up to 176.
+partial") counts under both (16 rows), so the statuses add up to 175.
 "Not applicable" rows describe something the original does not have; they
 are counted apart.
 
@@ -293,7 +293,7 @@ are counted apart.
 |---|---|
 | done-verified | 46 |
 | done-unverified | 98 |
-| partial | 22 |
+| partial | 21 |
 | missing | 4 |
 | not applicable | 6 |
 
