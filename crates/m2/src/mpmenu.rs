@@ -395,8 +395,9 @@ impl MpMenu {
                 let ready = me.and_then(|s| setup.seat(s)).is_some_and(|s| s.ready);
                 set(w, "but_ready", "text", Value::Str(if ready { "#uiNotReadyGame" } else { "#uiReadyGame" }.into()));
                 w.set_var("panel_flag_count_vis", Value::Bool(true));
-                caption(w, "LABEL_flag_count", &setup.flag_limit.to_string());
-                set(w, "COUNTER_flag_count", "value", Value::Int(setup.flag_limit as i32));
+                // LABEL_flag_count keeps its layout caption (#uiMPFlagHide): the
+                // exe never names it [O]; the number is the counter's own text.
+                set(w, "COUNTER_flag_count", "value", Value::Str(setup.flag_limit.to_string()));
                 set(w, "BUT_zero_flags", "checked", Value::Bool(setup.zero_flags));
                 for n in ["BUT_zero_flags", "COUNTER_flag_count"] {
                     set(w, n, "active", Value::Bool(host));
@@ -743,6 +744,21 @@ impl MpMenu {
                 return (evs, MpAct::None);
             }
         }
+        // COUNTER_flag_count (15..30 in mult_fraction_new.xml, active for
+        // the host only): the game's value handler 0x5eaf70 parses the
+        // counter's text into the flag limit 0x9b40e0 (0x750f50) when
+        // this machine hosts [O]; here it goes into the shared setup.
+        if let (Input::Down { x, y, .. }, Which::Fraction) = (input, self.which) {
+            if self.win.adjust_control(x, y).is_some_and(|n| n.eq_ignore_ascii_case("COUNTER_flag_count")) {
+                let v = self.win.root.find("COUNTER_flag_count").map(|c| c.props.str("value"));
+                if let (Some(n), Some(Ok(l))) = (&mut self.net, v.map(|s| s.trim().parse::<u32>())) {
+                    let z = n.setup.zero_flags;
+                    n.set_options(l, z);
+                }
+                self.refresh(gui, vfs);
+                return (evs, MpAct::None);
+            }
+        }
         let mut act = MpAct::None;
         for e in &evs {
             let UiEvent::Message { action: Some(a), message, component } = e else { continue };
@@ -930,6 +946,13 @@ mod tests {
         b.refresh(&mut gui, &vfs);
         assert!(!kick(&a, 1) && kick(&a, 2));
         assert!(!kick(&b, 1) && !kick(&b, 2));
+        // The host steps the flag limit (0x5eaf70); Bob's counter is
+        // inactive and his setup follows the host's.
+        click(&mut a, &mut gui, &vfs, "COUNTER_flag_count");
+        assert_eq!(a.net.as_ref().unwrap().setup.flag_limit, 21);
+        until(&mut [&mut a, &mut b], &mut gui, &vfs, "Bob's flag limit", |m| m[1].net.as_ref().unwrap().setup.flag_limit == 21);
+        b.refresh(&mut gui, &vfs);
+        assert!(b.win.root.find("COUNTER_flag_count").is_some_and(|c| !c.active() && c.props.str("value") == "21"));
         // Start waits for Bob's Ready.
         assert!(a.win.root.find("but_start").is_some_and(|c| !c.active()));
         click(&mut b, &mut gui, &vfs, "but_ready");

@@ -17,6 +17,16 @@
 //   {ev:"end", t, e, st, tgt, tgtName}       (Process returned != 1)
 //   {ev:"react", t, e, a, aName, aPos, tgt, tgtName, after, afterName}
 //   {ev:"keep", t, e, a, aName, cur, curName, keep, f32}
+//   {ev:"lost", t, e, name, tgt, tgtName, d}   (pursuit sub-task failed)
+//   {ev:"ae", t, e, name, st, tgt, tgtName}    (AttackEntity != 1)
+//
+// Lost pursuit: AttackEntity::Process 0x50c790 (ecx = task) runs its
+// sub-task (+4); when the pursuit sub-task (+0x3c) returns 2 it builds a
+// notify (0x4b8c90, owner at +8), sends it with the target through
+// 0x50d020 (flags 0x45), counts a stat (0x680820) and sets +0x17e so the
+// next Process starts a new approach: the task itself stays at 1. The
+// lost events and the following picks show whether the zone keeps the
+// same target.
 'use strict';
 const MATCH = /wolf|skeleton|minotaur/i;
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
@@ -98,6 +108,28 @@ Interceptor.attach(at(0x50c4d0), {
   onLeave(r) {
     if (!this.ok) return;
     log({ ev: 'keep', t: now(), e: this.o.toString(), name: this.n, a: this.a.toString(), aName: nameOf(this.a), cur: this.cur.toString(), curName: nameOf(this.cur), keep: r.toInt32() & 0xff, f32: this.f, blackout: this.bo });
+  },
+});
+Interceptor.attach(at(0x50d020), {
+  onEnter(a) {
+    const o = rd(this.context.ecx, 8);
+    const n = nameOf(o);
+    if (!MATCH.test(n || '')) return;
+    const t = a[0];
+    const p = pos(o), q = t.isNull() ? null : pos(t);
+    log({ ev: 'lost', t: now(), e: o.toString(), name: n, tgt: t.toString(), tgtName: nameOf(t), me: p, tgtPos: q, d: p && q ? Math.round(Math.hypot(p[0] - q[0], p[1] - q[1]) * 10) / 10 : null });
+  },
+});
+Interceptor.attach(at(0x50c790), {
+  onEnter() { this.t = this.context.ecx; },
+  onLeave(r) {
+    const st = r.toInt32();
+    if (st === 1) return;
+    const o = owner(this.t);
+    const n = nameOf(o);
+    if (!MATCH.test(n || '')) return;
+    const t = rd(this.t, 0x1ac);
+    log({ ev: 'ae', t: now(), e: o.toString(), name: n, st, tgt: t.toString(), tgtName: nameOf(t) });
   },
 });
 send({ zone: 'recording' });

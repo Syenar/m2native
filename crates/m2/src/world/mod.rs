@@ -570,6 +570,13 @@ pub struct World {
     pub finder_settings: FinderSettings,
     pub nav: Nav,
     pub heightmap: m2_terrain::Heightmap,
+    /// The heightfield the path network's terrain regions come from
+    /// (world::nav::field), with the buildings' flattening.
+    pub terrain: m2_sim::terrain::Field,
+    /// Samples the buildings' flattening changed: index, height (cm).
+    pub land: BTreeMap<u32, i16>,
+    /// The network's profile (world::nav::default_profile).
+    pub nav_profile: m2_sim::pather::Profile,
     pub water: f32,
     /// World clipper (min x, min y, max x, max y).
     pub clip_world: [f32; 4],
@@ -636,6 +643,21 @@ pub struct World {
     /// `place_temple`): centre and radius. Their obstacles do not stop a
     /// building being put there (map data, not saved).
     pub permits: Vec<(V2, f32)>,
+    /// Map entities of class `tree`: id and trunk position (map data, not
+    /// saved).
+    pub trees: Vec<(i64, V2)>,
+    /// Trees a building's WoodCutter spawn effect felled (0x42f8f0, see
+    /// m2_game::buildings::spawn::effects), by map id (saved).
+    pub felled: BTreeMap<i64, Fall>,
+}
+
+/// A felled map tree (0x65d850): when, and the spin its body got.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Fall {
+    /// Game ms of the felling; its SoftDeleter ends TREE_FADE_MS later.
+    pub at_ms: i64,
+    /// Angular velocity about a horizontal axis (x, y), rad/s.
+    pub spin: [f32; 2],
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -691,7 +713,7 @@ impl World {
 
     fn load_docs_with(vfs: std::sync::Arc<Vfs>, dir: &str, docs: &[m2_sdl::Document], water: f32, seed: u32, mp_start_gold: Option<f32>) -> Result<World> {
         let dir = m2_vfs::normalize(dir).trim_end_matches('/').to_owned();
-        let heightmap = m2_terrain::parse_heightmap(&vfs.read(&format!("{dir}/.heightmap"))?).context("heightmap")?;
+        let mut heightmap = m2_terrain::parse_heightmap(&vfs.read(&format!("{dir}/.heightmap"))?).context("heightmap")?;
         let (mut clip_world, mut clip_pather, mut clip_haze) = (None, None, None);
         let mut kingdoms = Kingdoms::default();
         let mut extra: HashMap<i64, Extra> = HashMap::new();
@@ -798,6 +820,7 @@ impl World {
         let mut owner_of: Vec<i64> = Vec::new();
         let mut max_id = 0i64;
         let mut permits = Vec::new();
+        let mut trees = Vec::new();
         for e in &all.entities {
             max_id = max_id.max(e.id.unwrap_or(0));
             let (Some(id), Some([x, y])) = (e.id, e.xy) else { continue };
@@ -822,6 +845,9 @@ impl World {
             }
             if d.permit_body && !d.obstacles.is_empty() {
                 permits.push((V2::new(x, y), d.radius * e.scale.max(1e-3)));
+            }
+            if d.classes.iter().any(|c| c.eq_ignore_ascii_case("tree")) {
+                trees.push((id, V2::new(x, y)));
             }
             let gameplay = d.is_building() && (d.spawner.is_some() || x0.nationality.is_some() || d.generator.is_some()) || d.loot_pickup;
             // A tagged map object stays too: scripts name it (34_skeleton_king's
@@ -887,8 +913,14 @@ impl World {
             ents.insert(id as Id, ent);
         }
         let mut nav_rng = Lcg::new(seed ^ 0x5eed_0001);
+        let mut terrain = nav::field(&heightmap);
+        // The map's buildings flatten their ground as they are put down
+        // (0x53d190 on notify 7), before the network is built.
+        for e in ents.values().filter(|e| e.kind == Kind::Building) {
+            build::flatten_under(&mut terrain, &mut heightmap, e);
+        }
         let t0 = std::time::Instant::now();
-        let (nav, idx) = Nav::build(clip_world, clip_pather, &outlines, &mut nav_rng);
+        let (nav, idx) = Nav::build(clip_world, clip_pather, &outlines, Some(&terrain), &mut nav_rng);
         for (owner, i) in owner_of.iter().zip(idx) {
             if let (Some(e), Some(i)) = (ents.get_mut(&(*owner as Id)), i) {
                 let e: &mut Ent = e;
@@ -971,6 +1003,9 @@ impl World {
             finder_settings: FinderSettings::default(),
             nav,
             heightmap,
+            terrain,
+            land: BTreeMap::new(),
+            nav_profile: nav::default_profile(),
             water,
             clip_world,
             zones,
@@ -1003,7 +1038,14 @@ impl World {
             script: mstate::ScriptState::load(&vfs_spells, docs),
             heroes: heroes::Heroes::new(&vfs_spells),
             permits,
+            trees,
+            felled: Default::default(),
         };
+        // Each map building ran WoodCutter as it entered the world (notify 7).
+        let ids: Vec<Id> = w.ents.keys().copied().collect();
+        for id in ids {
+            w.fell(id);
+        }
         let ids: Vec<Id> = w.ents.keys().copied().collect();
         for id in ids {
             w.place_approach(id);
@@ -1032,7 +1074,7 @@ impl World {
         let mut p = door;
         for k in 0..40 {
             p = V2::new(door.x + dir.x * k as f32 * 0.5, door.y + dir.y * k as f32 * 0.5);
-            if !self.nav.blocked(p) {
+            if !self.blocked(p) {
                 break;
             }
         }
@@ -1040,6 +1082,13 @@ impl World {
             p = V2::new(door.x + dir.x * min, door.y + dir.y * min);
         }
         self.ents.get_mut(&id).unwrap().approach = Some(p);
+    }
+
+    /// Inside an obstacle of the path network: an entity's, or a terrain
+    /// region of impassable cost (the sample under the point, which the
+    /// regions follow).
+    pub fn blocked(&self, p: V2) -> bool {
+        self.nav.blocked(p) || (self.nav.net.is_some() && self.terrain.impassable(p, &self.nav_profile))
     }
 
     pub fn now(&self) -> i64 {
@@ -1062,7 +1111,32 @@ impl World {
     /// Dry land inside the pather clipper and outside obstacles.
     pub fn walkable(&self, p: V2) -> bool {
         let r = self.nav.rect;
-        p.x > r[0] + 1.0 && p.y > r[1] + 1.0 && p.x < r[2] - 1.0 && p.y < r[3] - 1.0 && self.ground(p) > self.water - 0.25 && !self.nav.blocked(p)
+        p.x > r[0] + 1.0 && p.y > r[1] + 1.0 && p.x < r[2] - 1.0 && p.y < r[3] - 1.0 && self.ground(p) > self.water - 0.25 && !self.blocked(p)
+    }
+
+    /// WoodCutter (0x42f8f0) of building `id`: every map tree standing in
+    /// its `build_area` grown by half is knocked over (0x65d850), four synced
+    /// draws each. A tree still fading is hit again (it is an entity until
+    /// its SoftDeleter ends) and gets a new spin; its fade keeps running.
+    pub fn fell(&mut self, id: Id) {
+        use m2_game::buildings::spawn::effects::{fall_spin, fells, TREE_FADE_MS};
+        let Some(e) = self.ents.get(&id).filter(|e| e.kind == Kind::Building) else { return };
+        let Some(area) = e.def.build_area else { return };
+        let (pos, fwd) = ([e.pos.x, e.pos.y], [e.fwd.x, e.fwd.y]);
+        let now = self.now();
+        for k in 0..self.trees.len() {
+            let (t, p) = self.trees[k];
+            if !fells(pos, fwd, area, [p.x, p.y]) {
+                continue;
+            }
+            let at_ms = match self.felled.get(&t) {
+                Some(f) if now - f.at_ms >= TREE_FADE_MS => continue,
+                Some(f) => f.at_ms,
+                None => now,
+            };
+            let r = [self.rng.next_raw(), self.rng.next_raw(), self.rng.next_raw(), self.rng.next_raw()];
+            self.felled.insert(t, Fall { at_ms, spin: fall_spin(r) });
+        }
     }
 
     pub fn alloc_id(&mut self) -> Id {
@@ -1077,7 +1151,7 @@ impl World {
         let d = self.defs.get(&vfs, raw)?;
         let id = self.alloc_id();
         let mut pos = pos;
-        if self.nav.blocked(pos) {
+        if self.blocked(pos) {
             if let Some(a) = home.and_then(|h| self.ents.get(&h)).and_then(|h| h.approach) {
                 pos = a;
             }

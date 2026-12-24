@@ -514,13 +514,27 @@ castle took 834 / 596 / 467 damage in minutes 9-11 of 36960, port 546 /
 403 / 432; repair 0-400 / 390-450 a minute.
 
 A pursuit ends after `m2PursueTask_LimitTime` (10 s; PursueTask 0x507f10 /
-0x5080e0, AttackEntity 0x50c790 ends with 2; static params default to a
+0x5080e0; static params default to a
 limited pursuit, ctor 0x50bc50 / 0x4282b0) [O], and a fight in reach no
 longer gives up on time. AttackEntityInZone's own AttackEntity is limited
 the same way [O], but with that limit the port's single_02 castle held to
 1211 s over 12 seeds (rechecked after the guards' patrol zone: chasing 1026 s,
 game 902 s; single_03 777 s against 766 s): the zone's re-pick after a pursuit differs, so zone fights still
 chase [I], open.
+
+What AttackEntity does when its pursuit gives up [O, REA assembly of
+0x50c790]: the pursuit sub-task (+0x3c) returning 2 does not end the
+attack. It builds a notify (0x4b8c90, the attacker at +8), sends it to the
+target with flags 0x45 (0x50d020), counts a statistic (0x680820), clears
+the Attacker extender's bit 0 (+0x28), sets +0x17e and drops the sub-task;
+the task returns 1. The next Process, with the Attacker state (+0x1c) 2,
+starts a new approach (0x52c5b0 gives the spot; it ends with 2 only when
+both coordinates are -1). So the limit re-plans a chase rather than
+stopping it, unless the Attacker state changes. The attack ends with 2
+when the target goes (0x461850), when sub-task 0 finishes without a
+blackout entry (0x50d420), or when the blackout time (+0x180) runs out.
+`tools/oracle/record_zone.js` now logs these (`lost`, `ae`) for single_02's
+wolves, to see whether the zone re-picks the same target; not yet run.
 
 AttackEntityInZone [O]: the order 0x4b8f60 keeps the zone's r at +0x54
 and 1.25 r at +0x50 (0x4c7d10 / 0x4c7e30); the static params 0x427fc0

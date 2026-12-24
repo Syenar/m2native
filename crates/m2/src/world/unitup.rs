@@ -206,10 +206,9 @@ impl World {
     /// "AM: Cannot start action"). [I] the casts run at once (the game's
     /// start runs the action's animation first); the pets stand on the
     /// building's spot like other self-target summons (default vector
-    /// (0, 0, 1), run 4112 [R]). The magic tower's
-    /// `magic_tower_guard_attack` (0 casts) would join the tower's actions
-    /// for 225 s; the port does not add actions to an entity at run time
-    /// [I], so only its timer runs.
+    /// (0, 0, 1), run 4112 [R]). The action itself is switched on in the
+    /// ActionManager for the commodity's `Work time` (the magic tower's
+    /// `magic_tower_guard_attack`, 0 casts, for 225 s) [O].
     pub fn buy_temp_action(&mut self, building: Id) -> bool {
         if self.temp_action_offer(building).offer != Offer::Active {
             return false;
@@ -222,6 +221,7 @@ impl World {
         let casts = self.temp_casts(building);
         self.heroes.temp_actions.insert(building, TempAction { action: action.clone(), life, elapsed: 0.0 });
         if self.ents[&building].def.action_manager {
+            self.set_action_on(building, &action, true);
             if let Some(a) = self.defs.actions.actions.get(&action.to_ascii_lowercase()).cloned() {
                 for _ in 0..casts {
                     self.cast_on_self(building, &a);
@@ -229,6 +229,33 @@ impl World {
             }
         }
         true
+    }
+
+    /// ActionManager Add 0x70d110 / Remove 0x70c900 of a def action (the
+    /// def lists every temporary action switched off).
+    fn set_action_on(&mut self, id: Id, action: &str, on: bool) {
+        let Some(e) = self.ents.get_mut(&id) else { return };
+        if let Some(i) = e.def.actions.iter().position(|a| a.name.eq_ignore_ascii_case(action)) {
+            if let Some(f) = e.fighter.active.get_mut(i) {
+                *f = on;
+            }
+        }
+    }
+
+    /// The temporary action's fx running at `building` (0x5657f0 spawns
+    /// the commodity's `FXName` at the building's position when it has no
+    /// casts; 0x5658b0 deletes it at the end) [O].
+    pub fn temp_action_fx(&self, building: Id) -> Option<String> {
+        self.heroes.temp_actions.get(&building)?;
+        if self.temp_casts(building) > 0 {
+            return None;
+        }
+        let b = self.ents.get(&building)?;
+        let c = self.shops.by_entity(&b.def.name)?.list(CommodityType::TemporaryAction).first()?;
+        match &c.kind {
+            CommodityKind::TemporaryAction { fx_name, .. } => fx_name.clone().filter(|n| !n.is_empty()),
+            _ => None,
+        }
     }
 
     /// The commodity's `Pets cast count`.
@@ -278,6 +305,11 @@ impl World {
             keep
         });
         for (id, action) in ended {
+            // 0x5658b0: at the end of its life the holder takes the action
+            // out of the ActionManager (0x70c900) and deletes the fx [O].
+            if self.ents.get(&id).is_some_and(|e| e.def.action_manager) {
+                self.set_action_on(id, &action, false);
+            }
             let remove = self.defs.actions.actions.get(&action.to_ascii_lowercase()).is_some_and(|a| a.effects.iter().any(|e| matches!(e, m2_game::combat::Effect::Summon { remove_pets: true, .. })));
             if !remove || !self.ents.get(&id).is_some_and(|e| e.def.action_manager) {
                 continue;

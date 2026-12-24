@@ -82,6 +82,22 @@ pub struct DefData {
     pub actor: bool,
     /// The `door_p` bone (model space).
     pub door: Option<[f32; 3]>,
+    /// The building's force points (BuildingForcePoints, Building +0x104):
+    /// the skeleton's bones named `attack_p…`, in skeleton order, with the
+    /// level 0x53ad00 reads from the name (the digit after the first `_l`,
+    /// else 0), model space times the def scale [O].
+    pub attack_points: Vec<(u8, [f32; 3])>,
+    /// The `p_missile` bone a unit's missiles start at (0x4a3030: eBone::Find
+    /// from the root, the first match), bind pose, model space times the
+    /// def scale [O; the game reads the animated pose].
+    pub missile_point: Option<[f32; 3]>,
+    /// A building's missile bones (0x4a2330: every bone of the root's tree
+    /// whose name contains `p_missile`, with the level 0x53ad00 reads),
+    /// model space times the def scale [O].
+    pub missile_points: Vec<(u8, [f32; 3])>,
+    /// The `chest_fx_point` bone missiles aim at (0x52b9d0), bind pose,
+    /// model space times the def scale [O].
+    pub chest_point: Option<[f32; 3]>,
     /// Bounding radius of the obstacles (selection and spacing).
     pub radius: f32,
     /// `{xform scale S}` of the def (1 without one). The entity's world
@@ -164,6 +180,10 @@ pub struct Defs {
     /// `Healing time` of the shops' `rest` commodity (seconds to heal fully
     /// inside a building; CommodityRest 0x442bd0).
     pub rest_healing_time: f32,
+    /// Per shop entity (lower case): the actions of its `temporary_action`
+    /// commodities, which the holder adds to the ActionManager when bought
+    /// (0x5657f0 → 0x70d110) [O].
+    temp_actions: HashMap<String, Vec<String>>,
 }
 
 fn floats(n: &Node) -> Vec<f32> {
@@ -282,8 +302,17 @@ fn find_node<'a>(nodes: &'a [Node], name: &str) -> Option<&'a Node> {
 
 impl Defs {
     pub fn new(vfs: &Vfs) -> Defs {
-        let rest_healing_time = m2_game::economy::trading::Shops::load(vfs)
-            .ok()
+        let shops = m2_game::economy::trading::Shops::load(vfs).ok();
+        let mut temp_actions: HashMap<String, Vec<String>> = HashMap::new();
+        for sh in shops.iter().flat_map(|s| s.shops.iter()) {
+            for c in sh.list(m2_game::economy::trading::CommodityType::TemporaryAction) {
+                if let m2_game::economy::trading::CommodityKind::TemporaryAction { action, .. } = &c.kind {
+                    temp_actions.entry(sh.entity_id.to_ascii_lowercase()).or_default().push(action.to_ascii_lowercase());
+                }
+            }
+        }
+        let rest_healing_time = shops
+            .as_ref()
             .and_then(|s| {
                 s.shops.iter().flat_map(|sh| sh.list(m2_game::economy::trading::CommodityType::Rest)).find_map(|c| match c.kind {
                     m2_game::economy::trading::CommodityKind::Rest { healing_time, .. } => healing_time,
@@ -301,6 +330,7 @@ impl Defs {
             bottles: Rc::new(Bottles::load(vfs)),
             perk_items: Rc::new(m2_game::items::PerkItems::load(vfs)),
             rest_healing_time,
+            temp_actions,
         }
     }
 
@@ -327,11 +357,33 @@ impl Defs {
         let mdl = vfs.read(&format!("{dir}/{stem}.mdl")).ok().and_then(|d| m2_sdl::parse(&d).ok());
         let scale = def.nodes.iter().filter_map(m2_render::scene::def_scale_of).last().unwrap_or(1.0);
         let mut volumes = Vec::new();
+        let mut attack_points = Vec::new();
+        let mut missile_point = None;
+        let mut missile_points = Vec::new();
+        let mut chest_point = None;
         let (obstacles, door) = match &mdl {
             Some(doc) => {
                 let sk = Skeleton::parse(doc);
                 volumes = sel_volumes(doc, &sk, scale);
                 let door = sk.find("door_p").map(|b| sk.world()[b].pos.map(|v| v * scale));
+                let world = sk.world();
+                for (b, w) in sk.bones.iter().zip(&world) {
+                    let n = b.name.to_ascii_lowercase();
+                    if missile_point.is_none() && n == "p_missile" {
+                        missile_point = Some(w.pos.map(|v| v * scale));
+                    }
+                    if chest_point.is_none() && n == "chest_fx_point" {
+                        chest_point = Some(w.pos.map(|v| v * scale));
+                    }
+                    if n.contains("p_missile") {
+                        let level = n.find("_l").and_then(|i| n.as_bytes().get(i + 2)).filter(|c| c.is_ascii_digit()).map_or(0, |c| c - b'0');
+                        missile_points.push((level, w.pos.map(|v| v * scale)));
+                    }
+                    if n.contains("attack_p") {
+                        let level = n.find("_l").and_then(|i| n.as_bytes().get(i + 2)).filter(|c| c.is_ascii_digit()).map_or(0, |c| c - b'0');
+                        attack_points.push((level, w.pos.map(|v| v * scale)));
+                    }
+                }
                 let mut obstacles = zone_obstacles(doc);
                 for o in &mut obstacles {
                     for v in &mut o.verts {
@@ -361,6 +413,16 @@ impl Defs {
         let mut actions: Vec<ActionDef> = actions_of(&def).iter().filter_map(|a| self.actions.get(a).cloned()).collect();
         let mut actions_on = vec![true; actions.len()];
         for name in upgrades.iter().flat_map(|u| u.slots.iter()).flat_map(|s| s.add_action.iter()) {
+            if !actions.iter().any(|a| a.name.eq_ignore_ascii_case(name)) {
+                if let Some(a) = self.actions.get(name) {
+                    actions.push(a.clone());
+                    actions_on.push(false);
+                }
+            }
+        }
+        // Temporary actions the building can buy (0x70d110 when bought),
+        // switched off until then.
+        for name in self.temp_actions.get(&def.name.to_ascii_lowercase()).into_iter().flatten() {
             if !actions.iter().any(|a| a.name.eq_ignore_ascii_case(name)) {
                 if let Some(a) = self.actions.get(name) {
                     actions.push(a.clone());
@@ -430,6 +492,10 @@ impl Defs {
             build_area,
             sel_volumes: volumes,
             door,
+            attack_points,
+            missile_point,
+            missile_points,
+            chest_point,
             radius,
             scale,
             fog: m2_render::fog::FogDef::load(vfs, Some(&path)),

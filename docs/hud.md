@@ -372,9 +372,15 @@ Not done: the lords' descriptions page.
   the spell is invented [I]. CheckActivateMTowerAction (0x626040) runs the
   latter. BuildSpellAction (0x627e30) / ActivateMTowerAction buy the
   building's first `temporary_action` (command 62): paid, then the holder's
-  `Work time` timer blocks a new purchase [O]. The ActionManager actions
-  they name are not in the shipped unit_actions.xml, so nothing else
-  happens [I]; the FX is not spawned.
+  `Work time` timer blocks a new purchase [O]. The holder adds the action
+  to the ActionManager (0x5657f0 → 0x70d110) and casts it `Pets cast count`
+  times; with no casts it spawns the commodity's `FXName` at the building
+  (0x5654b0: `magic_towerpower`, the lich tower's `tower_lich_fx_on`). When
+  its life ends, 0x5658b0 removes the action (0x70c900) and deletes the fx
+  [O]. The port lists every temporary action of the building's shop in its
+  def switched off and switches it on for the work time; the magic tower
+  thus shoots `magic_tower_guard_attack` for 225 s; the visuals keep the fx
+  while `World::temp_action_fx` names it.
 * Commodities of an expansion version above the mounted edition, or sold
   by such a shop, are not offered (0x40afa0 through 0x58c8b0, 0x4cf230) [O].
 * Leaving a single-player game (Exit to menu / Windows) asks first:

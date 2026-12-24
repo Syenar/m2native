@@ -87,6 +87,26 @@ pub fn split_level(s: &str) -> (&str, Option<i64>) {
     }
 }
 
+/// The land under a building's `build_area` box goes to the building's
+/// height (0x54e8b0; m2_sim::terrain::Field::flatten), in the network's
+/// heightfield and in the world's heightmap. [I: notify 7 is taken to
+/// come for the map's buildings at load and for buildings put down in
+/// play.]
+pub fn flatten_under(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::Heightmap, e: &super::Ent) -> (Vec<(usize, i16)>, Option<[i64; 4]>) {
+    let Some([cx, cy, ex, ey]) = e.def.build_area else { return (Vec::new(), None) };
+    let l = (e.fwd.x * e.fwd.x + e.fwd.y * e.fwd.y).sqrt();
+    let f = if l > 1e-6 { V2::new(e.fwd.x / l, e.fwd.y / l) } else { V2::new(1.0, 0.0) };
+    let s = V2::new(-f.y, f.x);
+    let c = V2::new(e.pos.x + f.x * cx + s.x * cy, e.pos.y + f.y * cx + s.y * cy);
+    let (changed, r) = terrain.flatten(c, f, V2::new(ex, ey), e.z);
+    for &(i, h) in &changed {
+        if let Some(cell) = hm.cells.get_mut(i) {
+            cell.height = h;
+        }
+    }
+    (changed, r)
+}
+
 impl World {
     /// The living buildings of def `raw` a kingdom owns.
     pub fn owned<'a>(&'a self, k: usize, raw: &'a str) -> impl Iterator<Item = &'a super::Ent> + 'a {
@@ -426,6 +446,27 @@ impl World {
                 verts: o.verts.iter().map(|v| V2::new(e.pos.x + v.x * e.fwd.x + v.y * side.x, e.pos.y + v.x * e.fwd.y + v.y * side.y)).collect(),
             })
             .collect()
+    }
+
+    /// The building-ground flattening (0x53d190, once per building, on
+    /// notify 7 of its extender 0x53d810 -> 0x54e8b0) of a building put
+    /// down in play: [`flatten_under`], then the path network's terrain
+    /// regions there are inserted again (`xNetwork::OnLandscapeChanged`).
+    /// The changed samples are saved. [I: the land's drawn mesh is not
+    /// changed.]
+    pub fn flatten_ground(&mut self, id: Id) {
+        let Some(e) = self.ents.get(&id) else { return };
+        let (changed, r) = flatten_under(&mut self.terrain, &mut self.heightmap, e);
+        let Some(r) = r else { return };
+        for (i, h) in changed {
+            self.land.insert(i as u32, h);
+        }
+        let reach = self.terrain.normals_reach(r);
+        if let Some(net) = &mut self.nav.net {
+            let d = self.terrain.relandscape(net, std::slice::from_ref(&self.nav_profile), reach);
+            self.nav.obstacles = (self.nav.obstacles as isize + d).max(0) as usize;
+            self.nav.edited = true;
+        }
     }
 
     /// Put a building placed during play into the path network

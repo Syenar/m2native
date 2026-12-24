@@ -2019,3 +2019,145 @@ fn install_knockback_throws_and_lands() {
         assert!(!w.knockback(hero, bear, 0, 1.0));
     }
 }
+
+/// Building force points (0x52bf90 → 0x5488b0, 0x52c020): two attackers
+/// of one building take different points (the fewest holders first, then
+/// the nearest); a missile at the held point draws nothing from the synced
+/// randomizer; once the building's level differs from the held one, each
+/// missile draws once over the points of the new level.
+#[test]
+fn install_attackers_take_building_force_points() {
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let Some(b) = w.ents.values().filter(|e| e.kind == Kind::Building && e.alive).find(|e| e.def.attack_points.iter().filter(|p| p.0 as i64 == e.upgrade.unwrap_or(0)).count() >= 2).map(|e| e.id) else {
+        panic!("no building with two force points")
+    };
+    let p = w.ents[&b].pos;
+    let r = w.ents[&b].def.radius + 3.0;
+    let a1 = w.spawn_unit_at("hero_warrior", V2::new(p.x + r, p.y), w.player, None).expect("spawn");
+    let a2 = w.spawn_unit_at("hero_warrior", V2::new(p.x + r, p.y + 0.5), w.player, None).expect("spawn");
+    w.take_force_point(a1, b);
+    w.take_force_point(a2, b);
+    let f1 = w.ents[&a1].fighter.force_point.expect("a point");
+    let f2 = w.ents[&a2].fighter.force_point.expect("a point");
+    assert_eq!((f1.building, f2.building), (b, b));
+    assert_ne!(f1.slot, f2.slot, "the second attacker takes a free point");
+    let n = w.rng.counter;
+    let aim = w.missile_aim(a1, b);
+    assert_eq!(w.rng.counter, n, "a held point draws nothing");
+    assert!((aim[0] - p.x).abs() > 1e-3 || (aim[1] - p.y).abs() > 1e-3);
+    w.ents.get_mut(&a1).unwrap().fighter.force_point = Some(super::fight::ForcePoint { level: f1.level + 1, ..f1 });
+    w.missile_aim(a1, b);
+    assert_eq!(w.rng.counter, n + 1, "a stale level draws once");
+    assert_eq!(w.ents[&a1].fighter.force_point.unwrap().slot, f1.slot, "the held slot stays");
+    // The approach (0x52c5b0 → 0x52c020(0)) takes a new point for the
+    // current level without a draw and walks to it.
+    let n = w.rng.counter;
+    let (pt, r) = w.approach_point(a1, b, m2_game::combat::Alignment::Harm).expect("an approach point");
+    assert_eq!(w.rng.counter, n, "the approach draws nothing");
+    let fp = w.ents[&a1].fighter.force_point.unwrap();
+    assert_eq!(fp.level, w.ents[&b].upgrade.unwrap_or(0));
+    let aim = w.missile_aim(a1, b);
+    assert!((aim[0] - pt.x).abs() < 1e-4 && (aim[1] - pt.y).abs() < 1e-4, "the missile aims at the approach point");
+    assert!(r > 0.0);
+}
+
+/// A unit's missiles start at its `p_missile` bone (0x4a3030 / 0x4a3280):
+/// the hunter's, bind pose, times its def scale 1.3.
+#[test]
+fn install_hunter_missile_point() {
+    let Some(mut w) = single_01(3) else { return };
+    let p = w.ents.values().find(|e| e.kind == Kind::Building).map(|e| e.pos).unwrap();
+    let h = w.spawn_unit_at("hero_hunter", near_spot(&w, p, 12.0), w.player, None).expect("spawn");
+    let b = w.ents[&h].def.missile_point.expect("hero_hunter has p_missile");
+    let want = [-0.031 * 1.3, 0.725 * 1.3, 1.031 * 1.3];
+    assert!(b.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01), "{b:?}");
+}
+
+/// Missiles aim at the target's `chest_fx_point` (0x52b9d0); a tower's
+/// start is its best-aligned `p_missile` bone of its level (0x4a2330,
+/// 0x4a3e20).
+#[test]
+fn install_chest_aim_and_tower_start() {
+    let Some(mut w) = single_01(3) else { return };
+    let p = w.ents.values().find(|e| e.kind == Kind::Building).map(|e| e.pos).unwrap();
+    let h = w.spawn_unit_at("hero_warrior", near_spot(&w, p, 12.0), w.player, None).expect("spawn");
+    let c = w.ents[&h].def.chest_point.expect("hero_warrior has chest_fx_point");
+    assert!((c[2] - 1.38 * 1.2).abs() < 0.02, "{c:?}");
+    let aim = w.missile_aim(h, h);
+    assert!((aim[2] - (w.ents[&h].z + c[2])).abs() < 1e-4);
+    let tower = w.defs.get(&w.vfs, "tower_guard").expect("tower_guard def");
+    let l0 = tower.missile_points.iter().filter(|p| p.0 == 0).count();
+    assert_eq!(l0, 8, "tower_guard has 8 level-0 missile bones");
+}
+
+/// A monster summoner (HeroMonster: BuffEntity first, 0x4e59f0): the
+/// greater werewolf's self-target `greater_werewolf_summon` (buff,
+/// `Summon {summon_wolf; cap 4}`) makes it its own BuffEntity target and
+/// calls wolves, never more than the cap (0x4a1cc0).
+#[test]
+fn install_greater_werewolf_summons_wolves() {
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let p = w.ents.values().find(|e| e.kind == Kind::Building).map(|e| e.pos).unwrap();
+    let Some(ww) = w.spawn_unit_at("beast_greater_werewolf", near_spot(&w, V2::new(p.x + 60.0, p.y + 60.0), 3.0), None, None) else { panic!("spawn") };
+    assert!(w.ents[&ww].def.actions.iter().any(|a| a.name == "greater_werewolf_summon"));
+    assert_eq!(super::ability::buff_target(&w, ww), Some(ww), "itself, the only fellow with a usable buff");
+    let mut most = 0;
+    for _ in 0..(90_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        let n = w.ents.get(&ww).map_or(0, |e| e.fighter.pets.iter().filter(|p| w.ents.get(p).is_some_and(|e| e.alive)).count());
+        most = most.max(n);
+    }
+    assert!(most >= 1, "no wolf summoned");
+    assert!(most <= 4, "the cap is 4");
+}
+
+/// A building put down in play flattens the land under its `build_area`
+/// to its own height (0x54e8b0) and the path network's terrain regions
+/// there follow the new land; a save keeps the changed samples.
+#[test]
+fn install_a_new_building_flattens_its_ground() {
+    let Some(mut w) = single_01(5) else { return };
+    let k = w.player.unwrap();
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let before = w.nav.obstacles;
+    let id = raise(&mut w, "market", V2::new(c.x + 30.0, c.y), k);
+    let e = &w.ents[&id];
+    let [cx, cy, _, _] = e.def.build_area.expect("a build area");
+    let mid = V2::new(e.pos.x + e.fwd.x * cx - e.fwd.y * cy, e.pos.y + e.fwd.y * cx + e.fwd.x * cy);
+    assert!(!w.land.is_empty(), "samples changed");
+    assert!((w.ground(mid) - e.z).abs() < 0.02, "ground {} under a building at {}", w.ground(mid), e.z);
+    assert!(w.nav.edited && w.nav.obstacles != 0, "{before} -> {}", w.nav.obstacles);
+    let bytes = w.state().unwrap();
+    let mut r = single_01(5).unwrap();
+    r.apply_state(&bytes).unwrap();
+    assert_eq!(r.land, w.land);
+    assert_eq!(r.ground(mid), w.ground(mid));
+    assert_eq!(r.terrain.cells, w.terrain.cells);
+}
+
+/// 11_tutorial: the river's one ford is closed by a rock fall (the entities
+/// tagged `zaval`, "rubble"); the cast_spell quest's victory reaction
+/// deletes them (`Delete entity {type tag} {Tag zaval}`, then css
+/// `11_zaval_razobran`), and only then does a path lead from the castle to
+/// the wolf lair across the shallow water (MAP0 `shallow_water`, cost 1.5).
+#[test]
+fn install_tutorial_lair_is_reached_once_the_rubble_is_cleared() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/11_tutorial", 0.0, 1).unwrap();
+    let castle = w.ents.values().find(|e| e.alive && e.has_class("castle") && e.kingdom == w.player).unwrap();
+    let from = castle.approach.unwrap_or(castle.pos);
+    let lair = w.ents.values().find(|e| e.def.name == "logovo_wolf").unwrap().pos;
+    let goal = V2::new(lair.x + 8.0, lair.y);
+    let reach = |w: &World| w.nav.path(from, goal, 0.8).and_then(|p| p.last().copied()).is_some_and(|e| nav::dist(e, goal) < 1.0);
+    assert!(!reach(&w), "the ford is open before the rubble goes");
+    let rubble: Vec<Id> = w.ents.values().filter(|e| e.alive && super::script::has_tag(e, "zaval")).map(|e| e.id).collect();
+    assert_eq!(rubble.len(), 13);
+    for id in rubble {
+        w.kill(id, None);
+    }
+    let mut rng = Lcg::new(1);
+    w.nav.apply(&mut rng);
+    assert!(reach(&w), "no path to the lair after the rubble is cleared");
+}
