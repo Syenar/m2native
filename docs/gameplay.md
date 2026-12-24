@@ -1219,7 +1219,12 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   9 summons], so the pet appears on the user's spot), in the
   user's kingdom, golem ProtectEntityTask(user, 12, 15) via 0x4d2bf0, at
   most 3 a hit, into the pet list; CanUse's cap 0x4a1cc0 refuses once the
-  living pets reach `cap`); 3 `theft` (0x4a8e00 → the steal 0x4d2fd0); 4
+  living pets reach `cap`) [R: run 43508, single_01, two player dark
+  priests at level 1: `darkpriest_summon_skeleton` (cooldown 20, cap 3)
+  summoned three skeletons each, 23.6–23.8 s apart for one priest
+  (23.5 s, then 88 s, for the other), each on its summoner's spot, and no
+  fourth in the 627 s recorded while the three lived; the pets have no
+  lifetime (alive ≥ 300 s later)]; 3 `theft` (0x4a8e00 → the steal 0x4d2fd0); 4
   `taunt` (0x4a8fe0: unless the Perks guard 0x66c780 `test_taunt` refuses,
   0x4d2ab0 switches a living target with a Behaviour to golem and
   AttackEntityTask(user)); 5 `knockback` (0x4a9060, 4.7); 6 `addPerk`
@@ -4024,6 +4029,7 @@ Recorded on single_01 in one hidden game (Majesty2.exe at its image base, scene.
 | Prizes and gold (5.4.3, 7.4.4, 7.4.5) | `oracle_targets` | 1 flag payout, 94 splits, 85 takes, 421 GiveMoney | protect and explore payouts; building cash machine takes |
 | Areas (2) | `oracle_areas` (`M2_AREAS_RECORDING`) | 1,485 area costs, 148,514 sums | calls with a walker entity; class flags |
 | Abilities (4.3.5) | `oracle_abilities` (`M2_ABILITIES_RECORDING`) | run 7140 (single_01, Kingdom Bot, crowds of rats, priests and rogues, 536 game s): 5,035 tower targets = the first living entity of the sensor's enemy list; 2,714 tower retries ≥ 800 ms after an empty gather (most 810–1010 ms, by the quant length); 202 HealEntity hand-overs in mode 1 at ≤ 90 % health (max exactly 90.0 %); 18 BuffEntity hand-overs in mode 2 (warrior and mage self-buffs); 134 Execute mana spends `mana − cost` to the bit (hero_cleric heals, cost 15; closes the mana-spending gap of 6.19); 14 steals, all from corpses (ratman 5, zombie 10, guard skeleton 15, a fallen fellow rogue 25), one GiveMoney each | building thefts (none chosen: the `unit ×7` theft relation), heal amounts (applied when the missile lands, not logged), AoE heals, summons |
+| Summons (4.3.5) | – (scratchpad analysis of `actions-43508.jsonl`) | run 43508 (single_01, Kingdom Bot, guilds spawned by console, 627 game s): 6 self-target `darkpriest_summon_skeleton` summons by two player dark priests, three each (cap 3), 23.5–23.8 s apart (cooldown 20 s), pet on the summoner's spot, none while the cap was full; skeletons alive ≥ 300 s | lich summon (level 10 not reached), greater werewolf (its def is only in the expansion data, where this setup crashed at 133 s, an engine assert `Cannot find 'Building' extender` from the getters 0x429590 / 0x4c4de0), the magic tower purchase (the scripted DoInvent call 0x5aeea0 faulted), the jailer test 0x449ef0 (not reached) |
 | Building health (6.5) | `oracle_buildings` (`M2_BUILDINGS_RECORDING`, `;`) | 19,337 calls with their draws, 18,004 with the direction | fire-threshold draws (8.4 item 4) |
 | Place finder (6.11) | `oracle_finder` (`M2_FINDER_RECORDING`) | 21 requests and shuffles, 2,998 place tests, 20 deliveries, the table build | a search that runs off the table |
 | Prices and Pay (7.2) | `oracle_economy` (`M2_ECONOMY_RECORDING`) | 25 building prices, 40 payments | taxes and duty (8.5.2), income and days (8.5.3) |
