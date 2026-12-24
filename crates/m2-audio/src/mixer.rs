@@ -6,9 +6,10 @@
 //! ([`miles::gain_q11`], mss32 0x21130720), a 3-D sample's channel gain is
 //! its speaker level times its volume level ([`Listener3d::levels`]), a mono
 //! sample feeds both channels, a stereo one keeps its sides (0x21128f60).
-//! Not traced (Miles' inner mix loops were not read): accumulation as
-//! `sum(s * gain) >> 11` with clipping, linear gain ramps across a block and
-//! linear interpolation when resampling (16.16 fixed-point step).
+//! Traced since: a gain change ramps over 32 frames in 16.16 steps, then
+//! the frames mix at the new gain (`out += s * gain`, kernel 0x2114c358 for
+//! a mono 16-bit source; [`Ramp`]), the resampler ([`Voice::next_frame`])
+//! and the final `>> 11` with saturation to 16 bits (MIXER_copy, 0x2114edff).
 
 use std::sync::Arc;
 
@@ -48,6 +49,11 @@ struct Voice {
     min: f32,
     max: f32,
     prev: Option<[i32; 2]>,
+    /// Resampler history (mss32 sample +0xd0/+0xd4): the source frame
+    /// before the current one, or the part-used frame when downsampling.
+    hist: (i32, i32),
+    /// Source frame `hist_at - 1` is in `hist` (upsampling).
+    hist_at: u64,
     sbuf: Vec<i16>,
     sbuf_start: u64,
 }
@@ -78,6 +84,8 @@ impl Voice {
             min: 1.0,
             max: 1e38,
             prev: None,
+            hist: (0, 0),
+            hist_at: 0,
             sbuf: Vec::new(),
             sbuf_start: 0,
         }
@@ -172,22 +180,17 @@ impl Voice {
         let g = self.gains(listener);
         let p = self.prev.unwrap_or(g);
         self.prev = Some(g);
+        let ramp = Ramp::new(p, g, n);
         let mut t = 0;
         let mut guard = 0;
         while t < n {
-            let idx = self.pos >> 16;
-            let frac = (self.pos & 0xffff) as i64;
-            let a = match self.get(idx) {
-                Some(a) => a,
-                None => {
-                    let at_end = match &self.source {
-                        Some(Source::Static(_)) => true,
-                        Some(Source::Stream(_)) => self.stream_ended(),
-                        None => true,
-                    };
-                    if !at_end {
-                        return; // starved live stream: wait for data
-                    }
+            let (l, r) = match self.next_frame() {
+                Fetch::Frame(f) => {
+                    self.fold();
+                    f
+                }
+                Fetch::Starved => return, // live stream: wait for data
+                Fetch::End => {
                     guard += 1;
                     if self.looping && guard < 3 && self.wrap() {
                         continue;
@@ -197,26 +200,167 @@ impl Voice {
                 }
             };
             guard = 0;
-            let (l, r) = if frac == 0 {
-                a
-            } else {
-                let b = match self.get(idx + 1) {
-                    Some(b) => b,
-                    None if self.looping && matches!(self.source, Some(Source::Static(_))) => self.get(0).unwrap_or(a),
-                    None => a,
-                };
-                (
-                    (a.0 as i64 + (((b.0 - a.0) as i64 * frac) >> 16)) as i32,
-                    (a.1 as i64 + (((b.1 - a.1) as i64 * frac) >> 16)) as i32,
-                )
-            };
-            let gl = p[0] as i64 + (g[0] - p[0]) as i64 * t as i64 / n as i64;
-            let gr = p[1] as i64 + (g[1] - p[1]) as i64 * t as i64 / n as i64;
-            acc[2 * t] += (l as i64 * gl) as i32;
-            acc[2 * t + 1] += (r as i64 * gr) as i32;
-            self.pos += self.step;
+            let (gl, gr) = ramp.gain(t);
+            acc[2 * t] += (l as i64 * gl as i64) as i32;
+            acc[2 * t + 1] += (r as i64 * gr as i64) as i32;
             t += 1;
         }
+    }
+
+    /// A looping static sound's position back inside the sound.
+    fn fold(&mut self) {
+        if self.looping && self.len > 0 && matches!(self.source, Some(Source::Static(_))) && (self.pos >> 16) >= self.len {
+            self.pos -= self.len << 16;
+            self.hist_at = self.hist_at.saturating_sub(self.len);
+        }
+    }
+
+    /// Source frame `i`; a looping static sound reads on from its start.
+    fn fetch(&mut self, i: u64) -> Fetch {
+        let static_loop = self.looping && self.len > 0 && matches!(self.source, Some(Source::Static(_)));
+        let j = if static_loop { i % self.len } else { i };
+        match self.get(j) {
+            Some(a) => Fetch::Frame(a),
+            None if matches!(self.source, Some(Source::Stream(_))) && !self.stream_ended() => Fetch::Starved,
+            None => Fetch::End,
+        }
+    }
+
+    /// The next 16-bit frame of the sample at the output rate: mss32's
+    /// format pass (kernels 0x40-0x5f, called by 0x21130720 with flags |
+    /// 0x40) [O, REA `instructions` of 0x2114d892, 0x2114db1d, 0x2114df8d].
+    /// At unity step a frame is copied. Resampling always takes the
+    /// filtered kernels (flags 0x14: preference DAT_21169af4 = 1 from
+    /// 0x21101100, never changed by the game):
+    /// * up (step < 1): `h + ((s - h) * (frac >> 1) >> 15)` from the
+    ///   frame before (`h`, the history, 0 at the start) to the current one;
+    /// * down (step > 1): the box average of the frames under the step,
+    ///   the first and last weighted by the parts covered (`>> 16` each),
+    ///   times `0x8000000 / step - 1`, `>> 11`.
+    /// A stereo source is done per side ([I]: the stereo kernels were not
+    /// read).
+    fn next_frame(&mut self) -> Fetch {
+        let step = self.step;
+        if step == 0x10000 {
+            let f = self.fetch(self.pos >> 16);
+            if let Fetch::Frame(_) = f {
+                self.pos += step;
+            }
+            return f;
+        }
+        if step < 0x10000 {
+            let i = self.pos >> 16;
+            let cur = match self.fetch(i) {
+                Fetch::Frame(a) => a,
+                other => return other,
+            };
+            if self.hist_at != i {
+                // moved on: the frame before is the history
+                if i > 0 {
+                    if let Fetch::Frame(b) = self.fetch(i - 1) {
+                        self.hist = b;
+                    }
+                }
+                self.hist_at = i;
+            }
+            let f = ((self.pos & 0xffff) >> 1) as i32;
+            let lerp = |h: i32, c: i32| (h + ((c - h) * f >> 15)) as i16 as i32;
+            let out = (lerp(self.hist.0, cur.0), lerp(self.hist.1, cur.1));
+            self.pos += step;
+            return Fetch::Frame(out);
+        }
+        // Downsampling: pos is (next unread frame, part of `hist` used).
+        let i = self.pos >> 16;
+        let f = (self.pos & 0xffff) as i64;
+        let mut e = f + step as i64;
+        let full = ((e - 0x10000) >> 16) as u64; // whole frames inside
+        let mut frames = Vec::with_capacity(full as usize + 1);
+        for k in 0..=full {
+            match self.fetch(i + k) {
+                Fetch::Frame(a) => frames.push(a),
+                other => return other,
+            }
+        }
+        let norm = (0x800_0000u64 / step) as i64 - 1;
+        let side = |h: i32, pick: &dyn Fn(&(i32, i32)) -> i32| {
+            let mut sum = (h as i64 * (0x10000 - f)) >> 16;
+            for a in &frames[..full as usize] {
+                sum += pick(a) as i64;
+            }
+            let last = pick(&frames[full as usize]) as i64;
+            sum += (last * ((f + step as i64 - 0x10000) & 0xffff)) >> 16;
+            ((sum as i32).wrapping_mul(norm as i32) >> 11) as i16 as i32
+        };
+        let out = (side(self.hist.0, &|a| a.0), side(self.hist.1, &|a| a.1));
+        e -= 0x10000 * (full as i64 + 1);
+        self.hist = frames[full as usize];
+        self.pos = ((i + full + 1) << 16) | e as u64;
+        Fetch::Frame(out)
+    }
+}
+
+enum Fetch {
+    Frame((i32, i32)),
+    Starved,
+    End,
+}
+
+/// Step tolerance around unity: within it a sample plays at step 1 (mss32
+/// 0x21130720 against DAT_21169a78 = 0x83, set by 0x21101100) [O].
+pub const UNITY_TOLERANCE: u64 = 0x83;
+
+/// The 16.16 step for a source rate at an output rate: rounded, as
+/// 0x21130720 does (`ROUND(rate * 65536 / out)`), and 1 within
+/// [`UNITY_TOLERANCE`].
+pub fn step_for(rate: u32, out_rate: u32) -> u64 {
+    if rate == 0 || out_rate == 0 {
+        return 0x10000;
+    }
+    let s = ((rate as f64 * 65536.0) / out_rate as f64).round() as u64;
+    if s.abs_diff(0x10000) <= UNITY_TOLERANCE { 0x10000 } else { s }
+}
+
+/// Frames a gain change is ramped over: DAT_21169b38, set to 0x20 by the
+/// driver's start-up (mss32 0x21101100) and only read by the bus mix
+/// 0x211301d0 [O].
+pub const RAMP_FRAMES: usize = 32;
+
+/// A gain change across the first [`RAMP_FRAMES`] frames of a block, as
+/// mss32 0x2112fe90 steps it [O]: each gain is held in 16.16, the step is
+/// `((new - old) << 16) / n` truncated (not divided when n is 1), a frame
+/// uses the gain before the step (`g >> 16`, arithmetic), and the frames
+/// after the ramp mix at the new gain exactly (the constant-gain kernels,
+/// e.g. 0x2114c358 for a mono 16-bit source: `out += s * gain`). 0x211301d0
+/// ramps from the current gain (sample +0x130) by `target (+0x108) -
+/// current` and keeps the frames left in a per-sample counter (+0x158), so a
+/// ramp cut by a short block goes on in the next; the port's blocks are
+/// always 256 frames, so it never is. The 1 to 3 extra frames 0x2112fe90
+/// adds to end its loop on a 16-byte boundary are left out.
+#[derive(Clone, Copy)]
+struct Ramp {
+    old: [i32; 2],
+    new: [i32; 2],
+    step: [i64; 2],
+    len: usize,
+}
+
+impl Ramp {
+    fn new(old: [i32; 2], new: [i32; 2], frames: usize) -> Ramp {
+        let len = if old == new { 0 } else { RAMP_FRAMES.min(frames) };
+        let step = |c: usize| {
+            let d = ((new[c] - old[c]) as i64) << 16;
+            if len > 1 { d / len as i64 } else { d }
+        };
+        Ramp { old, new, step: [step(0), step(1)], len }
+    }
+
+    /// The gains of frame `t` of the block.
+    fn gain(&self, t: usize) -> (i32, i32) {
+        if t >= self.len {
+            return (self.new[0], self.new[1]);
+        }
+        let g = |c: usize| ((((self.old[c] as i64) << 16) + self.step[c] * t as i64) >> 16) as i32;
+        (g(0), g(1))
     }
 }
 
@@ -312,7 +456,7 @@ impl Driver {
         v.rate = rate;
         v.channels = ch.max(1);
         v.len = len;
-        v.step = if rate == 0 { 0x10000 } else { ((rate as u64) << 16) / out_rate as u64 };
+        v.step = step_for(rate, out_rate);
         v.source = Some(src);
     }
 
@@ -331,6 +475,8 @@ impl Driver {
         }
         v.pos = 0;
         v.prev = None;
+        v.hist = (0, 0);
+        v.hist_at = 0;
         v.playing = true;
         v.paused = false;
     }
@@ -449,6 +595,23 @@ mod tests {
     }
 
     #[test]
+    fn gain_ramps_like_0x2112fe90() {
+        let r = Ramp::new([0, 2048], [2048, 0], 256);
+        assert_eq!(r.gain(0), (0, 2048));
+        assert_eq!(r.gain(1), (64, 1984));
+        assert_eq!(r.gain(31), (1984, 64));
+        assert_eq!(r.gain(32), (2048, 0));
+        // 100 / 32 per frame, truncated in 16.16.
+        let r = Ramp::new([0, 0], [100, 100], 256);
+        assert_eq!((r.gain(1).0, r.gain(3).0, r.gain(31).0), (3, 9, 96));
+        // A block shorter than the ramp ramps over the block.
+        let r = Ramp::new([0, 0], [100, 100], 1);
+        assert_eq!(r.gain(0), (0, 0));
+        assert_eq!(r.gain(1), (100, 100));
+        assert_eq!(Ramp::new([5, 5], [5, 5], 256).gain(0), (5, 5));
+    }
+
+    #[test]
     fn unity_2d_is_bit_exact() {
         let mut d = Driver::new(44_100, 2, 2);
         let s = tone(1000, 2);
@@ -495,6 +658,32 @@ mod tests {
     }
 
     #[test]
+    fn steps_round_and_snap_to_unity() {
+        assert_eq!(step_for(22_050, 44_100), 0x8000);
+        assert_eq!(step_for(44_100, 44_100), 0x10000);
+        // 44 100 / 44 000 is 0x10095: outside the 0x83 tolerance.
+        assert_eq!(step_for(44_100, 44_000), 0x10095);
+        assert_eq!(step_for(44_100, 44_050), 0x10000);
+    }
+
+    #[test]
+    fn downsampling_averages_like_0x2114df8d() {
+        // 88.2 kHz into 44.1 kHz: step 2, norm 0x8000000 / 0x20000 - 1.
+        let mut d = Driver::new(44_100, 0, 1);
+        let s = Arc::new(Sound::new_i16(88_200, 1, vec![1000, 3000, 5000, 7000, 9000, 11000]));
+        let v = d.alloc(false).unwrap();
+        d.set_source(v, Source::Static(s));
+        d.start(v);
+        let mut out = vec![0i16; 2 * 4];
+        d.render(&mut out);
+        let left: Vec<i16> = out.iter().step_by(2).copied().collect();
+        // Boxes [h=0, 1000], [3000, 5000], [7000, 9000]: sums 1000, 8000,
+        // 16000, times 1023 >> 11.
+        let n = |s: i32| ((s * 1023) >> 11) as i16;
+        assert_eq!(&left[..3], &[n(1000), n(8000), n(16000)]);
+    }
+
+    #[test]
     fn upsampling_steps() {
         let mut d = Driver::new(44_100, 0, 1);
         let s = Arc::new(Sound::new_i16(11_025, 1, vec![0, 4000, 0, -4000]));
@@ -504,6 +693,8 @@ mod tests {
         let mut out = vec![0i16; 2 * 16];
         d.render(&mut out);
         let left: Vec<i16> = out.iter().step_by(2).copied().collect();
-        assert_eq!(&left[..8], &[0, 1000, 2000, 3000, 4000, 3000, 2000, 1000]);
+        // mss32 0x2114df8d: from the frame before (0 at the start) to the
+        // current one, so the source comes one frame late.
+        assert_eq!(&left[..12], &[0, 0, 0, 0, 0, 1000, 2000, 3000, 4000, 3000, 2000, 1000]);
     }
 }

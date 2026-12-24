@@ -231,7 +231,7 @@ marked [R] below).
 | World sounds once left out: building doors, chest opening, caravan events, briefing voice, hero skill sounds (`snd_effect.xml`) | done-verified / done-unverified | building doors [R] 40 of 42 (record_sound.js); chest opening, caravan sounds, briefing voice and effect sounds from the trace, placement [I] (audio.md) | – |
 | Event-log voices (VoiceNotifier) | not applicable | the original does not voice the event log [O] (audio.md) | – |
 | Music driver per frame (action and fallback music) | done-unverified | audio.rs [O] | – |
-| Miles inner mix loop, ramps, resampler | partial | audio.md Gaps (approximated); [R] sample +0x72c is mss32 0x2114ec63 in every mixer call (12,025 of 12,025), a dispatcher into 96 per-format kernels (table 0x2114ea2b); the kernels (format 0x23: 0x2114c358) are not functions in REA's analysis and were not read | M |
+| Miles inner mix loop, ramps, resampler | done-unverified | audio.md Gaps (read in Round E); [R] sample +0x72c is mss32 0x2114ec63 in every mixer call (12,025 of 12,025), a dispatcher into 96 per-format kernels (table 0x2114ea2b); [O] kernel 0x2114c358 (format 0x23, read through REA seeds) is a plain `acc += s * gain` per side; the gain ramp is 0x2112fe90's 32 frames in 16.16 steps, now ported (test gain_ramps_like_0x2112fe90); [O] the final pass (MIXER_copy 0x2114edff: `>> 11`, saturate) and the filtered resampler (0x2114df8d: interpolation from the frame before, box average when downsampling, step rounded and snapped within 0x83) are ported (tests steps_round_and_snap_to_unity, downsampling_averages_like_0x2114df8d); stereo-source kernels not read, no recorded output compared | M |
 | Theora video, bit-exact on all 37 movies | done-verified | video.md Validation | – |
 | Menu movie | done-unverified | menu.rs `open_movie` | – |
 | Movie sound in the front end; video inside GUI controls (0x63a570) | done-unverified | moviesound.rs: movie sound in the menu, campaign, outros, message-box clips and aftermath | – |
@@ -292,8 +292,8 @@ are counted apart.
 | Status | Rows |
 |---|---|
 | done-verified | 46 |
-| done-unverified | 98 |
-| partial | 21 |
+| done-unverified | 99 |
+| partial | 20 |
 | missing | 4 |
 | not applicable | 6 |
 
@@ -357,6 +357,6 @@ not applicable (old → new: 45 → 46, 86 → 86, 31 → 31, 8 → 8, 4 → 4).
     limits; the flag counter cannot be edited; no recording of the
     original's MP to compare. **Effort:** M.
 
-Just below the top 10: chest pickup fx; the Miles inner mix loop (the
-per-format kernels behind mss32 0x2114ec63); caravan income against a recording; the 3-D audio mix accuracy;
+Just below the top 10: chest pickup fx; the Miles mix against recorded
+output (the loops are ported, not compared); caravan income against a recording; the 3-D audio mix accuracy;
 the first public release.
