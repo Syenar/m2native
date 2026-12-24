@@ -713,25 +713,81 @@ impl World {
 
 /// The micropayment content filter of the build menus (0x484ae0, table
 /// filled by 0x484c60: type 3 = `guild_ice_mage`, `guild_death_knight`):
-/// a building in the table shows only when its shop state (0x7f56a0, read
-/// from `resource/gameData/smp/majesty2.ks` by 0x46ff00) is 0x1013 or
-/// 0x9b7a and 0x485320 agrees [O]; any other building passes. The states
-/// are the install's purchases; this install's (record_hud.js, run 58476,
-/// castle menu of single_01): ice mage guild 0x9b7a (shown, 0x485320 true),
-/// death knight guild 0xfffe (hidden) [R]. [I] the port takes those
-/// states for every install (majesty2.ks is not decoded).
-pub const MICROPAYMENT_STATES: [(&str, u32); 2] = [("guild_ice_mage", 0x9b7a), ("guild_death_knight", 0xfffe)];
+/// a building in the table shows only when its shop state (0x7f56a0) is
+/// 0x1013 or 0x9b7a and 0x485320 agrees [O]; any other building passes.
+/// The states come from the install's micropayment licence store
+/// (`resource/gameData/smp/majesty2.ks`, read by 0x46ff00, checked against
+/// licence keys by 0x7f6770 / 0x7f9040). m2 does not decode that store: it
+/// reads the states the player's own game computed, recorded by
+/// `tools/oracle/record_hud.js` into `micropayment.txt` (lines `NAME STATE
+/// SHOWN`, e.g. `guild_ice_mage 0x9b7a 1`), from `$M2NATIVE_MICROPAYMENT`
+/// or next to m2's config file. Without the file every building of the
+/// table stays hidden, as on an install with nothing bought [I]. This
+/// install's record (run 58476): ice mage guild 0x9b7a shown, death knight
+/// guild 0xfffe hidden [R].
+pub const MICROPAYMENT_BUILDINGS: [&str; 2] = ["guild_ice_mage", "guild_death_knight"];
+
+/// One recorded line: building, shop state, the filter's result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShopState {
+    pub name: String,
+    pub state: u32,
+    pub shown: bool,
+}
+
+/// `micropayment.txt`: `NAME STATE SHOWN` per line (`#` starts a comment);
+/// SHOWN missing means the state decides (0x1013 or 0x9b7a).
+pub fn parse_micropayment(text: &str) -> Vec<ShopState> {
+    text.lines()
+        .filter_map(|l| {
+            let l = l.split('#').next()?.trim();
+            let mut it = l.split_whitespace();
+            let name = it.next()?.to_owned();
+            let st = it.next()?;
+            let state = st.strip_prefix("0x").map_or_else(|| st.parse().ok(), |h| u32::from_str_radix(h, 16).ok())?;
+            let shown = it.next().map_or(matches!(state, 0x1013 | 0x9b7a), |v| v == "1");
+            Some(ShopState { name, state, shown })
+        })
+        .collect()
+}
+
+fn micropayment_states() -> Option<&'static [ShopState]> {
+    static STATES: std::sync::OnceLock<Option<Vec<ShopState>>> = std::sync::OnceLock::new();
+    STATES
+        .get_or_init(|| {
+            let path = std::env::var_os("M2NATIVE_MICROPAYMENT").map(std::path::PathBuf::from).or_else(|| {
+                let env = m2_launch::locate::SearchEnv::from_process();
+                m2_launch::config::Config::default_path(&env).and_then(|p| p.parent().map(|d| d.join("micropayment.txt")))
+            })?;
+            std::fs::read_to_string(path).ok().map(|t| parse_micropayment(&t))
+        })
+        .as_deref()
+}
+
+/// Whether building `raw` passes the filter with these recorded states.
+pub fn micropayment_shown_in(states: Option<&[ShopState]>, raw: &str) -> bool {
+    if !MICROPAYMENT_BUILDINGS.iter().any(|b| b.eq_ignore_ascii_case(raw)) {
+        return true;
+    }
+    states.and_then(|s| s.iter().find(|e| e.name.eq_ignore_ascii_case(raw))).is_some_and(|e| e.shown)
+}
 
 pub fn micropayment_shown(raw: &str) -> bool {
-    MICROPAYMENT_STATES.iter().find(|(n, _)| n.eq_ignore_ascii_case(raw)).is_none_or(|(_, st)| matches!(*st, 0x1013 | 0x9b7a))
+    micropayment_shown_in(micropayment_states(), raw)
 }
 
 #[cfg(test)]
 mod micropayment_tests {
+    use super::*;
     #[test]
-    fn death_knight_guild_hidden_ice_mage_shown() {
-        assert!(super::micropayment_shown("guild_ice_mage"));
-        assert!(!super::micropayment_shown("guild_death_knight"));
-        assert!(super::micropayment_shown("guild_warrior"));
+    fn recorded_states_decide_and_no_file_hides() {
+        let rec = parse_micropayment("# run 58476\nguild_ice_mage 0x9b7a 1\nguild_death_knight 0xfffe 0\n");
+        assert_eq!(rec.len(), 2);
+        assert!(micropayment_shown_in(Some(&rec), "guild_ice_mage"));
+        assert!(!micropayment_shown_in(Some(&rec), "guild_death_knight"));
+        assert!(micropayment_shown_in(Some(&rec), "guild_warrior"));
+        assert!(!micropayment_shown_in(None, "guild_ice_mage"));
+        assert!(micropayment_shown_in(None, "guild_warrior"));
+        assert!(parse_micropayment("guild_ice_mage 0x1013")[0].shown);
     }
 }

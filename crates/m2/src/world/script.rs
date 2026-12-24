@@ -482,6 +482,7 @@ impl MissionWorld for Adapter<'_> {
         match a.name.as_str() {
             "play ambient" => {
                 if let Some(s) = p.str("ambient") {
+                    self.w.script.ambient_now = Some(s.clone());
                     self.w.events.push(Event::Ambient(s));
                 }
             }
@@ -498,6 +499,7 @@ impl MissionWorld for Adapter<'_> {
                 let tracks = p.list("music");
                 let pause_min = p.num("pause_min").unwrap_or(20.0) as f32;
                 let pause_max = p.num("pause_max").unwrap_or(40.0) as f32;
+                self.w.script.music_now = Some((tracks.clone(), pause_min, pause_max));
                 self.w.events.push(Event::Music { tracks, pause_min, pause_max });
             }
             // SC_MessageBox (0x6ea810): GAME_MSG (M2MessageBox, queued by

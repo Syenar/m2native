@@ -516,14 +516,6 @@ fn read_spawners(w: &mut World, save: &OrigSave) -> usize {
 /// `buildingid`); its inner state (walk path, phase) restarts [U].
 fn read_behaviour(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> usize {
     use m2_game::behaviour::ids::{Strategy, TaskKind};
-    fn find_id(n: &Node, keys: &[&str]) -> Option<i64> {
-        for k in keys {
-            if let Some(v) = n.child(k).and_then(|c| c.value(0)).and_then(Value::as_i64).filter(|v| *v != 0) {
-                return Some(v);
-            }
-        }
-        n.children().find_map(|c| find_id(c, keys))
-    }
     let now = w.now();
     let mut tasks = 0;
     let mut unknown = std::collections::BTreeSet::new();
@@ -590,6 +582,16 @@ fn read_behaviour(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> us
 /// inventions the laboratory's research queue, front first.
 /// `production_manager` (state layer, registered 0x8692f0) lists the same
 /// orders by `trade_order` id; the seller lists are what m2 keeps.
+/// The first nonzero `{key id}` under `n`, depth first.
+fn find_id(n: &Node, keys: &[&str]) -> Option<i64> {
+    for k in keys {
+        if let Some(v) = n.child(k).and_then(|c| c.value(0)).and_then(Value::as_i64).filter(|v| *v != 0) {
+            return Some(v);
+        }
+    }
+    n.children().find_map(|c| find_id(c, keys))
+}
+
 fn read_production(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> usize {
     use m2_game::buildings::hire::production::{TradeOrder, CTYPE_UNIT};
     use m2_game::economy::trading::{CommodityKind, CommodityType};
@@ -616,6 +618,24 @@ fn read_production(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> u
                 "inventions" => {
                     w.magic.labs.entry(id).or_default().push(super::magic::Research { invention: name.to_owned(), progress });
                     n += 1;
+                }
+                // A hero resting inside the seller (BuyRestOrderCallback
+                // `{owner id}`): m2 heals a unit while it is inside
+                // (CommodityRest 0x442bd0), so the order is the unit's
+                // `inside`; its progress is not kept [U].
+                "rest" => {
+                    let owner = find_id(o, &["owner"]).map(|v| v as Id);
+                    match owner.and_then(|u| w.ents.get_mut(&u)).filter(|u| u.alive) {
+                        Some(u) => {
+                            if u.inside.is_none() {
+                                u.inside = Some(id);
+                            }
+                            n += 1;
+                        }
+                        None => {
+                            other.insert(format!("{ty} (owner gone)"));
+                        }
+                    }
                 }
                 _ => {
                     other.insert(ty.to_owned());
@@ -654,9 +674,13 @@ fn read_music(w: &mut World, save: &OrigSave) {
         match p.value(0).and_then(Value::as_str) {
             Some("main_music") => {
                 let (a, b) = (f(p, "pausemin").unwrap_or(0.0) as f32, f(p, "pausemax").unwrap_or(0.0) as f32);
+                w.script.music_now = Some((songs.clone(), a, b));
                 w.events.push(super::Event::Music { tracks: songs, pause_min: a, pause_max: b });
             }
-            Some("ambience") => w.events.push(super::Event::Ambient(songs[0].clone())),
+            Some("ambience") => {
+                w.script.ambient_now = Some(songs[0].clone());
+                w.events.push(super::Event::Ambient(songs[0].clone()))
+            }
             _ => {}
         }
     }
