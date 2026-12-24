@@ -362,7 +362,11 @@ node count depends on its action's parameter list, not on the properties
 written (mission_start: `Spawn` 9 with 5 or 6 properties, `Set spawn prog`
 5, `Waypoint` 5, `Go safety building` 3, `Message box` 6, `delay` /
 `delay_days` 2) [S: frame differences of the game's mission_start threads],
-so they cannot be numbered without the compiler's tables [U]. Outer
+because each action is turned into script text by its own generator
+(103 of them in Majesty2.exe, e.g. 0x6eb5a0 writes `{sc_delay_days N}`)
+and that text is compiled by script.dll; the node numbers are the nodes of
+that text [O]. Numbering a list m2 has no thread for needs those
+generators ported (or the generated text recorded with Frida) [U]. Outer
 `delay_days` frame counters are copied from the template [U: 0 in four
 saves, 2 in two later ones]. Rest orders keep no progress. The day timer's
 half-day phase restarts from the read state.
