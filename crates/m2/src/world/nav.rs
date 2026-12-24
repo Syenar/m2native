@@ -60,7 +60,9 @@ pub struct Nav {
 }
 
 /// A network kept for its rebuild draws, with the index each "medium"
-/// obstacle has in it.
+/// obstacle has in it. It holds obstacles and block edges only: a
+/// block's BSP draws depend on its segments alone, so no tree, node or
+/// portal is made or saved.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Shadow {
     pub net: Network,
@@ -135,13 +137,20 @@ impl Nav {
     /// their rebuild draws in play [I: the destroyers' destructable cost 1
     /// is taken as impassable, as the outlines carry no class].
     pub fn build(world: [f32; 4], pather: [f32; 4], outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>, rng: &mut Lcg) -> (Nav, Vec<Option<u32>>) {
+        // The obstacles take no draws, so the seven networks get theirs at
+        // once; the builds then draw in name order as the game's do.
+        let mut nets: Vec<_> = std::thread::scope(|sc| {
+            let hs: Vec<_> = NETWORKS.iter().map(|&(_, r)| sc.spawn(move || Self::network(world, r, outlines, terrain))).collect();
+            hs.into_iter().map(|h| h.join().expect("network obstacles")).collect()
+        });
         let mut kept = None;
         let mut others = Vec::new();
-        for (name, r) in NETWORKS {
-            let (net, n, idx) = Self::network(world, r, outlines, terrain, rng);
-            if name == "medium" {
+        for ((name, _), (mut net, n, idx)) in NETWORKS.iter().zip(nets.drain(..)) {
+            if *name == "medium" {
+                net.build(rng);
                 kept = Some((net, n, idx));
             } else {
+                net.build_draws(rng);
                 others.push((net, idx));
             }
         }
@@ -153,7 +162,8 @@ impl Nav {
         (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow }, idx)
     }
 
-    fn network(world: [f32; 4], radius: f32, outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>, rng: &mut Lcg) -> (Network, usize, Vec<Option<u32>>) {
+    /// One network with its obstacles, not built yet.
+    fn network(world: [f32; 4], radius: f32, outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>) -> (Network, usize, Vec<Option<u32>>) {
         let nx = ((world[2] - world[0]) / GRID).ceil().max(1.0) as usize;
         let ny = ((world[3] - world[1]) / GRID).ceil().max(1.0) as usize;
         let mut net = Network {
@@ -183,7 +193,6 @@ impl Nav {
         if let Some(f) = terrain {
             n += f.insert_regions(&mut net, &[default_profile()]);
         }
-        net.build(rng);
         (net, n, idx)
     }
 
@@ -253,13 +262,13 @@ impl Nav {
         let n = self.shadow.len().min(1);
         let (first, rest) = self.shadow.split_at_mut(n);
         for sh in first {
-            sh.net.apply_pending(rng);
+            sh.net.apply_pending_draws(rng);
         }
         if let Some(net) = &mut self.net {
             net.apply_pending(rng);
         }
         for sh in rest {
-            sh.net.apply_pending(rng);
+            sh.net.apply_pending_draws(rng);
         }
     }
 

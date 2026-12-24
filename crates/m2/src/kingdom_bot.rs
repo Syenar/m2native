@@ -354,9 +354,10 @@ mod save_tests {
     use super::*;
     use std::sync::Arc;
 
-    /// A mid-game save after the bot built for five minutes: the networks
-    /// (with the six shadows) are stored, and the restored world draws as
-    /// the one that ran on.
+    /// A mid-game save after the bot built for five minutes and two of its
+    /// buildings were destroyed: the networks (with the six shadows) are
+    /// stored, and after one more destroyed in both, the restored world
+    /// draws as the one that ran on.
     #[test]
     fn install_kingdom_bot_save_keeps_the_network_draws() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -376,16 +377,32 @@ mod save_tests {
             }
             w.quant(crate::world::TICK_MS);
         }
+        // Two of its buildings destroyed before the save, one after.
+        let built: Vec<Id> = w.ents.values().filter(|e| e.alive && e.kind == crate::world::Kind::Building && e.spawned && e.kingdom == Some(k) && !e.has_class("castle") && !e.obstacles.is_empty()).map(|e| e.id).collect();
+        assert!(built.len() >= 3, "the bot built {}", built.len());
+        for &b in &built[..2] {
+            w.kill(b, None);
+        }
+        for _ in 0..(10 * 1000 / crate::world::TICK_MS) {
+            w.quant(crate::world::TICK_MS);
+        }
         assert!(w.nav.edited);
         let bytes = w.state().unwrap();
         let t = std::time::Instant::now();
         let mut r = World::restore(vfs.clone(), 0.0, &bytes).unwrap();
         let shadow = postcard::to_allocvec(&w.nav.shadow).unwrap().len();
         eprintln!("mid-game save {} bytes ({} of them the six shadow networks), restore {:.2} s", bytes.len(), shadow, t.elapsed().as_secs_f32());
+        w.kill(built[2], None);
+        r.kill(built[2], None);
         for _ in 0..(60 * 1000 / crate::world::TICK_MS) {
             w.quant(crate::world::TICK_MS);
             r.quant(crate::world::TICK_MS);
         }
         assert_eq!(w.rng, r.rng);
+        // A block's BSP draws only from eight segments up, so the draws
+        // alone can miss a shadow that went astray: the shadows must be
+        // the same too.
+        let sh = |x: &World| postcard::to_allocvec(&x.nav.shadow).unwrap();
+        assert!(sh(&w) == sh(&r), "the shadow networks differ");
     }
 }
