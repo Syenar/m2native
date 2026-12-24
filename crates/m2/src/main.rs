@@ -11,7 +11,7 @@
 //! ```text
 //! m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]
 //! m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]
-//!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo]] [--menu NAME] [--size WxH]
+//!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo] [--aa MODE]] [--menu NAME] [--size WxH]
 //! m2 --map NAME --ticks N --headless      (the world tick alone; prints its state hash and explored share)
 //! m2 --headless --mp host|join [--map MP] ...  (a multiplayer player without a screen; docs/net.md)
 //! m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F]  (a bot plays one mission; docs/playthrough.md)
@@ -84,7 +84,7 @@ use painter::UiPainter;
 use world::{Command, Event};
 
 const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]\n       \
-                     m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo]] [--menu NAME] [--size WxH]\n       \
+                     m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo] [--aa MODE]] [--menu NAME] [--size WxH]\n       \
                      m2 --map NAME --ticks N --headless\n       \
                      m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F] [--stall-minutes N] [--no-desync] [--no-save-check]\n       \
                      m2 --playthrough [--jobs N] [--minutes N] [--assist] [--out DIR] [--only S] [--wall S]\n       \
@@ -112,6 +112,8 @@ struct Opts {
     /// `--fxdemo`: a shot of the game's effects (heroes with gear, a fight
     /// with missiles, a damaged castle).
     fxdemo: bool,
+    /// `--aa MODE`: the shot's antialiasing ("none", "4x") over the profile's.
+    aa: Option<String>,
     /// `--fx NAME`: start that fx entity at the camera's target before the
     /// ticks run (repeatable).
     fx: Vec<String>,
@@ -195,6 +197,7 @@ fn parse() -> Result<Opts> {
         distance: None,
         headless: false,
         fxdemo: false,
+        aa: None,
         fx: Vec::new(),
         build: None,
         castle_level: None,
@@ -285,6 +288,7 @@ fn parse() -> Result<Opts> {
             "--only" => o.ap.only = Some(args.next().context("--only TEXT")?),
             "--wall" => o.ap.wall = Some(args.next().context("--wall SECONDS")?.parse()?),
             "--fxdemo" => o.fxdemo = true,
+            "--aa" => o.aa = args.next(),
             "--fx" => o.fx.push(args.next().context("--fx NAME")?),
             "--mp" => o.mp = Some(args.next().context("--mp host|join")?),
             "--players" => o.mp_players = args.next().context("--players N")?.parse()?,
@@ -617,6 +621,9 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         apply_texture_quality(&vfs, &settings);
         let mut r = Renderer::new(device.clone(), queue.clone(), &game.scene);
         apply_shadows(&mut r, &settings);
+        if let Some(aa) = &o.aa {
+            r.msaa = antialiasing_samples(aa);
+        }
         let t1 = std::time::Instant::now();
         game.frame(world::TICK_MS);
         let castle = game.castle();
@@ -987,6 +994,17 @@ fn apply_shadows(r: &mut Renderer, s: &options::Settings) {
         Some(1) => 3,
         _ => m2_render::gpu::MAX_LOCAL_LIGHTS,
     };
+    // screen/antialiasing/mode: "none", or "4x" (the high preset) as a
+    // 4-sample back buffer; wgpu guarantees 4 samples on every target format.
+    r.msaa = antialiasing_samples(&s.word("video/screen/antialiasing/mode"));
+}
+
+/// Samples per pixel for an antialiasing mode word ("none", "4x", ...).
+fn antialiasing_samples(mode: &str) -> u32 {
+    match mode.trim().trim_matches('"').trim_end_matches(['x', 'X']).parse::<u32>() {
+        Ok(n) if n >= 4 => 4,
+        _ => 1,
+    }
 }
 
 /// A key's name as the profile's `key_bindings` write it.
@@ -2332,5 +2350,17 @@ impl ApplicationHandler for App {
         if let Some(g) = &self.gfx {
             g.window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod aa_tests {
+    #[test]
+    fn antialiasing_modes() {
+        assert_eq!(super::antialiasing_samples("none"), 1);
+        assert_eq!(super::antialiasing_samples("\"4x\""), 4);
+        assert_eq!(super::antialiasing_samples("4x"), 4);
+        assert_eq!(super::antialiasing_samples("8x"), 4);
+        assert_eq!(super::antialiasing_samples(""), 1);
     }
 }

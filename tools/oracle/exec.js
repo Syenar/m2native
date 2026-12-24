@@ -83,6 +83,13 @@ function special(cmd) {
     const max = h.add(0x24).readFloat(); setHp(h, max * parseFloat(m[1]), 1);
     return 'castle ' + nameOf(c) + ' hp ' + h.add(0x1c).readFloat() + ' of ' + max;
   }
+  // `unithp NAME FRAC`: every living unit whose name holds NAME to FRAC of
+  // its maximum health (0 kills it), through the same setter as castlehp.
+  if ((m = /^unithp\s+(\S+)\s+([\d.]+)$/.exec(cmd))) {
+    const r = [];
+    for (const e of living(m[1])) { const h = ext(e, HEALTH); if (h.isNull()) continue; setHp(h, h.add(0x24).readFloat() * parseFloat(m[2]), 1); r.push(nameOf(e)); }
+    return 'unithp: ' + r.join(', ');
+  }
   if ((m = /^exp\s+(\S+)\s+([\d.]+)$/.exec(cmd))) {
     const r = [];
     for (const e of living(m[1])) { const l = ext(e, LEVEL); if (l.isNull()) continue; addExp(l, parseFloat(m[2])); r.push(nameOf(e) + ' lvl ' + l.add(0x1c).readS32()); }
@@ -114,7 +121,17 @@ Interceptor.replace(gm, new NativeCallback(function (msg, hwnd, lo, hi) {
   if (w) { frames = 5 - parseInt(w[1], 10); log.push('waiting ' + w[1]); return gmOrig(msg, hwnd, lo, hi); }
   let c2 = cmd;
   const g = /^gui\s+(\S+)$/.exec(cmd);
+  // `camto NAME [i [dx dy]]`: m2MoveCamera (event 0x6ad0ee with a Vec3,
+  // 0x55dc60) to the i-th living unit whose def name holds NAME, shifted by
+  // dx, dy (to keep the unit clear of an open message box).
+  const ct = /^camto\s+(\S+)(?:\s+(\d+))?(?:\s+(-?[\d.]+)\s+(-?[\d.]+))?$/.exec(cmd);
   if (g) c2 = 'm2ExecuteGUIAction "' + g[1] + '"';
+  else if (ct) {
+    const e = living(ct[1])[parseInt(ct[2] || '0', 10)];
+    if (!e) { log.push(cmd + ': none'); return gmOrig(msg, hwnd, lo, hi); }
+    const d = [parseFloat(ct[3] || '0'), parseFloat(ct[4] || '0'), 0];
+    c2 = 'm2MoveCamera ' + [0x54, 0x58, 0x5c].map((o, j) => (e.add(o).readFloat() + d[j]).toFixed(2)).join(' ');
+  }
   else {
     try { const r = special(cmd); if (r !== undefined) { log.push(r); return gmOrig(msg, hwnd, lo, hi); } } catch (e) { log.push(cmd + ' threw ' + e); return gmOrig(msg, hwnd, lo, hi); }
   }

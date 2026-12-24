@@ -1135,7 +1135,9 @@ mod tests {
 
 /// Colour the `*nati_*` pieces of the map's buildings with their kingdom's
 /// `color` (Majesty2.exe 0x65c8a0: Kingdom+0xf4 into the piece's colour,
-/// drawn as the view's TFACTOR; the player's blue roofs).
+/// drawn as the view's TFACTOR; the player's blue roofs, on bump and
+/// simple materials alike: measured on the warrior guild's tiles, real =
+/// untinted × (0.42, 0.66, 0.97) = 0xff6cabff, the player's colour [R]).
 fn nation_colours(scene: &mut m2_render::Scene, world: &World) {
     for (owner, draws) in scene.nati_draws.clone() {
         let Some(k) = world.ents.get(&(owner as crate::world::Id)).and_then(|e| e.kingdom).and_then(|k| world.kingdoms.list.get(k)) else { continue };
@@ -1143,6 +1145,9 @@ fn nation_colours(scene: &mut m2_render::Scene, world: &World) {
         let rgba = [((c >> 16) & 0xff) as f32 / 255.0, ((c >> 8) & 0xff) as f32 / 255.0, (c & 0xff) as f32 / 255.0, ((c >> 24) & 0xff) as f32 / 255.0];
         for d in &mut scene.draws[draws] {
             d.material.tfactor = [rgba[0], rgba[1], rgba[2], d.material.tfactor[3]];
+            // simple_ps multiplies TFACTOR only when the flag says so (the
+            // warrior guild's roof); bump always does (the castle's).
+            d.material.flags |= m2_render::scene::flags::TFACTOR;
         }
     }
 }
