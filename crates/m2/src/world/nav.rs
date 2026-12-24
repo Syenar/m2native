@@ -12,7 +12,10 @@
 //! Not traced: their update when a building changes the land (0x100fa1c0).
 //! One network (the DEFAULT profile, radius 0.8) serves every unit.
 
-use m2_sim::curve::{self, Controller, CurveBuilder, Seg};
+use std::collections::BTreeMap;
+
+use m2_sim::cost::{CostGrid, CostTables};
+use m2_sim::curve::{self, Controller, CurveBuilder, Seg, Traj};
 use m2_sim::loco::{FootMover, V2};
 use m2_sim::num::Lcg;
 use m2_sim::pnet::{Block, Network, Shape};
@@ -57,6 +60,9 @@ pub struct Nav {
     /// obstacle and landscape change "medium" takes and rebuild their
     /// blocks from the synced generator as the game's do.
     pub shadow: Vec<Shadow>,
+    /// The entity areas the passage cost meets (`xSpatial` zones), as the
+    /// outlines the obstacles were inflated from, by "medium" obstacle.
+    pub areas: BTreeMap<u32, Vec<V2>>,
 }
 
 /// A network kept for its rebuild draws, with the index each "medium"
@@ -98,6 +104,15 @@ impl Outline {
     }
 
     /// The shape with the vertices counter-clockwise.
+    /// The vertices counter-clockwise.
+    pub fn ccw_verts(&self) -> Vec<V2> {
+        let mut v = self.verts.clone();
+        if self.area2() < 0.0 {
+            v.reverse();
+        }
+        v
+    }
+
     fn ccw_shape(&self) -> Option<Shape> {
         let mut o = Outline { name: String::new(), radius: self.radius, verts: self.verts.clone() };
         if o.area2() < 0.0 {
@@ -159,7 +174,8 @@ impl Nav {
             .into_iter()
             .map(|(s, sidx)| Shadow { net: s, links: idx.iter().zip(&sidx).filter_map(|(a, b)| Some(((*a)?, (*b)?))).collect() })
             .collect();
-        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow }, idx)
+        let areas = idx.iter().zip(outlines).filter_map(|(i, o)| Some(((*i)?, o.ccw_shape().map(|_| o.ccw_verts())?))).collect();
+        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow, areas }, idx)
     }
 
     /// One network with its obstacles, not built yet.
@@ -226,6 +242,7 @@ impl Nav {
                 if actor {
                     net.obstacles[i].flags |= 2;
                 }
+                self.areas.insert(i as u32, o.ccw_verts());
                 out.push(i as u32);
                 self.obstacles += 1;
                 self.edited = true;
@@ -241,6 +258,7 @@ impl Nav {
         for &i in obstacles {
             if (i as usize) < net.obstacles.len() && !net.obstacles[i as usize].verts.is_empty() {
                 net.remove_obstacle(i as usize);
+                self.areas.remove(&i);
                 self.obstacles -= 1;
                 self.edited = true;
                 for sh in &mut self.shadow {
@@ -275,7 +293,7 @@ impl Nav {
     /// No network (straight paths only).
     #[cfg(test)]
     pub fn none(pather: [f32; 4]) -> Nav {
-        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new() }
+        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new(), areas: BTreeMap::new() }
     }
 
     /// Inside an entity obstacle. The terrain regions (owned boxes) are
@@ -357,7 +375,7 @@ impl Motion {
     }
 
     /// FindPath + BuildLocomotion: a curve from `pos` (facing `fwd`) to `dest`.
-    pub fn walk(&mut self, nav: &Nav, pos: V2, fwd: V2, dest: V2, stop_dist: f32, dest_ok: bool) -> u32 {
+    pub fn walk(&mut self, nav: &Nav, pos: V2, fwd: V2, dest: V2, stop_dist: f32, dest_ok: bool, pass: Option<&mut Passage<'_>>) -> u32 {
         let handle = self.handle();
         // The new curve starts where the unit stands, avoidance offset
         // included, so the offset starts again from zero ([I]: not traced).
@@ -380,6 +398,10 @@ impl Motion {
                     }
                     b.build_rotors();
                     b.clean_rotors();
+                    // 0x4bc330 then checks the curve's passability.
+                    if let Some(p) = pass {
+                        b.check_passability(|t| p.blocked(nav, t));
+                    }
                     let mut segs = curve::create(&b);
                     curve::build(&mut segs);
                     let ctl = Controller::new(&segs);
@@ -502,6 +524,81 @@ pub fn field(hm: &m2_terrain::Heightmap) -> m2_sim::terrain::Field {
 /// The DEFAULT profile's terrain and slope costs (`set/pp_profiles.set`:
 /// ground 0, shallow_water 1.5, water / deep_water / fly_over -1, other
 /// types -1; slope 0° 0, 25° 0, 30° 2, 31° -1), by pass-ability type.
+/// What `xPather::PassageCost` over a trajectory (scene 0x100ef890) reads:
+/// the cost walk's grid and the walker's tables, and the synced generator
+/// it draws a step length from per sample.
+pub struct Passage<'a> {
+    pub grid: &'a CostGrid,
+    pub tabs: CostTables,
+    pub rng: &'a mut Lcg,
+}
+
+/// 0x101aed40: the passage walk's mean step (m).
+pub const PASSAGE_STEP: f32 = 0.5;
+
+impl Passage<'_> {
+    /// The walker's tables (eProfile +0xa0 by the cell's class, +0x60 by its
+    /// slope level).
+    pub fn tables(p: &m2_sim::pather::Profile) -> CostTables {
+        CostTables { a: p.terrain, b: p.slope }
+    }
+
+    /// The whole trajectory's cost reaches 100000.
+    pub fn blocked(&mut self, nav: &Nav, t: &Traj) -> bool {
+        let (cost, _) = m2_sim::cost::passage(self.grid, &self.tabs, t, 0.0, 1.0, PASSAGE_STEP, self.rng, |a, b| if nav.meets_area(a, b) { m2_sim::cost::BLOCKED as f64 } else { 0.0 });
+        cost >= m2_sim::cost::BLOCKED
+    }
+}
+
+impl Nav {
+    /// A step from `a` to `b` meets an entity area (`xSpatial::eArea::
+    /// Intersect` of the step's segment, scene 0x100eec10). Every area's
+    /// class costs 100000 in the walkers' profiles (pp_profiles.set prices
+    /// only "nothing"), so meeting one blocks. [I: the areas are the
+    /// outlines the obstacles came from, rounded corners left out; units'
+    /// areas are not kept, and the walker is never in the handle in the
+    /// shipped game (docs/simulation.md), so no area is skipped as its own.]
+    pub fn meets_area(&self, a: V2, b: V2) -> bool {
+        let Some(net) = &self.net else { return false };
+        let (lo, hi) = (V2::new(a.x.min(b.x), a.y.min(b.y)), V2::new(a.x.max(b.x), a.y.max(b.y)));
+        let cell = |v: f32, o: f32, n: usize| (((v - o) / net.size).floor() as i64).clamp(0, n as i64 - 1) as usize;
+        let (x0, x1) = (cell(lo.x, net.origin.x, net.nx), cell(hi.x, net.origin.x, net.nx));
+        let (y0, y1) = (cell(lo.y, net.origin.y, net.ny), cell(hi.y, net.origin.y, net.ny));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for &o in &net.blocks[y * net.nx + x].obstacles {
+                    if let Some(poly) = self.areas.get(&(o as u32)) {
+                        if segment_meets_polygon(a, b, poly) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// A segment touches a counter-clockwise polygon: an end inside, or an
+/// edge crossed.
+fn segment_meets_polygon(a: V2, b: V2, poly: &[V2]) -> bool {
+    let n = poly.len();
+    if n < 3 {
+        return false;
+    }
+    let cross = |o: V2, p: V2, q: V2| (p.x - o.x) as f64 * (q.y - o.y) as f64 - (p.y - o.y) as f64 * (q.x - o.x) as f64;
+    let inside = |p: V2| (0..n).all(|i| cross(poly[i], poly[(i + 1) % n], p) >= 0.0);
+    if inside(a) || inside(b) {
+        return true;
+    }
+    (0..n).any(|i| {
+        let (c, d) = (poly[i], poly[(i + 1) % n]);
+        let (d1, d2) = (cross(a, b, c), cross(a, b, d));
+        let (d3, d4) = (cross(c, d, a), cross(c, d, b));
+        (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0)
+    })
+}
+
 pub fn default_profile() -> m2_sim::pather::Profile {
     static P: std::sync::OnceLock<m2_sim::pather::Profile> = std::sync::OnceLock::new();
     P.get_or_init(make_default_profile).clone()
@@ -686,7 +783,7 @@ mod tests {
         let nav = Nav::none([0.0, 0.0, 100.0, 100.0]);
         let mut m = Motion::new(FootMover::new([3.0, 3.0, 1.5], 300.0, 2.0, true));
         let (mut pos, mut fwd) = (V2::new(10.0, 10.0), V2::new(1.0, 0.0));
-        let h = m.walk(&nav, pos, fwd, V2::new(20.0, 10.0), -1.0, true);
+        let h = m.walk(&nav, pos, fwd, V2::new(20.0, 10.0), -1.0, true, None);
         for _ in 0..200 {
             (pos, fwd) = m.step(pos, fwd, 0.05, (0.0, 0.0));
         }

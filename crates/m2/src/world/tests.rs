@@ -2173,3 +2173,31 @@ fn install_load_draws_single_03() {
     assert!((74_000..=79_000).contains(&w.rng.counter));
 }
 
+
+/// The play draws of single_03 by port source line over 221 game seconds
+/// (compare missions.md §8.2: PassageCost 5,122 in the game).
+#[test]
+fn install_play_draws_single_03() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = std::sync::Arc::new(vfs);
+    let dir = "map/single_missions/single_03";
+    let water = crate::mprun::water(&vfs, dir).unwrap();
+    let mut w = World::load(vfs, dir, water, 1).unwrap();
+    m2_sim::num::draw_sites::enable(true);
+    let c0 = w.rng.counter;
+    while w.now() < 221_000 {
+        if w.mission.messages_open() > 0 || !w.script.boxes.is_empty() {
+            w.command(&crate::world::Command::CloseMessage);
+        }
+        w.quant(TICK_MS);
+    }
+    m2_sim::num::draw_sites::enable(false);
+    let mut sites = m2_sim::num::draw_sites::take();
+    sites.sort_by(|a, b| b.1.cmp(&a.1));
+    let passage: u64 = sites.iter().filter(|(k, _)| k.contains("cost.rs")).map(|s| s.1).sum();
+    eprintln!("play draws {} (synced {}), passage {passage}", sites.iter().map(|s| s.1).sum::<u64>(), w.rng.counter - c0);
+    for (k, n) in sites.iter().take(20) {
+        eprintln!("  {n:>8} {k}");
+    }
+    assert!(passage > 0);
+}

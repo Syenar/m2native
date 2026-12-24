@@ -579,6 +579,8 @@ pub struct World {
     pub land: BTreeMap<u32, i16>,
     /// The network's profile (world::nav::default_profile).
     pub nav_profile: m2_sim::pather::Profile,
+    /// `terrain` as the passage cost walks read it (kept in step with it).
+    pub cost_grid: m2_sim::cost::CostGrid,
     pub water: f32,
     /// World clipper (min x, min y, max x, max y).
     pub clip_world: [f32; 4],
@@ -1014,6 +1016,7 @@ impl World {
             finder_settings: FinderSettings::default(),
             nav,
             heightmap,
+            cost_grid: terrain.cost_grid(),
             terrain,
             land: BTreeMap::new(),
             nav_profile: nav::default_profile(),

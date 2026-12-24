@@ -527,6 +527,7 @@ impl World {
                 self.terrain.relandscape(&mut sh.net, std::slice::from_ref(&self.nav_profile), reach);
             }
         }
+        self.cost_grid = self.terrain.cost_grid();
     }
 
     /// Put a building placed during play into the path network
