@@ -716,7 +716,7 @@ impl World {
         match act.alignment {
             Alignment::Harm => {}
             // Hit test of type 2 (0x4a1c80): dmg = -raw, no defence [O].
-            Alignment::Heal if act.kind == "heal" => h.dmg = m2_sim::combat::compute_heal(&att_l, act.channel, act.skill_mod),
+            Alignment::Heal if act.kind == "heal" => h.dmg = m2_sim::combat::compute_heal(&h),
             // [I] other help and buff actions only carry their effects.
             _ => {
                 h.dmg = 0.0;
@@ -914,7 +914,30 @@ impl World {
         if a.fighter.pets.len() >= MAX_PETS {
             return false;
         }
+        let tpos = t.pos;
         let Some(pet) = self.spawn_unit_at(name, pos, kingdom, None) else { return false };
+        // 0x421ac0(pet, spot, target +0x54) faces the pet along
+        // normalize(spot - target) in the plane; with the two closer than
+        // dist² 1e-10 (DAT_009b0c88) or 0.01 m, as for every self-target
+        // summon, it draws the randomizer twice instead: y from the first
+        // draw, x from the second, each (r >> 8) * 2^-24 - 0.5 [O]. It then
+        // hands the spot to the engine's SetPlacement (an import, no
+        // free-spot search in the game code) [O].
+        let (fx, fy) = (pos.x - tpos.x, pos.y - tpos.y);
+        let l2 = fx * fx + fy * fy;
+        let fwd = if l2 <= 1e-10 || l2.sqrt() <= 0.01 {
+            let ry = self.rng.next_raw();
+            let rx = self.rng.next_raw();
+            m2_sim::loco::V2::new((rx >> 8) as f32 * 5.960_464_5e-8 - 0.5, (ry >> 8) as f32 * 5.960_464_5e-8 - 0.5)
+        } else {
+            m2_sim::loco::V2::new(fx / l2.sqrt(), fy / l2.sqrt())
+        };
+        let n = (fwd.x * fwd.x + fwd.y * fwd.y).sqrt();
+        if n > 0.0 {
+            if let Some(p) = self.ents.get_mut(&pet) {
+                p.fwd = m2_sim::loco::V2::new(fwd.x / n, fwd.y / n);
+            }
+        }
         super::orders::give(self, pet, super::orders::Order::Protect { target: id, radius: 12.0 });
         if let Some(a) = self.ents.get_mut(&id) {
             a.fighter.pets.push(pet);

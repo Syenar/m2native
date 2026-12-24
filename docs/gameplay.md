@@ -1235,7 +1235,15 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   cast, stamp = summon + 30000 ms, pets on its spot]. The lich
   (`darkpriest_summon_lich`, minimum level 10, cap 1) came once per
   priest after their levels passed 10 (520.6 / 531.5 s); one lich
-  appeared 4.68 m from its summoner, the other on its spot [R 43700];
+  appeared 4.68 m from its summoner, the other on its spot [R 43700].
+  0x421ac0(pet, spot, target position) faces the pet along normalize(spot
+  − target) in the plane; closer than dist² 1e-10 or 0.01 m (every
+  self-target summon) it draws the randomizer twice (y first, then x,
+  each (r >> 8)·2⁻²⁴ − 0.5) and then calls the engine's SetPlacement with
+  the spot unchanged: no free-spot search in the game code, so the lich's
+  offset came from the engine [O]. A heal's amount is the hit test of
+  type 2 (0x4a1c80): dmg = −(ComputeHit's raw, `ff·dps·skill / (ff·
+  timeDiff)` stored to f32), no defence [O];
   3 `theft` (0x4a8e00 → the steal 0x4d2fd0); 4
   `taunt` (0x4a8fe0: unless the Perks guard 0x66c780 `test_taunt` refuses,
   0x4d2ab0 switches a living target with a Behaviour to golem and
@@ -2386,7 +2394,8 @@ Tags: [O] observed in decompile/asm (address given),
   for which Unit::FindHome (0x7172c0, units area) succeeds gets notify 0x56 (leave safe building).
 - [O] 0x6ad11c "guild member deleted" (Guild::UnitsList 0x4135c0 on event 0x32e7; data = dead unit's
   owner building): occupants FIRST to LAST, no stop; each hero the building can take (0x449ef0: refused while
-  Building +0xb0, the size of the unit set at +0xa8, is non-zero and the upgrade level (0x543a40) is < 1;
+  Building +0xb0, the size of the part set at +0xa8 (0x546400: current-level parts with flag +0x3b clear),
+  is non-zero and the upgrade index (0x543a40) is < 1; the port counts that set as empty [I];
   else the hire list must contain its type) gets notify 0x56, then that
   building as owner (0x716fc0). [O] 0x449ef0 has no kingdom check and every castle gets the event
   ([I] a hero in one kingdom's castle could join another kingdom's guild).

@@ -116,6 +116,8 @@ pub const LEVEL_UP_SPEED: f32 = 1.0;
 pub struct Hit {
     pub dmg: f32,
     pub exp: f32,
+    /// The raw value before defence (hit +0xbc).
+    pub raw: f32,
 }
 
 /// `ComputeHit` (0x4d2730). `anim_duration` is the attacker's current clip
@@ -135,7 +137,7 @@ pub fn compute_hit(att: &Rpg, tgt: &Rpg, ch: Channel, skill_mod: f32, weapon_tim
     let d = (tgt.level as i64 - att.level as i64) as f64 * TENTH + 1.0;
     let lvl = if 1.0 < d { d } else { 1.0 };
     let exp = st((anim_duration + 1.0) * level_up_speed as f64 * lvl);
-    Hit { dmg, exp }
+    Hit { dmg, exp, raw }
 }
 
 /// The clip duration ComputeHit reads: `frames / fps / entry_speed`, none
@@ -145,9 +147,11 @@ pub fn clip_duration(last_frame: u32, fps: f32, entry_speed: f32) -> f64 {
     (last_frame as f64 + 1.0) / fps as f64 / entry_speed as f64
 }
 
-/// A heal ignores defence: `dmg = -raw`.
-pub fn compute_heal(att: &Rpg, ch: Channel, skill_mod: f32) -> f32 {
-    -st(att.dps(ch) as f64 * skill_mod as f64)
+/// The hit test of type 2 (0x4a1c80, `fld [hit+0xbc]; fchs; fstp
+/// [hit+0xb8]`) [O]: a heal ignores defence, `dmg = -raw`, with ComputeHit's
+/// raw (`ff * dps * skill / (ff * timeDiff)`, stored to f32).
+pub fn compute_heal(hit: &Hit) -> f32 {
+    -hit.raw
 }
 
 /// `Health` (0x56d260).
@@ -351,7 +355,9 @@ mod tests {
         let mut a = guard();
         a.base.dps = [0.2, 0.0, 0.0];
         assert_eq!(a.dps(Channel::Melee), 1.0);
-        assert_eq!(compute_heal(&guard(), Channel::Melee, 2.0), -16.0);
+        let g = guard();
+        let h = compute_hit(&g, &g, Channel::Melee, 2.0, 1.0, 0.0, 1.0);
+        assert_eq!(compute_heal(&h), -16.0);
     }
 
     #[test]
