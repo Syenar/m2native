@@ -1114,9 +1114,16 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
         v(win, "select_obj_mana_pbar_value", Value::Int(crate::bars::percent(f.mana, f.max_mana)));
         v(win, "select_obj_mana_text", Value::Str(format!("{}/{}", f.mana.max(0.0).round() as i64, f.max_mana.round() as i64)));
     }
-    for n in ["panel_target", "marker_lord_status", "marker_leader_status"] {
-        set_visible(win, n, false);
-    }
+    set_visible(win, "panel_target", false);
+    // 0x5d8690: `infopanel_marker_leader_status` for a unit that leads a
+    // party (0x43d050), `infopanel_marker_lord_status` for a lord (the
+    // selection's +0xb flag).
+    let leader = e.is_unit() && w.heroes.parties.iter().any(|p| p.leader() == Some(e.id));
+    let lord = e.is_unit() && w.lord_id(e.id).is_some();
+    v(win, "infopanel_marker_leader_status", Value::Bool(leader));
+    v(win, "infopanel_marker_lord_status", Value::Bool(lord));
+    set_visible(win, "marker_leader_status", leader);
+    set_visible(win, "marker_lord_status", lord);
     v(win, "PANEL_RIP", Value::Bool(!e.alive));
     v(win, "BUT_hero_info_vis", Value::Bool(true));
     // Buildings show their income in green (0x5d7c30).
