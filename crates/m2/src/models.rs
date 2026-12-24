@@ -428,7 +428,7 @@ impl Models {
     fn extras(&mut self, vfs: &Vfs, r: &mut Renderer, vis: &Visuals, d: &mut Dynamic) {
         // Missiles in flight.
         for f in &vis.flights {
-            if f.model.is_empty() || f.model == "empty" {
+            if f.hidden || f.model.is_empty() || f.model == "empty" {
                 continue;
             }
             self.attach(vfs, r, &format!("missile:{}", f.model), crate::visuals::flight_matrix(f), d);

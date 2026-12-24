@@ -75,8 +75,9 @@ height of the same arc and pointing along its tangent (`visuals::arc_point`)
 [O][R]. Like the original it stops on its last whole step of 13 m/s ×
 the quant (0.65 m with the port's 50 ms quant; `visuals::last_step`), 0 to
 one step short of the chest, and holds there until the world lands the hit
-[O][R]. A track shorter than one step is drawn whole (the original deletes
-such a missile on its first quant) [deviation].
+[O][R]. A track shorter than one step is never seen, as the original
+deletes such a missile on its first quant: the port draws neither its
+model nor its fx (`Flight::hidden`); the hit still lands [O].
 Round 4 and earlier drew a straight line. The model's x axis points along the flight
 (the arrow mesh lies along +z of a bone whose orientation maps it to model
 +x [O human_arrow.mdl]). Its `FXAttachment` fx and the action's `Arrow` fx
@@ -245,9 +246,24 @@ hero's armour grade `texture`.
 ## Spells
 
 `gamedata/magic/spells.xml` spells carry `player_spell_gfx` and `target_gfx`
-[O data]. The port plays `player_spell_gfx` on the ground where the spell is
-cast and `target_gfx` on each entity it touches (`Event::SpellFx`) [I: where
-the game plays them was not traced].
+[O data]; the spell loader 0x480b00 keeps them at +0x68 and +0xa0 (with
+`cursor_cast_gfx` at +0x84, the wand's cursor) [O].
+
+* `player_spell_gfx`: 0x5ad350 spawns it at the wand's point (Vec3 at the
+  user action +4) and pushes (entity, now + 10000) onto a deque (0x5ae9c0)
+  [O], taken to be its deletion 10 s later [I]. It runs from the
+  SpellCastUserAction constructor 0x5ad4a0 for the local cast and from the
+  apply 0x5ad550 for a peer's cast of a spell without `local` [O]. An
+  `instant` spell (+0x131) would use a point picked from the screen
+  instead; no shipped spell sets `b_instant` [O data].
+* `target_gfx`: the cast 0x47f400 spawns it on every target after its
+  health change, linked to the target's root bone (0x744b80 → 0x7453b0:
+  eBone::Find of the root's name, linking mode 4) [O].
+
+The port (`Visuals::spell`, `Event::SpellFx`) does the same: the gfx on the
+ground at the cast point, stopped after `SPELL_GFX_MS` (10 s) if still
+running, and the target gfx riding each target's root [O]. Not compared
+with real frames.
 
 ## Checking
 

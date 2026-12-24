@@ -35,6 +35,19 @@ Interceptor.attach(ptr(0x4ebb90), { onEnter() { try { const o = this.context.ecx
 const living = (sub) => [...units.values()].filter((e) => { try { const h = ext(e, HEALTH); return !h.isNull() && h.add(0x1c).readFloat() > 0 && (nameOf(e) || '').indexOf(sub) >= 0; } catch (x) { return false; } });
 const selCtl = new NativeFunction(ptr(0x574a50), 'pointer', [], 'mscdecl', { exceptions: 'propagate' });
 const select = new NativeFunction(ptr(0x6287a0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
+// The RTTI class name of xSceneControl::Current() (its vtable[-1] is the
+// MSVC complete object locator, +0xc its type descriptor, name at +8).
+let curExp = null;
+for (const mod of Process.enumerateModules()) {
+  try { curExp = mod.enumerateExports().find((x) => x.name.indexOf('Current@xSceneControl') >= 0 && x.type === 'function'); } catch (e) {}
+  if (curExp) break;
+}
+function currentControl() {
+  if (!curExp) return '(no xSceneControl::Current export)';
+  const c = new NativeFunction(curExp.address, 'pointer', [], 'mscdecl')();
+  if (c.isNull()) return 'null';
+  try { return c.readPointer().sub(4).readPointer().add(0xc).readPointer().add(8).readCString(); } catch (e) { return c.toString(); }
+}
 const castle = new NativeFunction(ptr(0x63e810), 'pointer', [], 'mscdecl', { exceptions: 'propagate' });
 const setHp = new NativeFunction(ptr(0x56d260), 'void', ['pointer', 'float', 'uint8'], 'thiscall', { exceptions: 'propagate' });
 const addExp = new NativeFunction(ptr(0x56a460), 'void', ['pointer', 'float'], 'thiscall', { exceptions: 'propagate' });
@@ -80,7 +93,12 @@ function special(cmd) {
   if ((m = /^select\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
     const l = living(m[1]); const e = l[parseInt(m[2] || '0', 10)];
     if (!e) return 'select ' + m[1] + ': none of ' + units.size;
-    select(selCtl(), e); return 'selected ' + nameOf(e) + ' ' + e;
+    const ctl = selCtl();
+    // 0x574a50 is a dynamic cast of xSceneControl::Current() to
+    // GameEntitySelectionControl: null while another control is current
+    // (round 5 failed so). Name that control from its RTTI.
+    if (ctl.isNull()) return 'select: current control is ' + currentControl() + ', not the selection control';
+    select(ctl, e); return 'selected ' + nameOf(e) + ' ' + e;
   }
   if ((m = /^castlehp\s+([\d.]+)$/.exec(cmd))) {
     const c = castle(); const h = ext(c, HEALTH);
@@ -118,6 +136,8 @@ function special(cmd) {
     const c = castle(); const h = ext(c, HEALTH);
     return 'clock ' + (quants ? quants.add(0x40).readU32() : -1) + ' castle ' + h.add(0x1c).readFloat().toFixed(3) + ' of ' + h.add(0x24).readFloat();
   }
+  // `control`: the RTTI name of the current scene control.
+  if (cmd === 'control') return 'control ' + currentControl();
   if (cmd === 'cam') {
     if (!camExp) return 'cam: no cameraPerspective export';
     const c = camExp.address.readPointer(); // PAVeCamera: a pointer to the camera

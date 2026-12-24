@@ -235,6 +235,11 @@ pub struct Flight {
     /// Where it is now and the way it points.
     pub pos: Vec3,
     pub dir: Vec3,
+    /// Its ground track is shorter than one step: the original's first
+    /// quant deletes it (`last_step`), so neither the model nor its fx show.
+    pub hidden: bool,
+    /// Ground length of its track at the last placement.
+    pub track: f32,
 }
 
 /// An fx riding on an entity's bone.
@@ -284,6 +289,8 @@ pub struct Visuals {
     fires: HashMap<Id, Vec<(usize, FxKey)>>,
     /// Running visual state effects per building: (desc index, fx).
     state_fx: HashMap<Id, Vec<(usize, FxKey)>>,
+    /// Effects deleted at a game time (the spells' 10 s cap).
+    timed: Vec<(FxKey, i64)>,
     /// Lasting item fx per unit: (fx name, bone, key).
     item_fx: HashMap<Id, Vec<(String, String, FxKey)>>,
     seed: u32,
@@ -338,6 +345,14 @@ impl Visuals {
                 _ => {}
             }
         }
+        let now = w.now();
+        self.timed.retain(|&(k, at)| {
+            let keep = at > now && fx.running(k);
+            if !keep {
+                fx.stop(k);
+            }
+            keep
+        });
         self.actions(w, models, fx, vfs);
         self.missiles(w, models, fx, vfs);
         self.hits(w, models, fx, vfs);
@@ -365,10 +380,20 @@ impl Visuals {
     /// entity it touches.
     fn spell(&mut self, w: &World, models: &Models, fx: &mut Effects, vfs: &Vfs, name: &str, at: m2_sim::loco::V2, targets: &[Id]) {
         let Some(s) = w.spells.get(name).cloned() else { return };
+        // 0x5ad350 (from the SpellCastUserAction ctor 0x5ad4a0, and from
+        // apply 0x5ad550 for a peer's cast): `player_spell_gfx` spawned at
+        // the wand's point and pushed with now + 10000 onto a deque
+        // (0x5ae9c0) [O], taken to delete it then [I]. `instant` spells would use a screen point, but
+        // no shipped spell sets `b_instant` [O data].
         if !s.player_spell_gfx.is_empty() {
             let m = matrix(Vec3::new(at.x, at.y, w.ground(at)));
-            self.spawn_at(fx, vfs, &s.player_spell_gfx, m);
+            if let Some(k) = self.spawn_at(fx, vfs, &s.player_spell_gfx, m) {
+                self.timed.push((k, w.now() + SPELL_GFX_MS));
+            }
         }
+        // 0x47f400: `target_gfx` on every target, linked at its root bone
+        // (0x744b80 -> 0x7453b0, eBone::Find of the root's name, linking 4)
+        // [O].
         if !s.target_gfx.is_empty() {
             for t in targets {
                 self.ride(fx, vfs, models, w, &s.target_gfx, *t, "");
@@ -428,11 +453,12 @@ impl Visuals {
             let Some(a) = w.ents.get(&m.attacker) else { continue };
             let afx = a.def.actions.get(m.action).and_then(|x| self.looks.action(&x.name)).cloned().unwrap_or_else(|| ActionFx { missile: DEFAULT_MISSILE.into(), ..Default::default() });
             let from = bone_of(models, w, m.attacker, MISSILE_BONE).map(|b| Vec3::from(b[3])).unwrap_or(Vec3::new(a.pos.x, a.pos.y, a.z + 1.5));
-            let mut f = Flight { attacker: m.attacker, target: m.target, action: m.action, lands: m.lands, model: afx.missile.to_ascii_lowercase(), from, start: now, fx: Vec::new(), pos: from, dir: Vec3::X };
+            let mut f = Flight { attacker: m.attacker, target: m.target, action: m.action, lands: m.lands, model: afx.missile.to_ascii_lowercase(), from, start: now, fx: Vec::new(), pos: from, dir: Vec3::X, hidden: false, track: 0.0 };
             place_flight(&mut f, w, models, now);
+            f.hidden = f.track < MISSILE_STEP;
             let mat = flight_matrix(&f);
-            let mut names: Vec<String> = models.missile_fx(vfs, &f.model);
-            if !afx.arrow.effect.is_empty() && matches!(afx.arrow.when, When::SpawnMissile | When::Start) {
+            let mut names: Vec<String> = if f.hidden { Vec::new() } else { models.missile_fx(vfs, &f.model) };
+            if !f.hidden && !afx.arrow.effect.is_empty() && matches!(afx.arrow.when, When::SpawnMissile | When::Start) {
                 names.push(afx.arrow.effect.clone());
             }
             for n in names {
@@ -682,6 +708,7 @@ fn place_flight(f: &mut Flight, w: &World, models: &Models, now: i64) {
     let span = (f.lands - f.start).max(1) as f32;
     let t = ((now - f.start) as f32 / span).clamp(0.0, 1.0);
     let len = glam::Vec2::new(to.x - f.from.x, to.y - f.from.y).length();
+    f.track = len;
     let t = t.min(last_step(len, MISSILE_STEP) / len.max(1e-6));
     let (pos, dir) = arc_point(f.from, to, t);
     f.pos = pos;
@@ -689,6 +716,10 @@ fn place_flight(f: &mut Flight, w: &World, models: &Models, now: i64) {
         f.dir = dir;
     }
 }
+
+/// How long a spell's `player_spell_gfx` lives at most (0x5ad350 queues
+/// its deletion at now + 10000 ms) [O].
+pub const SPELL_GFX_MS: i64 = 10_000;
 
 /// Ground distance a missile covers in one quant: the Missile extender's
 /// velocity (+0x1740, 13 in every recorded flight [R]) times the port's
@@ -699,8 +730,9 @@ pub const MISSILE_STEP: f32 = 13.0 * crate::world::TICK_MS as f32 / 1000.0;
 /// 0x7234d0 deletes the missile, instead of moving it, once a step is longer
 /// than the ground distance left [O]; so it stops on the last whole step,
 /// 0 to one step short of the aim (0.1 to 0.8 m recorded [R]). A track
-/// shorter than a step keeps its length (the original's first quant then
-/// deletes it at the start; the port shows the flight).
+/// shorter than a step keeps its length here; the original's first quant
+/// deletes such a missile where it starts, so the port hides it
+/// (`Flight::hidden`).
 pub fn last_step(len: f32, step: f32) -> f32 {
     if step <= 0.0 || len < step {
         return len;
@@ -848,7 +880,7 @@ mod tests {
 
     #[test]
     fn flight_points_along_its_way() {
-        let f = Flight { attacker: 1, target: 2, action: 0, lands: 10, model: String::new(), from: Vec3::ZERO, start: 0, fx: vec![], pos: Vec3::new(1.0, 1.0, 0.0), dir: Vec3::new(0.0, 1.0, 0.0) };
+        let f = Flight { attacker: 1, target: 2, action: 0, lands: 10, model: String::new(), from: Vec3::ZERO, start: 0, fx: vec![], pos: Vec3::new(1.0, 1.0, 0.0), dir: Vec3::new(0.0, 1.0, 0.0), hidden: false, track: 0.0 };
         let m = flight_matrix(&f);
         assert_eq!(m[0], [0.0, 1.0, 0.0]);
         assert_eq!(m[2], [0.0, 0.0, 1.0]);
