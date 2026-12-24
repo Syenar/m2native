@@ -1334,7 +1334,10 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
     let castle = e.has_class("castle");
     set_visible(win, "panel_obj_lvl", !castle);
     set_visible(win, "panel_task_fr2", !castle);
-    let (lvl, pc) = if e.is_unit() { (e.level, crate::panels::exp_percent(f.level.level, f.level.exp)) } else { (e.upgrade.unwrap_or(0) + 1, 100) };
+    // 0x5d3f30: a unit's level is its Level extender's (index 0x46e960,
+    // +0x1c), the same one the entity card reads (0x46ebc0 in 0x5da300),
+    // written `#uiLevel ` + the number (0x63e170) [O exe decompile-all].
+    let (lvl, pc) = if e.is_unit() { (f.level.level.max(1) as i64, crate::panels::exp_percent(f.level.level, f.level.exp)) } else { (e.upgrade.unwrap_or(0) + 1, 100) };
     v(win, "select_obj_lvl_text", Value::Str(format!("Level {lvl}")));
     v(win, "select_obj_lvl_pbar_value", Value::Int(pc));
 }

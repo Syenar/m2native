@@ -570,6 +570,7 @@ fn visuals_demo(game: &mut Game) -> Option<world::Id> {
         };
         let e = game.world.ents.get_mut(&id)?;
         e.fighter.level.level = lvl;
+        e.level = lvl as i64;
         let class = e.def.name.clone();
         if let Some(u) = game.visuals.looks.units.get(&class) {
             let best = u.armour.keys().max().copied().unwrap_or(0);
@@ -1933,6 +1934,9 @@ impl App {
         let now = std::time::Instant::now();
         let ms = now.duration_since(self.frame_at).as_millis().min(1000) as u32;
         self.frame_at = now;
+        // Interface show/hide fades run on the shown frames' time (shots
+        // never advance it, so their fades complete at once).
+        self.gui.advance(ms);
         let cursor_name = self.cursor_name();
         let Some(g) = self.gfx.as_mut() else { return };
         let frame = match g.surface.get_current_texture() {

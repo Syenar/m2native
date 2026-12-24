@@ -109,7 +109,14 @@ were; 12 differences remain (below).
   instead of collapsing [O]; port shot checked against
   `real_g11_options` [R]. Still different: the real grey backdrop
   instead of the scene (the port dims the scene to half through the root's
-  TRANS50DARK) [R].
+  TRANS50DARK) [R]. The port draws `M2_BG1` (m2_gui tuv 13, an opaque
+  256 px tile averaging RGB 28,51,71) tiled and tinted 0x80000000, i.e. a
+  half-black veil; a real-game pixel sample of the backdrop would tell
+  whether the original keeps the tile's colour. Run 57044 (single_01,
+  `IngameOpenOptionsAction`): the frame after the box closed shows the scene
+  scaled by 0.47-0.66 equally in R, G and B, so a black veil as in the port
+  [R]; a frame two minutes later, after Escape and a castle selection, had
+  no scene at all (black to RGB 29,37,39), cause not found.
 * Waiting bars: the magenta is the real game's too. GUI::ProgressBar
   0x7e9da0 tints its `bar` child with `color AND bar_color` (`and eax, edi`
   at 0x7e9f5d) and `bar_frame` with `color`; the waiting bar's

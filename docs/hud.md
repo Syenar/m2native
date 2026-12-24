@@ -210,6 +210,14 @@ tenants list the units inside / living there. Not done: backpack, actions,
 merchandise, perks, lord/leader marks; personal hero names (the card
 shows the class name).
 
+Both the card and the selection panel take a unit's level from the Level
+extender (index 0x46e960, +0x1c: 0x46ebc0 in 0x5da300, 0x5d3f30 for
+`select_obj_lvl_text`, written `#uiLevel ` + the number by 0x63e170) [O
+exe decompile-all]; a building's is its upgrade + 1 (+0x208). The port's
+panel read the entity's level mirror, which `--fxdemo` left at the def's
+level ("Level 1" beside the card's "Level 8"); both now read
+`fighter.level`.
+
 Pages added this round (`panels.rs`) [O, exe-decomp 0x5da300]: the stat
 tags are the game's (`name{#Strength_name}about{#Strength_desc}`, Agility,
 Intellect, Stamina, DefenceH2H, DefenceDistance, DefenceMagic, Movement,

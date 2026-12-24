@@ -168,7 +168,9 @@ zone; fx spawn is presentation only), `Set spawn prog`, `Set rnd spawn prog`,
   12_tradepost (§8): its `mission_start` Show Advisor with `pause_script`
   holds the trigger's cut-scene and spawn programs until it is closed.
 * The box on screen (port `m2/src/msgbox.rs`): GAME_MSG
-  (`Game::Ui::M2MessageBox`, registered 0x5de300, filled 0x5df660) with the
+  (`Game::Ui::M2MessageBox`, registered 0x5de300, filled 0x5df660; the
+  advisor box at the start of single_01 closes with 0x5de200, the handler on
+  the ManagerWindows singleton 0x5dee90, not with 0x5de750 [R, run 57044]) with the
   title in `win_title_text4`, the text in `win_text`, the picture texture in
   `win_image` and only `but_ok`; boxes show one at a time, oldest first, and
   the game keeps running under them [R: single_01 ran 390 s with the first

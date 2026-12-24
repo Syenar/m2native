@@ -420,6 +420,12 @@ pub struct Gui {
     fonts: HashMap<String, Option<Font>>,
     /// Resources a draw could not find (`texture NAME`, `font NAME`...).
     pub missing: BTreeSet<String>,
+    /// The interface clock (ms) show/hide effects run on.
+    clock: f64,
+    /// Effects take time only once the game advances the clock
+    /// ([`Gui::advance`]); until then (tests, `--shot`) they complete at
+    /// once, so shots stay deterministic.
+    timed: bool,
 }
 
 impl Gui {
@@ -427,7 +433,7 @@ impl Gui {
     pub fn load(vfs: &Vfs) -> Result<Gui, SkinError> {
         let skin = Skin::load(vfs)?;
         let loc = Localization::load(vfs)?;
-        Ok(Gui { skin, loc, store: TextureStore::default(), tuvs: HashMap::new(), fonts: HashMap::new(), missing: BTreeSet::new() })
+        Ok(Gui { skin, loc, store: TextureStore::default(), tuvs: HashMap::new(), fonts: HashMap::new(), missing: BTreeSet::new(), clock: 0.0, timed: false })
     }
 
     /// Build a window by registry name (`MENU_MAIN`) or layout path.
@@ -532,6 +538,50 @@ impl Gui {
     }
 
     /// Draw list for a laid-out window.
+    /// Advance the interface clock by `ms` (once per shown frame): from
+    /// the first call on, show/hide effects take their `effect_time`.
+    pub fn advance(&mut self, ms: u32) {
+        self.timed = true;
+        self.clock += ms as f64;
+    }
+
+    /// The show/hide effect of `c` this draw (0x7bd220 → StartEffect
+    /// 0x7bc590): when `visible` changed since the last draw and the
+    /// component has `effect_enabled`, a FADE of `effect_time` ms (1000 by
+    /// default, 0x7ba6d0) starts: alpha elapsed / time when shown, the
+    /// reverse when hidden, the component drawn until it ends. Returns the
+    /// alpha while a fade runs. [gap] other effect types (SCROLL_*) are
+    /// shown or hidden at once.
+    fn effect_alpha(&self, c: &Component, vis: bool) -> Option<f32> {
+        let mut fx = c.fx.get();
+        let prev = fx.seen.replace(vis);
+        if self.timed && prev.is_some_and(|p| p != vis) && c.props.bool("effect_enabled") {
+            let len = c.props.get("effect_time").map_or(1000, |v| v.as_int()).max(0) as f64;
+            let kind = c.props.get("effect_type").map(|v| v.as_str().to_ascii_uppercase()).unwrap_or_else(|| "FADE".into());
+            if kind == "FADE" && len > 0.0 {
+                fx.active = true;
+                fx.showing = vis;
+                fx.start = self.clock;
+                fx.len = len;
+            } else {
+                fx.active = false;
+            }
+        }
+        let a = if fx.active {
+            let k = ((self.clock - fx.start) / fx.len).clamp(0.0, 1.0) as f32;
+            if k >= 1.0 {
+                fx.active = false;
+                None
+            } else {
+                Some(if fx.showing { k } else { 1.0 - k })
+            }
+        } else {
+            None
+        };
+        c.fx.set(fx);
+        a
+    }
+
     pub fn draw(&mut self, vfs: &Vfs, win: &Window, screen: (i32, i32)) -> DrawList {
         let mut list = DrawList::default();
         let clip = Rect { x: 0, y: 0, w: screen.0, h: screen.1 };
@@ -541,9 +591,25 @@ impl Gui {
     }
 
     fn draw_component(&mut self, vfs: &Vfs, win: &Window, c: &Component, path: &mut Vec<usize>, clip: Rect, list: &mut DrawList) {
-        if !c.visible() {
+        let vis = c.visible();
+        let fade = self.effect_alpha(c, vis);
+        if !vis && fade.is_none() {
             return;
         }
+        let first = list.cmds.len();
+        self.draw_component_body(vfs, win, c, path, clip, list);
+        if let Some(a) = fade {
+            for cmd in &mut list.cmds[first..] {
+                match cmd {
+                    DrawCmd::Quad(q) => q.color = scale_alpha(q.color, a),
+                    DrawCmd::Fill { color, .. } => *color = scale_alpha(*color, a),
+                    DrawCmd::Image { .. } => {}
+                }
+            }
+        }
+    }
+
+    fn draw_component_body(&mut self, vfs: &Vfs, win: &Window, c: &Component, path: &mut Vec<usize>, clip: Rect, list: &mut DrawList) {
         let kind = c.kind.to_ascii_uppercase();
         let is_button = kind.starts_with("BUTTON");
         let state = if is_button { win.button_state(path) } else { ButtonState::Normal };
@@ -1052,4 +1118,58 @@ mod tests {
 fn is_generated(data: &[u8]) -> bool {
     let head = &data[..data.len().min(256)];
     head.windows(19).any(|w| w == b"<!-- m2online: gene")
+}
+
+/// `color` (ARGB) with its alpha multiplied by `a`.
+fn scale_alpha(color: u32, a: f32) -> u32 {
+    let al = ((color >> 24) as f32 * a).round().clamp(0.0, 255.0) as u32;
+    (color & 0x00ff_ffff) | (al << 24)
+}
+
+#[cfg(test)]
+mod effect_tests {
+    use super::*;
+
+    fn gui() -> Gui {
+        Gui { skin: Skin::default(), loc: Localization::default(), store: TextureStore::default(), tuvs: HashMap::new(), fonts: HashMap::new(), missing: BTreeSet::new(), clock: 0.0, timed: false }
+    }
+
+    fn faded() -> Component {
+        let mut c = Component::new("Panel");
+        c.props.set("visible", Value::Bool(false));
+        c.props.set("effect_enabled", Value::Bool(true));
+        c.props.set("effect_time", Value::Int(400));
+        c
+    }
+
+    /// 0x7bd220 → 0x7bc590: a shown FADE component goes 0 → 1 over
+    /// `effect_time`, a hidden one 1 → 0 and is drawn until then.
+    #[test]
+    fn fades_run_on_the_interface_clock() {
+        let mut g = gui();
+        let mut c = faded();
+        g.advance(0);
+        assert_eq!(g.effect_alpha(&c, false), None);
+        c.props.set("visible", Value::Bool(true));
+        assert_eq!(g.effect_alpha(&c, true), Some(0.0));
+        g.advance(100);
+        assert_eq!(g.effect_alpha(&c, true), Some(0.25));
+        g.advance(300);
+        assert_eq!(g.effect_alpha(&c, true), None);
+        assert_eq!(g.effect_alpha(&c, false), Some(1.0));
+        g.advance(200);
+        assert_eq!(g.effect_alpha(&c, false), Some(0.5));
+        g.advance(200);
+        assert_eq!(g.effect_alpha(&c, false), None);
+    }
+
+    /// Without `advance` (tests, `--shot`) effects complete at once.
+    #[test]
+    fn untimed_effects_complete_at_once() {
+        let g = gui();
+        let c = faded();
+        assert_eq!(g.effect_alpha(&c, false), None);
+        assert_eq!(g.effect_alpha(&c, true), None);
+        assert_eq!(scale_alpha(0x80ff_0000, 0.5), 0x40ff_0000);
+    }
 }
