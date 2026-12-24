@@ -1,9 +1,9 @@
 # What still separates m2native from Majesty 2
 
-A read-only survey of main at `717d240` (2026-12-23) against the original
+A read-only survey of main at `d492207` (2026-12-23) against the original
 Majesty 2 Collection (base game and the three expansions). It lists what the
 port does and does not do, ranked by how much a player would notice. It
-updates the survey of `ac0735b` with this round's merges; "Change since last survey" at the end
+updates the survey of `717d240` with this round's merges; "Change since last survey" at the end
 gives the old and new counts.
 
 ## How this was made
@@ -76,7 +76,9 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 | Clock, quant, path network, A*, curves, avoidance, obstacles (in-game buildings included), terrain cost | done-verified | simulation.md; m2-sim oracle_tick/movement/avoid/curve/follow/pnet; oracle_netedit (1,442 obstacle inserts, 992 removals) | – |
 | Behaviour cadence, motivation, task choice, target allure | done-verified | gameplay.md §8.0 (57,421 cadence draws, 2,242 sorts, 834 hero scores) | – |
 | Combat: ComputeHit/ApplyHit, levels, experience, item bonuses, the hero spawn stat roll | done-verified | oracle_combat (956 hits bit for bit), oracle_items (1,873 of 1,895; the rest lack a recorded random block); spawn roll 61 of 61 (simulation.md §4.12), wired in `world/mod.rs` `roll_spawn_stats` | – |
-| Economy: duty, taxes, days, income, prices, hiring, repairs, fires, upgrades | done-verified | gameplay.md §8.0 (oracle_duty, oracle_hire, oracle_repair, oracle_economy) | – |
+| Economy: duty, taxes, days, income, prices, hiring, repairs, fires, upgrades | done-verified | gameplay.md §8.0 (oracle_duty, oracle_hire, oracle_repair, oracle_economy); the repair choice is gated by brownie mood (row below) | – |
+| Brownie mood gating repairs | done-verified | [O+R] 0x51c1f0, 0x4e4cf0, 0x51ba60, 0x51bac0, 0x4c9120 (playthrough.md) | – |
+| Castle repair rate | partial | the game repairs the castle every 2nd quant at 45·dt, so the port's castle repair runs at double the real speed; fix handed to the playthrough work | S |
 | Bounty flags: attack, protect and explore scores and payouts | done-verified | oracle_targets (1,021 quest scores), oracle_flags (11 protect days, 7 explore rewards) | – |
 | Heroes taking flag quests in the world (Attack/Protect/ExploreQuest tasks) | done-unverified | ai.rs `evaluate`, world/quest.rs `best_of`; which quest a hero starts was not recorded (gameplay.md §8.0 "Not reached") | S (verify) |
 | Fear flag effect (scare emission, active period) | done-unverified | world/quest.rs `FearFlag`; test `install_fear_flag_scares_and_expires` | – |
@@ -97,14 +99,14 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 | Hit splash (`.splash_hit`, 14 defs) | done-unverified | a hit fx, not area damage [O 0x5664f0 SplashHitProperty]; render/game-fx.md "Hit splash" | – |
 | Hero abilities (`Ability`, `ShooterAbility`) | missing | [O] exe@0x44ebc0 | M |
 | Knockback (107 defs) | partial | m2-game/src/combat.rs reads it; the physics flight is deferred [I] | S |
-| Sensor lists and safety field instead of a fixed sight and 12 m danger | done-unverified | the reflexes use the safety field [O]; units on an order no longer react to sight (missions.md §8); the peasants' GoSafetyBuilding evaluate still uses 12 m [I] | S |
+| Sensor lists and safety field instead of a fixed sight and 12 m danger | done-unverified | the reflexes use the safety field [O]; units on an order no longer react to sight (missions.md §8); GoSafety candidates have no enemy test [O 0x512bc0]; only the homeless peasant's stay uses 12 m [I 0x514050] | – |
 | Attack targets by allure order (units and buildings) | done-unverified | `ability::attack_target` (allure order, [O]); AttackEntityInZone and WaypointBold zone picks by allure (`ability::zone_target`), dropped past the external radius; [R] targets-single_02-25544: the best-scored candidate is later hit in 220 of 316 zone batches (missions.md §8.1) | – |
 | Single generator for behaviour and task draws | partial | building piece draws now made; place finder 1932 = 1932 draws; missing the level-load draws (pnet BSP, grass, render), PassageCost, animation pick, fx variants (missions.md §8.2); single_03 at ~95 s: game counter 111327, port 13182 | M |
 | Emotions and emoticons (EmotionsManager, `.emotiocons` 33 defs) | missing | not ported; cosmetic only, nothing in the game reads them [O 0x4ed860]; the `show_emotions` option is stored only | S |
 | Jailer and sewers (rat spawns) | done-unverified / partial | jailer: world/jailer.rs, test `install_jailer_rehomes_heroes_in_the_castle` [O; I occupant order and free slots]; sewers: the world only counts them for spawns (world/spawn.rs) | S |
 | Terrain regions in the path network (water, steep slopes) | partial | water is kept out of destinations; oracle_netedit recorded 37 terrain changes the world does not make | M |
-| Commodity version and mission filters (0x4cf230); temple and market items in panels | partial | build.rs names the filter but does not apply it; temple and market items show greyed | M |
-| Static scene after a map building is damaged, destroyed or upgraded | partial | destroyed map buildings: static draws hidden and the ruin drawn; damaged map buildings drop their static model for pieces and lose broken ones (render/game-fx.md "Damaged map buildings") [R], the castle loses fewer than in the game; upgrades of map buildings (castle) keep their model | S |
+| Commodity version and mission filters (0x4cf230); temple and market items in panels | partial | version and enabled-flag filter done; temple and trade-post sites work; castle-menu temples are greyed by their prerequisites, as in the game; open: the mission filter table (0x484ae0) and recursive prerequisite visibility (0x43e660) | S |
+| Static scene after a map building is damaged, destroyed or upgraded | done-verified / done-unverified | destroyed map buildings: static draws hidden and the ruin drawn; damaged map buildings drop their static model for pieces and lose broken ones (render/game-fx.md "Damaged map buildings"), castle pieces match 14/14 [R] (record_pieces.js); an upgraded map castle swaps its model | – |
 | Hall of Lords and lords: summon a lord | done-unverified | m2_game::lords (roster of 28, prices), World `commit_lords`/`set_lords`/`summon_lord` (Command 48); Lord_selection window (§3) | – |
 | Kingdom bot (`m2KingdomAI`, console only) | partial | m2-game guards/kingdom_ai.rs not wired; never runs in shipped play (gameplay.md §6.16) | S |
 
@@ -121,7 +123,7 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 | Monster healers, casters and summons | partial | heal and buff targets are class-independent (ability.rs); summons and AoE casts are not done (§1) | (in §1) |
 | Siege rules: spawned monster levels (Level::SetLevel 0x56a820), death-to-gone times (UnitDeath phases, `corpse_ms`), destroyed buildings removed after 14 s and houses rebuilt, lair exits of door-less lairs | done-verified | [O+R] missions.md §8.1: 14 monster kinds at the game's levels; dead-to-gone medians within one quant (skeleton 30.5/30.57 s, guard 4.27/4.37, peasants 7.44/7.37 and 4.46/4.37); houses and castle gone 14.0 s after health 0; lair units within 0.3 m; `siege_replay` | – |
 | City value (`building_value`), peasant and taxer safety stay and exit (PeasantExit 0x4e4cf0, TaxerExit 0x4e39f0), AttackEntity / AttackEntityInZone reactions | done-unverified | [O] missions.md §8.1; `DefData::building_value`, `ai::attack_keeps` | – |
-| Mission-scale fights against the game | partial | [R] siege recordings (missions.md §8.1): the game's single_03 and single_02 castles fall at ~813 and ~833 s; the port's now stand past 15 minutes (before: 418 s). Open: the port's town units outlive the game's (11 left at 14 min, game 0), so monsters seldom reach the castle; synced draws differ (§1); late damage | M |
+| Mission-scale fights against the game | partial | [R] siege_castle_fall: single_02's castle falls at a mean 875 s over 12 seeds (game 809 s, 523–1071); single_03 at 642 s (game ~766 s, −16 %). Open: in single_03 the ogre hits the castle at minutes 8–10, guards are slower, peasants die 1/3–1/2 as often; synced draws differ (§1) | M |
 
 ## 3. UI / HUD
 
@@ -144,13 +146,14 @@ marked [R] below).
 | Build, upgrade, hire and flag panels | done-verified | [R] action panel (castle build buttons, costs), top bar; prices and hires oracle_economy, oracle_hire | – |
 | Magic panel (kingdom spells) | done-unverified | hud.rs (GUIMagicPanel exe@0x5c45b0 not used as such) | – |
 | Selection panel (name, portrait, health bar, gold box, production line) | done-verified | [R] castle panel frame, portrait, health bar, gold box, `#castle_name`, production line only while training (visual-compare.md Fixed 3) | – |
-| Selection panel: castle citizens list (`LIST_sitizens`) and `+50` income; the port's stray row of six small slots | partial | citizens and `+N` income done (bpanels.rs, 0x5d6520, money line 0x5d7c30) [O], `+50` not green yet; the stray slots remain [R] (visual-compare.md) | S |
+| Selection panel: castle citizens list (`LIST_sitizens`) and `+50` income; the port's stray row of six small slots | partial | citizens and `+N` income done (bpanels.rs, 0x5d6520, money line 0x5d7c30) [O], `+50` green; the stray slots remain [R] (visual-compare.md) | S |
 | Unit and building info card: stats, description, visitors, tenants | done-unverified | hud.md "Entity card"; panels.rs (EntityCardPanel exe@0x5d9d70, fill @0x5da300); no hero card grabbed from the game (Frida fault) | – |
-| Info card: backpack, actions, merchandise, perks, tax collector page, lord marks, personal hero names | partial | backpack, actions, merchandise, perks, tax collector page done (panels.rs, hud.md "Entity card") [O]; lord/leader marks not done | S |
+| Info card: backpack, actions, merchandise, perks, tax collector page, lord marks, personal hero names | done-unverified | backpack, actions, merchandise, perks, tax collector page, lord and leader marks done (panels.rs, hud.md "Entity card") [O] | – |
+| Building state actions: CheckUpgradeUnitAction, CheckBuildSpellAction, CheckActivateMTowerAction | partial | upgrade-unit action done (Command 61); build-spell and activate-magic-tower buttons and purchase done (Command 62); the bought action's effect is open (no data) | S |
 | Health and mana bars over units (SceneBars, `m2HpBarsMode`, Alt) | done-unverified | bars.rs (exe@0x5ab3e0, @0x5aac30) | – |
 | Selection marker (`selection_unit` decal, `select_building`) | done-verified | [R] castle marker size and corners (visual-compare.md Fixed 1, matched list) | – |
 | Hover highlight | not applicable | not a feature of the original: what looked like one is the selection marker [O] (hud.md) | – |
-| Building marker as the game's mesh sized by `selection_area` | missing | selection.rs:15 (no `selection_area`); exe@0x476800 | S |
+| Building marker as the game's mesh sized by `selection_area` | done-unverified | building marker sized by `selection_area` [O exe@0x476800] | – |
 | Tool tips (HintWindow) and the action-button hint panel (HintPanel) | done-unverified | hud.md "Tool tips"; m2-ui hint.rs | – |
 | Hint panel timing and slide, entity, perk and zone hints | partial | timing and entity hints done; the panel sizes to its text (0x5c37b0/0x5c32e0); reveal is off in the shipped skin and holdtime is for messages only [O]; perk and zone hints open | S |
 | Hero list panel (all heroes) | done-unverified | panels.rs (EntityListPanel exe@0x5d19b0) | – |
@@ -163,19 +166,20 @@ marked [R] below).
 | Production queue display and cancel | done-unverified | bpanels.rs `LIST_production` (DeleteProductionRequestUserAction 0x636060), Command 60 CancelProduction; refund at the current price [I] | – |
 | Graveyard, party, lord list and Hall of Lords panels | done-unverified | bpanels.rs: `GRAVEYARD` (0x5c9320), `panel_party_manager` (0x5b5ad0), `Lord_selection` (0x5bfc10); party drag-and-drop not done | S |
 | Options window (pages, sliders, counters, presets, Accept/Cancel/Default; volumes, window mode, bar mode, shadow type applied) | done-verified / partial | [R] frame, tabs, sliders, check boxes, buttons; V-sync box greyed; slider track done [R]; no grey backdrop | S |
-| Options the renderer does not use | partial | applied: gamma, vsync, texture filtering, anisotropy, glow, lights quality, texture quality; open: antialiasing, model quality (no LOD classes), FX quality (ps.dll), refraction (hud.md "Options") | M |
+| Options the renderer does not use | done-unverified | applied: gamma, vsync, texture filtering, anisotropy, glow, lights quality, texture quality, antialiasing (4× MSAA), refraction; model quality has nothing to act on (no shipped def uses `lod_class`) [O]; FX quality acts only on ps.dll particle_system emitters, which the port does not run [O] (hud.md "Options") | – |
 | Profiles window (create, delete, select) | partial | layout opened; not wired in the game's menu either (`but_profiles` hidden, window only in the game's first-run flow) [O]; the port has no first-run profile flow (hud.md) | S |
 | Loading screen (`loading_scr`) | partial | loadscr.rs [O 0x407bd0]: background panels, multiplayer `#uiWaiting`; `#uiLoadCaching` not shown (the port has no cache step) | S |
-| Credits / Extras (`credits`, `menu_extraz`) | partial | credits window with its scroll (CreditsWindow 0x62ae10) and `/music/credits` (menu.rs) [O]; `menu_extraz` not opened | S |
-| Message boxes (`game_msg`, `msg_system`), save reminder | partial | script boxes are the modal GAME_MSG (msgbox.rs) [R]; SYSTEM_MSG asks the confirm questions (dialogs.rs, mpmenu.rs); SaveReminderDialog exe@0x6305d0 missing | S |
+| Credits (`credits`) | done-unverified | credits window with its scroll (CreditsWindow 0x62ae10) and `/music/credits` (menu.rs) [O] | – |
+| Extras menu (`menu_extraz`) | not applicable | the game never opens it [O] | – |
+| Message boxes (`game_msg`, `msg_system`), save reminder | done-verified / done-unverified | script boxes are the modal GAME_MSG (msgbox.rs) [R]; SYSTEM_MSG asks the confirm questions (dialogs.rs, mpmenu.rs); save reminder (SaveReminderDialog exe@0x6305d0) done [O] | – |
 | Quest banners over entities (EntityQuestBanner) | done-unverified | a no-op as in the shipped data: no `fire` entity [O+I] (hud.md) | – |
 | Minimap's own drawing: black unexplored, yellow explored land, building icons, camera trapezoid, signals (MinimapSignal) | done-verified / done-unverified | [R] fog, signs and the camera (hud.md "Minimap", visual-compare.md); pings, zone signs and unit dot colours [O]; the camera edges' colour is a guess | – |
-| Scene dimmed under the quest log, menus and message boxes | missing | [R] the real scene is 0.50 of the port's under a message box (visual-compare.md) | S |
+| Scene dimmed under the quest log, menus and message boxes | done-verified | [R] under a message box the port dims to 0.498, the game to 0.50 (visual-compare.md); menus dim through their own layouts | – |
 | Lists, scroll bars, edit boxes, progress bars, counters; 3-D portrait | partial | ui.md "Not done"; progress bar tint is `color` AND `bar_color` [O] | M |
 | Keyboard focus, tab order, hot keys, WASD camera | partial | hot keys as the game's fixed set (hud.md "Hot keys"); MENU_INGAME's first button focused as in the game [R]; no general focus or tab order | S |
 | Panel dragging, UI effects and fades | missing | ui.md; PanelDragAction | S |
 | Runtime texts (counters, names, hint text), localized unit names (LocalizeUnitName) | partial | ui.md; `<green>`/`<red>` dropped as the game's text engine does (0x7da1a0) [O, by reading] | S |
-| Cursors (GUICursor, programmable cursor, magnet cursor) | missing | no game cursor in crates/m2 (the system cursor is used); console `m2MagnetCursor*` | S |
+| Cursors (GUICursor, programmable cursor, magnet cursor) | partial | the game's bitmap cursor done; magnet cursor (console `m2MagnetCursor*`) open | S |
 | Game-speed switcher and pause widgets | done-unverified | +/− and Space (GameSpeedSwitcher exe@0x6247e0) | – |
 | In-game chat | done-unverified | chat.rs (IngameChatPanel exe@0x5c0b80); hud.md "Multiplayer in the game" | – |
 | Micropayment shop (`shop_*` layouts): the 1C online shop, a dead service | missing (deliberate) | exe@0x5fa0b0 | – |
@@ -198,8 +202,8 @@ marked [R] below).
 | single_01 winnable in live play | done-unverified | buildings are attacked (§1, §2); `install_single_01_destroying_the_houses_wins`; the headless assist run wins, the fair bot loses at 19 game minutes (playthrough.md); no recorded win | S (verify) |
 | All 58 missions played headless to a win or loss | done-unverified | playthrough.md: `--assist` wins 58/58, the fair bot 3/58 (44 losses, 11 time-outs); bot limits, not port bugs | – |
 | Headless playthrough harness (`--autoplay`, `--playthrough`) with desync and save/load checks | done-unverified | autoplay.rs (`autoplay_smoke`, `playthrough_all`); 116 runs: 0 panics, hangs, desyncs, save/load mismatches, `Event::Unsupported` (playthrough.md) | – |
-| Buildings on place markers (`place_tradepost` permit body) | partial | `probe_fits` takes land under a body-permitting object [I]; open: a destroyed trade post's marker put back (TradepostsObserver 0x670430), markers moved to `@` zones (0x430b90) (playthrough.md "Not done") | S |
-| Script `Spawn` of building defs | partial | created as units keeping their spawner (08_exp_03's `null_spawner` runs); a full building spawn is not done (playthrough.md) | S |
+| Buildings on place markers (`place_tradepost` permit body) | partial | `probe_fits` takes land under a body-permitting object [I]; a destroyed trade post keeps its site and marker, so it can be rebuilt; open: the game's respawn (TradepostsObserver 0x670430: 10 s delay and 5 s fade [I]), markers moved to `@` zones (0x430b90) (playthrough.md "Not done") | S |
+| Script `Spawn` of building defs | done-unverified | spawned as buildings keeping their spawner (08_exp_03's `null_spawner` runs) (playthrough.md) | – |
 | Campaign flow: map, open levels, completion, briefing | done-unverified | saves.md §5; menu.rs | – |
 | Campaign medals: every won level completes with gold (result 3) | done-unverified | [O] 0x62d010 / 0x5a2d00 → CompleteLevel 0x760920; the game computes no silver or bronze | – |
 | Level's starting shop | partial | the mission's `upgrades_limitations` cap upgrades [I]; `hasStartingShop` is never read by the game | S |
@@ -209,8 +213,8 @@ marked [R] below).
 | Expansion campaigns: content loads under `--expansion N` (exp1 9, exp2 9, exp3 11 levels) | done-unverified | every expansion mission is won with assist (playthrough.md); no end-to-end run of an expansion campaign's flow | S (verify) |
 | Monster Kingdom playable monster faction (mks_ buildings) | done-unverified | single player data loads; the MP race choice is carried but, as in the original, never applied [O] (net.md) | – |
 | Saves: m2's own saves | done-unverified | saves.md §3; STATE_VERSION 16 (end-screen statistics saved), save/load round-trip tests | – |
-| Reading original `.sav` files | partial | origsave.rs (`original_saves_load_and_play`): script threads, items, actions, motivators, research, upgrades, statistics, camera yaw [O, round trip R]; open: tasks and behaviour, production orders, music storer, autofog zones, game speed, threads in nested frames; home occupants not counted, so units spawn twice after a load (saves.md §7) | M |
-| Writing original `.sav` files; `sshot.dds` thumbnails | done-verified | origwrite.rs, m2-origsave sshot.rs; [R] the real game loaded the port's saves, played and re-saved them (3 runs); the thumbnail is the mission image scaled; buildings built in play are written as the root only | – |
+| Reading original `.sav` files | partial | origsave.rs (`original_saves_load_and_play`): script threads (nested frames too), items, actions, motivators, research, upgrades, statistics, camera yaw, unit tasks and behaviour, recruit and invent orders, autofog, music, game speed [O, round trip R]; duplicate spawns fixed; open: other order types (rest), task kinds without a port task, threads with no earlier template thread, outer `delay_days`, `skeleton_base` (saves.md §7) | M |
+| Writing original `.sav` files; `sshot.dds` thumbnails | done-verified | origwrite.rs, m2-origsave sshot.rs; behaviour, orders, spawner lists, autofog, speed, nested threads, buildings built in play (all parts) and a rendered thumbnail written; [R] the real game loaded 2 port saves, played 2 days and re-saved them; music write-back open | – |
 
 ## 5. Audio and video
 
@@ -224,7 +228,7 @@ marked [R] below).
 | World sounds once left out: building doors, chest opening, caravan events, briefing voice, hero skill sounds (`snd_effect.xml`) | done-verified / done-unverified | building doors [R] 40 of 42 (record_sound.js); chest opening, caravan sounds, briefing voice and effect sounds from the trace, placement [I] (audio.md) | – |
 | Event-log voices (VoiceNotifier) | not applicable | the original does not voice the event log [O] (audio.md) | – |
 | Music driver per frame (action and fallback music) | done-unverified | audio.rs [O] | – |
-| Miles inner mix loop, ramps, resampler | partial | audio.md Gaps (approximated) | M |
+| Miles inner mix loop, ramps, resampler | partial | audio.md Gaps (approximated); needs a live read of the sample's +0x72c field | M |
 | Theora video, bit-exact on all 37 movies | done-verified | video.md Validation | – |
 | Menu movie | done-unverified | menu.rs `open_movie` | – |
 | Movie sound in the front end; video inside GUI controls (0x63a570) | done-unverified | moviesound.rs: movie sound in the menu, campaign, outros, message-box clips and aftermath | – |
@@ -235,17 +239,17 @@ marked [R] below).
 |---|---|---|---|
 | Terrain, water, sky, grass, decals, shadows, bloom, camera, map fx | done-verified / done-unverified | rendering.md; [R] the start camera (target 3 cm from the game's); [R] lit colours of ground, grass and buildings within 1 % and building shadow direction (visual-compare.md round 3); sky, bloom and map fx not compared | – |
 | Def scale (`{xform scale}`) on scene, units, gear, buildings and obstacles | done-verified | [R] castle size, door, start camera, selection marker (visual-compare.md Fixed 1) | – |
-| Nation colours on building pieces (`*nati_*`, Kingdom+0xf4) | done-verified / partial | [R] the player's blue roofs (ev_0c472e80…); single_01's mage guild roof is blue in the game, grey in the port [R] | S |
+| Nation colours on building pieces (`*nati_*`, Kingdom+0xf4) | done-verified | [R] the player's blue roofs (ev_0c472e80…); simple materials coloured, within 3 % of the game [R] | – |
 | Skinned unit models with clips | done-unverified | models.rs | – |
-| Dynamic effects: missiles, hit splash, action effects, spell gfx, level-up, building fire and smoke, fx meshes | done-unverified | visuals.rs; [R] fires and smoke at their bones on the damaged castle in both; fires growing with damage are not a feature [O 0x547320]; fx meshes in bind pose (`hero_levelup` star, heal_base); level-up glow and missiles not compared | M (verify) |
+| Dynamic effects: missiles, hit splash, action effects, spell gfx, level-up, building fire and smoke, fx meshes | done-verified / partial | visuals.rs; [R] fires and smoke at their bones on the damaged castle in both; fires growing with damage are not a feature [O 0x547320]; fx mesh colour fixed and the level-up star compared [R]; fx mesh animation [I]; missiles fly the game's ballistic arc [R: 23 flights, within ~1 cm] but end at the chest, the game's one step short | S |
 | Hero equipment on the model (ItemsAttachment) and texture modifiers (M2TexModManager) | done-unverified | render/game-fx.md; VisualPatchesManager (exe@0x722280) mesh swaps and Randomizer painters missing | M |
 | Unit shadows | done-unverified | models.rs; a real shadow seen [R], no pixel comparison | – |
 | Death: corpses, fades, BuildingDeath debris and ruins | done-unverified | corpse fade, ruin fade, falling pieces and `building_broken_parts` dust (render/game-fx.md); the fall is scripted, not rigid-body physics [I]; corpse fade not compared | – |
 | Transient building looks: piece fade-in, scaffold fade-out | done-unverified | render/game-fx.md; scaffold materials [R] | – |
 | Fog of war fades, one-second entity fade | done-unverified | render/fog.md; oracle_fog checks the explore cells | – |
-| Glow post-process, local lights, animated UVs (water scroll), refraction, skeleton-shape particles | partial | glow (luminosity and glow-target sprites), local lights (simplified [I]), UV animation on map entities, units and fx meshes (19 water defs scroll) done; open: refraction, local-light shadows, building light views, fx mesh animation frames | M |
+| Glow post-process, local lights, animated UVs (water scroll), refraction, skeleton-shape particles | done-unverified | glow (luminosity and glow-target sprites), local lights (simplified [I]), UV animation on map entities, units and fx meshes (19 water defs scroll), fx mesh animation frames, fog on fx meshes, the refraction layer (scale 0.05) and building state effects done; local-light shadows not needed (the original has none); not compared with frames | – |
 | Animation blending (`anim.inc` blend and pose), `.anm` key flags, AnimatedDoll requests | done-unverified | models.rs (render/game-fx.md) | – |
-| Frame captures of the original to compare | partial | grab.js + `--shot --camera` (visual-compare.md, 3 rounds); not compared: hero card, missiles, level-up glow, corpse fade, lava | M |
+| Frame captures of the original to compare | done-verified / partial | grab.js + `--shot --camera` (visual-compare.md); [R] level-up, missiles, corpse timing matched, lava scroll roughly matched (lava sits under fog); hero card not compared | S |
 
 ## 7. Multiplayer
 
@@ -277,79 +281,72 @@ marked [R] below).
 
 ## Totals
 
-There are 152 rows. A row with two statuses (such as "done-verified /
-partial") counts under both (13 rows), so the statuses add up to 165.
+There are 156 rows. A row with two statuses (such as "done-verified /
+partial") counts under both (16 rows), so the statuses add up to 172.
 "Not applicable" rows describe something the original does not have; they
 are counted apart.
 
 | Status | Rows |
 |---|---|
-| done-verified | 37 |
-| done-unverified | 79 |
-| partial | 35 |
-| missing | 11 |
-| not applicable | 3 |
+| done-verified | 43 |
+| done-unverified | 86 |
+| partial | 31 |
+| missing | 8 |
+| not applicable | 4 |
 
 ## Change since last survey
 
-Before this update (`ac0735b`, 143 rows): 31 done-verified, 47
-done-unverified, 39 partial, 36 missing. Now (`717d240`, 152 rows): 37
-done-verified, 79 done-unverified, 35 partial, 11 missing, 3 not
-applicable (old → new: 31 → 37, 47 → 79, 39 → 35, 36 → 11).
+Before this update (`717d240`, 152 rows): 37 done-verified, 79
+done-unverified, 35 partial, 11 missing, 3 not applicable. Now (`d492207`,
+156 rows): 43 done-verified, 86 done-unverified, 31 partial, 8 missing, 4
+not applicable (old → new: 37 → 43, 79 → 86, 35 → 31, 11 → 8, 3 → 4).
 
-* Newly verified against the real game: hero items (perk purchases,
-  elixir drinking, artefacts, enchants, weapon perks: oracle_perk_items,
-  oracle_perk_use), siege rules (monster levels, death-to-gone times,
-  building removal, lair exits: missions.md §8.1), building door sounds,
-  writing original saves the real game loads, the minimap's fog, signs and
-  camera, the options slider track, terrain and building colours.
-* Newly done: caravans, jailer, GoHome, the safety field, the hit splash,
-  chest items, `Unit artefact`/`Unit elixir`; the HUD's building windows
-  (graveyard, party, Hall of Lords, flag list, production cancel), the
-  card's pages, castle citizens, quest counters, event-log rows, hero-list
-  parties and slide, loading screen, credits, in-game chat; tutorial videos,
-  movie sound, world sounds, the music driver; unit shadows, fades, glow,
-  local lights, UV animation, animation blending; the sync restore; the
-  edition chooser; tagged map objects as script targets; all 58 missions
-  completable headless.
-* Not applicable (the original lacks them): a hover highlight, event-log
-  voices, hot-join/reconnect/host migration.
-* 9 more rows: split (hit splash / abilities, hover highlight / building
-  marker, world sounds / event-log voices, sync restore / hot-join) and new
-  (siege rules ×2, playthrough harness, buildings on place markers, script
-  spawn of buildings).
+* Newly verified against the real game: damaged castle pieces (14/14),
+  nation colours, scene dimming (0.498 vs 0.50), missile arcs (23 flights),
+  the level-up star, corpse timing and lava scroll, brownie mood gating
+  repairs.
+* Newly done: the game cursor, the save reminder, the `selection_area`
+  building marker, lord and leader marks, the green `+50`, the version and
+  enabled-flag commodity filter, the map castle's model swap, script-spawned
+  buildings, antialiasing and refraction, fx mesh animation, building state
+  effects; original saves read tasks, behaviour, orders, autofog, music and
+  game speed, and the writer saves them too.
+* Not applicable: the extras menu (`menu_extraz`), which the game never
+  opens.
+* 4 more rows: brownie mood gating repairs, castle repair rate, building
+  state actions, and the extras menu split from the credits row.
 
 ## Top 10 biggest gaps (by what a player notices now)
 
-1. **Battles still run differently.** The game's castles fall to the
-   monsters alone at ~813 and ~833 s (single_03, single_02); the port's
-   stand past 15 minutes because its town units outlive the game's, and
-   the synced random draws differ from ~95 s on. Hero abilities
+1. **Battles still run differently.** single_02's castle falls at a mean
+   875 s over 12 seeds (game 809 s, range 523–1071 s); single_03's at 642 s
+   (game ~766 s, 16 % early): the ogre hits the castle at minutes 8–10, the
+   guards are slower and peasants die a third to half as often as in the
+   game. The synced random draws differ from ~95 s on and castle repair
+   runs at double speed. Hero abilities
    (ShooterAbility), AoE heals, summons and the knockback flight are
    missing. **Plan:** diff a whole siege run unit by unit for the deaths;
    finish the level-load draws (missions.md §8.2); port ShooterAbility
    (exe@0x44ebc0). **Effort:** L.
-2. **No dimming and no game cursor.** The real game dims the scene to half
-   under message boxes, menus and the quest log [R]; the port does not, and
-   it shows the system cursor instead of GUICursor; no panel dragging or UI
-   fades. **Effort:** S–M.
-3. **Greyed temple and market items.** The commodity and mission filters
-   (0x4cf230) are not applied, so temple and market items show greyed.
-   **Effort:** M.
-4. **Rendering leftovers.** No refraction, local-light shadows, building
-   light views or fx mesh animation frames; antialiasing, model and FX
-   quality are ignored; the mage guild roof is grey (blue in the game) and
-   the damaged castle breaks fewer pieces. **Effort:** M.
-5. **Map buildings and trade posts.** An upgraded map castle keeps its old
-   model; a destroyed trade post's marker is not put back (0x670430);
-   script-spawned building defs become units, not buildings. **Effort:** S–M.
-6. **HUD leftovers.** Lord marks on the card, perk and zone hints, the
-   options grey backdrop, party drag-and-drop, the save reminder, the
-   extras menu, the game's building marker mesh (`selection_area`), the
-   six stray slots and the white `+50`. **Effort:** M in total.
-7. **Loading original saves.** Tasks, production orders, music, autofog
-   zones and game speed are not read, and units spawn twice after a load.
-   **Effort:** M.
+2. **No panel dragging, UI fades or magnet cursor.** Dimming and the game
+   cursor are done; panels cannot be dragged, UI fades are missing and the
+   magnet cursor is open. **Effort:** S–M.
+3. **Commodity filters.** The version and enabled-flag filter (0x4cf230)
+   works; the mission filter table (0x484ae0) and recursive prerequisite
+   visibility (0x43e660) are open. **Effort:** S.
+4. **Rendering leftovers.** Missiles end at the chest, the game's one step
+   short; the hero card is not compared with the game; the refraction layer
+   and building state effects are not compared with frames; FX quality has
+   no ps.dll particles to act on. **Effort:** S–M.
+5. **Trade posts.** A destroyed trade post can be rebuilt, but the game's
+   respawn (0x670430: 10 s delay, 5 s fade [I]) and markers moved to `@`
+   zones (0x430b90) are not done. **Effort:** S.
+6. **HUD leftovers.** Perk and zone hints, the options grey backdrop, party
+   drag-and-drop, the six stray slots, and the effect of a bought building
+   action. **Effort:** M in total.
+7. **Loading original saves.** Other order types, task kinds without a port
+   task, threads with no earlier template thread, outer `delay_days` and
+   `skeleton_base` are not read; music is not written back. **Effort:** M.
 8. **Terrain in the path network.** 37 terrain changes recorded by
    oracle_netedit (water, slopes) are not made, so units can walk where the
    game's do not. **Effort:** M.
@@ -359,6 +356,6 @@ applicable (old → new: 31 → 37, 47 → 79, 39 → 35, 36 → 11).
     limits; the flag counter cannot be edited; no recording of the
     original's MP to compare. **Effort:** M.
 
-Just below the top 10: chest pickup fx; the peasants' 12 m safety
-evaluate; caravan income against a recording; the 3-D audio mix accuracy;
+Just below the top 10: chest pickup fx; the Miles inner mix loop (needs a
+live read of sample +0x72c); caravan income against a recording; the 3-D audio mix accuracy;
 the first public release.
