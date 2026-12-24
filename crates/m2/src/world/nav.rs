@@ -52,6 +52,19 @@ pub struct Nav {
     /// destroyed): a save stores it whole, as it can no longer be rebuilt
     /// from the map alone.
     pub edited: bool,
+    /// The other networks of pp_profiles.set (NETWORKS order without
+    /// "medium"): no path is searched in them, but they take every
+    /// obstacle and landscape change "medium" takes and rebuild their
+    /// blocks from the synced generator as the game's do.
+    pub shadow: Vec<Shadow>,
+}
+
+/// A network kept for its rebuild draws, with the index each "medium"
+/// obstacle has in it.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub struct Shadow {
+    pub net: Network,
+    pub links: std::collections::BTreeMap<u32, u32>,
 }
 
 /// An obstacle outline in world space, counter-clockwise.
@@ -117,19 +130,27 @@ impl Nav {
     /// The game builds one network per network name of `set/pp_profiles.set`,
     /// in sorted order (event 0x3305, missions.md §8.2: 7 BSP builds from the
     /// synced generator at level load, radius in the recorded inputs 1.0,
-    /// 0.8, 0.5, 1.0, 1.5, 1.0, 1.5 [R m2oracle-pnet]). The port keeps only
-    /// "medium"; the others are built for their draws and dropped [I: their
-    /// later rebuilds are not made, and the destroyers' destructable cost 1
+    /// 0.8, 0.5, 1.0, 1.5, 1.0, 1.5 [R m2oracle-pnet]). The port searches
+    /// paths in "medium" only; the others are kept as [`Shadow`]s for
+    /// their rebuild draws in play [I: the destroyers' destructable cost 1
     /// is taken as impassable, as the outlines carry no class].
     pub fn build(world: [f32; 4], pather: [f32; 4], outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>, rng: &mut Lcg) -> (Nav, Vec<Option<u32>>) {
         let mut kept = None;
+        let mut others = Vec::new();
         for (name, r) in NETWORKS {
             let (net, n, idx) = Self::network(world, r, outlines, terrain, rng);
             if name == "medium" {
-                kept = Some((Nav { net: Some(net), rect: pather, obstacles: n, edited: false }, idx));
+                kept = Some((net, n, idx));
+            } else {
+                others.push((net, idx));
             }
         }
-        kept.expect("medium network")
+        let (net, n, idx) = kept.expect("medium network");
+        let shadow = others
+            .into_iter()
+            .map(|(s, sidx)| Shadow { net: s, links: idx.iter().zip(&sidx).filter_map(|(a, b)| Some(((*a)?, (*b)?))).collect() })
+            .collect();
+        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow }, idx)
     }
 
     fn network(world: [f32; 4], radius: f32, outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>, rng: &mut Lcg) -> (Network, usize, Vec<Option<u32>>) {
@@ -178,8 +199,21 @@ impl Nav {
     pub fn insert(&mut self, outlines: &[Outline], actor: bool) -> Vec<u32> {
         let Some(net) = &mut self.net else { return Vec::new() };
         let mut out = Vec::new();
+        // 0x100fab60 inserts into every network in turn [O].
         for o in outlines {
-            if let Some(i) = o.ccw_shape().and_then(|s| net.insert_obstacle(&s, &COSTS, false)) {
+            let Some(shape) = o.ccw_shape() else { continue };
+            let mine = net.insert_obstacle(&shape, &COSTS, false);
+            for sh in &mut self.shadow {
+                if let Some(j) = sh.net.insert_obstacle(&shape, &COSTS, false) {
+                    if actor {
+                        sh.net.obstacles[j].flags |= 2;
+                    }
+                    if let Some(i) = mine {
+                        sh.links.insert(i as u32, j as u32);
+                    }
+                }
+            }
+            if let Some(i) = mine {
                 if actor {
                     net.obstacles[i].flags |= 2;
                 }
@@ -200,6 +234,13 @@ impl Nav {
                 net.remove_obstacle(i as usize);
                 self.obstacles -= 1;
                 self.edited = true;
+                for sh in &mut self.shadow {
+                    if let Some(j) = sh.links.remove(&i) {
+                        if (j as usize) < sh.net.obstacles.len() && !sh.net.obstacles[j as usize].verts.is_empty() {
+                            sh.net.remove_obstacle(j as usize);
+                        }
+                    }
+                }
             }
         }
     }
@@ -207,15 +248,25 @@ impl Nav {
     /// Rebuild the queued blocks (0x100faa90, which the game runs at the
     /// start of the next path query) with the synced randomizer.
     pub fn apply(&mut self, rng: &mut Lcg) {
+        // In name order, "medium" second [I: the game rebuilds each at
+        // its own next query].
+        let n = self.shadow.len().min(1);
+        let (first, rest) = self.shadow.split_at_mut(n);
+        for sh in first {
+            sh.net.apply_pending(rng);
+        }
         if let Some(net) = &mut self.net {
             net.apply_pending(rng);
+        }
+        for sh in rest {
+            sh.net.apply_pending(rng);
         }
     }
 
     /// No network (straight paths only).
     #[cfg(test)]
     pub fn none(pather: [f32; 4]) -> Nav {
-        Nav { net: None, rect: pather, obstacles: 0, edited: false }
+        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new() }
     }
 
     /// Inside an entity obstacle. The terrain regions (owned boxes) are

@@ -36,7 +36,7 @@ use super::defs::{DefData, Defs};
 use super::{fight, fog, Ent, Id, World};
 
 /// Version of the state layout; a save of another version is refused.
-pub const STATE_VERSION: u32 = 26;
+pub const STATE_VERSION: u32 = 27;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -90,6 +90,8 @@ struct StateOut<'a> {
     /// The path network once buildings were raised or destroyed in play
     /// (None: as the map load builds it).
     nav: Option<&'a m2_sim::pnet::Network>,
+    /// The other networks, with `nav` (empty while it is None).
+    nav_shadow: &'a [super::nav::Shadow],
     safety: &'a Option<m2_game::targets::safety::SafetyField<usize>>,
     magic: &'a super::magic::MagicState,
     script: &'a super::mstate::ScriptState,
@@ -127,6 +129,7 @@ struct StateIn {
     flags: Vec<super::build::Flag>,
     inventions: BTreeMap<usize, std::collections::BTreeSet<String>>,
     nav: Option<m2_sim::pnet::Network>,
+    nav_shadow: Vec<super::nav::Shadow>,
     safety: Option<m2_game::targets::safety::SafetyField<usize>>,
     magic: super::magic::MagicState,
     script: super::mstate::ScriptState,
@@ -180,6 +183,7 @@ impl World {
             flags: &self.flags,
             inventions: &self.inventions,
             nav: if self.nav.edited { self.nav.net.as_ref() } else { None },
+            nav_shadow: if self.nav.edited { &self.nav.shadow } else { &[] },
             safety: &self.safety,
             magic: &self.magic,
             script: &self.script,
@@ -241,6 +245,9 @@ impl World {
             self.nav.obstacles = net.obstacles.iter().filter(|o| !o.verts.is_empty()).count();
             self.nav.net = Some(net);
             self.nav.edited = true;
+            if s.nav_shadow.len() == self.nav.shadow.len() {
+                self.nav.shadow = s.nav_shadow;
+            }
         }
         self.safety = s.safety;
         if !s.land.is_empty() {

@@ -523,6 +523,9 @@ impl World {
             let d = self.terrain.relandscape(net, std::slice::from_ref(&self.nav_profile), reach);
             self.nav.obstacles = (self.nav.obstacles as isize + d).max(0) as usize;
             self.nav.edited = true;
+            for sh in &mut self.nav.shadow {
+                self.terrain.relandscape(&mut sh.net, std::slice::from_ref(&self.nav_profile), reach);
+            }
         }
     }
 

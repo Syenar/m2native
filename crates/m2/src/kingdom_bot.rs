@@ -348,3 +348,44 @@ mod tests {
         assert!(built.iter().any(|r| r.starts_with("tradepost")));
     }
 }
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// A mid-game save after the bot built for five minutes: the networks
+    /// (with the six shadows) are stored, and the restored world draws as
+    /// the one that ran on.
+    #[test]
+    fn install_kingdom_bot_save_keeps_the_network_draws() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let vfs = Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
+        let k = w.player.unwrap();
+        let have = w.treasury(Some(k));
+        {
+            use m2_game::economy::treasure::Keeper;
+            let _ = w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 50000.0 - have);
+        }
+        let mut bot = KingdomBot::new(0.5, 1);
+        bot.fixed_placer = true;
+        for _ in 0..(5 * 60 * 1000 / crate::world::TICK_MS) {
+            for c in bot.quant(&mut w) {
+                w.command(&c);
+            }
+            w.quant(crate::world::TICK_MS);
+        }
+        assert!(w.nav.edited);
+        let bytes = w.state().unwrap();
+        let t = std::time::Instant::now();
+        let mut r = World::restore(vfs.clone(), 0.0, &bytes).unwrap();
+        let shadow = postcard::to_allocvec(&w.nav.shadow).unwrap().len();
+        eprintln!("mid-game save {} bytes ({} of them the six shadow networks), restore {:.2} s", bytes.len(), shadow, t.elapsed().as_secs_f32());
+        for _ in 0..(60 * 1000 / crate::world::TICK_MS) {
+            w.quant(crate::world::TICK_MS);
+            r.quant(crate::world::TICK_MS);
+        }
+        assert_eq!(w.rng, r.rng);
+    }
+}
