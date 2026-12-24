@@ -1042,6 +1042,10 @@ mod tests {
         w.handle(Input::Down { x: 200, y: 100, button: MouseButton::Left });
         let ev = w.handle(Input::Move { x: 210, y: 105 });
         assert_eq!(msgs(&ev), ["MT_BEGINDRAG", "MT_MOUSEEXIT", "MT_DRAG"]);
+        // The move that begins the drag keeps its own position (0x7bb810),
+        // so the window moves from the next one on.
+        assert_eq!(w.root.find("GRAVEYARD").unwrap().props.int("left"), 181);
+        w.handle(Input::Move { x: 220, y: 110 });
         let g = w.root.find("GRAVEYARD").unwrap();
         assert_eq!((g.props.int("left"), g.props.int("top")), (191, 98));
         assert_eq!(g.client.x, 191);
@@ -1055,7 +1059,7 @@ mod tests {
         w.handle(Input::Move { x: 1000, y: 200 });
         w.handle(Input::Down { x: 1000, y: 200, button: MouseButton::Left });
         w.handle(Input::Move { x: 900, y: 200 });
-        assert_eq!(w.root.find("GRAVEYARD").unwrap().props.int("top"), 98);
+        assert_eq!(w.root.find("GRAVEYARD").unwrap().props.int("top"), 93);
         assert!(w.input.drag.is_none());
     }
 }
