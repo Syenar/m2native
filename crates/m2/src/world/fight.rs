@@ -59,11 +59,10 @@ pub struct Missile {
     pub speed: f32,
 }
 
-/// [I] Fitted: the missile starts this far from the shooter towards the
-/// aim (the game spawns it at the shooter's `p_missile` bones, 0x4a3030;
-/// the world has no bones). Runs 4112 and 44092, 362 shots at units that
-/// stood still: landing quants match best with 1 m (40 % exact, the rest
-/// within a quant or two) [R].
+/// [I] Fitted, for shooters without a `p_missile` bone (the game would
+/// spawn no missile, 0x4a3280) and for buildings (their bones, 0x4a2330,
+/// are not ported): the missile starts this far from the shooter towards
+/// the aim, [`MISSILE_START_HEIGHT`] up.
 pub const MISSILE_START_AHEAD: f32 = 1.0;
 /// The missile height limit DAT_00a0b84c (200.0; REA read_bytes
 /// ev_91f290fb85bc02617a07af6b84a6a036af209955ea0fb3dee2e9a6cd942eaa2d) [O].
@@ -424,8 +423,21 @@ impl World {
                     let a = &self.ents[&id];
                     let (dx, dy) = (aim[0] - a.pos.x, aim[1] - a.pos.y);
                     let l = (dx * dx + dy * dy).sqrt();
-                    let ahead = if l > 1e-6 { MISSILE_START_AHEAD.min(l) / l } else { 0.0 };
-                    ([a.pos.x + dx * ahead, a.pos.y + dy * ahead, a.z + MISSILE_START_HEIGHT], aim, act.missile_velocity)
+                    let start = match a.def.missile_point.filter(|_| a.kind != super::Kind::Building) {
+                        // The `p_missile` bone (0x4a3280 spawns the missile
+                        // at its position) [O]: model x along the
+                        // shooter's facing, y to its left, z up; [I] the
+                        // bind pose and a shooter facing its aim.
+                        Some(b) => {
+                            let (fx, fy) = if l > 1e-6 { (dx / l, dy / l) } else { (a.fwd.x, a.fwd.y) };
+                            [a.pos.x + fx * b[0] - fy * b[1], a.pos.y + fy * b[0] + fx * b[1], a.z + b[2]]
+                        }
+                        None => {
+                            let ahead = if l > 1e-6 { MISSILE_START_AHEAD.min(l) / l } else { 0.0 };
+                            [a.pos.x + dx * ahead, a.pos.y + dy * ahead, a.z + MISSILE_START_HEIGHT]
+                        }
+                    };
+                    (start, aim, act.missile_velocity)
                 });
                 self.missiles.push(Missile { attacker: id, target: t, to: target, action, duration, born: now, start, pos: start, aim, speed });
             } else if self.apply_hit(id, t, action, duration) && t == target {

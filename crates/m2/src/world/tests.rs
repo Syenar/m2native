@@ -2061,3 +2061,15 @@ fn install_attackers_take_building_force_points() {
     assert!((aim[0] - pt.x).abs() < 1e-4 && (aim[1] - pt.y).abs() < 1e-4, "the missile aims at the approach point");
     assert!(r > 0.0);
 }
+
+/// A unit's missiles start at its `p_missile` bone (0x4a3030 / 0x4a3280):
+/// the hunter's, bind pose, times its def scale 1.3.
+#[test]
+fn install_hunter_missile_point() {
+    let Some(mut w) = single_01(3) else { return };
+    let p = w.ents.values().find(|e| e.kind == Kind::Building).map(|e| e.pos).unwrap();
+    let h = w.spawn_unit_at("hero_hunter", near_spot(&w, p, 12.0), w.player, None).expect("spawn");
+    let b = w.ents[&h].def.missile_point.expect("hero_hunter has p_missile");
+    let want = [-0.031 * 1.3, 0.725 * 1.3, 1.031 * 1.3];
+    assert!(b.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01), "{b:?}");
+}
