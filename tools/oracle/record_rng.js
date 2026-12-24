@@ -62,14 +62,35 @@ for (const a of SITES) {
     });
   } catch (e) { bad.push(site + ':' + e); }
 }
+// Module functions are probed at entry and exit: their steps are charged
+// to them, and what the caller (or anything unprobed) steps after they
+// return goes to 'other', not to them. (Round F: charging everything up to
+// the next probe to the last one put 16,871 load draws on render
+// 0x100134f0, which itself made 216; tools/oracle/record_loaddraws.js.)
+const enterExit = (site) => ({
+  onEnter() { settle(); this.prev = last; last = site; },
+  onLeave() { settle(); last = 'other'; },
+});
 for (const m in MODULE_SITES) {
   const mod = Process.getModuleByName(m);
   for (const a of MODULE_SITES[m]) {
     const site = m.split('.')[0] + ':0x' + a.toString(16);
     try {
-      Interceptor.attach(mod.base.add(a - 0x10000000), function () { settle(); last = site; });
+      Interceptor.attach(mod.base.add(a - 0x10000000), enterExit(site));
     } catch (e) { bad.push(site + ':' + e); }
   }
+}
+// gembase's own xRnd exports step the generator for any module that calls
+// them; each call is charged to the export and its caller.
+const fmt = (p) => { const m = Process.findModuleByAddress(p); return m ? m.name.split('.')[0] + ':0x' + p.sub(m.base).add(m.name === 'Majesty2.exe' ? 0x400000 : 0x10000000).toString(16) : p.toString(); };
+const gbx = Process.getModuleByName('gembase.dll').enumerateExports().filter((e) => e.type === 'function' && /xRnd/.test(e.name));
+for (const e of gbx) {
+  try {
+    Interceptor.attach(e.address, {
+      onEnter() { settle(); last = 'gembase:' + e.name + '<' + fmt(this.context.esp.readPointer()); },
+      onLeave() { settle(); last = 'other'; },
+    });
+  } catch (x) { bad.push(e.name + ':' + x); }
 }
 let lastCall = 0, moved = false;
 Interceptor.attach(nq, {
@@ -89,4 +110,4 @@ Interceptor.attach(nq, {
     }
   },
 });
-send({ rng: obj().toString(), counter: lastC, sites: SITES.length, bad, t: now() });
+send({ rng: obj().toString(), counter: lastC, sites: SITES.length, gembase: gbx.length, bad, t: now() });

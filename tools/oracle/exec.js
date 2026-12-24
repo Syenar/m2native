@@ -185,6 +185,39 @@ function special(cmd) {
     });
     return 'kaifix on';
   }
+  // `buildat RAW X Y [K]`: put down building RAW at (X, Y) for kingdom K
+  // of the kingdom list (SE_Get(0xacfeec) +0x18; default 0) the way the
+  // Kingdom Bot's placer callback 0x4a0b30 does [O, REA instructions of
+  // 0x4a0b30 and 0x464270]: BuildingUserAction ctor 0x464270 (thiscall;
+  // xRaw::eId*, Vec3*, the castle entity, whose u16 +0xa8 becomes +4, and
+  // the kingdom's handle from 0x4b16a0), Game::ApplyUserAction (import
+  // 0x87c84c), the eId reference the ctor took dropped again (+8 object
+  // +0x28) and Game::UserAction's dtor (import 0x87c8b4). The eId is found
+  // by name in xRaw::Descs() (import 0x87dc74, std::map<eId, eDesc>; VC8
+  // tree: head at +4, nodes {left, parent, right, value at +0xc}). Use a
+  // place marker's position (the port's map lists them) for a trade post.
+  if ((m = /^buildat\s+(\S+)\s+(-?[\d.]+)\s+(-?[\d.]+)(?:\s+(\d+))?$/.exec(cmd))) {
+    const descs = new NativeFunction(ptr(0x87dc74).readPointer(), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
+    const cstr = new NativeFunction(ptr(0x87dd5c).readPointer(), 'pointer', ['pointer'], 'thiscall', { exceptions: 'propagate' });
+    const head = descs.add(4).readPointer();
+    let id = null, seen = 0; const stack = [head.add(4).readPointer()];
+    while (stack.length && !id) {
+      const n = stack.pop(); if (n.isNull() || n.equals(head)) continue; seen++;
+      if (cstr(n.add(0xc)).readCString() === m[1]) id = n.add(0xc);
+      stack.push(n.readPointer(), n.add(8).readPointer());
+    }
+    if (!id) return 'buildat: no raw ' + m[1] + ' among ' + seen;
+    const ks = seGet(ptr(0xacfeec)); const k = ks.add(0x18).readPointer().add(4 * parseInt(m[4] || '0', 10)).readPointer();
+    const h = Memory.alloc(4);
+    new NativeFunction(ptr(0x4b16a0), 'pointer', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(k, h);
+    const pos = Memory.alloc(12); pos.writeFloat(parseFloat(m[2])); pos.add(4).writeFloat(parseFloat(m[3])); pos.add(8).writeFloat(0);
+    const act = Memory.alloc(0x40); const c = castle();
+    new NativeFunction(ptr(0x464270), 'pointer', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(act, id, pos, c, h);
+    new NativeFunction(ptr(0x87c84c).readPointer(), 'void', ['pointer'], 'mscdecl', { exceptions: 'propagate' })(act);
+    const raw = act.add(8).readPointer(); raw.add(0x28).writeS32(raw.add(0x28).readS32() - 1);
+    new NativeFunction(ptr(0x87c8b4).readPointer(), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(act);
+    return 'buildat ' + m[1] + ' at ' + m[2] + ',' + m[3] + ' kingdom ' + (m[4] || '0') + ' (' + k + ', id ' + act.add(4).readU16() + ', handle ' + h.readU32() + ')';
+  }
   // `selcastle`: select the castle (opens its build menu).
   if (cmd === 'selcastle') {
     const ctl = selCtl(); const c = castle();

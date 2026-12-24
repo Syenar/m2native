@@ -2222,3 +2222,12 @@ fn install_sim_speed_single_03() {
     let s = t.elapsed().as_secs_f64();
     eprintln!("SPEED {n} quants in {s:.2} s: {:.0} quants/s", n as f64 / s);
 }
+
+#[test]
+fn install_print_tradepost_markers() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let w = World::load(std::sync::Arc::new(vfs), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
+    for e in w.ents.values().filter(|e| e.def.name.contains("place_")) {
+        eprintln!("MARKER {} {} {:.2} {:.2}", e.id, e.def.name, e.pos.x, e.pos.y);
+    }
+}
