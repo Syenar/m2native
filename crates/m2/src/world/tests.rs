@@ -2090,3 +2090,25 @@ fn install_chest_aim_and_tower_start() {
     let l0 = tower.missile_points.iter().filter(|p| p.0 == 0).count();
     assert_eq!(l0, 8, "tower_guard has 8 level-0 missile bones");
 }
+
+/// A monster summoner (HeroMonster: BuffEntity first, 0x4e59f0): the
+/// greater werewolf's self-target `greater_werewolf_summon` (buff,
+/// `Summon {summon_wolf; cap 4}`) makes it its own BuffEntity target and
+/// calls wolves, never more than the cap (0x4a1cc0).
+#[test]
+fn install_greater_werewolf_summons_wolves() {
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let p = w.ents.values().find(|e| e.kind == Kind::Building).map(|e| e.pos).unwrap();
+    let Some(ww) = w.spawn_unit_at("beast_greater_werewolf", near_spot(&w, V2::new(p.x + 60.0, p.y + 60.0), 3.0), None, None) else { panic!("spawn") };
+    assert!(w.ents[&ww].def.actions.iter().any(|a| a.name == "greater_werewolf_summon"));
+    assert_eq!(super::ability::buff_target(&w, ww), Some(ww), "itself, the only fellow with a usable buff");
+    let mut most = 0;
+    for _ in 0..(90_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        let n = w.ents.get(&ww).map_or(0, |e| e.fighter.pets.iter().filter(|p| w.ents.get(p).is_some_and(|e| e.alive)).count());
+        most = most.max(n);
+    }
+    assert!(most >= 1, "no wolf summoned");
+    assert!(most <= 4, "the cap is 4");
+}

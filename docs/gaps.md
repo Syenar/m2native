@@ -121,7 +121,7 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 | Scripted attacks on the player (`Attack entity`, 34 uses; `Waypoint`, 84) | done-verified | [R] single_01 at 135.15 s (game 135.32): Waypoint 1, Attack-zone 6; single_03 Waypoints at 450.05 (game 450.1) (missions.md §8); world/orders.rs | – |
 | Scripted protection (`Protect entity`, 106 uses) | done-verified / done-unverified | [R] single_01 (45.15 s, game 45.14), 12_tradepost (101.1/151.1/201.1, game 101.18/151.21/201.26); single_02's temple guards now get their two orders (tagged map objects are entities, §4), not re-timed against the game | – |
 | `Update behaviour` (everyday behaviour switch, 18 uses) | done-unverified | missions.md §5 | – |
-| Monster healers, casters and summons | partial | heal and buff targets are class-independent (ability.rs); AoE casts, summons and the knockback throw are done (fight.rs `release`, `knockback`); [R] run 4112: Monster Kingdom heroes (ratman, lich) and enemy beastmasters summon with the same rule; the monster summoner greater_werewolf (summon_wolf cap 4) not met (§1) | (in §1) |
+| Monster healers, casters and summons | done-unverified | heal and buff targets are class-independent (ability.rs); AoE casts, summons and the knockback throw are done (fight.rs `release`, `knockback`); [R] run 4112: Monster Kingdom heroes (ratman, lich) and enemy beastmasters summon with the same rule; the monster summoner beast_greater_werewolf (HeroMonsterBehaviour: BuffEntity first, 0x4e59f0) has its self-target `greater_werewolf_summon` (buff, `Summon {summon_wolf; cap 4}`) and `greater_werewolf_buff` in its ActionManager; the fellow list holds itself, so it buffs and summons through the same path [O data, def]; test `install_greater_werewolf_summons_wolves`; not yet met in a recording (queued with the dark priest summon check) | (in §1) |
 | Siege rules: spawned monster levels (Level::SetLevel 0x56a820), death-to-gone times (UnitDeath phases, `corpse_ms`), destroyed buildings removed after 14 s and houses rebuilt, lair exits of door-less lairs | done-verified | [O+R] missions.md §8.1: 14 monster kinds at the game's levels; dead-to-gone medians within one quant (skeleton 30.5/30.57 s, guard 4.27/4.37, peasants 7.44/7.37 and 4.46/4.37); houses and castle gone 14.0 s after health 0; lair units within 0.3 m; `siege_replay` | – |
 | City value (`building_value`), peasant and taxer safety stay and exit (PeasantExit 0x4e4cf0, TaxerExit 0x4e39f0), AttackEntity / AttackEntityInZone reactions | done-unverified | [O] missions.md §8.1; `DefData::building_value`, `ai::attack_keeps` | – |
 | Mission-scale fights against the game | partial | [R] castle falls: single_03 at 802 s (game 774 s, +3.6 %); single_02 at 1032 s (game 902 s over 4 game runs, +14.5 %, inside tolerance). Castle repairs every 2nd quant [R]; attack swings chain at the clip end [R]; the repair mood cap follows the Home list [O]; sleeping monsters wake only on hits [O+R]; pursuit of plain attacks ends after 10 s [O 0x507f10, 0x5080e0, 0x50c790]; the wolves' target pick and wave pattern match the trace [R]; AttackEntity's keep-or-switch (0x50c4d0, +0x32 flag included) confirmed [R]; the zone reaction radius r [O] (playthrough.md, rounds 5 to 8). Open: single_02's later average fall (rechecked on 8cbd5ff: 1026 s over 12 seeds, +13.8 %); the pursuit limit of zone fights [O] makes it 1211 s, so it is left out [I] | M |
@@ -292,8 +292,8 @@ are counted apart.
 | Status | Rows |
 |---|---|
 | done-verified | 46 |
-| done-unverified | 100 |
-| partial | 19 |
+| done-unverified | 101 |
+| partial | 18 |
 | missing | 4 |
 | not applicable | 6 |
 
