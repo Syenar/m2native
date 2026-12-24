@@ -818,7 +818,9 @@ impl Game {
 
     /// The cursor moved over the world.
     pub fn hover(&mut self, x: f32, y: f32, w: u32, h: u32) {
-        self.hovered = self.pick(x, y, w, h).filter(|id| self.world.ents.contains_key(id));
+        let pick = self.pick(x, y, w, h);
+        self.hovered = pick.filter(|id| self.world.ents.contains_key(id));
+        self.hud.hovered_site = pick.filter(|id| self.world.site(*id).is_some());
         self.pointer = if self.hud.placing.is_some() || self.hud.flag_mode.is_some() || self.hud.spell_mode.is_some() { self.ground_at(x, y, w, h) } else { None };
     }
 
@@ -965,8 +967,9 @@ impl Game {
                 cands.push(Candidate { what: fl.id, class: class::FLAG, depth: depth(base) });
             }
         }
-        // Nothing there: a mission's building site under the cursor.
-        crate::magnet::best(cands).or_else(|| self.ground_at(x, y, w, h).and_then(|p| self.world.site_at(p)))
+        // A building site (class 0x40, after the chests): only when nothing
+        // above is there, as every class the port picks sorts before it.
+        crate::magnet::best(cands).or_else(|| self.ground_at(x, y, w, h).and_then(|p| self.world.hover_site(p)))
     }
 
     /// A flag's billboard on screen, `[x0, y0, x1, y1]` (`{"flagview"

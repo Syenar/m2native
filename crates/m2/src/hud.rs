@@ -119,6 +119,8 @@ pub struct Hud {
     pub waiting: crate::waiting::Waiting,
     /// The world entity under the cursor (for the hint panel).
     pub hovered: Option<Id>,
+    /// The building site under the cursor (the magnet cursor's zone).
+    pub hovered_site: Option<Id>,
     hint_pending: Option<(HintSrc, std::time::Instant)>,
     hint_shown: Option<(HintSrc, std::time::Instant)>,
     /// Minimap pings.
@@ -379,7 +381,7 @@ impl Hud {
         set_caption(&mut win, "advisor_msg_header_txt", "");
         set_caption(&mut win, "LABEL_flags_counter", "0");
         win.layout(w, h);
-        Ok(Hud { win, chat: Default::default(), waiting: Default::default(), hovered: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: None, spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
+        Ok(Hud { win, chat: Default::default(), waiting: Default::default(), hovered: None, hovered_site: None, hint_pending: None, hint_shown: None, pings: Vec::new(), size: (w, h), message: None, minimap: None, minimap_fog: None, aftermath: None, aftermath_movie: None, menus: Menus::load(vfs), menu: ActionMenu::default(), placing: None, flag_mode: None, spells: Vec::new(), magic_shown: None, spell_mode: None, panels: Panels::new(), sel: None, card_default: false, bp: Default::default() })
     }
 
     /// Load the map's minimap; `terrain` is the heightmap's world rectangle.
@@ -1150,6 +1152,28 @@ impl Hud {
         Some((key, [name, field("hotkey"), field("about"), field("extra"), String::new()], Vec::new()))
     }
 
+    /// The zone hint (HintPanel 0x5c4ef0, ZoneName 0x5c6870): for a site the
+    /// player sees, `place_<name after the first @>` and, with the
+    /// player's castle (FindCastle 0x63e810), `place_<..>_<castle raw>`;
+    /// the name `#<key>_name` and about `#<key>_desc` of the castle's key
+    /// when both are in the string table, else of the plain key [O]. The
+    /// panel's times are the entity's [I].
+    fn zone_hint(gui: &Gui, w: &World, site: Id) -> Option<[String; 5]> {
+        let (name, z) = w.site(site)?;
+        if w.fog.as_ref().zip(w.player).is_some_and(|(f, k)| f.fogged(k, z.center.x, z.center.y)) {
+            return None;
+        }
+        let place = format!("place_{}", name.split_once('@').map_or("", |p| p.1));
+        let keys = |k: &str| (format!("#{k}_name"), format!("#{k}_desc"));
+        let castle = w.player_castle().and_then(|c| w.ents.get(&c)).map(|c| keys(&format!("{place}_{}", c.def.name)));
+        let (n, d) = match castle {
+            Some((n, d)) if gui.loc.get(&n).is_some() && gui.loc.get(&d).is_some() => (n, d),
+            _ => keys(&place),
+        };
+        let res = |k: &str| gui.loc.resolve(k).to_owned();
+        Some([res(&n), String::new(), res(&d), String::new(), String::new()])
+    }
+
     /// What the hint panel would show for a world entity: its name and
     /// `#<raw>_desc` [I: the times are the game's, the text the port's
     /// reading of HintPanel 0x5c4dd0].
@@ -1178,7 +1202,7 @@ impl Hud {
                     rows = r;
                     (Some(HintSrc::Tag(k)), Some(c))
                 }
-                None => match self.hovered.and_then(|id| Hud::entity_hint(gui, w, id).map(|c| (id, c))) {
+                None => match self.hovered.and_then(|id| Hud::entity_hint(gui, w, id).map(|c| (id, c))).or_else(|| self.hovered_site.and_then(|id| Hud::zone_hint(gui, w, id).map(|c| (id, c)))) {
                     Some((id, c)) => (Some(HintSrc::Entity(id)), Some(c)),
                     None => (None, None),
                 },

@@ -117,6 +117,24 @@ impl World {
         p.buildings.iter().all(built) && p.inventions.iter().all(|i| self.invented(k, i))
     }
 
+    /// 0x43e660 (on the commodity's prerequisites, from 0x4cf230): the
+    /// invention commodities of every shop that sell a prerequisite
+    /// invention (0x449800, at most 4) are asked whether they show
+    /// (vt[0x38]); one that does not and is sold by the same shop
+    /// (+0x110 -> +0x288 against the commodity's own) hides the commodity
+    /// [O]. An invention commodity shows when its version does [I: its own
+    /// vt[0x38] is not traced].
+    fn prereq_inventions_shown(&self, seller: Id, p: &Prerequisites) -> bool {
+        let Some(shop) = self.ents.get(&seller).and_then(|s| self.shops.by_entity(&s.def.name)) else { return true };
+        p.inventions.iter().all(|inv| {
+            shop.list(CommodityType::Inventions)
+                .iter()
+                .filter(|c| matches!(&c.kind, CommodityKind::Invention { invention, .. } if invention.eq_ignore_ascii_case(inv)))
+                .take(4)
+                .all(|c| self.version_ok(c.version))
+        })
+    }
+
     pub(crate) fn seller_commodity(&self, seller: Id, t: CommodityType, f: impl Fn(&Commodity) -> bool) -> Option<&Commodity> {
         let s = self.ents.get(&seller)?;
         let shop = self.shops.by_entity(&s.def.name).filter(|sh| self.version_ok(sh.version))?;
@@ -154,6 +172,9 @@ impl World {
         // 0x4cf230: the shop of the building sold passes the version test
         // too (a temple of an expansion stays out of the original game).
         if self.shops.by_entity(raw).is_some_and(|sh| !self.version_ok(sh.version)) {
+            return OfferState::HIDDEN;
+        }
+        if !self.prereq_inventions_shown(seller, prerequisites) {
             return OfferState::HIDDEN;
         }
         let cost = self.building_price(k, c);
@@ -598,6 +619,17 @@ impl World {
             return None;
         }
         self.sites().iter().position(|(_, z)| (p.x - z.center.x).powi(2) + (p.y - z.center.y).powi(2) <= z.radius * z.radius).map(|i| ZONE_ID_BASE + i as Id)
+    }
+
+    /// The magnet cursor's site (0x575610 -> 0x43af20): the site under a
+    /// ground point the player sees, dropped when a building stands in its
+    /// circle, measured as 0x43af20 does: `sqrt(dx² + dy² + z²) < radius`
+    /// with the building's own height `z` [O].
+    pub fn hover_site(&self, p: V2) -> Option<Id> {
+        let id = self.site_at(p)?;
+        let (_, z) = self.site(id)?;
+        let taken = self.ents.values().any(|e| e.kind == Kind::Building && ((e.pos.x - z.center.x).powi(2) + (e.pos.y - z.center.y).powi(2) + e.z * e.z).sqrt() < z.radius);
+        (!taken).then_some(id)
     }
 
     /// The site's kind, the name after its last `@` (`temple`, `tradepost`).
