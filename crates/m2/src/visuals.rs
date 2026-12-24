@@ -676,14 +676,36 @@ pub fn building_bone(b: &m2_world::Matrix34, rot: Mat3, at: Vec3) -> [[f32; 3]; 
 /// (tools/oracle/record_missiles.js) follow it [R]. The model points along
 /// the arc's tangent (0x7244a0 turns the entity onto its step).
 fn place_flight(f: &mut Flight, w: &World, models: &Models, now: i64) {
+    // It moves at constant speed and holds at its last step (`last_step`)
+    // until the world lands the hit.
     let to = bone_of(models, w, f.target, SPLASH_BONE).map(|m| Vec3::from(m[3])).unwrap_or(f.pos);
     let span = (f.lands - f.start).max(1) as f32;
     let t = ((now - f.start) as f32 / span).clamp(0.0, 1.0);
+    let len = glam::Vec2::new(to.x - f.from.x, to.y - f.from.y).length();
+    let t = t.min(last_step(len, MISSILE_STEP) / len.max(1e-6));
     let (pos, dir) = arc_point(f.from, to, t);
     f.pos = pos;
     if dir.length_squared() > 1e-12 {
         f.dir = dir;
     }
+}
+
+/// Ground distance a missile covers in one quant: the Missile extender's
+/// velocity (+0x1740, 13 in every recorded flight [R]) times the port's
+/// quant.
+pub const MISSILE_STEP: f32 = 13.0 * crate::world::TICK_MS as f32 / 1000.0;
+
+/// How far along a ground track of `len` a missile is last seen. The quant
+/// 0x7234d0 deletes the missile, instead of moving it, once a step is longer
+/// than the ground distance left [O]; so it stops on the last whole step,
+/// 0 to one step short of the aim (0.1 to 0.8 m recorded [R]). A track
+/// shorter than a step keeps its length (the original's first quant then
+/// deletes it at the start; the port shows the flight).
+pub fn last_step(len: f32, step: f32) -> f32 {
+    if step <= 0.0 || len < step {
+        return len;
+    }
+    (len / step).floor() * step
 }
 
 /// The point at fraction `t` of the ground track from `from` to `to` on the
@@ -718,6 +740,15 @@ pub fn flight_matrix(f: &Flight) -> [[f32; 3]; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missile_stops_on_its_last_whole_step() {
+        assert_eq!(last_step(0.5, 0.65), 0.5);
+        assert!((last_step(2.0, 0.65) - 1.95).abs() < 1e-5);
+        assert!((last_step(1.3, 0.65) - 1.3).abs() < 1e-5);
+        let short = 3.9 - last_step(3.9 - 1e-4, 0.65);
+        assert!(short > 0.6 && short <= 0.66, "{short}");
+    }
     use m2_txml::{Node, Value};
 
     fn node(name: &str, vals: &[(&str, &str)], children: Vec<Node>) -> Node {

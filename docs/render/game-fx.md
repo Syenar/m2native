@@ -72,7 +72,11 @@ The port draws each `World::missiles` entry as its action's model, moving
 across the ground from the shooter's `p_missile` to the target's
 `chest_fx_point`, timed to arrive when the world lands the hit, at the
 height of the same arc and pointing along its tangent (`visuals::arc_point`)
-[O][R]. It ends at the chest rather than one step short [deviation, < 1 m].
+[O][R]. Like the original it stops on its last whole step of 13 m/s ×
+the quant (0.65 m with the port's 50 ms quant; `visuals::last_step`), 0 to
+one step short of the chest, and holds there until the world lands the hit
+[O][R]. A track shorter than one step is drawn whole (the original deletes
+such a missile on its first quant) [deviation].
 Round 4 and earlier drew a straight line. The model's x axis points along the flight
 (the arrow mesh lies along +z of a bone whose orientation maps it to model
 +x [O human_arrow.mdl]). Its `FXAttachment` fx and the action's `Arrow` fx

@@ -295,8 +295,9 @@ rule) with the game clock read in the grab hook (`game N ms` in grab.log).
 * Missiles [R]: 23 flights (hunters, mages, the guard tower) logged per quant
   by record_missiles.js. Velocity 13, ballistic mode in all; they end one
   step short of the target's chest. The port drew a straight line and now
-  flies the same arc (render/game-fx.md "Missiles"); test
-  `missile_arc_matches_recording`. Not compared as frames.
+  flies the same arc and stops on its last whole step short of the chest
+  (render/game-fx.md "Missiles"); tests `missile_arc_matches_recording`,
+  `missile_stops_on_its_last_whole_step`. Not compared as frames.
 * Corpses [R]: 6 rats, death clip 1175 to 1182 ms, then the 1.5 s
   putrefaction fade, deleted 1546 to 1548 ms later. Matches the port's model;
   no change.
