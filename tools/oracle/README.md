@@ -68,6 +68,13 @@ other windows.
     and `selcastle` send event 0x6ad0e2 with {ctl+0x138, ctl+0x104} as a
     left click does (0x576220 -> 0x576690); the interface handler 0x625060
     opens the card on it (0x623b10). `card` sends it alone.
+  * `record_scroll.js`: the UI transition writer 0x7b8e10 (component,
+    step argument, reverse flag +0x1815) and the rect properties it sets
+    through 0x77e610 (property id named by its DAT_00a0d5xx slot, int and
+    float value), in `m2oracle-<pid>-scroll.jsonl`. `grab.js` takes
+    `burst NAME COUNT [STEP] [EVERY]` lines: COUNT grabs, one every EVERY
+    frames, STEP times smaller (default 4), with the wall clock logged, to
+    see which way a panel slides.
   * `record_death.js`: UnitDeath (0x553e90) phase and fade changes with the
     game ms, and when a corpse is last seen, in `m2oracle-<pid>-death.jsonl`.
   * `grab.js` writes the game ms (eQuantControl +0x40) with each grab;
