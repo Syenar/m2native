@@ -158,12 +158,24 @@ impl SpawnWorld for SpawnAdapter<'_> {
     }
     fn spawn_building(&mut self, req: &BuildingSpawn<'_>) -> Option<EntityId> {
         let kingdom = self.resolve(req.owner, req.relation)?;
-        let vfs = self.w.vfs.clone();
-        let d = self.w.defs.get(&vfs, req.raw)?;
-        let id: Id = self.w.alloc_id();
-        let pos = V2::new(req.pos[0], req.pos[1]);
-        let l = (req.dir[0] * req.dir[0] + req.dir[1] * req.dir[1]).sqrt().max(1e-6);
-        let fwd = V2::new(req.dir[0] / l, req.dir[1] / l);
+        self.w.spawn_building_at(req.raw, V2::new(req.pos[0], req.pos[1]), V2::new(req.dir[0], req.dir[1]), kingdom)
+    }
+    fn set_building_gold(&mut self, building: EntityId, gold: f32) {
+        if let Some(e) = self.w.ents.get_mut(&building) {
+            e.gold = gold;
+        }
+    }
+}
+
+impl World {
+    /// A finished building of def `raw` put down at `pos` facing `dir` (a
+    /// spawner's BuildingSpawn, a script's Spawn of a building def).
+    pub fn spawn_building_at(&mut self, raw: &str, pos: V2, dir: V2, kingdom: Option<usize>) -> Option<Id> {
+        let vfs = self.vfs.clone();
+        let d = self.defs.get(&vfs, raw)?;
+        let id: Id = self.alloc_id();
+        let l = (dir.x * dir.x + dir.y * dir.y).sqrt().max(1e-6);
+        let fwd = V2::new(dir.x / l, dir.y / l);
         // The door bone turned with the building (rows: forward, side).
         let door = d.door.map(|p| V2::new(pos.x + p[0] * fwd.x - p[1] * fwd.y, pos.y + p[0] * fwd.y + p[1] * fwd.x));
         let e = super::Ent {
@@ -172,7 +184,7 @@ impl SpawnWorld for SpawnAdapter<'_> {
             kind: Kind::Building,
             kingdom,
             pos,
-            z: self.w.ground(pos),
+            z: self.ground(pos),
             fwd,
             alive: true,
             hp: d.max_health,
@@ -199,15 +211,13 @@ impl SpawnWorld for SpawnAdapter<'_> {
             ruined: None,
             tower: Default::default(),
             hp_last: f32::NAN,
+            mood: 80.0,
+            mood_factor: 1.0,
+            repair_claim: None,
         };
-        self.w.ents.insert(id, e);
-        self.w.raise_obstacles(id);
-        self.w.events.push(Event::Spawned(id));
+        self.ents.insert(id, e);
+        self.raise_obstacles(id);
+        self.events.push(Event::Spawned(id));
         Some(id)
-    }
-    fn set_building_gold(&mut self, building: EntityId, gold: f32) {
-        if let Some(e) = self.w.ents.get_mut(&building) {
-            e.gold = gold;
-        }
     }
 }

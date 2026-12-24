@@ -108,6 +108,7 @@ pub struct Vfs {
     mounts: Vec<Mount>,
     index: HashMap<String, Loc>,
     keys: Result<KeyTable, String>,
+    edition: Edition,
 }
 
 /// One edition row from the table in Majesty2.exe (0x8c0c98): the launcher's
@@ -160,10 +161,15 @@ impl Vfs {
     /// chosen edition only. `X_patch.pak` is mounted right after `X.pak`, and
     /// a mounted folder also mounts the paks inside it. Later mounts win, as
     /// they must for the patch paks to take effect. See `docs/formats.md`.
+    /// The edition mounted (the game's current edition, 0x729b00).
+    pub fn edition(&self) -> Edition {
+        self.edition
+    }
+
     pub fn mount_install(install: &Path, edition: Edition) -> Result<Self, VfsError> {
         let install = Self::find_install(install)?;
         let keys = KeyTable::load(&install.join("Majesty2.exe")).map_err(|e| e.to_string());
-        let mut vfs = Vfs { install: install.clone(), mounts: Vec::new(), index: HashMap::new(), keys };
+        let mut vfs = Vfs { install: install.clone(), mounts: Vec::new(), index: HashMap::new(), keys, edition };
         let loc = "localization";
 
         // FileSystem::MountDefault

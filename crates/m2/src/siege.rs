@@ -28,7 +28,16 @@ pub enum Line {
     Snap { t: i64, u: Vec<(Value, String, f32, f32, f32, f32, i64)> },
     /// The port only: a hit (attacker, target, the target's health lost in
     /// that quant).
-    Hit { t: i64, an: String, tn: String, dmg: f32 },
+    Hit {
+        t: i64,
+        an: String,
+        tn: String,
+        dmg: f32,
+        #[serde(default)]
+        a: u32,
+        #[serde(default)]
+        g: u32,
+    },
     /// The port only: the synced generator [state, counter] each quant
     /// with a hit or a new entity.
     Rng { t: i64, rng: [u32; 2] },
@@ -55,6 +64,10 @@ pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
     let player = w.player;
     // `M2_SIEGE_PROBE=raw`: the units of that def every 2 s on stderr.
     let probe = std::env::var("M2_SIEGE_PROBE").ok();
+    // `M2_SIEGE_TOWN=file`: once a second every peasant, guard and taxer
+    // with its task and whether it is inside a building (compare with
+    // tools/oracle/record_town.js).
+    let mut town = std::env::var("M2_SIEGE_TOWN").ok().and_then(|f| std::fs::File::create(f).ok()).map(std::io::BufWriter::new);
     // `M2_SIEGE_KILL=raw@seconds`: kill every unit or building of that
     // def at that game time (an experiment, not a recording input).
     let kill = std::env::var("M2_SIEGE_KILL").ok().and_then(|s| s.split_once('@').map(|(r, t)| (r.to_owned(), t.parse::<f64>().unwrap_or(0.0) as i64 * 1000)));
@@ -99,7 +112,7 @@ pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
                 let (Some(a), Some(tg)) = (w.ents.get(&attacker), w.ents.get(&target)) else { continue };
                 let before = known.get(&target).map_or(tg.hp, |k| k.1);
                 let dmg = if hit_seen.insert(target) { (before - if tg.alive { tg.hp } else { 0.0 }).max(0.0) } else { 0.0 };
-                out.push(Line::Hit { t, an: a.def.name.clone(), tn: tg.def.name.clone(), dmg: r1(dmg) });
+                out.push(Line::Hit { t, an: a.def.name.clone(), tn: tg.def.name.clone(), dmg: r1(dmg), a: attacker as u32, g: target as u32 });
             }
         }
         let mut seen = Vec::new();
@@ -139,6 +152,15 @@ pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
         }
         if out.last().is_some_and(|l| matches!(l, Line::Hit { t: x, .. } | Line::New { t: x, .. } if *x == t)) {
             out.push(Line::Rng { t, rng: [w.rng.state, w.rng.counter] });
+        }
+        if let Some(f) = town.as_mut().filter(|_| t % 1000 == 0) {
+            use std::io::Write;
+            for e in w.ents.values().filter(|e| e.alive && matches!(e.def.name.as_str(), "peasant_male" | "peasant_female" | "guard_veteran" | "taxer")) {
+                let u = e.unit.as_ref();
+                let task = u.and_then(|u| u.task.as_ref()).map(|t| format!("{:?}", t.kind)).unwrap_or_default();
+                let fight = u.and_then(|u| u.task.as_ref()).is_some_and(|t| t.fight.is_some());
+                let _ = writeln!(f, "{}", json!({"ev": "q", "t": t, "e": e.id, "name": e.def.name, "pos": [r1(e.pos.x), r1(e.pos.y)], "task": task, "fight": fight, "in": e.inside.is_some(), "sm": u.and_then(|u| u.behaviour.as_ref()).is_some_and(|b| b.is_safety_mode), "safe": w.is_safe(e.id), "hp": r1(e.hp)}));
+            }
         }
         if let Some(raw) = probe.as_deref().filter(|_| t % 2000 == 0) {
             for e in w.ents.values().filter(|e| e.alive && e.def.name == raw) {
@@ -347,6 +369,51 @@ mod tests {
             if let (Some(gf), Some(pf)) = (gs.castle_fall, ps.castle_fall) {
                 assert!(pf as f64 >= gf as f64 * 0.6, "{mission}: castle fell at {pf} (game {gf})");
             }
+        }
+    }
+
+    /// The castle's fall time against every real-game recording of the
+    /// mission in `M2_SIEGE_RECORDINGS` (`*-single_0N-<pid>-siege.jsonl`).
+    /// A siege is chaotic (the game's own single_02 castle fell at 523, 833
+    /// and 1071 s: house sites, decoys and repairs differ run to run), so the
+    /// port's mean over twelve seeds is held to the game's mean.
+    #[test]
+    fn siege_castle_fall() {
+        let Some(dir) = std::env::var_os("M2_SIEGE_RECORDINGS") else {
+            eprintln!("M2_SIEGE_RECORDINGS not set: skipping");
+            return;
+        };
+        let Some(game) = m2_launch::default_install() else { return };
+        let vfs = Arc::new(Vfs::mount_install(&game, m2_vfs::Edition::Base).expect("mount"));
+        const CAP: i64 = 25 * 60_000;
+        for (mission, tag, tol) in [("single_missions/single_02", "-single_02-", 0.10), ("single_missions/single_03", "-single_03-", 0.15)] {
+            let mut g = Vec::new();
+            for f in std::fs::read_dir(&dir).expect("recordings").flatten() {
+                let n = f.file_name().to_string_lossy().into_owned();
+                if n.contains(tag) && n.ends_with("-siege.jsonl") {
+                    if let Some(t) = read(&f.path().to_string_lossy()).ok().and_then(|l| summary(&l).castle_fall) {
+                        g.push(t);
+                    }
+                }
+            }
+            if g.len() < 2 {
+                eprintln!("{mission}: {} game castle falls recorded: skipping", g.len());
+                continue;
+            }
+            let map = crate::game::map_dir(&vfs, mission).expect("map");
+            let p: Vec<i64> = std::thread::scope(|s| {
+                let hs: Vec<_> = (1..=12u32)
+                    .map(|seed| {
+                        let (vfs, map) = (vfs.clone(), map.clone());
+                        s.spawn(move || summary(&play(vfs, &map, seed, CAP).expect("play")).castle_fall.unwrap_or(CAP))
+                    })
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            let mean = |v: &[i64]| v.iter().sum::<i64>() as f64 / v.len() as f64;
+            let (gm, pm) = (mean(&g), mean(&p));
+            eprintln!("{mission}: castle falls game {g:?} mean {gm:.0}, port {p:?} mean {pm:.0}");
+            assert!((pm - gm).abs() <= gm * tol, "{mission}: port mean castle fall {pm:.0} ms vs the game's {gm:.0} ms");
         }
     }
 }

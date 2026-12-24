@@ -11,9 +11,11 @@
 //! land height, in the ground-decal layer, unlit and alpha blended (the
 //! def's `{Blend blend}` and full luminosity), its size the game's sprite
 //! rule (`DecalDef::quad`). The building marker is the
-//! `selection_building` mesh (material `{blend blend}`), scaled so its
-//! width is twice the def's radius [I: the port has no `selection_area`
-//! zones], its texture swapped for the relation's variant.
+//! `selection_building` mesh (material `{blend blend}`), scaled per axis to
+//! the model's `selection_area` zone, else its `build_area` (0x476800:
+//! scale = 2 * extent / the marker mesh's size, placed at the zone's
+//! centre in the building's frame; twice the def's radius when neither
+//! exists), its texture swapped for the relation's variant.
 
 use std::collections::HashMap;
 
@@ -114,15 +116,26 @@ impl Marker {
             m2_render::load(vfs, BUILDING_DIR, None, &opts).ok().filter(|s| !s.indices.is_empty())
         });
         let Some(scene) = scene.as_ref() else { return };
-        let width = (scene.max.x - scene.min.x).max(scene.max.y - scene.min.y).max(0.01);
-        let k = 2.0 * e.def.radius.max(1.0) / width;
-        let at = [e.pos.x, e.pos.y, e.z + 0.05];
+        let (sw, sh) = ((scene.max.x - scene.min.x).max(0.01), (scene.max.y - scene.min.y).max(0.01));
+        // The zone box in the building's frame (fwd, side) [I: the obb's
+        // axis is left out, as the shipped zones carry `{rotate}`].
+        let (cx, cy, kx, ky) = match e.def.select_area {
+            Some([cx, cy, ex, ey]) => (cx, cy, 2.0 * ex / sw, 2.0 * ey / sh),
+            None => {
+                let k = 2.0 * e.def.radius.max(1.0) / sw.max(sh);
+                (0.0, 0.0, k, k)
+            }
+        };
+        let (f, s) = ((e.fwd.x, e.fwd.y), (-e.fwd.y, e.fwd.x));
+        let at = [e.pos.x + cx * f.0 + cy * s.0, e.pos.y + cx * f.1 + cy * s.1, e.z + 0.05];
+        let k = (kx + ky) * 0.5;
         let (verts, idx, draws) = (scene.vertices.clone(), scene.indices.clone(), scene.draws.clone());
         let Some((tex, _)) = self.texture(vfs, r, &format!("{BUILDING_DIR}/select_building{v}.dds")) else { return };
         let base = d.vertices.len() as u32;
         let first = d.indices.len() as u32;
         for mut o in verts {
-            o.pos = [o.pos[0] * k + at[0], o.pos[1] * k + at[1], o.pos[2] * k + at[2]];
+            let (x, y) = (o.pos[0] * kx, o.pos[1] * ky);
+            o.pos = [at[0] + x * f.0 + y * s.0, at[1] + x * f.1 + y * s.1, o.pos[2] * k + at[2]];
             d.vertices.push(o);
         }
         d.indices.extend(idx.iter().map(|i| i + base));
@@ -160,5 +173,20 @@ mod tests {
             assert!(vfs.exists(&format!("{UNIT_DIR}/selection_unit{v}.dds")));
             assert!(vfs.exists(&format!("{BUILDING_DIR}/select_building{v}.dds")));
         }
+    }
+
+    /// The castle has no `selection_area`: its `build_area` box sizes the
+    /// marker; place_tradepost's own `selection_area` wins.
+    #[test]
+    fn install_select_area() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut defs = crate::world::defs::Defs::new(&vfs);
+        let castle = defs.get(&vfs, "castle").unwrap();
+        let [cx, cy, ex, ey] = castle.select_area.unwrap();
+        // build_area {center 2.2 1.5} {extent 12.5 13} at the def's scale 0.6.
+        assert!((cx - 1.32).abs() < 1e-3 && (cy - 0.9).abs() < 1e-3 && (ex - 7.5).abs() < 1e-3 && (ey - 7.8).abs() < 1e-3, "{:?}", castle.select_area);
+        let marker = defs.get(&vfs, "place_tradepost").unwrap();
+        let [_, _, ex, _] = marker.select_area.unwrap();
+        assert!((ex - 3.0 * 1.4).abs() < 0.01 || (ex - 3.0).abs() < 0.01, "{ex}");
     }
 }

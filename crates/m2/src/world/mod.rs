@@ -35,6 +35,7 @@ pub mod quest;
 pub mod save;
 pub mod script;
 pub mod spawn;
+pub mod unitup;
 #[cfg(test)]
 mod tests;
 
@@ -185,6 +186,14 @@ pub struct Ent {
     /// Building +0xc0, the health percent the last health update stored
     /// (`building::HpTracker`); NaN until the first building quant.
     pub hp_last: f32,
+    /// Building +0x2c, the brownie mood (Game::Utils::Brownie, ctor
+    /// 0x4c8f00: 80) and +0x40 its repair factor (1.0); docs/gameplay.md 6.9.
+    pub mood: f32,
+    pub mood_factor: f32,
+    /// A peasant's claimed repair target: PeasantExit 0x4e4cf0 adopts the
+    /// building it found as home, so the next RepairBuilding offer takes it
+    /// whatever its mood.
+    pub repair_claim: Option<Id>,
 }
 
 impl Ent {
@@ -250,6 +259,12 @@ pub enum Command {
     /// `index` of `building`'s production list (the hires, then the
     /// research) and refund what was paid for it.
     CancelProduction { building: Id, index: u8 },
+    /// UpgradeUnitActionUserAction (0x636c40): hero class upgrade
+    /// `upgrade` (a `unit_upgrade` commodity) for `hero` (`unitup`).
+    UpgradeUnit { hero: Id, upgrade: String },
+    /// ActivateBuildSpellAction / ActivateMTowerAction: buy the building's
+    /// temporary action (`unitup`).
+    TempAction { building: Id },
 }
 
 /// Little-endian reader of a command's bytes.
@@ -391,6 +406,15 @@ impl Command {
                 v.extend_from_slice(&building.to_le_bytes());
                 v.push(*index);
             }
+            Command::UpgradeUnit { hero, upgrade } => {
+                v.push(61);
+                v.extend_from_slice(&hero.to_le_bytes());
+                s(&mut v, upgrade);
+            }
+            Command::TempAction { building } => {
+                v.push(62);
+                v.extend_from_slice(&building.to_le_bytes());
+            }
         }
         v
     }
@@ -421,6 +445,8 @@ impl Command {
             47 => Command::DisbandParty { kingdom: r.u8()?, party: r.u32()? },
             48 => Command::SummonLord { hall: r.u32()?, mission: r.str()? },
             60 => Command::CancelProduction { building: r.u32()?, index: r.u8()? },
+            61 => Command::UpgradeUnit { hero: r.u32()?, upgrade: r.str()? },
+            62 => Command::TempAction { building: r.u32()? },
             _ => return None,
         };
         r.end(c)
@@ -538,6 +564,9 @@ pub struct World {
     /// World clipper (min x, min y, max x, max y).
     pub clip_world: [f32; 4],
     pub zones: HashMap<String, Zone>,
+    /// The upgrade level each map building was placed at: the static scene
+    /// draws that level (not saved: rebuilt from the map on a restore).
+    pub map_upgrade: HashMap<Id, i64>,
     pub shops: Shops,
     pub behaviour_set: Settings,
     pub task_set: m2_game::tasks::consts::Settings,
@@ -752,6 +781,7 @@ impl World {
         }
         let linked: std::collections::HashSet<i64> = all.links.iter().map(|l| l.child).collect();
         let mut ents = BTreeMap::new();
+        let mut map_upgrade = HashMap::new();
         let mut outlines = Vec::new();
         let mut owner_of: Vec<i64> = Vec::new();
         let mut max_id = 0i64;
@@ -832,9 +862,15 @@ impl World {
             ruined: None,
             tower: Default::default(),
             hp_last: f32::NAN,
+            mood: 80.0,
+            mood_factor: 1.0,
+            repair_claim: None,
             };
             if ent.is_unit() {
                 ent.unit = Some(Box::new(new_unit(&d, None)));
+            }
+            if ent.kind == Kind::Building {
+                map_upgrade.insert(id as Id, ent.upgrade.unwrap_or(0));
             }
             ents.insert(id as Id, ent);
         }
@@ -925,6 +961,7 @@ impl World {
             water,
             clip_world,
             zones,
+            map_upgrade,
             shops,
             behaviour_set: Settings::shipped(),
             task_set: m2_game::tasks::consts::Settings::shipped(),
@@ -1074,6 +1111,9 @@ impl World {
             ruined: None,
             tower: Default::default(),
             hp_last: f32::NAN,
+            mood: 80.0,
+            mood_factor: 1.0,
+            repair_claim: None,
         };
         let mut e = e;
         roll_spawn_stats(&mut e, &mut self.rng);
@@ -1136,6 +1176,12 @@ impl World {
             Command::SkipCinematic => self.skip_cinematic(),
             Command::CancelProduction { building, index } => {
                 self.cancel_production(*building, *index as usize);
+            }
+            Command::UpgradeUnit { hero, upgrade } => {
+                self.upgrade_unit(*hero, upgrade);
+            }
+            Command::TempAction { building } => {
+                self.buy_temp_action(*building);
             }
             c => self.hero_command(c),
         }
@@ -1471,6 +1517,7 @@ impl World {
         // Death notifies 0x4d / 0x50: a running CollectLoot or casting
         // ends, the hero leaves its party's slots.
         self.heroes_death(id);
+        ai::repair_death(self, id);
         let Some(e) = self.ents.get_mut(&id) else { return };
         e.alive = false;
         e.hp = 0.0;

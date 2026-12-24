@@ -43,6 +43,31 @@ pub struct Extra<'a> {
     pub sshot: Vec<u8>,
 }
 
+/// The parts of a building put up in play.
+struct Parts {
+    places: Vec<(String, String)>,
+    unlinked: Vec<String>,
+    stamp: Option<String>,
+    scale: f32,
+}
+
+/// Trade orders the mission layer wrote, for the state layer's
+/// `production_manager`.
+#[derive(Default)]
+struct Orders {
+    sellers: BTreeSet<Id>,
+    list: Vec<SellerOrder>,
+}
+
+struct SellerOrder {
+    seller: Id,
+    ty: &'static str,
+    name: String,
+    id: String,
+    started: bool,
+    payer: String,
+}
+
 /// The files and what could not be written.
 pub struct Written {
     pub files: OrigFiles,
@@ -71,6 +96,7 @@ pub fn template_of_map(w: &World) -> anyhow::Result<Template> {
         tracked: fresh.ents.keys().copied().collect(),
         threads: Vec::new(),
         at_load: Template::snapshot(&fresh),
+        autofog: fresh.script.autofog_closed.clone(),
     })
 }
 
@@ -158,8 +184,9 @@ impl World {
     pub fn to_original(&self, tpl: &Template, x: &Extra) -> Written {
         let mut notes = Vec::new();
         let map = self.write_map_layer(&tpl.texts[0]);
-        let (mission, removed) = self.write_mission_layer(tpl, &mut notes);
-        let state = self.write_state_layer(tpl, x, &mut notes);
+        let orders = std::cell::RefCell::new(Orders::default());
+        let (mission, removed) = self.write_mission_layer(tpl, &mut notes, &orders);
+        let state = self.write_state_layer(tpl, x, &mut notes, &orders.into_inner());
         let _ = removed;
         let fog = (0..self.kingdoms.list.len())
             .map(|k| {
@@ -182,7 +209,8 @@ impl World {
     fn write_map_layer(&self, src: &[u8]) -> Vec<u8> {
         let tree = Tree::parse(src);
         let mut ed = Edits::default();
-        let quant = format!("{{\"quant_control\"\r\n\t{{quant {}}}\r\n}}", self.clock.time_ms);
+        let speed = if (self.clock.speed - 1.0).abs() > 1e-6 { format!("\r\n\t{{speed {}}}", fmt_f(self.clock.speed as f64)) } else { String::new() };
+        let quant = format!("{{\"quant_control\"\r\n\t{{quant {}}}{speed}\r\n}}", self.clock.time_ms);
         match tree.nodes.iter().find(|n| n.head.eq_ignore_ascii_case("quant_control")) {
             Some(n) => ed.replace(n, quant),
             None => {
@@ -194,7 +222,7 @@ impl World {
         ed.apply(src)
     }
 
-    fn write_mission_layer(&self, tpl: &Template, notes: &mut Vec<String>) -> (Vec<u8>, BTreeSet<Id>) {
+    fn write_mission_layer(&self, tpl: &Template, notes: &mut Vec<String>, orders: &std::cell::RefCell<Orders>) -> (Vec<u8>, BTreeSet<Id>) {
         let src = &tpl.texts[1];
         let tree = Tree::parse(src);
         let mut ents: BTreeMap<Id, &Span> = BTreeMap::new();
@@ -223,8 +251,20 @@ impl World {
         // Removed in play: tracked, and gone or dead; then what hangs under them.
         let gone = |id: &Id| tpl.at_load.get(id).map_or(true, |b| b.alive) && self.ents.get(id).map_or(true, |e| !e.alive && e.kind == Kind::Unit);
         let mut removed: BTreeSet<Id> = tpl.tracked.iter().copied().filter(|id| ents.contains_key(id) && gone(id)).collect();
+        // A building's pieces name it (`buildingpiece {ownerbuilding id}`):
+        // the game stops loading at a piece whose building is missing
+        // ("Building piece ...: missing owner building!", BuildingPiece
+        // load 0x540880) [S: a save without a destroyed guild_hunter but
+        // with its pieces ends the game].
+        let pieces: Vec<(Id, Id)> = exts
+            .iter()
+            .filter_map(|(id, x)| x.child("buildingpiece").and_then(|b| b.child("ownerbuilding")).and_then(|o| o.int(0)).map(|o| (*id, o as Id)))
+            .collect();
         loop {
-            let more: Vec<Id> = links.iter().filter(|(c, p, _)| removed.contains(p) && !removed.contains(c)).map(|l| l.0).collect();
+            let mut more: Vec<Id> = links.iter().filter(|(c, p, _)| removed.contains(p) && !removed.contains(c)).map(|l| l.0).collect();
+            more.extend(pieces.iter().filter(|(c, o)| removed.contains(o) && !removed.contains(c)).map(|p| p.0));
+            more.sort_unstable();
+            more.dedup();
             if more.is_empty() {
                 break;
             }
@@ -301,6 +341,15 @@ impl World {
                         None if max.is_some() || cur.is_some() => ed.append_child(s, format!("\t{}\r\n", health_text(e.max_hp, e.hp))),
                         None => {}
                     }
+                    // A task the unit changed in play: left out, so the
+                    // game's behaviour picks one on its next update
+                    // (Store 0x4b5c20 writes `current_task` only when there
+                    // is one).
+                    if let Some(ct) = s.child("behaviour").and_then(|b| b.child("current_task")) {
+                        if base.is_some_and(|b| b.task != super::origsave::task_of(e)) {
+                            ed.remove(ct, src);
+                        }
+                    }
                     if e.is_unit() {
                         let lv = &e.fighter.level;
                         let lvl = (!base.is_some_and(|b| b.level == lv.level)).then(|| format!("{{currentlevel {}}}", lv.level));
@@ -323,7 +372,8 @@ impl World {
                         }
                     }
                     if let Some(x) = exts.get(&e.id) {
-                        self.patch_extenders(&mut ed, src, x, e, base);
+                        self.patch_extenders(&mut ed, src, x, e, base, &tpl.at_load);
+                        self.patch_seller(&mut ed, src, x, e, &mut orders.borrow_mut());
                     }
                 }
                 None => {
@@ -356,16 +406,43 @@ impl World {
         }
         let last_ent = tree.nodes.iter().filter(|n| n.head == "entity").map(|n| n.end + 1).max().unwrap_or(src.len());
         let last_ext = tree.nodes.iter().filter(|n| n.head == "extenders").map(|n| n.end + 1).max().unwrap_or(src.len());
-        let mut buildings = 0;
+        // Ids for the parts of new buildings: above every id in use.
+        let mut next = tree.nodes.iter().filter(|n| n.head == "entity").filter_map(|n| n.int(1)).max().unwrap_or(0).max(self.ents.keys().copied().max().unwrap_or(0) as i64) + 1;
+        let last_link = tree.nodes.iter().filter(|n| n.head == "link").map(|n| n.end + 1).max().unwrap_or(last_ent);
+        let mut no_parts = 0;
         for e in &added {
-            ed.insert(last_ent, format!("\r\n{}", self.entity_text(e)));
+            let parts = if e.kind == Kind::Building { self.building_parts(e) } else { None };
+            let mut root = self.entity_text(e);
+            if let Some(p) = &parts {
+                if !p.unlinked.is_empty() {
+                    let st: String = p.unlinked.iter().map(|d| format!("\t\t{{state {} {{unlinked}}}}\r\n", q(d))).collect();
+                    root.insert_str(root.len() - 1, &format!("\t{{\"placer\"\r\n{st}\t}}\r\n"));
+                }
+            }
+            ed.insert(last_ent, format!("\r\n{root}"));
             ed.insert(last_ext, format!("\r\n{}", self.extenders_text(e)));
-            if e.kind == Kind::Building {
-                buildings += 1;
+            match parts {
+                Some(p) => {
+                    let deg = e.fwd.y.atan2(e.fwd.x).to_degrees();
+                    if let Some(stamp) = &p.stamp {
+                        ed.insert(last_ent, format!("\r\n{{entity {} {}\r\n\t{{position {} {}}}\r\n\t{{xform zl {} scale {}}}\r\n}}", q(stamp), hex(next as Id), fmt_f(e.pos.x as f64), fmt_f(e.pos.y as f64), fmt_f(deg as f64), fmt_f(p.scale as f64)));
+                        next += 1;
+                    }
+                    for (dummy, name) in &p.places {
+                        ed.insert(last_ent, format!("\r\n{{entity {} {}\r\n}}", q(name), hex(next as Id)));
+                        ed.insert(last_link, format!("\r\n{{link {} {{{} {}}}}}", hex(next as Id), hex(e.id), q(dummy)));
+                        next += 1;
+                    }
+                }
+                None if e.kind == Kind::Building => no_parts += 1,
+                None => {}
             }
         }
-        if buildings > 0 {
-            notes.push(format!("{buildings} buildings put up in play are written as their root entity only (the game adds a prototype's parts itself [U])"));
+        if next > 0xffff {
+            notes.push("entity ids ran past 0xffff: the save is not valid".into());
+        }
+        if no_parts > 0 {
+            notes.push(format!("{no_parts} buildings put up in play have no part list in their .def: written as their root entity only"));
         }
 
         // Kingdoms, the day counter, quests.
@@ -408,7 +485,7 @@ impl World {
         (ed.apply(src), removed)
     }
 
-    fn patch_extenders(&self, ed: &mut Edits, src: &[u8], x: &Span, e: &super::Ent, base: Option<&super::origsave::AtLoad>) {
+    fn patch_extenders(&self, ed: &mut Edits, src: &[u8], x: &Span, e: &super::Ent, base: Option<&super::origsave::AtLoad>, at_load: &BTreeMap<Id, super::origsave::AtLoad>) {
         if let Some(u) = x.child("unit") {
             if let Some(t) = u.path(&["personalcashcard", "treasurekeeper"]) {
                 if let Some(txt) = money_text(src, t, e.gold) {
@@ -418,6 +495,32 @@ impl World {
             if let Some(h) = e.home {
                 if let Some(c) = u.child("owner_building") {
                     ed.replace(c, format!("{{owner_building {}}}", hex(h)));
+                }
+            }
+        }
+        // Spawner executors: the units and buildings each one keeps
+        // (Lair 0x68b7a0, City 0x68fac0), so the game does not spawn them
+        // again.
+        if let (Some(sx), Some(sp)) = (x.child("spawner_extender"), e.spawner.as_ref()) {
+            use m2_game::buildings::spawn::exec::Executor;
+            for c in sx.children.iter().filter(|c| c.head == "sp_executor" || c.head == "sp_global_executor") {
+                let list = if c.head == "sp_executor" { &sp.locals } else { &sp.globals };
+                let Some(name) = c.values.first().map(|v| v.trim_matches('"')) else { continue };
+                let Some(ex) = list.iter().flatten().find(|x| x.program() == name) else { continue };
+                let ids: Vec<Id> = match ex {
+                    Executor::Lair(l) => l.spawned.clone(),
+                    Executor::City(cx) => cx.spawned.clone(),
+                };
+                let ids: Vec<Id> = ids.into_iter().filter(|i| self.ents.get(i).map_or(true, |x| x.alive) || at_load.get(i).is_some_and(|b| !b.alive)).collect();
+                let Some(se) = c.child("spawned_entities") else { continue };
+                let old: Vec<Id> = se.child("smart_cont").map(|sc| sc.children.iter().filter(|e| e.head == "entity_id").filter_map(|e| e.int(0)).map(|v| v as Id).collect()).unwrap_or_default();
+                if old != ids {
+                    let body: String = ids.iter().enumerate().map(|(i, id)| if i == 0 { format!(" {{entity_id {}}}", hex(*id)) } else { format!("\r\n\t\t\t\t\t{{entity_id {}}}", hex(*id)) }).collect();
+                    let t = if ids.is_empty() { "{spawned_entities {smart_cont}\r\n\t\t\t}".to_string() } else { format!("{{spawned_entities {{smart_cont{body}\r\n\t\t\t\t}}\r\n\t\t\t}}") };
+                    ed.replace(se, t);
+                }
+                if let (Executor::Lair(l), Some(fe)) = (ex, c.child("first_execute")) {
+                    ed.replace(fe, format!("{{first_execute {}}}", l.first_execute as u8));
                 }
             }
         }
@@ -449,6 +552,45 @@ impl World {
 
     fn kingdom_name(&self, e: &super::Ent) -> Option<&str> {
         e.kingdom.and_then(|k| self.kingdoms.list.get(k)).map(|k| k.name.as_str())
+    }
+
+    /// A building's parts as its `.def` places them (`"structure" {place
+    /// DUMMY NAME}`, the placer extender), its ground stamp (`building
+    /// {stamp}`) and scale (`xform scale`). The last place of a built
+    /// building (the scaffold) is not there.
+    fn building_parts(&self, e: &super::Ent) -> Option<Parts> {
+        let path = self.defs.path(&e.def.name)?;
+        let doc = m2_sdl::parse(&self.vfs.read(path).ok()?).ok()?;
+        let root = doc.nodes().find(|n| n.name == "entity")?;
+        let find = |n: &str| root.children().find(|c| c.name.eq_ignore_ascii_case(n));
+        let st = find("structure")?;
+        let mut places: Vec<(String, String)> = st
+            .children()
+            .filter(|c| c.name == "place")
+            .filter_map(|c| Some((c.value(0)?.as_str()?.to_owned(), c.value(1)?.as_str()?.to_owned())))
+            .collect();
+        // Scaffolds of the levels built are taken away (placer `state
+        // DUMMY {unlinked}`); the parts of every level stay [S: a level-1
+        // warrior guild of the game: l0 and l1 scaffolds unlinked, 219
+        // parts linked].
+        let level = e.upgrade.unwrap_or(0);
+        let gone = |name: &str| -> bool {
+            if e.in_build || !name.contains("scaffold") {
+                return false;
+            }
+            let l = name.split('_').find_map(|p| p.strip_prefix('l').and_then(|n| n.parse::<i64>().ok())).unwrap_or(0);
+            l <= level
+        };
+        let unlinked: Vec<String> = places.iter().filter(|p| gone(&p.1)).map(|p| p.0.clone()).collect();
+        places.retain(|p| !gone(&p.1));
+        let stamp = find("building").and_then(|b| b.child("stamp")).and_then(|s| s.value(0)).and_then(|v| v.as_str()).map(str::to_owned);
+        let scale = find("xform")
+            .map(|x| {
+                let v: Vec<&m2_sdl::Value> = x.values().collect();
+                v.windows(2).find(|w| w[0].as_str() == Some("scale")).and_then(|w| w[1].as_f64()).unwrap_or(1.0) as f32
+            })
+            .unwrap_or(1.0);
+        Some(Parts { places, unlinked, stamp, scale })
     }
 
     fn entity_text(&self, e: &super::Ent) -> String {
@@ -485,7 +627,185 @@ impl World {
         s
     }
 
-    fn write_state_layer(&self, tpl: &Template, x: &Extra, notes: &mut Vec<String>) -> Vec<u8> {
+    /// The seller's trade orders as the world holds them: hero orders
+    /// (`hire`) and research (`magic.labs`), front first. A template order
+    /// the world still holds at the same place keeps its text with the new
+    /// `Progress`; others are dropped; new ones are written like the game's
+    /// (TradeOrder store 0x44b110, seller store 0x589600).
+    fn patch_seller(&self, ed: &mut Edits, src: &[u8], x: &Span, e: &super::Ent, out: &mut Orders) {
+        let Some(sel) = x.child("entity_seller") else { return };
+        out.sellers.insert(e.id);
+        let text = |s: &Span| String::from_utf8_lossy(&src[s.start..=s.end]).into_owned();
+        let tmpl: Vec<(&Span, String, String, Option<String>)> = sel
+            .children
+            .iter()
+            .filter(|c| c.head == "tradeorder" && matches!(c.values.get(1).map(|v| v.trim_matches('"')), Some("units" | "inventions")))
+            .map(|c| {
+                let v = |i: usize| c.values.get(i).map(|v| v.trim_matches('"').to_owned()).unwrap_or_default();
+                let id = c.child("Order id").and_then(|o| o.values.first()).map(|v| v.trim_matches('"').to_owned());
+                (c, v(0), v(1), id)
+            })
+            .collect();
+        let payer = tmpl.iter().find_map(|t| t.0.child("Payer ID").and_then(|p| p.values.first()).cloned()).unwrap_or_else(|| "1".into());
+        let mut index = sel.child("orderindex").and_then(|o| o.values.first()).and_then(|v| parse_int(v)).unwrap_or(0);
+        let prefix = tmpl
+            .iter()
+            .find_map(|t| t.3.as_ref().and_then(|id| id.rsplit_once('_').map(|p| p.0.to_owned())))
+            .unwrap_or_else(|| format!("{}_{}", e.def.name, e.def.name));
+        let want: Vec<(&str, &str, f32)> = e
+            .hire
+            .iter()
+            .map(|o| (o.name.as_str(), "units", o.progress))
+            .chain(self.magic.labs.get(&e.id).into_iter().flatten().map(|r| (r.invention.as_str(), "inventions", r.progress)))
+            .collect();
+        let mut used = vec![false; tmpl.len()];
+        let mut texts = Vec::new();
+        for (ty, _) in [("units", 0), ("inventions", 1)] {
+            let mut j = 0;
+            let of_ty: Vec<usize> = (0..tmpl.len()).filter(|&i| tmpl[i].2 == ty).collect();
+            for (k, (name, _, progress)) in want.iter().filter(|w| w.1 == ty).enumerate() {
+                let started = k == 0;
+                let (t, id) = match of_ty.get(j).filter(|&&i| tmpl[i].1.eq_ignore_ascii_case(name)) {
+                    Some(&i) => {
+                        j += 1;
+                        used[i] = true;
+                        let span = tmpl[i].0;
+                        let mut t = text(span);
+                        if let Some(p) = span.child("Progress") {
+                            let (a, b) = (p.start - span.start, p.end - span.start);
+                            t.replace_range(a..=b, &format!("{{Progress {}}}", fmt_f(*progress as f64)));
+                        }
+                        (t, tmpl[i].3.clone().unwrap_or_default())
+                    }
+                    None => {
+                        let id = format!("{prefix}_{index}");
+                        index += 1;
+                        let (cb, key) = if ty == "units" { ("RecruitHeroOrderCallback", "guild") } else { ("InventionOrderCallback", "owner") };
+                        let t = format!(
+                            "{{tradeorder {} {} 1\r\n\t\t\t{{\"callback dda serializing\"\r\n\t\t\t\t{{\"Callback name\" {cb} {}\r\n\t\t\t\t\t{{{{{key} {}}}\r\n\t\t\t\t\t}}\r\n\t\t\t\t}}\r\n\t\t\t}}\r\n\t\t\t{{Progress {}}}\r\n\t\t\t{{\"Payer ID\" {payer}}}\r\n\t\t\t{{\"Order id\" {id}}}\r\n\t\t\t{{\"Commodity type\" {ty}}}\r\n\t\t}}",
+                            q(name),
+                            q(ty),
+                            q(cb),
+                            hex(e.id),
+                            fmt_f(*progress as f64)
+                        );
+                        (t, id)
+                    }
+                };
+                texts.push(t);
+                out.list.push(SellerOrder { seller: e.id, ty, name: name.to_string(), id, started, payer: payer.clone() });
+            }
+        }
+        let changed = used.iter().any(|u| !u) || texts.len() != tmpl.len() || tmpl.iter().zip(&texts).any(|(t, n)| &text(t.0) != n);
+        if !changed {
+            return;
+        }
+        for t in &tmpl {
+            ed.remove(t.0, src);
+        }
+        if let Some(oi) = sel.child("orderindex") {
+            ed.replace(oi, format!("{{orderindex {index}}}"));
+            if !texts.is_empty() {
+                ed.insert(oi.end + 1, texts.iter().map(|t| format!("\r\n\t\t{t}")).collect::<String>());
+            }
+        }
+    }
+
+    /// A `{thread ...}` standing at command `pc` of the list a template
+    /// thread `t` runs, made from `t` (docs/saves.md §7.4b): every
+    /// suspending command wraps the ones before it, so the chain of eval
+    /// frames of a later command is a prefix of an earlier one's, cut after
+    /// its (S - k)-th five-valued frame; the frame count plus the leading
+    /// `data error` entries stays the same within a list [S: mission_start
+    /// at its 1st, 3rd and 4th suspending commands: 21 + 2, 16 + 7,
+    /// 11 + 12]. The deepest frame reads `N 0 1 0 state` (a box -1, a
+    /// `delay` the seconds waited, a `delay_days` the days counted) and the
+    /// data stack ends with the command's arguments.
+    fn thread_text(&self, t: &super::origsave::SavedThread, pc: usize, until: i64, days_since: i64) -> Option<String> {
+        use m2_game::mission::Cmd;
+        let cmds = self
+            .mission
+            .script
+            .triggers
+            .iter()
+            .find(|x| x.name == t.owner)
+            .map(|x| &x.actions)
+            .or_else(|| self.mission.script.quests.iter().find(|q| q.name == t.owner).map(|q| &q.on_victory))?;
+        let at: Vec<usize> = cmds.iter().enumerate().filter(|(_, c)| super::origsave::suspends(c)).map(|(i, _)| i).collect();
+        let (k, kt) = (at.iter().position(|&i| i == pc)?, at.iter().position(|&i| i == t.index)?);
+        let text = String::from_utf8_lossy(&t.text).into_owned();
+        let tree = Tree::parse(text.as_bytes());
+        let node = tree.nodes.first()?;
+        let evals: Vec<&Span> = node.children.iter().filter(|c| c.head == "eval").collect();
+        let errors = node.children.iter().filter(|c| c.head == "data" && c.values.first().map(String::as_str) == Some("error")).count();
+        let total = evals.len() + errors;
+        let want5 = at.len() - k;
+        let mut seen = 0;
+        let mut cut = evals.len();
+        for (i, e) in evals.iter().enumerate() {
+            if e.values.len() >= 5 {
+                seen += 1;
+                if seen == want5 {
+                    cut = i + 1;
+                    break;
+                }
+            }
+        }
+        if seen != want5 || (k == kt && cut != evals.len()) {
+            return None;
+        }
+        let now = self.now();
+        let (state, data) = match &cmds[pc] {
+            Cmd::Delay(d) => (fmt_f((*d as f64 - (until - now) as f64 / 1000.0).clamp(0.0, *d as f64)), vec![format!("{{data int {}}}", fmt_f(*d as f64))]),
+            Cmd::DelayDays(d) => {
+                let left = ((until - self.days.deadline) as f64 / (super::LONG_DAY as f64 * 1000.0)).round() as i64 + 1;
+                ((*d as i64 - left).max(0).to_string(), vec![format!("{{data int {}}}", d)])
+            }
+            Cmd::Action(a) => {
+                let s = |k: &str| a.props.str(k).unwrap_or_default();
+                let quote = |v: String| if v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !v.is_empty() { v } else { q(&v) };
+                ("-1".to_string(), [s("title"), s("message"), s("picture"), s("kingdom"), String::new()].into_iter().map(|v| format!("{{data string {}}}", quote(v))).collect())
+            }
+            _ => return None,
+        };
+        let mut out = String::from("{thread");
+        for c in node.children.iter().filter(|c| c.head == "params") {
+            out += &format!("\r\n\t\t\t{}", &text[c.start..=c.end]);
+        }
+        // The five-valued frames outside, outermost first, are the list's
+        // last suspending commands; a `delay_days` among them may count days
+        // already (0 in four saves, 2 in two later ones while the thread
+        // waited on a `delay`) [U: when it counts]: the template's value
+        // is kept.
+        let outer: Vec<usize> = at[k + 1..].iter().rev().copied().collect();
+        let mut o = 0;
+        for (i, e) in evals[..cut].iter().enumerate() {
+            if i + 1 == cut {
+                out += &format!("\r\n\t\t\t{{eval {} 0 1 0 {state}}}", e.values[0]);
+            } else if e.values.len() >= 5 {
+                let ci = outer.get(o).copied();
+                o += 1;
+                let v: i64 = e.values[4].parse().unwrap_or(0);
+                let v = match ci.map(|c| &cmds[c]) {
+                    Some(Cmd::DelayDays(_)) if days_since > 0 && false => v + days_since,
+                    _ => v,
+                };
+                out += &format!("\r\n\t\t\t{{eval {} {} {} {} {v}}}", e.values[0], e.values[1], e.values[2], e.values[3]);
+            } else {
+                out += &format!("\r\n\t\t\t{}", &text[e.start..=e.end]);
+            }
+        }
+        for _ in 0..total.saturating_sub(cut) {
+            out += "\r\n\t\t\t{data error}";
+        }
+        for d in data {
+            out += &format!("\r\n\t\t\t{d}");
+        }
+        out += "\r\n\t\t}";
+        Some(out)
+    }
+
+    fn write_state_layer(&self, tpl: &Template, x: &Extra, notes: &mut Vec<String>, orders: &Orders) -> Vec<u8> {
         let src = &tpl.texts[2];
         let tree = Tree::parse(src);
         let block = |h: &str| tree.nodes.iter().find(|n| n.head.eq_ignore_ascii_case(h));
@@ -528,6 +848,10 @@ impl World {
             };
             put(&mut ed, "camera_serializer", text);
         }
+        if self.script.autofog_closed != tpl.autofog || block("autofog_zones").is_none() {
+            let names: String = self.script.autofog_closed.iter().map(|n| format!(" {}", q(n))).collect();
+            put(&mut ed, "autofog_zones", format!("{{\"autofog_zones\"\r\n\t{{not_opened{names}}}\r\n}}"));
+        }
         if block("fog").is_none() {
             put(&mut ed, "fog", "{\"fog\"\r\n\t1\r\n}".into());
         }
@@ -561,14 +885,69 @@ impl World {
         }
         tr += "\r\n}";
         put(&mut ed, "helper/triggers", tr);
+        // ProductionManager: an order per trade order, the seller lists'
+        // order; the template's text is kept where its `trade_order` id
+        // still stands.
+        if let Some(pm) = block("production_manager") {
+            let old: Vec<&Span> = pm.children.iter().filter(|c| c.head == "order").collect();
+            let id_of = |c: &Span| c.child("trade_order").and_then(|t| t.values.first()).map(|v| v.trim_matches('"').to_owned());
+            let mut body = String::new();
+            for c in &old {
+                let seller = c.int(0).map(|v| v as Id);
+                if !seller.is_some_and(|s| orders.sellers.contains(&s)) {
+                    body += "\r\n\t";
+                    body += &String::from_utf8_lossy(&src[c.start..=c.end]);
+                }
+            }
+            let mut uid = 0u32;
+            for o in &orders.list {
+                body += "\r\n\t";
+                match old.iter().find(|c| id_of(c).as_deref() == Some(o.id.as_str())) {
+                    Some(c) => {
+                        let mut t = String::from_utf8_lossy(&src[c.start..=c.end]).into_owned();
+                        if let Some(st) = c.child("started") {
+                            t.replace_range(st.start - c.start..=st.end - c.start, &format!("{{started {}}}", o.started as u8));
+                        }
+                        body += &t;
+                    }
+                    None => {
+                        uid += 1;
+                        let kind = if o.ty == "units" { "recruit" } else { "invent" };
+                        body += &format!(
+                            "{{order {s} {{type {}}}\r\n\t\t{{started {}}}\r\n\t\t{{seller {s}}}\r\n\t\t{{commodity_type {}}}\r\n\t\t{{commodity_id {}}}\r\n\t\t{{purse {}}}\r\n\t\t{{trade_order {}}}\r\n\t\t{{uid \"{:08x}-6d32-6e61-7469-{:012x}\"}}\r\n\t}}",
+                            q(kind),
+                            o.started as u8,
+                            q(o.ty),
+                            q(&o.name),
+                            o.payer,
+                            q(&o.id),
+                            self.clock.time_ms as u32,
+                            (o.seller as u64) << 16 | uid as u64,
+                            s = hex(o.seller)
+                        );
+                    }
+                }
+            }
+            let new = format!("{{\"production_manager\"{body}\r\n}}");
+            if new.as_bytes() != &src[pm.start..=pm.end] {
+                ed.replace(pm, new);
+            }
+        } else if !orders.list.is_empty() {
+            notes.push("the template has no production_manager: the orders are in the seller lists only".into());
+        }
         // Threads: those that stand where a template thread stood.
         let mut th = String::new();
         let mut lost = Vec::new();
-        for (owner, pc, waiting, _) in self.mission.thread_positions() {
-            match tpl.threads.iter().find(|t| t.owner == owner && Some(t.index) == pc) {
-                Some(t) => {
+        for (owner, pc, waiting, until) in self.mission.thread_positions() {
+            let made = pc.and_then(|pc| {
+                // The template thread of the same list standing at or before
+                // this command: its frames, cut to this command's depth.
+                tpl.threads.iter().filter(|t| t.owner == owner && t.index <= pc).max_by_key(|t| t.index).and_then(|t| self.thread_text(t, pc, until, self.days.day as i64 - tpl.info.day))
+            });
+            match made {
+                Some(text) => {
                     th += if th.is_empty() { " " } else { "\r\n\t\t" };
-                    th += &String::from_utf8_lossy(&t.text);
+                    th += &text;
                 }
                 None => lost.push(format!("{owner}@{pc:?}{}", if waiting { " (box)" } else { "" })),
             }
@@ -636,9 +1015,23 @@ pub fn sshot_of(w: &World) -> Vec<u8> {
     write(&rgba)
 }
 
+/// The thumbnail from a rendered frame: the middle square, scaled to
+/// 256 x 256 (the game's grab of its screen, 0x613740).
+pub fn sshot_of_frame(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
+    use m2_origsave::sshot::{resize, write};
+    let side = w.min(h);
+    let (x0, y0) = ((w - side) / 2, (h - side) / 2);
+    let mut sq = Vec::with_capacity(side * side * 4);
+    for y in 0..side {
+        let r = ((y0 + y) * w + x0) * 4;
+        sq.extend_from_slice(&px[r..r + side * 4]);
+    }
+    write(&resize(side, side, &sq))
+}
+
 /// `m2 --headless [--map NAME | --orig-load DIR] --ticks N --orig-save OUT`:
 /// play a world without a screen and write it as an original save.
-pub fn headless(vfs: std::sync::Arc<m2_vfs::Vfs>, map: Option<&str>, load: Option<&std::path::Path>, ticks: u32, seed: u32, out: &std::path::Path) -> anyhow::Result<()> {
+pub fn headless(vfs: std::sync::Arc<m2_vfs::Vfs>, map: Option<&str>, load: Option<&std::path::Path>, ticks: u32, seed: u32, out: &std::path::Path, build: Option<&str>) -> anyhow::Result<()> {
     let key = crate::game::orig_key(&vfs)?;
     let water_of = |dir: &str| -> anyhow::Result<f32> {
         Ok(m2_render::load(&vfs, dir, None, &m2_render::LoadOptions { sky: false, real_reflection: false, fog: false, grass: false, ..Default::default() })?.water_altitude)
@@ -662,6 +1055,22 @@ pub fn headless(vfs: std::sync::Arc<m2_vfs::Vfs>, map: Option<&str>, load: Optio
     };
     if w.stats.kingdoms.len() < w.kingdoms.list.len() {
         w.stats.kingdoms.resize(w.kingdoms.list.len(), crate::stats::KingdomStats { days: 1, ..Default::default() });
+    }
+    // `--build RAW`: the player buys this building next to the castle
+    // first (a free spot on rings around it), so the save holds a building
+    // put up in play.
+    if let Some(raw) = build {
+        let castle = w.ents.values().find(|e| e.kingdom == w.player && e.has_class("castle")).map(|e| e.id);
+        if let Some(c) = castle {
+            let cpos = w.ents[&c].pos;
+            let spot = (3..40).flat_map(|ring| (0..16).map(move |k| (ring, k))).find_map(|(ring, k)| {
+                let a = k as f32 * std::f32::consts::TAU / 16.0;
+                let q = m2_sim::loco::V2::new(cpos.x + a.cos() * ring as f32 * 2.0, cpos.y + a.sin() * ring as f32 * 2.0);
+                w.can_place(raw, q).then_some(q)
+            });
+            let built = spot.and_then(|q| w.build(c, raw, q, m2_sim::loco::V2::new(1.0, 0.0)));
+            eprintln!("build {raw}: {built:?} at {spot:?}");
+        }
     }
     for _ in 0..ticks {
         w.quant(super::TICK_MS);
@@ -739,5 +1148,60 @@ mod tests {
             eprintln!("{dir}: {} lines equal, notes {:?}", a.len(), wr.notes);
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// `M2_THREAD_PAIR=A;B`: B is the game's own save of a game loaded from
+    /// A and played on. Every thread of B whose list has a thread in A at
+    /// or before it is made from A's and equals B's but for the deepest
+    /// frame's state.
+    /// `{eval N a b c v}` → `{eval N a b c}`.
+    fn regex_lite_outer(s: &str) -> String {
+        s.split("{eval ")
+            .enumerate()
+            .map(|(i, p)| {
+                if i == 0 {
+                    return p.to_owned();
+                }
+                let j = p.find('}').unwrap();
+                let v: Vec<&str> = p[..j].split(' ').collect();
+                format!("{{eval {}{}", v[..v.len().min(4)].join(" "), &p[j..])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn threads_made_from_an_earlier_position() {
+        let Ok(pair) = std::env::var("M2_THREAD_PAIR") else { return };
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let vfs = Arc::new(vfs);
+        let key = crate::game::orig_key(&vfs).unwrap();
+        let (a, b) = pair.split_once(';').unwrap();
+        let la = World::from_original(vfs.clone(), &m2_origsave::OrigSave::open(std::path::Path::new(a), &key).unwrap(), 0.0, 7).unwrap();
+        let lb = World::from_original(vfs.clone(), &m2_origsave::OrigSave::open(std::path::Path::new(b), &key).unwrap(), 0.0, 7).unwrap();
+        let strip = |s: &str| -> String {
+            // Drop the deepest frame's state and whitespace.
+            let s: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let i = s.rfind("{eval").unwrap();
+            let j = i + s[i..].find('}').unwrap();
+            let head: Vec<&str> = s[i..j].split(' ').take(5).collect();
+            format!("{}{}{}", &s[..i], head.join(" "), &s[j..])
+        };
+        let mut made = 0;
+        for tb in &lb.template.threads {
+            let Some(ta) = la.template.threads.iter().filter(|t| t.owner == tb.owner && t.index <= tb.index).max_by_key(|t| t.index) else { continue };
+            let text = la.world.thread_text(ta, tb.index, la.world.now() + 1000, lb.template.info.day - la.template.info.day).unwrap_or_else(|| panic!("{} {} from {}", tb.owner, tb.index, ta.index));
+            // Outer `delay_days` counters are [U]: compared without them.
+            let norm = |s: String| -> String { regex_lite_outer(&s) };
+            assert_eq!(norm(strip(&text).replace("\"", "")), norm(strip(&String::from_utf8_lossy(&tb.text)).replace("\"", "")), "{} {} from {}", tb.owner, tb.index, ta.index);
+            made += 1;
+        }
+        eprintln!("{made} threads made");
+        assert!(made > 0);
     }
 }

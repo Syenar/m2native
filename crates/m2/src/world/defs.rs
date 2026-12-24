@@ -50,6 +50,10 @@ pub struct DefData {
     pub generator: Option<TreasuresGenerator>,
     /// Obstacle outlines from the model's `zones` (model space).
     pub obstacles: Vec<Outline>,
+    /// The selection marker's box (0x476800): the model's `selection_area`
+    /// zone, else its `build_area` (`{obb2 {center x y} {extent w h}}`):
+    /// centre and half extents, model space scaled by the def's scale.
+    pub select_area: Option<[f32; 4]>,
     /// The def has an `actor` node (`eEntity::LoadLocal` -> `SetupActor`
     /// scene 0x10003580: entity +0xb4 bit 24, `IsActor`). Obstacles an
     /// actor raises during play carry the network's unit bit.
@@ -177,6 +181,18 @@ fn zone_obstacles(doc: &m2_sdl::Document) -> Vec<Outline> {
     out
 }
 
+/// An `{area "name" {obb2 {center x y} {extent w h} ...}}` zone of a model.
+fn zone_area(doc: &m2_sdl::Document, name: &str) -> Option<[f32; 4]> {
+    doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("zones")).flat_map(|z| z.children()).find_map(|a| {
+        if !a.name.eq_ignore_ascii_case("area") || !a.value(0).and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case(name)) {
+            return None;
+        }
+        let b = a.child("obb2")?;
+        let (c, e) = (b.child("center").map(floats)?, b.child("extent").map(floats)?);
+        (c.len() >= 2 && e.len() >= 2).then(|| [c[0], c[1], e[0], e[1]])
+    })
+}
+
 /// The first node named `name` at any depth, in file order.
 fn find_node<'a>(nodes: &'a [Node], name: &str) -> Option<&'a Node> {
     for n in nodes {
@@ -214,6 +230,11 @@ impl Defs {
         }
     }
 
+    /// The `.def` file of an entity type.
+    pub fn path(&self, name: &str) -> Option<&str> {
+        self.index.path(&name.to_ascii_lowercase())
+    }
+
     pub fn get(&mut self, vfs: &Vfs, name: &str) -> Option<Rc<DefData>> {
         let key = name.to_ascii_lowercase();
         if let Some(d) = self.cache.get(&key) {
@@ -246,6 +267,7 @@ impl Defs {
             None => (Vec::new(), None),
         };
         let radius = obstacles.iter().flat_map(|o| o.verts.iter()).map(|v| (v.x * v.x + v.y * v.y).sqrt()).fold(0.0f32, f32::max);
+        let select_area = mdl.as_ref().and_then(|doc| zone_area(doc, "selection_area").or_else(|| zone_area(doc, "build_area"))).map(|a| a.map(|v| v * scale));
         let spawner = def.component("spawner_extender").map(|n| {
             let s = |k: &str| n.child(k).and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("").to_owned();
             (s("spawn_progs"), s("global_spawn_progs"))
@@ -304,6 +326,7 @@ impl Defs {
             spawner,
             generator,
             obstacles,
+            select_area,
             door,
             radius,
             scale,

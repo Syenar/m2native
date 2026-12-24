@@ -388,7 +388,9 @@ impl Game {
 
     /// Write this game as a save of the original game into `dir` (a new,
     /// empty folder; docs/saves.md §7.8). Returns what could not be written.
-    pub fn save_orig(&self, dir: &std::path::Path, name: &str, method: i64) -> Result<Vec<String>> {
+    /// A rendered frame (RGBA rows) becomes the thumbnail, as the game grabs
+    /// its screen (0x613740); without one the minimap picture is used.
+    pub fn save_orig(&self, dir: &std::path::Path, name: &str, method: i64, frame: Option<(usize, usize, &[u8])>) -> Result<Vec<String>> {
         let key = orig_key(&self.vfs)?;
         let tpl = match &self.orig_template {
             Some(t) => t.clone(),
@@ -400,7 +402,10 @@ impl Game {
             systime: crate::saves::now(),
             camera: Some([self.cam.cam.target.x, self.cam.cam.target.y, self.cam.cam.distance, self.cam.cam.yaw]),
             stats: &self.world.stats.kingdoms,
-            sshot: crate::world::origwrite::sshot_of(&self.world),
+            sshot: match frame {
+                Some((w, h, px)) => crate::world::origwrite::sshot_of_frame(w, h, px),
+                None => crate::world::origwrite::sshot_of(&self.world),
+            },
         };
         let w = self.world.to_original(&tpl, &x);
         m2_origsave::write_save(dir, &key, &w.files)?;
@@ -696,7 +701,12 @@ impl Game {
         let seen = fog.map(player).map(|m| m.count());
         // Ruins and damaged map buildings leave the static scene (their
         // pieces are drawn with the units); the hash notices a change.
-        let gone = self.world.ents.iter().filter(|(_, e)| !e.spawned && (e.ruined.is_some() || damaged_static(e))).fold(0usize, |h, (id, e)| h.wrapping_mul(31).wrapping_add(*id as usize + 1).wrapping_mul(31).wrapping_add(health_step(e)));
+        let gone = self
+            .world
+            .ents
+            .iter()
+            .filter(|(_, e)| !e.spawned && (e.ruined.is_some() || damaged_static(e) || self.world.upgraded_map_building(e)))
+            .fold(0usize, |h, (id, e)| h.wrapping_mul(31).wrapping_add(*id as usize + 1).wrapping_mul(31).wrapping_add(health_step(e)).wrapping_mul(31).wrapping_add(e.upgrade.unwrap_or(0) as usize));
         if seen != self.fog_seen || gone != self.ruins_hidden {
             self.fog_seen = seen;
             self.ruins_hidden = gone;
@@ -903,7 +913,8 @@ impl Game {
                 best = Some((d, f.id));
             }
         }
-        best.map(|b| b.1)
+        // Nothing there: a mission's building site under the cursor.
+        best.map(|b| b.1).or_else(|| self.ground_at(x, y, w, h).and_then(|p| self.world.site_at(p)))
     }
 
     /// This frame's health bars (SceneBars 0x5ab3e0, see `bars`).
@@ -1052,6 +1063,11 @@ pub fn hide_ruins(scene: &Scene, world: &crate::world::World, hidden: &mut [bool
     for (id, draws) in &scene.entity_draws {
         let wid = *id as crate::world::Id;
         let ruined = world.ents.get(&wid).is_some_and(|e| !e.spawned && e.ruined.is_some());
+        // An upgraded map building is drawn with the units, at its level.
+        let upgraded = || {
+            let owner = scene.piece_owner.get(id).map_or(wid, |o| *o as crate::world::Id);
+            world.ents.get(&owner).is_some_and(|e| world.upgraded_map_building(e))
+        };
         // A piece of a map building: at full health as loaded, damaged as
         // its health step shows it.
         let broken = || {
@@ -1061,7 +1077,7 @@ pub fn hide_ruins(scene: &Scene, world: &crate::world::World, hidden: &mut [bool
                 None => Some(scene.damage_pieces.contains(id)),
             }
         };
-        if ruined || broken().unwrap_or(false) {
+        if ruined || upgraded() || broken().unwrap_or(false) {
             for h in &mut hidden[draws.clone()] {
                 *h = true;
             }
