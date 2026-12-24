@@ -182,7 +182,7 @@ marked [R] below).
 | Keyboard focus, tab order, hot keys, WASD camera | partial | hot keys as the game's fixed set (hud.md "Hot keys"); MENU_INGAME's first button focused as in the game [R]; the game has no Tab navigation (`tabOrder` +0x176c is only loaded and saved, 0x7815b0/0x781c80) [O]; the general focus rules are not traced | S |
 | Panel dragging, UI effects and fades | partial | dragging done as the GUI manager's (0x7942d0, 0x7c04e0; PanelDragAction's execute 0x5b3890 is empty) [O] (ui.md "Dragging"); screen fades are cinema.rs's ScreenFader; GUI component effects (StartEffect vt+0x60) have no caller found by REA [O] | S |
 | Runtime texts (counters, names, hint text), localized unit names (LocalizeUnitName) | partial | ui.md; `<green>`/`<red>` dropped as the game's text engine does (0x7da1a0) [O, by reading] | S |
-| Cursors (GUICursor, programmable cursor, magnet cursor) | done-unverified | the game's bitmap cursor done; magnet cursor done (magnet.rs: box 0x574bb0, tests 0x576a80/0x577cd0/0x577000, filter 0x43add0, order 0x43ad00, sites 0x43af20) [O]; building pieces not sent on to their building (0x5753f0); not compared with a recording (hud.md) | – |
+| Cursors (GUICursor, programmable cursor, magnet cursor) | done-unverified | the game's bitmap cursor done; magnet cursor done (magnet.rs: box 0x574bb0, tests 0x576a80/0x577cd0/0x577000, filter 0x43add0, order 0x43ad00, sites 0x43af20) [O]; pieces' volumes not tested (the game sends a piece on to its building, 0x5753f0); not compared with a recording (hud.md) | – |
 | Game-speed switcher and pause widgets | done-unverified | +/− and Space (GameSpeedSwitcher exe@0x6247e0) | – |
 | In-game chat | done-unverified | chat.rs (IngameChatPanel exe@0x5c0b80); hud.md "Multiplayer in the game" | – |
 | Micropayment shop (`shop_*` layouts): the 1C online shop, a dead service | missing (deliberate) | exe@0x5fa0b0 | – |
@@ -329,8 +329,8 @@ not applicable (old → new: 45 → 46, 86 → 86, 31 → 31, 8 → 8, 4 → 4).
    ShooterAbility is dead code in the exe). **Plan:** diff a whole siege run unit by unit for the deaths;
    finish the level-load draws (missions.md §8.2). **Effort:** L.
 2. **Magnet cursor.** Done as the game's hover pick (0x575c80); building
-   pieces are not sent on to their building (0x5753f0) and the pick is not
-   compared with a recording. **Effort:** S.
+   pieces' volumes are not tested and the pick is not compared with a
+   recording. **Effort:** S.
 3. **Commodity filters.** The version and enabled-flag filter (0x4cf230)
    works; the table 0x484ae0 is the micropayment content list (ice mage and
    death knight guilds) whose bought state must be read in the running

@@ -289,9 +289,10 @@ Not done: the graveyard's 3-D portrait, the lords' descriptions page.
   0x43bd30/0x43bd70/0x43bdb0, no reader) [O]. A building site (class
   0x40, 0x575610 -> 0x43d010) is taken when nothing else is, and not when
   a building stands in its circle (0x43af20: `sqrt(dx² + dy² + z²) <
-  radius`) [O]. Not done: building pieces are not sent on to their
-  building (0x5753f0) and the selection extender filters (0x464000) are
-  not traced.
+  radius`) [O]. The game sends a building piece on to its building
+  (0x5753f0); the port has no piece entities, but tests only the
+  building's own model volumes, not its pieces' [I]. The selection
+  extender filters (0x464000) are not traced.
 * Dimming under message boxes is GAME_MSG's own root (BG_WHITE in
   TRANS50DARK 0x80000000): background luminance 0.498 of the undimmed
   frame, the real game 0.50 [R visual-compare round 3]. Menus dim by their
