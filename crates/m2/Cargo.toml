@@ -37,5 +37,7 @@ winit = "0.30"
 glam = { version = "0.30", features = ["bytemuck"] }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
+# The edit boxes paste the clipboard's text (Ctrl+V / Shift+Insert, 0x7cf0f0).
+arboard = { version = "3.7", default-features = false }
 
 [dev-dependencies]

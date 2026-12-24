@@ -161,4 +161,69 @@ fn an_overflowing_scroll_text_shows_and_drives_its_bar() {
     assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Move { x, y: y + 2000 }));
     assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Up { x, y: y + 2000, button: MouseButton::Left }));
     assert_eq!(win.component(&path).unwrap().props.int("current_slider_pos"), g.size);
+    // The dec button: one step on the press, size x step_size / 100 more
+    // on the click; the highlight texture under the mouse.
+    let (x, y) = (g.dec.x + g.dec.w / 2, g.dec.y + g.dec.h / 2);
+    assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Down { x, y, button: MouseButton::Left }));
+    let after_press = g.step_from(g.size, -1);
+    assert_eq!(win.component(&path).unwrap().props.int("current_slider_pos"), after_press);
+    assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Up { x, y, button: MouseButton::Left }));
+    let after_click = (after_press - g.size * g.step / 100).max(0);
+    assert_eq!(win.component(&path).unwrap().props.int("current_slider_pos"), after_click);
+    assert_eq!(g.highlight[0], "M2_SCROLL_V_BUTTON_TOP_P");
+    assert_eq!(win.input.mouse, Some((x, y)));
+}
+
+/// A SYSTEM_SCROLL list with more rows than room shows its ScrollBar
+/// beside it (0x7a70c0, 0x7a4e20, 0x7a45c0) and the bar moves the rows
+/// (0x7a9320); unselected rows take `color_not_selected` (0x7a82d0).
+#[test]
+fn an_overflowing_system_scroll_list_shows_and_drives_its_bar() {
+    let Some(g) = game() else { return };
+    let vfs = Vfs::mount_install(&g, Edition::Base).unwrap();
+    let mut gui = Gui::load(&vfs).unwrap();
+    let mut names: Vec<_> = gui.skin.windows.keys().cloned().collect();
+    names.sort();
+    let mut win = names
+        .iter()
+        .find_map(|n| gui.window(&vfs, n).ok().filter(|w| w.root.find("LIST_Resolution").is_some()))
+        .expect("a window with LIST_Resolution");
+    let items: Vec<m2_ui::ListItem> = (0..30).map(|i| m2_ui::ListItem::vars(vec![("item_text".into(), m2_ui::Value::Str(format!("mode {i}")))])).collect();
+    assert!(win.fill_list(&gui, &vfs, "LIST_Resolution", &items, Some(0), None));
+    win.layout(1024, 768);
+    let c = win.root.find("LIST_Resolution").unwrap().clone();
+    let rows = c.props.int("size_rows") as usize;
+    let b = gui.list_bar(&vfs, &c).expect("bar shown");
+    assert_eq!(b.bar.x, c.client.x + c.props.int("width") + c.props.int("buttons_border"));
+    assert_eq!((b.bar.y, b.bar.h), (c.client.y, c.client.h));
+    assert_eq!(b.size, 30 - c.props.int("size_columns").max(1) * rows as i32);
+    assert_eq!(b.step, c.props.int("scroll_speed"));
+    assert_eq!(b.textures[3], "M2_SCROLL_V_SLIDER");
+    assert!(c.find("item0").unwrap().visible() && !c.find(&format!("item{rows}")).unwrap().visible());
+    assert_eq!(c.find("item1").unwrap().props.str("color"), "0xFFC0C0C0");
+    // The inc button: a step on the press, size x step / 100 more on the click.
+    let (x, y) = (b.inc.x + b.inc.w / 2, b.inc.y + b.inc.h / 2);
+    assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Down { x, y, button: MouseButton::Left }));
+    assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Up { x, y, button: MouseButton::Left }));
+    let pos = (b.step_from(0, 1) + b.size * b.step / 100).min(b.size);
+    assert_eq!(win.list_scroll("LIST_Resolution"), (pos as usize).min(30 - rows));
+    let first = win.list_scroll("LIST_Resolution");
+    let l = win.root.find("LIST_Resolution").unwrap();
+    assert!(!l.find("item0").unwrap().visible());
+    let top = l.find(&format!("item{first}")).unwrap();
+    assert!(top.visible() && top.props.int("top") == 0);
+    // A refill keeps the position.
+    assert!(win.fill_list(&gui, &vfs, "LIST_Resolution", &items, Some(0), None));
+    assert_eq!(win.list_scroll("LIST_Resolution"), first);
+    // `autoscroll`: a new selection out of view scrolls it to the second
+    // of the five rows (0x7a9710: sel + 1 − rows / 2 steps).
+    assert!(win.fill_list(&gui, &vfs, "LIST_Resolution", &items, Some(20), None));
+    assert_eq!(win.list_scroll("LIST_Resolution"), 20 + 1 - rows / 2);
+    // The wheel over the list moves its bar a step per notch.
+    win.layout(1024, 768);
+    win.input.hover = win.path_of("LIST_Resolution");
+    assert!(gui.wheel_scroll_hovered(&vfs, &mut win, 1));
+    let c = win.root.find("LIST_Resolution").unwrap().clone();
+    let b = gui.list_bar(&vfs, &c).unwrap();
+    assert_eq!(win.list_scroll("LIST_Resolution") as i32, b.step_from(20 + 1 - rows as i32 / 2, -1));
 }

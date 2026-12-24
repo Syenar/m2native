@@ -320,14 +320,95 @@ boxes is the same rule.
 `ControlsList` rows are built from templates (`list.rs`):
 `Window::fill_list` instances `s_template_name` once per item as children
 `item0`, `item1` … stacked at the template height plus `i_item_border`,
-from the scroll row, and puts `s_template_selected` under (or over, per
-`s_template_place`) the selected row; the list clips its rows. A template is
+in the game's columns (below), and puts `s_template_selected` under (or
+over, per `s_template_place`) the selected row. A template is
 looked up in `templates.xml`, then as a window layout of that name (the
 mission rows `TMP_LIST_MISSION` and `TMP_SELECT_MISSION` ship as layouts).
 `ListItem` sets captions of named children of a row (`mission_name`).
 `Window::list_item_at` maps a click to a row. The m2 program fills
 `LIST_mission`, `list_save`, `list_load` and `list_campaign` this way
 (docs/saves.md).
+
+**GUI::ControlsList** (0x7ab950, properties 0x79dbe0) [O exe
+decompile-all; vftables via REA read_bytes]. `panel_orientation` picks an
+orientation strategy: `VERTICAL` (0x8cd6b0), `HORIZONTAL` (0x8cd684) or
+`SYSTEM_SCROLL` (0x8cd6dc), anything else `VERTICAL` (0x7aad30).
+- *Scroll buttons.* VERTICAL and HORIZONTAL lists make the Buttons
+  `scroll_button_prev` / `scroll_button_next` (`button_prev_texture`,
+  `_down_`, `_disabled_`, `_highlight_`; actions ActionScrollToPrevItem /
+  ActionScrollToNextItem, the wheel ActionMouseScrollItems; 0x79f0d0),
+  centred across the list's ends (0x7a3fb0). 0x7a25a0 shows them when
+  `show_scroll_buttons` is set and the lines are more than `size_rows`
+  (`size_columns` for HORIZONTAL), else hides them. Only `LIST_magic` has
+  textures for them, and its 13 columns hold every spell. [gap] not made.
+- *Scroll bar.* A SYSTEM_SCROLL list makes a ScrollBar `scroll_bar`
+  (0x7a70c0) from its `sb_button_inc/dec_texture`, their
+  `_highlight_texture`s, `sb_scroll_line_texture` and `sb_slider_texture`.
+  0x7a4e20 puts it beside the list: top 0, left = `width` +
+  `buttons_border`, the list's height. 0x7a45c0 gives it `size` = items −
+  `size_columns` × `size_rows`, `step_size` and `wheel_size` =
+  `scroll_speed`, and `page_size` = `size_rows`. It shows under the same
+  rule as the buttons. When its position changes, 0x7a9320 steps the rows
+  from the top that many lines (0x7a8c60); a step stops once the lines
+  left fit. Port: `Gui::list_bar`, drawn after the rows and driven by
+  `Gui::scroll_bar_input` like a ScrollText's bar (press, click, track,
+  slider drag); such a list keeps all its rows, the ones out of view
+  hidden (`Window::place_list`), and `fill_list(…, None)` keeps the
+  position. The HUD, the dialogs (save, load, missions, options) and the
+  multiplayer menu route the mouse to it. A step is a line: a row of
+  `size_columns` items (the bar's size counts items, its steps lines).
+  The wheel over such a list (`Gui::wheel_scroll_hovered`, as over a
+  ScrollText) moves the bar one step of max(`scroll_speed`, size ×
+  `scroll_speed` / 100) per notch in the HUD, the dialogs, the options
+  and the multiplayer menu [I that the wheel over the rows reaches the
+  bar]; elsewhere in the dialogs the wheel keeps its row per notch.
+- *Rows and selection.* An unnamed row is `item` + a counter (0x7a9c40).
+  Each row gets its own selection template, made after it or, with
+  `template_place` `BOTTOM`, moved under it (0x77b900), and shown while
+  the row is selected (0x7a82d0); the port makes one for the selected row.
+  0x7a82d0 also ANDs every row's `color` and `font_color`, and those of
+  everything in it, with `color_selected` (when selected) or
+  `color_not_selected` (0x7a31c0, 0x7a62a0, which keeps the first
+  colours). Nine lists (the graveyard, flag heroes, lord choice,
+  resolutions, quests and the multiplayer lists) have `GUI_ITEM_NO_SELECT`
+  (0xFFC0C0C0), so their other rows are dimmed; the rest are white.
+  `selection_strategy` (NO_SELECTION, CHECKBOX, RADIOGROUP, RADIO_OFF)
+  picks how a click selects; the port's callers keep the selection.
+- *Columns.* Items live in a vector of columns (+0x1958). AddItem
+  (0x7ac7a0) appends to the last column and calls for a new deal
+  (vt+0x88 = 0x7ac320): every item, in the order of the number after
+  `item` (0x7ab3d0 with SortItemsByName 0x640280), is dealt round
+  `size_columns` columns for VERTICAL and SYSTEM_SCROLL (item k in
+  column k mod columns, so the list reads in rows and scrolls by rows),
+  or into columns of `size_rows` for HORIZONTAL (scrolled by columns).
+  The placement (vt+0x84 = 0x7a27a0) shows the columns from +0x1a30 and
+  the rows from +0x1a34, `size_columns` × `size_rows` of them, at the
+  template's size plus `item_border`, and sizes the list to them; so a
+  layout rectangle too small for its rows does not cut them (three
+  inventory lists show two rows in 100 pixels). Port: `ListGeometry`;
+  [I] the list keeps its layout rectangle.
+- *Steps.* ActionScrollToNextItem / PrevItem (0x7a93e0 → 0x7a8c60,
+  0x7a93b0 → 0x7a8980) take a line on or back, swapped when `inversed`.
+  The iterator (0x7a2440) is CYCLIC only for a list of fewer than two
+  columns (vftable 0x8cd7dc: 0x7a6e50 moves the first item to the end,
+  0x7a6f80 the last to the front), else normal (0x8cd7c8: 0x79eea0,
+  0x79ef50, stopping at the ends). `inversed` puts row r at `size_rows`
+  − 1 − r − first row (0x7a27a0); no shipped list sets it. Port:
+  `Window::list_step`.
+- *autoscroll.* When the program selects a new row that is hidden
+  (0x7aa210), 0x7a9710 scrolls a list of one row or one column from the
+  top by selected + 1 − lines / 2 steps. Port: `fill_list(…, None)` with
+  a new selection [I that the port's callers select as the program].
+- *autosize* (0x7ad190): the list takes its parent's height (width for
+  HORIZONTAL) and (parent + border) / (item + border) − 1 rows (columns),
+  at least one [I: +0x58 is the parent]; the shipped lists come out at
+  their layout counts.
+- *program_selection_only*: a click does not set a row's selected flags
+  (0x7a9220 sets them for kind 3, the program, or when the property is
+  off; 0x7a2350). Only LIST_event_log and LIST_chat_log set it, and the
+  port selects nothing on them.
+- [gap] the prev/next buttons and their wheel (ActionMouseScrollItems on
+  event 0x13 of those buttons) are not made.
 
 ## Dynamic menus: the action panel
 
@@ -451,7 +532,20 @@ property). Lists lay rows in a grid of `i_size_columns` × `i_size_rows`
 gap after each row but the last. `ProgressBar` draws `texture_bar` tinted
 by `bar_color` over `value`% of the client less `bar_hspace`/`bar_vspace`,
 then `texture_frame` (0x7e90a0, 0x7ea150). `OptionsSlider` and `Counter`
-are drawn and stepped by `controls.rs`. `hint.rs` finds the tool tip under
+are drawn and stepped by `controls.rs`. Both act on a click, a press and a
+release on the same part. The Counter (0x7b4390) builds a value `label`
+and the Buttons `but_dec` / `but_inc`, whose textures are
+`cn_button_*_texture` and highlight textures `cn_button_*_texture_highlight`;
+a CounterSubscriber (vftable 0x8ce234) on each calls 0x7b4270 / 0x7b3f50,
+one value down or up, wrapping at an end when `cycled` and else staying
+there; a click on the label does nothing. The slider (0x7e6b00) has
+MouseClickSubscribers on its buttons and track (0x7e6540 → 0x7e5600: the
+option nearest the click's x, halfway going to the upper) and a
+DragSubscriber on its truck (0x7e88f0 → 0x7e51a0, 0x7e4e20); its buttons
+take `sb_button_*_highlight_texture` under the mouse (0x7e3cc0) [O]. [I]
+the subscriber slot that is the click; [gap] the truck is not drawn
+following a drag (the release snaps as a track click), and the
+`sb_button_*_disabled_texture` are not shown. `hint.rs` finds the tool tip under
 the cursor and places it as HintWindow 0x7edbe0 does. See docs/hud.md.
 
 **Edit boxes.** `Edit` (GUI::Edit, vftable 0x8cfe44; properties
@@ -464,7 +558,10 @@ and at it, Ctrl+V and Shift+Insert paste the clipboard. A typed character
 its own is at most `max_text_length` (default 32000), so nothing is cut to
 fit; the text goes to the `text` property after each key. `UPPER_CASE`
 and `lower_case` change only the shown text, and a `password_mode` box
-skips them. The shipped boxes: the chat `new_message_text` 140, the save
+skips them and shows a `*` for every character: the box's draw (0x7cd2f0)
+hands the flag to the text draw 0x7e2210, which then takes glyph `*`
+whatever the character, and the widths (0x7e1ae0) count n × (width of `*`
++ kerning) [O]; the multiplayer password `server_pwd_text2` sets it. The shipped boxes: the chat `new_message_text` 140, the save
 name `new_save_name` 64, `new_load_name` 32, the multiplayer game's name
 `server_name_text` and password `server_pwd_text2` 16. Port:
 `m2_ui::edit` (`EditLine`, `type_at_end`, `max_text_length`, `shown`);
@@ -485,10 +582,26 @@ the multiplayer boxes (Tab between the popup's two selects the next);
 Left, Right, Home, End and Delete reach them; `Gui` draws the selection
 and caret of an `Edit` from the port's `caret` / `select_all` props.
 [I] the caret's colour (`font_color`); the blink runs on the interface
-clock and is steady in shots, and a key does not restart it. [gap] no
-horizontal scroll of a long text (+0x18e4, 0x7ccae0), no clipboard, and
-what a password box shows (the port shows stars); the save window's box
-is typed into without a click (no 0x793d00 call names it).
+clock and is steady in shots, and a key does not restart it.
+Clipboard: only pasting (CF_TEXT through OpenClipboard / GetClipboardData
+on Ctrl+V or Shift+Insert); no copy or cut. A typed or pasted text loses
+its characters below 0x20 and `#` (remove_if with the predicate at
+0x7ccb00: `al < 0x20 || al == 0x23`) and goes in whole or not at all.
+Sideways scroll: the box shows the text from a first character (+0x18e4)
+as far as it fits (+0x18c8, 0x7cded0), or all of it from 0 when its width
+is less than the box's (0x7cdda0). Home shows from 0, End the longest
+tail that fits (0x7ce0a0); Left, Backspace and Delete bring the first
+character back to a cursor before it, Backspace one more when the cursor
+reaches it; Right and an insertion move it to cursor − shown length once
+the cursor reaches the shown part's end (0x7ccae0, one further when it is
+already there); a text set from outside starts again at 0 (0x7ce680) [O].
+Port: `EditLine::paste` / `fit` / `visible`, `Gui::fit_edit` before each
+`show` (the box's font, its client width; the caret counts from the shown
+part), the clipboard through arboard (`KEY_PASTE`). [I] the width is the
+client's and the fit runs once per refresh, not after every key of a
+string typed in one frame; the save name's paste also drops the file-name
+characters. The save window's box is typed into without a click (no 0x793d00 call names
+it).
 
 **ScrollText** [O exe decompile-all; assembly of 0x7df3f0 and 0x7e0120
 via REA]. GUI::ScrollText (constructor 0x795680, properties 0x7949e0) is
@@ -513,8 +626,16 @@ vftable) aims the target (+0x1888) 5 × `wheel_size` past the position,
 down for a backward notch; 0x7e0120 then moves the position one step of
 max(step_size, size × step_size / 100) toward the target and 0x7dfb20,
 which clamps it to 0..size, sets the target to it as well, so a notch is
-one step. The buttons move it by size × step_size / 100 at once
-(0x7dff10); a press on the back panel aims the target at the point
+one step. The bar's four ScrollSubscribers (vftable 0x8d1054, made by
+0x7e0430 for inc 0, dec 1, back 2, slider 3) take the press (slot 3,
+0x7e15f0 → 0x7dfd80), the release (slot 4, 0x7e1610: target = position)
+and the click (slot 5, 0x7e1630 → 0x7dff10). A press on `inc_button` /
+`dec_button` aims the target at `size` / 0, which the next layout turns
+into one step; the click then moves the position by size × step_size /
+100. Holding a button does not repeat: the step sets the target back to
+the position, and neither SCROLLBAR nor Button has a repeat property.
+The buttons are GUI Buttons whose `highlight_texture` is the bar's
+`*_button_highlight_texture` (M2_SCROLL_V_BUTTON_*_P). A press on the back panel aims the target at the point
 (0x7dfd80 kind 2, one step); the slider drag sets it at once (0x7e00b0).
 0x795ae0 puts a text taller than the box at its end; the chats call it
 after adding a line (0x46a6a0, 0x5c13f0), and the card's tab change puts
@@ -523,12 +644,14 @@ Port: `Gui::scroll_text_bar` gives the narrowed width and the bar's
 parts, the draw lays the text in that width and draws the back, buttons
 and slider; `wheel_scroll_text` / `wheel_scroll_hovered` take the steps
 above (the dialogs and the in-game HUD give the wheel to a hovered
-ScrollText first); `scroll_bar_input` takes presses on the buttons and
-track and drags the slider (dialogs, HUD); `scroll_text_to_end` follows
+ScrollText first); `scroll_bar_input` takes presses and clicks on the
+buttons (the highlight under the mouse) and presses on the track, and drags the slider (dialogs, HUD); `scroll_text_to_end` follows
 new chat lines (HUD chat, lobby and fraction chat). [I] the slider's
 offset counts from the track's top, ftol truncates, each notch is its own
 step, a track press steps toward the point under the slider's middle,
-the buttons act on the press (no repeat) and do not highlight.
+slot 3 is the press and slot 5 the click (the Edit's slot 3, 0x7cc230,
+takes the focus), a click needs the release on the same button, and the
+highlight shows whenever the mouse is over the button.
 
 ## Dragging
 
@@ -608,8 +731,7 @@ tallest glyph, which the Font constructor 0x7e1c00 keeps as the largest
 - Component types beyond panels, buttons, labels, text, progress bars,
   sliders and counters are drawn only through their textures and captions.
   The minimap's click: hud.md "Minimap"; there is no 3-D portrait
-  (hud.md); `ScrollText` and its bar: above (the button repeat and
-  highlight are not done). No layout has a separate scroll-bar control.
+  (hud.md); `ScrollText` and its bar: above. No layout has a separate scroll-bar control.
 - Effects (`effect_type`, fade timing): not drawn; no starter found (above).
 - `adjust_bounds` is read but not applied.
 - Keyboard input reaches only the boxes and keys listed above.

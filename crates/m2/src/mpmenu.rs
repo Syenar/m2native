@@ -262,19 +262,18 @@ impl MpMenu {
         self.pwd_edit.clear();
         w.layout(self.size.0, self.size.1);
         self.popup = Some((w, p));
-        self.fill_popup();
+        self.fill_popup(gui);
     }
 
-    fn fill_popup(&mut self) {
+    fn fill_popup(&mut self, gui: &Gui) {
         let Some((w, _)) = &mut self.popup else { return };
         if let Some(c) = w.root.find_mut("server_name_text") {
+            gui.fit_edit(c, &mut self.name_edit);
             self.name_edit.show(c, self.field == Field::Name);
         }
         if let Some(c) = w.root.find_mut("server_pwd_text2") {
+            gui.fit_edit(c, &mut self.pwd_edit);
             self.pwd_edit.show(c, self.field == Field::Password);
-            // What a password box shows was not traced; stars [I].
-            let stars = "*".repeat(self.pwd_edit.text.chars().count());
-            c.props.set("caption", Value::Str(stars));
         }
     }
 
@@ -314,16 +313,16 @@ impl MpMenu {
                 if self.gsel.is_some_and(|i| i >= rows.len()) {
                     self.gsel = None;
                 }
-                w.fill_list(gui, vfs, "LIST_server", &rows, self.gsel, 0);
+                w.fill_list(gui, vfs, "LIST_server", &rows, self.gsel, None);
                 caption(w, "LABEL_servercount", &rows.len().to_string());
                 let ms: Vec<ListItem> = self
                     .missions
                     .iter()
                     .map(|m| ListItem::vars(vec![("mission_name".into(), Value::Str(loc.resolve(&m.title).to_owned())), ("mission_type".into(), Value::Str(m.players.clone())), ("player_count".into(), Value::Str(m.places.len().to_string()))]))
                     .collect();
-                w.fill_list(gui, vfs, "LIST_mp_mission", &ms, self.msel, 0);
+                w.fill_list(gui, vfs, "LIST_mp_mission", &ms, self.msel, None);
                 let ps: Vec<ListItem> = net.room_players().into_iter().map(|p| ListItem::vars(vec![("player_name".into(), Value::Str(p)), ("panel_player_visible".into(), Value::Bool(true))])).collect();
-                w.fill_list(gui, vfs, "LIST_players", &ps, None, 0);
+                w.fill_list(gui, vfs, "LIST_players", &ps, None, None);
                 set(w, "but_server_connect", "active", Value::Bool(self.gsel.is_some() && net.phase == Phase::Room));
                 set(w, "but_server_create", "active", Value::Bool(self.msel.is_some()));
                 set(w, "but_statistics", "active", Value::Bool(false));
@@ -332,6 +331,7 @@ impl MpMenu {
                 set(w, "chat_text", "word_wrap", Value::Bool(true));
                 w.set_var("new_message_text", Value::Str(self.chat_edit.text.clone()));
                 if let Some(c) = w.root.find_mut("new_message_text") {
+                    gui.fit_edit(c, &mut self.chat_edit);
                     self.chat_edit.show(c, self.field == Field::Chat && self.popup.is_none());
                 }
             }
@@ -408,6 +408,7 @@ impl MpMenu {
                 set(w, "chat_text", "word_wrap", Value::Bool(true));
                 w.set_var("new_message_text", Value::Str(self.chat_edit.text.clone()));
                 if let Some(c) = w.root.find_mut("new_message_text") {
+                    gui.fit_edit(c, &mut self.chat_edit);
                     self.chat_edit.show(c, true);
                 }
             }
@@ -525,6 +526,18 @@ impl MpMenu {
         }
         // Each box's `max_text_length` (0x7cf0f0): 140 for the chat, 16 for
         // the game's name and password [O].
+        if let Some(p) = t.strip_prefix(m2_ui::edit::KEY_PASTE) {
+            let (box_win, box_name, edit) = match self.field {
+                Field::Chat => (&self.win, "new_message_text", &mut self.chat_edit),
+                Field::Name => (self.popup.as_ref().map_or(&self.win, |p| &p.0), "server_name_text", &mut self.name_edit),
+                Field::Password => (self.popup.as_ref().map_or(&self.win, |p| &p.0), "server_pwd_text2", &mut self.pwd_edit),
+            };
+            let max = box_win.root.find(box_name).map_or(32000, m2_ui::edit::max_text_length);
+            edit.paste(p, max);
+            self.fill_popup(gui);
+            self.refresh(gui, vfs);
+            return MpAct::None;
+        }
         for ch in t.chars() {
             let (box_win, box_name) = match self.field {
                 Field::Chat => (&self.win, "new_message_text"),
@@ -560,7 +573,7 @@ impl MpMenu {
                 }
             }
         }
-        self.fill_popup();
+        self.fill_popup(gui);
         self.refresh(gui, vfs);
         MpAct::None
     }
@@ -572,7 +585,12 @@ impl MpMenu {
         }
     }
 
-    pub fn wheel(&mut self, _gui: &mut Gui, _vfs: &Vfs, _notches: i32) {}
+    /// The wheel over a list with a scroll bar, or a ScrollText, moves it.
+    pub fn wheel(&mut self, gui: &mut Gui, vfs: &Vfs, notches: i32) {
+        if self.msg.is_none() && self.popup.is_none() {
+            gui.wheel_scroll_hovered(vfs, &mut self.win, notches);
+        }
+    }
 
     /// Escape: close what is on top, else leave the game or the room.
     pub fn back(&mut self, gui: &mut Gui, vfs: &Vfs) -> MpAct {
@@ -643,6 +661,10 @@ impl MpMenu {
     }
 
     pub fn input(&mut self, gui: &mut Gui, vfs: &Vfs, input: Input) -> (Vec<UiEvent>, MpAct) {
+        // A list's scroll bar under the mouse takes the event.
+        if self.msg.is_none() && self.popup.is_none() && gui.scroll_bar_input(vfs, &mut self.win, input) {
+            return (Vec::new(), MpAct::None);
+        }
         if let Some((m, _)) = &mut self.msg {
             let evs = m.handle(input);
             for e in &evs {
@@ -673,7 +695,7 @@ impl MpMenu {
             };
             if let Some(f) = field {
                 self.field = f;
-                self.fill_popup();
+                self.fill_popup(gui);
             }
             for e in &evs {
                 let UiEvent::Message { action: Some(a), message, component } = e else { continue };
@@ -690,7 +712,7 @@ impl MpMenu {
                     _ if component.eq_ignore_ascii_case("but_random") => {
                         let n = gui.loc.resolve("#uiServer").to_owned();
                         self.name_edit = EditLine::new(format!("{n} {}", std::process::id() % 1000));
-                        self.fill_popup();
+                        self.fill_popup(gui);
                     }
                     _ => {}
                 }
@@ -748,8 +770,8 @@ impl MpMenu {
         // the host only): the game's value handler 0x5eaf70 parses the
         // counter's text into the flag limit 0x9b40e0 (0x750f50) when
         // this machine hosts [O]; here it goes into the shared setup.
-        if let (Input::Down { x, y, .. }, Which::Fraction) = (input, self.which) {
-            if self.win.adjust_control(x, y).is_some_and(|n| n.eq_ignore_ascii_case("COUNTER_flag_count")) {
+        if self.which == Which::Fraction {
+            if self.win.control_input(input).is_some_and(|n| n.eq_ignore_ascii_case("COUNTER_flag_count")) {
                 let v = self.win.root.find("COUNTER_flag_count").map(|c| c.props.str("value"));
                 if let (Some(n), Some(Ok(l))) = (&mut self.net, v.map(|s| s.trim().parse::<u32>())) {
                     let z = n.setup.zero_flags;
@@ -946,9 +968,18 @@ mod tests {
         b.refresh(&mut gui, &vfs);
         assert!(!kick(&a, 1) && kick(&a, 2));
         assert!(!kick(&b, 1) && !kick(&b, 2));
-        // The host steps the flag limit (0x5eaf70); Bob's counter is
+        // The host steps the flag limit (0x5eaf70) with the counter's
+        // increase button (its label does nothing); Bob's counter is
         // inactive and his setup follows the host's.
-        click(&mut a, &mut gui, &vfs, "COUNTER_flag_count");
+        let r = a.win.rect_of("COUNTER_flag_count").unwrap();
+        let (x, y) = (r.x + r.w - r.h / 2, r.y + r.h / 2);
+        assert_eq!(a.win.root.find("COUNTER_flag_count").map(|c| c.props.str("value")).as_deref(), Some("20"));
+        a.input(&mut gui, &vfs, Input::Down { x: r.x + r.w / 2, y, button: MouseButton::Left });
+        a.input(&mut gui, &vfs, Input::Up { x: r.x + r.w / 2, y, button: MouseButton::Left });
+        assert_eq!(a.net.as_ref().unwrap().setup.flag_limit, 20);
+        for i in [Input::Move { x, y }, Input::Down { x, y, button: MouseButton::Left }, Input::Up { x, y, button: MouseButton::Left }] {
+            a.input(&mut gui, &vfs, i);
+        }
         assert_eq!(a.net.as_ref().unwrap().setup.flag_limit, 21);
         until(&mut [&mut a, &mut b], &mut gui, &vfs, "Bob's flag limit", |m| m[1].net.as_ref().unwrap().setup.flag_limit == 21);
         b.refresh(&mut gui, &vfs);

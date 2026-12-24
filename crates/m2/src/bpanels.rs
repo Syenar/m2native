@@ -215,7 +215,7 @@ impl BuildingPanels {
         if self.shown.get(list) == Some(&key) {
             return;
         }
-        win.fill_list(gui, vfs, list, &items, sel, 0);
+        win.fill_list(gui, vfs, list, &items, sel, None);
         self.shown.insert(list, key);
     }
 
