@@ -570,6 +570,7 @@ fn visuals_demo(game: &mut Game) -> Option<world::Id> {
         };
         let e = game.world.ents.get_mut(&id)?;
         e.fighter.level.level = lvl;
+        e.level = lvl as i64;
         let class = e.def.name.clone();
         if let Some(u) = game.visuals.looks.units.get(&class) {
             let best = u.armour.keys().max().copied().unwrap_or(0);
