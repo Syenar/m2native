@@ -437,7 +437,7 @@ the cursor and places it as HintWindow 0x7edbe0 does. See docs/hud.md.
 
 **Edit boxes.** `Edit` (GUI::Edit, vftable 0x8cfe44; properties
 0x7ccb90, keys 0x7cf0f0, shown text 0x7ce270) [O exe decompile-all;
-vftable MCP read_bytes ev_e100938f�]. Keys are DirectInput codes: Enter
+vftable MCP read_bytes ev_e100938f…]. Keys are DirectInput codes: Enter
 and Escape give up the focus (0x793a40(-1)), Tab does nothing, Home / End
 / Left / Right move the cursor (+0x178), Backspace and Delete erase before
 and at it, Ctrl+V and Shift+Insert paste the clipboard. A typed character
@@ -498,7 +498,24 @@ default); its subtree is drawn with alpha elapsed / time when shown and the
 reverse when hidden, and a hidden one is drawn until the fade ends. The
 clock is the shown frames' time (`Gui::advance`, called by the interactive
 loop); without it (tests, `--shot`) effects complete at once, so shots are
-unchanged. [gap] SCROLL_RIGHT (7 components in the shipped layouts; all others are FADE) shows or hides at once;
+unchanged. SCROLL_* [O exe decompile-all 0x7b9500, 0x7b8e10; MCP
+procedure_assembly ev_93192634…, ev_08711818…; vftable slots +0x5c/+0x60
+in all ten GUI vftables, xrefs ev_5ff30882…, ev_ba146fbf…]: the start
+(vt+0x60 = 0x7b9500) keeps −`width` (LEFT, RIGHT) or −`height` (TOP,
+BOTTOM) at +0x18a4 / +0x18a8; on a show of RIGHT or BOTTOM it also sets
+`right` / `bottom` to that value at once and lays the component out
+(0x7be280). Then 0x7bc590 saves `align` (+0x1818) and clears it for every
+type but FADE. Each step (vt+0x5c = 0x7b8e10, k = elapsed / length clamped
+to 1) writes `left` (LEFT), `right` (RIGHT), `top` (TOP) or `bottom`
+(BOTTOM) as ftol(k × D) while showing (+0x1815 = 0) and ftol((1 − k) × D)
+while hiding, D the kept value; LEFT and TOP clear `align` again. At the
+end (0x7bc8c0) `align` is put back from +0x1818. The draw (0x7c1130) skips
+a hidden component once its effect is done. [gap] Not ported: read
+literally, a show moves the component from offset 0 to −size (out of its
+place) and a hide brings it in, and with `align` cleared the meaning of
+`right` and `bottom` was not traced, so the direction needs a real-game
+check. SCROLL_RIGHT (7 components in the shipped layouts; all others are
+FADE) shows or hides at once;
 [I] children fade with their parent's alpha rather than starting their own
 effects (0xa0cd80 not identified).
 The screen fades
