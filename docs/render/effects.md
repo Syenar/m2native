@@ -263,6 +263,39 @@ REA evidence: scene-decomp 0x10031f60.c (the keys above, `range`, `phi`, `theta`
 pulse: notify 2 and byte +0xe8 = 1; colour round(round(c)·visibility/512)/255; scale channel on
 radius and radius0; offset on the world translation; direction = bone row 0).
 
+## Refraction layer (traced)
+
+A sprite with `{target refraction}` (or `scene refraction`) is the same sprite put into the
+`refraction` operation (pf 0x1000cc90 keeps it at +0x70, operation id "refraction" at +0x74)
+[O]. The layer sits after `glow` and before `pp_bloom` (render/materials.md "Frame order").
+render.dll [O, REA decompile ev_3e681a81… (0x1004d800), ev_2a75a39d… (0x1004da00)]:
+
+* Init (0x1004dac0), only when the cvar `refraction` (DAT_100a6630, 0x1004dc00) is on:
+  `postprocess/refraction` VS and PS and a target texture `CreateTargetTexture(1, 0x15)`
+  (A8R8G8B8). The layer runs only with primitives and the cvar on (0x1004dbd0).
+* RenderBefore (0x1004da00): every primitive gets +0x60 = 1 and its material set up again;
+  the current frame is copied into the target texture (xPostProcess::Copy); the render
+  target becomes a temporary surface with the scene's depth buffer, cleared to D3DCOLOR
+  0x008080ff (a flat normal, alpha 0). The sprites then draw there with their own
+  materials.
+* RenderAfter (0x1004d800): the temporary surface is copied to temporary texture 0, the
+  default target is set, Z off, Z write off, alpha test on with reference 0 and GREATER,
+  alpha blending off; s0 = the normals, s1 = the frame copy, both clamped; PS c1.x =
+  DAT_100a6660, a full-screen quad. refraction.hlsl: `n = tex(normals, uv)`,
+  `tc = uv + normalize(n.rgb·2 − 1).xy · refractionScale`, output the frame copy at `tc`
+  with alpha `n.a · tex(normals, tc).a`. DAT_100a6660 is 0 in the file and 0.05 in the
+  running game [R: Frida read of render.dll+0xa6660, ev_145af512…], so a cvar or the
+  options set it.
+
+Port (`post::Refraction`, gpu.rs after the glow): the draws of refraction quads
+(`refraction_only`) are skipped in the main pass and drawn into a frame-sized target
+cleared to (128, 128, 255, 0) with the scene's depth (multisampled when the frame is),
+with pipelines that blend and write alpha with D3D's shared factors (`blend_state_alpha`);
+the frame was copied out before; a full-screen pass writes the bent copy back where the
+alpha product is above 0. It needs the bloom's off-screen frame: with bloom off the layer
+is skipped [deviation]. The sprites keep the scene's frame constants (haze, fog of war)
+[I: what +0x60 = 1 changes was not read]. Not compared with real frames yet.
+
 ## The port
 
 `FxLibrary::get` loads and caches defs and bitmaps; `check_install` loads them all and counts
@@ -285,5 +318,6 @@ first flow; particle_system views are not run.
 4. Decal projection details (target list, FUN_10012fb0 with 0.1, `decal/bias`).
 5. The sprite "animating" bits (sprite +0xe4 / +0xd0) behind auto_visible and decal re-cast.
 6. Alpha-test reference values; whether ADD sprites are premultiplied in the shader.
-7. Glow and refraction post-process passes; the weather .fx emitter.
+7. The weather .fx emitter (glow and refraction passes are traced above and in
+   render/materials.md).
 8. How the game attaches fx to units and buildings (`FXAttachment`, exe not decompiled).

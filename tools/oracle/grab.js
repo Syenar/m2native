@@ -102,6 +102,14 @@ function grab(dev, path) {
 }
 
 let seen = 0, frame = 0;
+// The game clock (eQuantControl +0x40, game ms, as record_tick.js reads it)
+// goes into every grab line, so frames can be placed in game time.
+let quants = null;
+try {
+  const nq = Process.getModuleByName('scene.dll').getExportByName('?NextQuant@eQuantControl@xScene@@QAEXXZ');
+  Interceptor.attach(nq, { onEnter() { quants = this.context.ecx; } });
+} catch (e) {}
+const gameMs = () => { try { return quants ? quants.add(0x40).readU32() : -1; } catch (e) { return -1; } };
 const pending = [];
 Interceptor.attach(present, {
   onEnter() {
@@ -120,7 +128,7 @@ Interceptor.attach(present, {
       const dev = this.context.ecx.add(0x18).readPointer();
       const t0 = Date.now();
       const what = grab(dev, path);
-      log('grabbed ' + path + ' (' + what + ', frame ' + frame + ', ' + (Date.now() - t0) + ' ms)');
+      log('grabbed ' + path + ' (' + what + ', frame ' + frame + ', game ' + gameMs() + ' ms, ' + (Date.now() - t0) + ' ms)');
     } catch (e) { log('grab ' + path + ' failed: ' + e); }
   },
 });

@@ -38,6 +38,10 @@ const select = new NativeFunction(ptr(0x6287a0), 'void', ['pointer', 'pointer'],
 const castle = new NativeFunction(ptr(0x63e810), 'pointer', [], 'mscdecl', { exceptions: 'propagate' });
 const setHp = new NativeFunction(ptr(0x56d260), 'void', ['pointer', 'float', 'uint8'], 'thiscall', { exceptions: 'propagate' });
 const addExp = new NativeFunction(ptr(0x56a460), 'void', ['pointer', 'float'], 'thiscall', { exceptions: 'propagate' });
+const seGet = new NativeFunction(ptr(0x87d79c).readPointer(), 'pointer', ['pointer'], 'mscdecl', { exceptions: 'propagate' });
+const explore = new NativeFunction(ptr(0x4d14a0), 'void', ['pointer', 'pointer', 'float'], 'thiscall', { exceptions: 'propagate' });
+const fogRestore = new NativeFunction(ptr(0x59bec0), 'void', [], 'mscdecl', { exceptions: 'propagate' });
+let quants = null;
 const camExp = Process.getModuleByName('render.dll').enumerateExports().find((x) => x.name.indexOf('cameraPerspective') >= 0);
 const u32m = Process.getModuleByName('user32.dll');
 const postMsg = new NativeFunction(u32m.getExportByName('PostMessageW'), 'int', ['pointer', 'uint', 'uint', 'uint'], 'stdcall');
@@ -95,6 +99,25 @@ function special(cmd) {
     for (const e of living(m[1])) { const l = ext(e, LEVEL); if (l.isNull()) continue; addExp(l, parseFloat(m[2])); r.push(nameOf(e) + ' lvl ' + l.add(0x1c).readS32()); }
     return 'exp: ' + r.join(', ');
   }
+  // `explore X Y R`: M2Fogmap::Explore (0x4d14a0, thiscall on kingdom +0x104,
+  // args Vec3*, f32 radius, as 0x59cae0 calls it) for every kingdom in the
+  // kingdom list (SE_Get(0xacfeec) +0x18..+0x1c), so a far area can be
+  // looked at without walking there.
+  if ((m = /^explore\s+(-?[\d.]+)\s+(-?[\d.]+)\s+([\d.]+)$/.exec(cmd))) {
+    const v = Memory.alloc(12); v.writeFloat(parseFloat(m[1])); v.add(4).writeFloat(parseFloat(m[2])); v.add(8).writeFloat(0);
+    const ks = seGet(ptr(0xacfeec)); let k = ks.add(0x18).readPointer(); const end = ks.add(0x1c).readPointer(); let n = 0;
+    for (; k.compare(end) < 0; k = k.add(4), n++) explore(k.readPointer().add(0x104), v, parseFloat(m[3]));
+    return 'explored ' + n + ' kingdoms at ' + m[1] + ',' + m[2];
+  }
+  // `fogrestore`: 0x59bec0, the load path that rebuilds the shown fog map
+  // from the player's explored cells (0x4d12a0, then
+  // xFog::ForceRestoreFogmapFromSystemMemory), so `explore` shows on screen.
+  if (cmd === 'fogrestore') { fogRestore(); return 'fog map restored'; }
+  // `clock`: the game clock (eQuantControl +0x40, ms) and the castle's health.
+  if (cmd === 'clock') {
+    const c = castle(); const h = ext(c, HEALTH);
+    return 'clock ' + (quants ? quants.add(0x40).readU32() : -1) + ' castle ' + h.add(0x1c).readFloat().toFixed(3) + ' of ' + h.add(0x24).readFloat();
+  }
   if (cmd === 'cam') {
     if (!camExp) return 'cam: no cameraPerspective export';
     const c = camExp.address.readPointer(); // PAVeCamera: a pointer to the camera
@@ -107,7 +130,7 @@ function special(cmd) {
 let running = false, out = '';
 Interceptor.attach(Process.getModuleByName('base.dll').getExportByName('?Add@eWriter@xConsole@@IAEXPBD@Z'), { onEnter(a) { if (running) { try { out += a[0].readCString(); } catch (e) {} } } });
 let mainTid = -1, frames = 0, i = 0;
-Interceptor.attach(scn.getExportByName('?DeltaQuants@eQuantControl@xScene@@QAEXH@Z'), { onEnter() { mainTid = this.threadId; } });
+Interceptor.attach(scn.getExportByName('?DeltaQuants@eQuantControl@xScene@@QAEXH@Z'), { onEnter() { mainTid = this.threadId; quants = this.context.ecx; } });
 // Runs from a replacement of GetMessageA, not an attach callback: the game
 // raises and handles exceptions inside these calls, and one crossing
 // Frida's attach frames crashes the game.
@@ -140,5 +163,5 @@ Interceptor.replace(gm, new NativeCallback(function (msg, hwnd, lo, hi) {
   running = false;
   return gmOrig(msg, hwnd, lo, hi);
 }, 'int', ['pointer', 'pointer', 'uint', 'uint'], 'stdcall'));
-const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-' + Process.id + '-exec.log', 'w');
+const f = new File((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-' + Process.id + '-exec.log', 'a');
 setInterval(() => { if (log.length) { f.write(log.splice(0).join('\n') + '\n'); f.flush(); } }, 1000);

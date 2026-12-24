@@ -222,6 +222,10 @@ pub struct DrawMaterial {
     pub glow: bool,
     /// Drawn into the glow pass only (fx sprites with `target glow`).
     pub glow_only: bool,
+    /// Drawn into the refraction layer only (fx sprites with `target
+    /// refraction`): their colour is a normal map that bends the frame
+    /// (gpu.rs, `post::Refraction`).
+    pub refraction_only: bool,
     /// The entity's opacity (xEntity::xOpacity, eScene::Paint scene.dll
     /// 0x1009faf0): scales the output alpha; 1 for everything else.
     pub opacity: f32,
@@ -406,6 +410,7 @@ impl DrawMaterial {
             period: 0.0,
             glow: false,
             glow_only: false,
+            refraction_only: false,
             opacity: 1.0,
             uv_anim: None,
         }

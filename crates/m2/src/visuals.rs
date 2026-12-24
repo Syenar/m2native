@@ -282,6 +282,8 @@ pub struct Visuals {
     riders: Vec<Rider>,
     /// Burning fires per building: (bone index, fx).
     fires: HashMap<Id, Vec<(usize, FxKey)>>,
+    /// Running visual state effects per building: (desc index, fx).
+    state_fx: HashMap<Id, Vec<(usize, FxKey)>>,
     /// Lasting item fx per unit: (fx name, bone, key).
     item_fx: HashMap<Id, Vec<(String, String, FxKey)>>,
     seed: u32,
@@ -340,6 +342,7 @@ impl Visuals {
         self.missiles(w, models, fx, vfs);
         self.hits(w, models, fx, vfs);
         self.buildings(w, &mut *models, fx, vfs);
+        self.building_states(w, &mut *models, fx, vfs);
         self.items(w, models, fx, vfs);
         // Riders follow their bone; their owner gone, they end.
         let mut keep = Vec::new();
@@ -516,6 +519,66 @@ impl Visuals {
         });
     }
 
+    /// The VisialStateManager's lasting effects (torch fires, the tavern's
+    /// lantern light, the market's lights, chimney smoke while people are
+    /// inside): each `{effect}` desc runs at its bone while one of its
+    /// `enable` states holds. Its door descs (ENTERING_HERO, EXITING_HERO)
+    /// are one-shot sounds (sound.rs). The states [I: the manager's state
+    /// switching, +0x50 and 0x535a30, was not traced]: IDLE once built,
+    /// BUILDING while under construction, PEOPLE_INSIDE while a unit is in
+    /// it, else NO_PEOPLE_INSIDE; BROKING is not raised (every shipped desc
+    /// naming it names IDLE too). A desc's fx that ends is started again
+    /// (`{looped}`).
+    fn building_states(&mut self, w: &World, models: &mut Models, fx: &mut Effects, vfs: &Vfs) {
+        let mut people: HashMap<Id, u32> = HashMap::new();
+        for u in w.ents.values() {
+            if let Some(b) = u.inside {
+                *people.entry(b).or_default() += 1;
+            }
+        }
+        let mut seen = HashSet::new();
+        for e in w.ents.values() {
+            if e.is_unit() || !w.seen(e) || !e.alive || e.ruined.is_some() {
+                continue;
+            }
+            let Some((descs, rot, at)) = models.state_fx(vfs, e) else { continue };
+            seen.insert(e.id);
+            let states = [if e.in_build { "BUILDING" } else { "IDLE" }, if people.get(&e.id).copied().unwrap_or(0) > 0 { "PEOPLE_INSIDE" } else { "NO_PEOPLE_INSIDE" }];
+            let mut have = self.state_fx.remove(&e.id).unwrap_or_default();
+            for (i, d) in descs.iter().enumerate() {
+                let want = d.enable.iter().any(|s| states.contains(&s.as_str()));
+                let pos = have.iter().position(|h| h.0 == i);
+                match (want, pos) {
+                    (true, Some(p)) if !fx.running(have[p].1) => {
+                        have.remove(p);
+                        if let Some(k) = self.spawn_at(fx, vfs, &d.fx, building_bone(&d.bone, rot, at)) {
+                            have.push((i, k));
+                        }
+                    }
+                    (true, None) => {
+                        if let Some(k) = self.spawn_at(fx, vfs, &d.fx, building_bone(&d.bone, rot, at)) {
+                            have.push((i, k));
+                        }
+                    }
+                    (false, Some(p)) => {
+                        fx.stop(have.remove(p).1);
+                    }
+                    _ => {}
+                }
+            }
+            self.state_fx.insert(e.id, have);
+        }
+        self.state_fx.retain(|id, have| {
+            let keep = seen.contains(id);
+            if !keep {
+                for (_, k) in have.iter() {
+                    fx.stop(*k);
+                }
+            }
+            keep
+        });
+    }
+
     /// Lasting fx of heroes' items (armour glow, weapon glow).
     fn items(&mut self, w: &World, models: &Models, fx: &mut Effects, vfs: &Vfs) {
         let mut seen = HashSet::new();
@@ -601,19 +664,47 @@ pub fn building_bone(b: &m2_world::Matrix34, rot: Mat3, at: Vec3) -> [[f32; 3]; 
     [r(b.rows[0]), y.into(), r(b.rows[2]), (rot * Vec3::from(b.pos) + at).into()]
 }
 
-/// Move a flight to `now`: straight from where it left to the target's
-/// chest, at the pace that brings it there when the world lands it [I]
-/// (the Missile extender reads `startpt`, `targetpt`, `velocity` and a
-/// ballistic `k`, 0 by default; 0x723fd0).
+/// Move a flight to `now`. Across the ground it goes straight from where
+/// it left to the target's chest at the pace that brings it there when the
+/// world lands it; its height follows the Missile extender's ballistic arc
+/// (0x7234d0 in mode 1, the constructor's default 0x723de0; the reader
+/// 0x723fd0 never changes it): with `d2` the squared ground distance from
+/// the start to the aim (re-taken every quant from the target's
+/// `chest_fx_point`, 0x723420 via 0x52b9d0), `k = 0.01 · d2^0.04`,
+/// `slope = (k · d2 + Δz) / √d2` and `z(s) = z0 + slope · s − k · s²` at
+/// ground distance `s` from the start [O]. Recorded flights
+/// (tools/oracle/record_missiles.js) follow it [R]. The model points along
+/// the arc's tangent (0x7244a0 turns the entity onto its step).
 fn place_flight(f: &mut Flight, w: &World, models: &Models, now: i64) {
     let to = bone_of(models, w, f.target, SPLASH_BONE).map(|m| Vec3::from(m[3])).unwrap_or(f.pos);
     let span = (f.lands - f.start).max(1) as f32;
     let t = ((now - f.start) as f32 / span).clamp(0.0, 1.0);
-    let d = to - f.from;
-    if d.length_squared() > 1e-6 {
-        f.dir = d.normalize();
+    let (pos, dir) = arc_point(f.from, to, t);
+    f.pos = pos;
+    if dir.length_squared() > 1e-12 {
+        f.dir = dir;
     }
-    f.pos = f.from + d * t;
+}
+
+/// The point at fraction `t` of the ground track from `from` to `to` on the
+/// missile arc, and the arc's unit tangent there (zero when the track has
+/// no length).
+pub fn arc_point(from: Vec3, to: Vec3, t: f32) -> (Vec3, Vec3) {
+    let g = glam::Vec2::new(to.x - from.x, to.y - from.y);
+    let d2 = g.length_squared();
+    if d2 <= 1e-5 {
+        // 0x723420 divides by √d2; with no ground track the flight is a drop.
+        let d = to - from;
+        return (from + d * t, d.normalize_or_zero());
+    }
+    let len = d2.sqrt();
+    let k = 0.01 * (d2 as f64).powf(0.04);
+    let slope = (k * d2 as f64 + (to.z - from.z) as f64) / len as f64;
+    let s = (t * len) as f64;
+    let z = from.z as f64 + slope * s - k * s * s;
+    let u = g / len;
+    let rise = (slope - 2.0 * k * s) as f32;
+    (Vec3::new(from.x + g.x * t, from.y + g.y * t, z as f32), Vec3::new(u.x, u.y, rise).normalize())
 }
 
 /// The missile's matrix: its model x axis along the flight.
@@ -631,6 +722,23 @@ mod tests {
 
     fn node(name: &str, vals: &[(&str, &str)], children: Vec<Node>) -> Node {
         Node { name: name.into(), attributes: vec![], values: vals.iter().map(|(k, v)| (k.to_string(), Value::Str(v.to_string()))).collect(), children }
+    }
+
+    /// A recorded hunter arrow (record_missiles.js, single_01): start
+    /// (-51.0052, -0.9358, 7.3996), aim (-53.9341, -3.5634, 5.5482); after
+    /// one quant the game had it at (-51.5617, -1.4355, 7.0659), 0.748 m
+    /// along the ground. The game steps along the chord to the arc point, so
+    /// it runs about a centimetre under the arc.
+    #[test]
+    fn missile_arc_matches_recording() {
+        let from = Vec3::new(-51.0052, -0.9358, 7.3996);
+        let to = Vec3::new(-53.9341, -3.5634, 5.5482);
+        let len = ((to.x - from.x).powi(2) + (to.y - from.y).powi(2)).sqrt();
+        let (p, d) = arc_point(from, to, 0.748 / len);
+        assert!((p.z - 7.0659).abs() < 0.02, "{p:?}");
+        assert!(d.z < 0.0);
+        let (end, _) = arc_point(from, to, 1.0);
+        assert!((end - to).length() < 1e-3);
     }
 
     #[test]
