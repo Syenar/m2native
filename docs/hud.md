@@ -381,7 +381,17 @@ Not done: the graveyard's 3-D portrait, the lords' descriptions page.
 
 ## Minimap (MinimapPanel, `hud.rs`)
 
-Draw 0x5e1db0 [O]: `minimap.dds` over `PANEL_minimap`, then, with the fog
+The map's rectangle is `PANEL_minimap` 10 px in on every side (0x5e11f0
+passes 10 to 0x5e0880: origin + 10, size − 20) [O assembly]; the draw and
+the click both use it. A left click (`MT_MOUSELCLICK` →
+MinimapClickAction, vftable 0x8a3a1c, execute 0x5e2f60 → 0x5e1270) maps
+the click's point through that rectangle onto the scene clipper's x/y
+extents (+0x30..+0x3c), sends 0x6ad0f0 and then 0x6ad0ee (move the camera
+there, keeping its height) to the camera control (handlers set by
+0x4cc790) [O]; the port moves the camera's target (`Game::look_at`).
+There is no drag on the minimap (only the click is bound).
+
+Draw 0x5e1db0 [O]: `minimap.dds` over that rectangle, then, with the fog
 on, the render fog map stretched over it with the blend `2 * src * dst`
 (0x5e1380). The recording shows unexplored ground black and explored ground
 bright yellow with the terrain's grain [R, real single_01 grab b11], which
