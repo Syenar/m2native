@@ -384,7 +384,15 @@ every 1 s). `holdtime_message` (+0x14c) is used only by 0x5c5250, the
 control-leave path for a message hint (texts cleared, shown after
 `pretime_message`, hidden after `holdtime_message`); the port has no
 message hints, so it is not used [O]. Not done: the panel's background in
-the shots, perk and zone hints; the tool tip's width is the layout's.
+the shots, perk and zone hints; the tool tip's width is the layout's. The
+perk hint is GUIPerkHint (ctor 0x5c5e80, vftable 0x8a0d2c, registered with
+the other hint subscribers at 0x5c4850): it takes a control whose tag is
+`perk{<name>}` (0x5c5ed0), looks the perk up by its tag id (0x5c8990 →
+0x66c1e0) and fills the panel through 0x5c5300: one `defence_LIST` row per
+non-zero modifier, icons `IMG_TTX_str/agi/int/sta`, `IMG_TTX_speed` (factor
+≠ 1), the three attacks and three defences, the value as `<green>* …
+</green>` or `<red>* …</red>` [O, `ev_fe0a0a13…`, `ev_4db68cab…`]. The
+port fills no hint list rows yet, so this waits for those.
 
 ## Quest log (QuestlogWindow, `questlog.rs`)
 
