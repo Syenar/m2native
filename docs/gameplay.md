@@ -2064,7 +2064,7 @@ Ctor 0x4c8f00 [O]: mood 80, lower bound 0, no upper bound, scale max 100, factor
   on that list (0x56be80) and cheers the mood; RepairBuildingTask OnStop
   0x51bac0 multiplies the factor by 2.0 (undoing the start's 0.5), takes the
   peasant off the list (0x56bc00) and, when the building is still hurt and
-  no peasant lives in it, caps the mood at 80 (0x4c9120). [R mood.js,
+  no other peasant is left on its Home list, caps the mood at 80 (0x4c9120). The Home list (+0x3c..+0x40) holds the claimers and repairers only: its adders are PeasantExit/Break, RepairBuilding OnStart and 0x5101c0, 0x522c90 [U] (MCP procedure_callers ev_99433802…); residents are not on it. [R mood.js,
   single_02 45888: the castle's mood 138 falling 0.75/s at 823/1500 health,
   factor 1 -> 0.5 at each repair start and back to 1 at its end; exit3 trace:
   the castle at 1270/1500 refused 208 of 211 times for its mood.] So one

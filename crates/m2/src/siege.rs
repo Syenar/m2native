@@ -162,6 +162,12 @@ pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
                 let _ = writeln!(f, "{}", json!({"ev": "q", "t": t, "e": e.id, "name": e.def.name, "pos": [r1(e.pos.x), r1(e.pos.y)], "task": task, "fight": fight, "in": e.inside.is_some(), "sm": u.and_then(|u| u.behaviour.as_ref()).is_some_and(|b| b.is_safety_mode), "safe": w.is_safe(e.id), "hp": r1(e.hp)}));
             }
         }
+        if let Some(f) = town.as_mut().filter(|_| t % 1000 == 0) {
+            use std::io::Write;
+            for e in w.ents.values().filter(|e| e.alive && e.kind == world::Kind::Building && e.kingdom == w.player && e.max_hp > 0.0) {
+                let _ = writeln!(f, "{}", json!({"ev": "b", "t": t, "e": e.id, "name": e.def.name, "hp": r1(e.hp), "mood": r1(e.mood), "f": e.mood_factor}));
+            }
+        }
         if let Some(raw) = probe.as_deref().filter(|_| t % 2000 == 0) {
             for e in w.ents.values().filter(|e| e.alive && e.def.name == raw) {
                 let u = e.unit.as_ref();

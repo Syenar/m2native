@@ -573,7 +573,11 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
         }
         K::RepairBuilding => {
             // OnStart 0x51ba60: 0x543c70(target, 0.5) cheers the brownie
-            // (mood + m2Repair_DeltaMood) and halves its repair factor.
+            // (mood + m2Repair_DeltaMood) and halves its repair factor;
+            // the repairer goes on the building's Home list (0x56be80).
+            if let (Some(b), Some(e)) = (t.target, w.ents.get_mut(&id)) {
+                e.repair_claim = Some(b);
+            }
             if let Some(e) = t.target.and_then(|b| w.ents.get_mut(&b)) {
                 let set = m2_game::buildings::consts::BuildingSettings::default();
                 let mut br = m2_game::buildings::building::Brownie::default();
@@ -675,7 +679,8 @@ pub(super) fn repair_death(w: &mut World, id: Id) {
 
 /// RepairBuildingTask OnStop 0x51bac0: the brownie's repair factor is
 /// doubled back (0x4c8df0(2.0)); a building still hurt with no peasant
-/// living in it has its mood capped at 80 (0x4c9120). [R mood.js
+/// left on its Home list has its mood capped at 80 (0x4c9120), so the
+/// next peasant may come out to it. [R mood.js
 /// single_02: the castle's factor goes 1 -> 0.5 at a repair start and back
 /// to 1 when it ends.]
 pub(super) fn repair_stop(w: &mut World, id: Id, b: Id) {
@@ -683,7 +688,12 @@ pub(super) fn repair_stop(w: &mut World, id: Id, b: Id) {
     if let Some(e) = w.ents.get_mut(&id) {
         e.repair_claim = None;
     }
-    let resident = w.ents.values().any(|e| e.alive && e.home == Some(b) && e.has_class("peasant"));
+    // The loop over the building's Home list (+0x3c..+0x40): the peasants
+    // that claimed it (PeasantExit/Break 0x56be80) or repair it (OnStart
+    // 0x51ba60 -> 0x56be80); the other adders 0x5101c0 and 0x522c90 are
+    // not read [U] (MCP procedure_callers
+    // ev_994338025c219e9c816e418b7614cca71500db2e35d18d8dea621c93f8d90c7e).
+    let resident = w.ents.values().any(|e| e.alive && e.id != id && e.repair_claim == Some(b) && e.has_class("peasant"));
     let Some(e) = w.ents.get_mut(&b) else { return };
     let mut br = m2_game::buildings::building::Brownie::default();
     br.mood.value = e.mood;
