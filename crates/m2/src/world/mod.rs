@@ -185,6 +185,14 @@ pub struct Ent {
     /// Building +0xc0, the health percent the last health update stored
     /// (`building::HpTracker`); NaN until the first building quant.
     pub hp_last: f32,
+    /// Building +0x2c, the brownie mood (Game::Utils::Brownie, ctor
+    /// 0x4c8f00: 80) and +0x40 its repair factor (1.0); docs/gameplay.md 6.9.
+    pub mood: f32,
+    pub mood_factor: f32,
+    /// A peasant's claimed repair target: PeasantExit 0x4e4cf0 adopts the
+    /// building it found as home, so the next RepairBuilding offer takes it
+    /// whatever its mood.
+    pub repair_claim: Option<Id>,
 }
 
 impl Ent {
@@ -832,6 +840,9 @@ impl World {
             ruined: None,
             tower: Default::default(),
             hp_last: f32::NAN,
+            mood: 80.0,
+            mood_factor: 1.0,
+            repair_claim: None,
             };
             if ent.is_unit() {
                 ent.unit = Some(Box::new(new_unit(&d, None)));
@@ -1074,6 +1085,9 @@ impl World {
             ruined: None,
             tower: Default::default(),
             hp_last: f32::NAN,
+            mood: 80.0,
+            mood_factor: 1.0,
+            repair_claim: None,
         };
         let mut e = e;
         roll_spawn_stats(&mut e, &mut self.rng);
@@ -1471,6 +1485,7 @@ impl World {
         // Death notifies 0x4d / 0x50: a running CollectLoot or casting
         // ends, the hero leaves its party's slots.
         self.heroes_death(id);
+        ai::repair_death(self, id);
         let Some(e) = self.ents.get_mut(&id) else { return };
         e.alive = false;
         e.hp = 0.0;

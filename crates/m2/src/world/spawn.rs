@@ -199,6 +199,9 @@ impl SpawnWorld for SpawnAdapter<'_> {
             ruined: None,
             tower: Default::default(),
             hp_last: f32::NAN,
+            mood: 80.0,
+            mood_factor: 1.0,
+            repair_claim: None,
         };
         self.w.ents.insert(id, e);
         self.w.raise_obstacles(id);

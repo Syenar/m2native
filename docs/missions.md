@@ -466,6 +466,45 @@ Left [I]:
 * The game's castle falls in minutes 11-13 to heavier damage (single_03
   1310 in minute 11, repairs 199); the port's repairs keep pace.
 
+#### 8.1.1 The town empties (single_02, single_03)
+
+Recordings (not committed): `town-single_02-30740-*`, `town-single_02-45888-*`
+(town, exit, exit2, exit3, mood, siege, combat3, quests) and
+`town-single_03-16180-*` (record_town.js, record_exit.js, record_mood.js
+with record_siege.js). The game's castle falls are spread wide: single_02
+523.2, 832.9 and 1070.9 s (mean 809 s); single_03 747.6, 813.0 and about
+736 s (16180: the process ended at 737 s with the castle at 73/1500 and
+losing 18/s). Whether peasants survive to repair decides it: 30740 had no
+castle repair after minute 5 (523 s), 45888 repaired 530-840 a minute
+(1071 s).
+
+Port bugs found and fixed:
+
+| Port bug | Game (evidence) | Fix |
+|---|---|---|
+| Peasants went into hiding only with an enemy within 12 m | GoSafetyBuilding candidates 0x512bc0 ask for no enemy (MCP ev_7d17ecc9…) [O]; [R 30740/45888: 62-80 % of the peasants' seconds inside from minute 0] | the danger test is gone; idle peasants and taxers wait inside |
+| Peasants came out to repair any hurt building and fought back (port: repair episodes median 3 s, 196 of them in 7 min; female deaths 165 by 15 min, game 16) | PeasantExit 0x4e4cf0 / RepairBuildingTestFunctor 0x51c1f0 take a building only when its brownie mood is below 100, unless the peasant is on its Home list (procedure_assembly ev_63ecade5…) [O]; exit3 trace: a castle at 1270/1500 refused 208 of 211 times [R]; RepairBuildingTask OnStart 0x51ba60 / OnStop 0x51bac0 cheer the mood and halve, then double, its factor (ev_467b2f54…, procedure_callers ev_52966ddd…) [O]; mood.js: castle mood 138 falling 0.75/s, factor 1 -> 0.5 -> 1 around each repair [R] | `Ent::mood` / `mood_factor` with the brownie quant, `ai::claim_repair`, `ai::repair_stop`; STATE_VERSION 17 |
+| A homeless peasant (house destroyed) cycled castle in / out every quant, cheering the castle's mood each time | its GoSafetyBuilding {1, 0} (0x4e48f0) has no exit condition; IsDone then asks the sensor test 0x514050 [O] | stays while an enemy is within 12 m [I] |
+
+Result, 12 seeds each (`siege_castle_fall`, `M2_SIEGE_RECORDINGS`):
+single_02 port 496-1102 s, mean 875 s, game mean 809 s (+8 %);
+single_03 port 528-839 s, mean 642 s, game about 766 s (-16 %; the test
+skips single_03 until a second recording with a castle death is there).
+Peasant deaths by 10 min: single_02 game 25 / 36 / 31 (30740 / 32960 /
+45888), port 5-16 per seed (mean 9.3); single_03 game 15 / 14, port 5-13
+(mean 8.1). The port's peasants now die too seldom (before: far too
+often); fewer die, so fewer respawn (single_03 by 9 min: game 12.5
+females spawned, port 7.4).
+
+Left [I]:
+* single_03's port castle takes about twice the game's damage in minutes
+  8-10 (port 918 and 921 a minute, game 440 and 516): the ogre on
+  `ogre_way` (aggressive waypoints) hits the castle (395 per run, game
+  0 and 149) and the guards less (94, game 240 and 348).
+* The guards' attack interval: game median 1857 ms (p10 1425), port 2000
+  ms; the serpents' 2290 ms against the port's 2400, the skeletons' 2236
+  against 2600 (16180 and 12 port seeds).
+
 Not verified: the polling order, the per-quant loop limit and the `Random`
 range.
 * In live play single_01 cannot reach its victory yet: units never attack

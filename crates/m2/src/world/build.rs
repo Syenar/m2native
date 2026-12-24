@@ -404,8 +404,20 @@ impl World {
     /// The per-quant health check of every building (0x549820), in id order.
     pub(super) fn building_pieces(&mut self) {
         let ids: Vec<Id> = self.ents.values().filter(|e| e.kind == Kind::Building && e.alive && e.ruined.is_none()).map(|e| e.id).collect();
+        let set = m2_game::buildings::consts::BuildingSettings::default();
+        let delta = self.clock.delta as f32;
         for id in ids {
             self.building_hp_update(id, [0.0; 3]);
+            // The brownie quant 0x4c9150 (from 0x549820): full health sets
+            // the mood to 100, else it falls with the missing health. [I]
+            // the visual state 5 that skips it is not modelled.
+            if let Some(e) = self.ents.get_mut(&id).filter(|e| e.max_hp > 0.0) {
+                let mut b = m2_game::buildings::building::Brownie::default();
+                b.mood.value = e.mood;
+                b.factor = e.mood_factor;
+                b.quant(&m2_game::buildings::building::ValueBounds::bounded(e.hp, 0.0, e.max_hp), delta, 0, &set);
+                e.mood = b.mood.value;
+            }
         }
     }
 
