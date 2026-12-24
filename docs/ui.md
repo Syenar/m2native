@@ -296,6 +296,20 @@ hit; it shows its disabled texture. It produces:
 
 The main menu's Campaign button yields `OpenCampaignMenuAction`.
 
+**Keyboard focus** [O exe decompile-all]. The GUI manager keeps a focus
+list (+0x1c) and the focused index (+0x28, −1 for none). The list is every
+`wants_focus` component in tree order (0x7c0dd0: the component, then its
+children). A left press on a `wants_focus` component focuses it
+(0x7942d0 → 0x793cc0); a press elsewhere leaves the focus. Tab
+(DirectInput 0x0f, unless the manager's flag +0x84 is set) moves it to the
+next component in the list that is itself `visible` and `active`, wrapping
+after the last (0x793e10); `tabOrder` plays no part. Changing the focus
+calls the old component's vt+0x44 and sends it 0x35, then the new one's
+vt+0x40 and 0x34 (0x793a40, 0x7ba440, 0x7ba420); an Edit gives the focus
+up on Enter or Escape. Port: `Window::focus_next`, used for Tab in the
+in-game windows; the multiplayer popup's Tab between the name and password
+boxes is the same rule.
+
 ## Lists
 
 `ControlsList` rows are built from templates (`list.rs`):
@@ -536,6 +550,7 @@ tallest glyph, which the Font constructor 0x7e1c00 keeps as the largest
   without a cursor (above). No layout has a separate scroll-bar control.
 - Effects (`effect_type`, fade timing): not drawn; no starter found (above).
 - `adjust_bounds` is read but not applied.
-- Keyboard input and tab order.
+- Keyboard input reaches only the boxes and keys listed above; the GUI
+  manager's key flag +0x84 that blocks Tab is not traced.
 - The exact meaning of the borders on the right and bottom, and the
   justification flag (see above), are inferred, not traced.

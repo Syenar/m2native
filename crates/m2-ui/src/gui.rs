@@ -198,6 +198,42 @@ impl Window {
         found
     }
 
+    /// Tab (0x7942d0 → 0x793e10) [O]: the focus moves to the next
+    /// component of the focus list that is itself `visible` and `active`,
+    /// wrapping after the last; the list is every `wants_focus` component
+    /// in tree order (0x7c0dd0: the component, then its children). With
+    /// no focus the search starts at the first. Returns whether the focus
+    /// moved.
+    pub fn focus_next(&mut self) -> bool {
+        fn walk(c: &Component, path: &mut Vec<usize>, out: &mut Vec<(Vec<usize>, bool)>) {
+            if c.props.bool("wants_focus") && !path.is_empty() {
+                let ok = c.props.bool_or("visible", true) && c.active();
+                out.push((path.clone(), ok));
+            }
+            for (i, ch) in c.children.iter().enumerate() {
+                path.push(i);
+                walk(ch, path, out);
+                path.pop();
+            }
+        }
+        let mut list = Vec::new();
+        walk(&self.root, &mut Vec::new(), &mut list);
+        let cur = self.input.focus.as_ref().and_then(|f| list.iter().position(|(p, _)| p == f));
+        let n = list.len();
+        let start = cur.map_or(0, |i| i + 1);
+        for k in 0..n {
+            let i = (start + k) % n;
+            if Some(i) == cur {
+                break;
+            }
+            if list[i].1 {
+                self.input.focus = Some(list[i].0.clone());
+                return true;
+            }
+        }
+        false
+    }
+
     /// Button look for a component given the input state.
     pub fn button_state(&self, path: &[usize]) -> ButtonState {
         let Some(c) = self.component(path) else { return ButtonState::Normal };
@@ -1171,5 +1207,38 @@ mod effect_tests {
         assert_eq!(g.effect_alpha(&c, false), None);
         assert_eq!(g.effect_alpha(&c, true), None);
         assert_eq!(scale_alpha(0x80ff_0000, 0.5), 0x40ff_0000);
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+
+    fn focusable(name: &str) -> Component {
+        let mut c = Component::new("Button");
+        c.name = name.into();
+        c.props.set("wants_focus", Value::Bool(true));
+        c
+    }
+
+    /// 0x793e10: Tab walks the `wants_focus` components in tree order,
+    /// passing over hidden or inactive ones, and wraps.
+    #[test]
+    fn tab_moves_the_focus_in_tree_order() {
+        let mut root = Component::new("Panel");
+        let mut a = focusable("a");
+        a.children.push(focusable("a1"));
+        let mut b = focusable("b");
+        b.props.set("visible", Value::Bool(false));
+        let mut c = focusable("c");
+        c.props.set("active", Value::Bool(false));
+        root.children = vec![a, b, c, focusable("d")];
+        let mut w = Window { name: "W".into(), path: String::new(), root, report: BuildReport::default(), input: InputState::default() };
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            assert!(w.focus_next());
+            order.push(w.input.focus.clone().unwrap());
+        }
+        assert_eq!(order, vec![vec![0], vec![0, 0], vec![3], vec![0]]);
     }
 }

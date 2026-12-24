@@ -2298,6 +2298,16 @@ impl ApplicationHandler for App {
                         }
                     }
                 }
+                // Tab moves the focus of an open in-game window (0x7942d0 →
+                // 0x793e10) [O].
+                if matches!(event.logical_key, Key::Named(NamedKey::Tab)) {
+                    if let Screen::Game(g, _) = &mut self.screen {
+                        if let Some(d) = g.overlay.as_mut().filter(|d| d.kind != Kind::Save) {
+                            d.win.focus_next();
+                            return;
+                        }
+                    }
+                }
                 if let Some(t) = typed {
                     match &mut self.screen {
                         Screen::Game(g, _) if g.overlay.as_ref().is_some_and(|d| d.kind == Kind::Save) => {

@@ -563,8 +563,8 @@ list is read once (0x4adb00) with no first-run window. The game never
 shows the window, and the port does not either.
 
 Tab order: `tabOrder` is read into +0x176c (0x7815b0) and written back
-(0x781c80); nothing else reads that field [O], so the game has no Tab
-navigation, as in the port.
+(0x781c80); nothing else reads that field [O]. Tab still moves the focus,
+in tree order rather than by `tabOrder` (ui.md "Keyboard focus").
 
 `<green>`/`<red>` in captions: the game's text engine (0x7da1a0) knows
 only `font` and `block`, so these tags are dropped there as in the port
