@@ -526,6 +526,10 @@ pub enum Event {
     /// LootPickup::Open (0x725f70) opened a chest: sound event 0xd
     /// (chest_opening) through 0x679e30.
     LootOpened(Id),
+    /// RandomizerLootPickUpStrategy 0x414dc0 spawns an fx entity at the
+    /// chest: `m2RandomChestItemsFX` for an item, `m2RandomChestGoldFX`
+    /// for gold.
+    LootFx { name: &'static str, at: [f32; 3] },
     /// A caravan left its trading post (CaravanBehaviour 0x4e8d70, sound
     /// event 0x11) or paid at its market or castle (the PayDuty task's
     /// finish 0x428ff0, vtable 0x883af0 slot 3, sound event 0x12). The

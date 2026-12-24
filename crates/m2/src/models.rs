@@ -299,7 +299,10 @@ impl Models {
             self.entity(vfs, r, w, vis, e, d);
             self.piece_owner = None;
             let corpse = self.corpse_opacity(e);
-            fade_draws(d, first, fog * corpse);
+            // An opened chest fades out over its last second (LootPickup
+            // 0x725e30 lowers the opacity by the quant delta) [O].
+            let loot = w.heroes.loot.get(&e.id).map_or(1.0, |l| l.opacity.clamp(0.0, 1.0));
+            fade_draws(d, first, fog * corpse * loot);
         }
         self.extras(vfs, r, vis, d);
     }

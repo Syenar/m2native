@@ -195,11 +195,21 @@ impl World {
     }
 
     /// ActivateBuildSpellAction: buy the temporary action
-    /// (BuyTemporaryActionOrderCallback 0x581f60 → holder add 0x565e30).
-    /// [I] The actions it would add to the building's ActionManager
-    /// (`magic_call_to_arms` cast `Pets cast count` times,
-    /// `magic_tower_guard_attack`) are not in the shipped unit_actions.xml,
-    /// so only the timer runs; the FX (`FXName`) is not spawned.
+    /// (BuyTemporaryActionOrderCallback 0x581f60 → holder add 0x565e30 →
+    /// 0x5657f0) [O]: with no casts (`Pets cast count` 0) the `FXName` fx is
+    /// spawned at the building (0x5654b0; not shown by the port); with an
+    /// ActionManager the action is added (0x70d110) and started on the
+    /// building itself `Pets cast count` times (0x70d6f0 → 0x70d1f0). The
+    /// warrior guild's `magic_call_to_arms` (4 casts, unit_actions.xml:
+    /// self, `Summon {warrior_student; cap 3; removePets}`) thus calls
+    /// three students: the fourth cast fails the pet cap (CanUse 0x4a1cc0,
+    /// "AM: Cannot start action"). [I] the casts run at once (the game's
+    /// start runs the action's animation first); the pets stand on the
+    /// building's spot like other self-target summons (default vector
+    /// (0, 0, 1), run 4112 [R]). The magic tower's
+    /// `magic_tower_guard_attack` (0 casts) would join the tower's actions
+    /// for 225 s; the port does not add actions to an entity at run time
+    /// [I], so only its timer runs.
     pub fn buy_temp_action(&mut self, building: Id) -> bool {
         if self.temp_action_offer(building).offer != Offer::Active {
             return false;
@@ -209,20 +219,76 @@ impl World {
         if self.kingdoms.list[k].add(Treasure::Money, -cost).is_err() {
             return false;
         }
-        self.heroes.temp_actions.insert(building, TempAction { action, life, elapsed: 0.0 });
+        let casts = self.temp_casts(building);
+        self.heroes.temp_actions.insert(building, TempAction { action: action.clone(), life, elapsed: 0.0 });
+        if self.ents[&building].def.action_manager {
+            if let Some(a) = self.defs.actions.actions.get(&action.to_ascii_lowercase()).cloned() {
+                for _ in 0..casts {
+                    self.cast_on_self(building, &a);
+                }
+            }
+        }
         true
+    }
+
+    /// The commodity's `Pets cast count`.
+    fn temp_casts(&self, building: Id) -> u32 {
+        let Some(b) = self.ents.get(&building) else { return 0 };
+        let Some(c) = self.shops.by_entity(&b.def.name).and_then(|s| s.list(CommodityType::TemporaryAction).first().cloned()) else { return 0 };
+        match &c.kind {
+            CommodityKind::TemporaryAction { pets_cast_count, .. } => pets_cast_count.unwrap_or(0).max(0) as u32,
+            _ => 0,
+        }
+    }
+
+    /// One start of a self-target action on its owner: its summons, under
+    /// the pet cap (living pets only, 0x4a1cc0).
+    fn cast_on_self(&mut self, id: Id, a: &m2_game::combat::ActionDef) {
+        let alive: Vec<Id> = self.ents.get(&id).map(|e| e.fighter.pets.clone()).unwrap_or_default().into_iter().filter(|p| self.ents.get(p).is_some_and(|e| e.alive)).collect();
+        if let Some(e) = self.ents.get_mut(&id) {
+            e.fighter.pets = alive;
+        }
+        let pets = self.ents.get(&id).map_or(0, |e| e.fighter.pets.len() as u32);
+        if a.effects.iter().any(|e| matches!(e, m2_game::combat::Effect::Summon { cap, .. } if *cap > 0 && *cap <= pets)) {
+            return;
+        }
+        for e in &a.effects {
+            if let m2_game::combat::Effect::Summon { name, .. } = e {
+                self.summon(id, id, name);
+            }
+        }
     }
 
     /// Holder update (0x5658b0 / 0x5663d0): the record goes when its
     /// elapsed time reaches its life, or with its building.
+    /// At the end the action leaves the ActionManager (0x70c900), and a
+    /// `removePets` summon sends notify 0 to each pet (0x4a1d30) [O]; [I]
+    /// the port kills them.
     pub(super) fn temp_action_quant(&mut self) {
         let dt = self.clock.delta;
         let ents = &self.ents;
+        let mut ended = Vec::new();
         self.heroes.temp_actions.retain(|id, a| {
             let sum = dt as f64 + a.elapsed as f64;
             a.elapsed = st(sum);
-            ents.get(id).is_some_and(|b| b.alive) && sum < a.life as f64
+            let keep = ents.get(id).is_some_and(|b| b.alive) && sum < a.life as f64;
+            if !keep {
+                ended.push((*id, a.action.clone()));
+            }
+            keep
         });
+        for (id, action) in ended {
+            let remove = self.defs.actions.actions.get(&action.to_ascii_lowercase()).is_some_and(|a| a.effects.iter().any(|e| matches!(e, m2_game::combat::Effect::Summon { remove_pets: true, .. })));
+            if !remove || !self.ents.get(&id).is_some_and(|e| e.def.action_manager) {
+                continue;
+            }
+            let pets = self.ents.get_mut(&id).map(|e| std::mem::take(&mut e.fighter.pets)).unwrap_or_default();
+            for p in pets {
+                if self.ents.get(&p).is_some_and(|e| e.alive) {
+                    self.kill(p, None);
+                }
+            }
+        }
     }
 }
 

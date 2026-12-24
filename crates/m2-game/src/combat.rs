@@ -98,7 +98,7 @@ pub enum Effect {
     AddPerkSelf(String),
     /// `Summon {name; cap; removePets}` (0x4a6590 effect type 2): the
     /// def to spawn and the live-pet cap (0x4a1cc0; 0 = none).
-    Summon { name: String, cap: u32 },
+    Summon { name: String, cap: u32, remove_pets: bool },
 }
 
 /// One `Action` of unit_actions.xml.
@@ -199,7 +199,7 @@ impl ActionsDb {
                     }
                     for s in e.children_named("Summon") {
                         if let Some(n) = tv_s(s, "name") {
-                            effects.push(Effect::Summon { name: n.to_owned(), cap: tv_f(s, "cap").unwrap_or(0.0).max(0.0) as u32 });
+                            effects.push(Effect::Summon { name: n.to_owned(), cap: tv_f(s, "cap").unwrap_or(0.0).max(0.0) as u32, remove_pets: tv_b(s, "removePets") });
                             break;
                         }
                     }

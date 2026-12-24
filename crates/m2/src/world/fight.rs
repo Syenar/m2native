@@ -606,7 +606,7 @@ impl World {
     /// a constant direction then), in the user's kingdom (0x65c980), and
     /// protects the user (0x4d2bf0: golem ProtectEntityTask(user, 12,
     /// 15)); it joins the user's pets (at most 10).
-    fn summon(&mut self, id: Id, target: Id, name: &str) -> bool {
+    pub(super) fn summon(&mut self, id: Id, target: Id, name: &str) -> bool {
         let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) else { return false };
         // 0x4a94e0 builds its direction from the x difference (+0x54), 0
         // and the height difference (+0x5c), not the plane's y (+0x58), and
