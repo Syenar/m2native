@@ -103,7 +103,7 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 | Attack targets by allure order (units and buildings) | done-unverified | `ability::attack_target` (allure order, [O]); AttackEntityInZone and WaypointBold zone picks by allure (`ability::zone_target`), dropped past the external radius; [R] targets-single_02-25544: the best-scored candidate is later hit in 220 of 316 zone batches (missions.md §8.1) | – |
 | Attack pursuit limit | partial | plain attacks stop pursuing after 10 s (`m2PursueTask_LimitTime`) [O 0x507f10, 0x5080e0, 0x50c790]; open: zone orders chase without a limit [I] (playthrough.md, round 6) | S |
 | Single generator for behaviour and task draws | partial | building piece draws now made; place finder 1932 = 1932 draws; missing the level-load draws (pnet BSP, grass, render), PassageCost, animation pick, fx variants (missions.md §8.2); single_03 at ~95 s: game counter 111327, port 13182 | M |
-| Emotions and emoticons (EmotionsManager, `.emotiocons` 33 defs) | done | world/emotion.rs: state +8/+0xc/+0x10, SetEmotion 0x4edb80, set and cleared by the task starts/ends, building movements and death [O]; the icon (0x58fc20, ff_atlas frames 32..38 = mood/*.dds) over `head_fx_point` when `show_emotions` is on, pulsing with the default emotions-DB entry [O]; on-screen size and offset [I]; original-save `emotion` read, not written | - |
+| Emotions and emoticons (EmotionsManager, `.emotiocons` 33 defs) | done-unverified | world/emotion.rs: state +8/+0xc/+0x10, SetEmotion 0x4edb80, set and cleared by the task starts/ends, building movements and death [O]; the icon (0x58fc20, ff_atlas frames 32..38 = mood/*.dds) over `head_fx_point` when `show_emotions` is on, pulsing with the default emotions-DB entry [O]; on-screen size and offset [I]; original-save `emotion` read, not written | - |
 | Jailer and sewers (rat spawns) | done-unverified / partial | jailer: world/jailer.rs, test `install_jailer_rehomes_heroes_in_the_castle` [O; I occupant order and free slots]; sewers: the world only counts them for spawns (world/spawn.rs) | S |
 | Terrain regions in the path network (water, steep slopes) | partial | water is kept out of destinations; oracle_netedit recorded 37 terrain changes the world does not make | M |
 | Commodity version and mission filters (0x4cf230); temple and market items in panels | partial | version and enabled-flag filter done; temple and trade-post sites work; castle-menu temples are greyed by their prerequisites, as in the game; open: the mission filter table (0x484ae0) and recursive prerequisite visibility (0x43e660) | S |
@@ -292,10 +292,10 @@ are counted apart.
 | Status | Rows |
 |---|---|
 | done-verified | 46 |
-| done-unverified | 86 |
+| done-unverified | 87 |
 | partial | 31 |
-| missing | 8 |
-| not applicable | 4 |
+| missing | 6 |
+| not applicable | 5 |
 
 ## Change since last survey
 
