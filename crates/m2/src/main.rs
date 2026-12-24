@@ -1363,8 +1363,16 @@ impl App {
                     self.relaunch(l);
                 }
             }
-            Act::MainMenu => self.leave_mission(),
-            Act::Exit => self.exit(),
+            Act::MainMenu | Act::Exit => {
+                let exit = act == Act::Exit;
+                if let Screen::Game(g, _) = &mut self.screen {
+                    if let Some(d) = g.overlay.as_mut() {
+                        d.ask_leave(&self.gui, &self.vfs, exit);
+                    }
+                }
+            }
+            Act::Leave(false) => self.leave_mission(),
+            Act::Leave(true) => self.exit(),
             Act::Options(o) => self.options_act(o),
             Act::Open(name) => {
                 if let Screen::Game(g, _) = &mut self.screen {

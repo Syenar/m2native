@@ -50,6 +50,9 @@ pub enum Act {
     Restart,
     MainMenu,
     Exit,
+    /// Leaving confirmed in the save reminder: to Windows (true) or the
+    /// main menu.
+    Leave(bool),
     /// The options window's answer.
     Options(crate::optionswin::OptionsAct),
 }
@@ -58,6 +61,8 @@ pub enum Act {
 enum Confirm {
     Overwrite(String),
     Delete(usize),
+    /// The save reminder before leaving (to Windows when true).
+    Leave(bool),
 }
 
 pub struct Dialog {
@@ -341,6 +346,23 @@ impl Dialog {
         self.msg = Some((m, c));
     }
 
+    /// The save reminder (SaveReminderDialog, ctor 0x6305d0; shown from
+    /// OpenMainMenuAction / ExitGameAction through 0x634a80 → 0x630930 in a
+    /// single-player game): `#uiIngameExitConfirmHead` over
+    /// `#uiIngameExitConfirmWithSave`, buttons `#uiSave` (but_yes),
+    /// `#uiDonSave` (but_ok) and `#uiDonExit` (but_not) (0x630650) [O].
+    pub fn ask_leave(&mut self, gui: &Gui, vfs: &Vfs, exit: bool) {
+        let t = gui.loc.resolve("#uiIngameExitConfirmWithSave").to_owned();
+        self.ask(gui, vfs, "#uiIngameExitConfirmHead", &t, Confirm::Leave(exit));
+        if let Some((m, _)) = &mut self.msg {
+            for (b, text) in [("but_yes", "#uiSave"), ("but_ok", "#uiDonSave"), ("but_not", "#uiDonExit")] {
+                set(m, b, "visible", Value::Bool(true));
+                set(m, b, "text", Value::Str(gui.loc.resolve(text).to_owned()));
+            }
+            m.layout(self.size.0, self.size.1);
+        }
+    }
+
     /// The interface of the dialog (and its question box), with its picture.
     pub fn draw(&self, gui: &mut Gui, vfs: &Vfs) -> DrawList {
         let mut list = gui.draw(vfs, &self.win, self.size);
@@ -432,9 +454,21 @@ impl Dialog {
                         continue;
                     }
                     match a.as_str() {
+                        // The reminder's Save opens SAVE_GAME [I: whether
+                        // the game leaves after the save was not traced].
+                        "_SysMsg_Yes" if matches!(c, Confirm::Leave(_)) => {
+                            self.msg = None;
+                            return (evs, Act::OpenSave);
+                        }
+                        "_SysMsg_OK" if matches!(c, Confirm::Leave(_)) => {
+                            self.msg = None;
+                            let Confirm::Leave(exit) = c else { unreachable!() };
+                            return (evs, Act::Leave(exit));
+                        }
                         "_SysMsg_Yes" | "_SysMsg_OK" => {
                             self.msg = None;
                             match c {
+                                Confirm::Leave(_) => {}
                                 Confirm::Overwrite(name) => return (evs, Act::SaveAs(name)),
                                 Confirm::Delete(i) => {
                                     if let Some(s) = self.saves.get(i).cloned() {
@@ -543,4 +577,36 @@ impl Dialog {
 
 fn mission_title<'a>(missions: &'a [MissionEntry], map: &str) -> Option<&'a str> {
     missions.iter().find(|m| m.dir.eq_ignore_ascii_case(map)).map(|m| m.title.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use m2_ui::gui::{Input, MouseButton};
+
+    /// The save reminder: Don't save leaves, Don't exit stays, Save opens
+    /// SAVE_GAME.
+    #[test]
+    fn install_save_reminder() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut gui = gui;
+        let store = SaveStore::at(std::env::temp_dir().join("m2-reminder-test"));
+        let mut d = Dialog::open(&gui, &vfs, "MENU_INGAME", Kind::InGame, (1024, 768)).unwrap();
+        let click = |d: &mut Dialog, gui: &mut Gui, b: &str| {
+            let r = d.msg.as_ref().unwrap().0.rect_of(b).unwrap();
+            let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+            d.input(gui, &vfs, &store, Input::Down { x, y, button: MouseButton::Left });
+            d.input(gui, &vfs, &store, Input::Up { x, y, button: MouseButton::Left }).1
+        };
+        d.ask_leave(&gui, &vfs, false);
+        let m = &d.msg.as_ref().unwrap().0;
+        assert!(["but_yes", "but_ok", "but_not"].iter().all(|b| m.root.find(b).unwrap().visible()));
+        assert_eq!(click(&mut d, &mut gui, "but_not"), Act::None);
+        assert!(d.msg.is_none());
+        d.ask_leave(&gui, &vfs, true);
+        assert_eq!(click(&mut d, &mut gui, "but_ok"), Act::Leave(true));
+        d.ask_leave(&gui, &vfs, false);
+        assert_eq!(click(&mut d, &mut gui, "but_yes"), Act::OpenSave);
+    }
 }
