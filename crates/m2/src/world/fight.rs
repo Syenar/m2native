@@ -45,6 +45,29 @@ pub struct Missile {
     pub duration: f64,
 }
 
+/// A knockback throw (`Game::Knockback`, start 0x70a9c0, end 0x70b100):
+/// the unit flies from its spot raised 1 m with velocity force / mass under
+/// gravity, its horizontal motion stopped by a wall, until it is back on the
+/// ground; then the deferred hit applies. The game runs a rigid body in its
+/// physics engine; the mass, gravity and the 1 m lift are fitted to the
+/// recorded throws (record_actions.js, 6 throws of heroes, guards and a
+/// peasant) [R].
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+pub struct Flight {
+    pub vel: [f32; 3],
+    pub attacker: Id,
+    pub action: usize,
+    pub duration: f64,
+}
+
+/// The thrown body's mass: force / initial speed of the recorded hero
+/// throws (49.2..50.1) [R].
+pub const KNOCK_MASS: f32 = 50.0;
+/// Gravity of the throw (fitted 9.5..9.6 on heroes) [R].
+pub const KNOCK_GRAVITY: f32 = 9.6;
+/// The thrown unit starts 1 m above its spot (every recorded throw) [R].
+pub const KNOCK_LIFT: f32 = 1.0;
+
 /// The fighting state of an entity.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Fighter {
@@ -357,10 +380,23 @@ impl World {
     /// experience first, then the target loses the damage; effects follow.
     /// Returns true when the target died.
     pub fn apply_hit(&mut self, id: Id, target: Id, action: usize, duration: f64) -> bool {
+        self.apply_hit_as(id, target, action, duration, true)
+    }
+
+    /// `apply_hit`; `knock` false for the hit a landing applies (the
+    /// knockback effect taken out, 0x70a9c0 removes the type-5 entry).
+    fn apply_hit_as(&mut self, id: Id, target: Id, action: usize, duration: f64, knock: bool) -> bool {
         let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) else { return false };
         if !t.alive || !a.alive {
             return false;
         }
+        // Effects::Apply 0x4a8e30 runs a knockback first; when it throws
+        // the target, the rest of the hit waits for the landing [O][R].
+        if knock && t.inside.is_none() && a.def.actions[action].effects.iter().any(|e| matches!(e, Effect::Knockback)) && self.knockback(id, target, action, duration) {
+            return false;
+        }
+        let a = &self.ents[&id];
+        let t = &self.ents[&target];
         let mut act = a.def.actions[action].clone();
         // Attack enchants on the worn weapon (0x4a2010 from 0x4a3820, harm
         // actions only): each perk the action does not already add joins
@@ -477,12 +513,88 @@ impl World {
         killed
     }
 
+    /// Knockback, effect type 5 (0x4a9060) [O]: only a unit with a
+    /// Knockback extender that is not already thrown (+0x18); [I] the Perks
+    /// guard 0x66c750 passes. The direction is the 2-D one from the user to
+    /// the target (a constant when they coincide; [I] the user's facing),
+    /// then normalised with a z of 1; the force is `300 + (r >> 8) *
+    /// 2.9802322e-05` with r a draw of the synced generator (so 300..800).
+    pub(super) fn knockback(&mut self, id: Id, target: Id, action: usize, duration: f64) -> bool {
+        let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) else { return false };
+        if !t.def.knockback || t.unit.as_ref().is_none_or(|u| u.flight.is_some()) || self.immune(target, "Imunity2Knockback") {
+            return false;
+        }
+        let (dx, dy) = (t.pos.x - a.pos.x, t.pos.y - a.pos.y);
+        let l2 = dx * dx + dy * dy;
+        let (mut x, mut y) = if l2 <= 1e-6 { (a.fwd.x, a.fwd.y) } else { (dx / l2.sqrt(), dy / l2.sqrt()) };
+        let n = (x * x + y * y + 1.0).sqrt();
+        let z = 1.0 / n;
+        x /= n;
+        y /= n;
+        let r = self.rng.next_raw();
+        let f = (r >> 8) as f32 * 2.980_232_2e-5 + 300.0;
+        let vel = [x * f / KNOCK_MASS, y * f / KNOCK_MASS, z * f / KNOCK_MASS];
+        let t = self.ents.get_mut(&target).unwrap();
+        t.z += KNOCK_LIFT;
+        if let Some(u) = t.unit.as_mut() {
+            u.flight = Some(Flight { vel, attacker: id, action, duration });
+            u.motion.cur = None;
+        }
+        true
+    }
+
+    /// One quant of a throw; on the ground the deferred hit applies.
+    pub(super) fn fly(&mut self, id: Id, delta: f32) {
+        let Some(e) = self.ents.get(&id) else { return };
+        let Some(mut f) = e.unit.as_ref().and_then(|u| u.flight.clone()) else { return };
+        let next = m2_sim::loco::V2::new(e.pos.x + f.vel[0] * delta, e.pos.y + f.vel[1] * delta);
+        let blocked = self.nav.blocked(next);
+        if blocked {
+            // A wall stops the horizontal motion (the recorded guard) [R].
+            f.vel[0] = 0.0;
+            f.vel[1] = 0.0;
+        }
+        let pos = if blocked { e.pos } else { next };
+        let z = e.z + f.vel[2] * delta;
+        f.vel[2] -= KNOCK_GRAVITY * delta;
+        let ground = self.ground(pos).max(self.water - 0.6);
+        let landed = f.vel[2] < 0.0 && z <= ground;
+        let e = self.ents.get_mut(&id).unwrap();
+        e.pos = pos;
+        e.z = if landed { ground } else { z };
+        let u = e.unit.as_mut().unwrap();
+        u.flight = if landed { None } else { Some(f.clone()) };
+        if landed {
+            // 0x70b100: placed on the land, then the stored hit.
+            self.apply_hit_as(f.attacker, id, f.action, f.duration, false);
+        }
+    }
+
+    /// The Perks guards of taunt (0x66c780, test perk `test_taunt`, block
+    /// `Taunted`) and knockback (0x66c750, `test_knockback`, block
+    /// `Knockback`): 0x66c620 offers the test perk to the unit's perks
+    /// (0x48a3f0) and refuses when one of them masks it (0x48cdd0). [I] a
+    /// perk with an `Imunity2Specials` block refuses a taunt and one with
+    /// `Imunity2Knockback` a knockback; the def's permanent perks count with
+    /// the active ones. [R] run 31532: the bearman (perk_imunity2specials)
+    /// refused both warrior taunts while alive; rats, wolves, zombies and
+    /// hunters took them.
+    pub fn immune(&self, id: Id, block: &str) -> bool {
+        let Some(e) = self.ents.get(&id) else { return false };
+        let db = &self.defs.perks;
+        let has = |p: &str| db.get(p).is_some_and(|d| d.blocks.iter().any(|b| matches!(b, m2_game::combat::PerkBlock::Other(o) if o.eq_ignore_ascii_case(block))));
+        e.def.default_perks.iter().any(|p| has(p)) || e.fighter.perks.list.iter().any(|a| has(&a.name))
+    }
+
     /// Taunt, effect type 4 (0x4a8fe0 -> 0x4d2ab0) [O]: a living target
     /// with a Behaviour switches to the golem strategy and attacks the
     /// user (AttackEntityTask), as an attack order does. [I] the Perks
     /// guard 0x66c780 (`test_taunt` sent to the target's perks, 0x66c620)
     /// is taken to pass: no shipped perk block is known to answer it.
     fn taunt(&mut self, target: Id, attacker: Id) {
+        if self.immune(target, "Imunity2Specials") {
+            return;
+        }
         if self.ents.get(&target).is_some_and(|t| t.alive && t.unit.as_ref().is_some_and(|u| u.behaviour.is_some())) {
             super::orders::give(self, target, super::orders::Order::Attack { target: attacker });
         }
@@ -496,9 +608,15 @@ impl World {
     /// 15)); it joins the user's pets (at most 10).
     fn summon(&mut self, id: Id, target: Id, name: &str) -> bool {
         let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) else { return false };
-        let d = m2_sim::loco::V2::new(t.pos.x - a.pos.x, t.pos.y - a.pos.y);
-        let l2 = d.x * d.x + d.y * d.y;
-        let dir = if l2 <= 1e-6 { a.fwd } else { m2_sim::loco::V2::new(d.x / l2.sqrt(), d.y / l2.sqrt()) };
+        // 0x4a94e0 builds its direction from the x difference (+0x54), 0
+        // and the height difference (+0x5c), not the plane's y (+0x58), and
+        // normalises that [O]; so the pet lands 2 m short along x only,
+        // on the target's y. [I] With the two on one spot (dist² at most
+        // DAT_009b4bd0, the game takes the default vector at [0x87d1b4],
+        // not recorded) the user's facing.
+        let (dx, dh) = (t.pos.x - a.pos.x, t.z - a.z);
+        let l2 = dx * dx + dh * dh;
+        let dir = if l2 <= 1e-6 { a.fwd } else { m2_sim::loco::V2::new(dx / l2.sqrt(), 0.0) };
         let pos = m2_sim::loco::V2::new(t.pos.x - dir.x * 2.0, t.pos.y - dir.y * 2.0);
         let kingdom = a.kingdom;
         if a.fighter.pets.len() >= MAX_PETS {

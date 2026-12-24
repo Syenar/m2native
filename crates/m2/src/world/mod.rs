@@ -132,6 +132,8 @@ pub struct Unit {
     pub anim_moving: bool,
     /// EmotionsManager (`.emotiocons`, heroes): see `emotion`.
     pub emotions: Option<emotion::Emotions>,
+    /// A knockback throw in progress (`fight::Flight`).
+    pub flight: Option<fight::Flight>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1363,7 +1365,10 @@ impl World {
         let hits = std::mem::take(&mut self.hits);
         for &id in &ids {
             let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) else { continue };
-            if u.disabled {
+            // Thrown: the Knockback extender holds the behaviour (0x70a9c0
+            // -> 0x4b4dc0) until the flight ends [I: nothing is decided in
+            // the air].
+            if u.disabled || u.flight.is_some() {
                 continue;
             }
             let mut b = u.behaviour.take();
@@ -1457,6 +1462,10 @@ impl World {
         for &id in &ids {
             let Some(e) = self.ents.get(&id) else { continue };
             if e.inside.is_some() || !e.alive {
+                continue;
+            }
+            if e.unit.as_ref().is_some_and(|u| u.flight.is_some()) {
+                self.fly(id, delta);
                 continue;
             }
             let (pos, fwd) = (e.pos, e.fwd);
@@ -1728,6 +1737,7 @@ fn new_unit(d: &DefData, _home: Option<Id>) -> Unit {
         anim_ms: 0,
         anim_moving: false,
         emotions: d.emotions.then(emotion::Emotions::default),
+        flight: None,
     }
 }
 

@@ -1950,7 +1950,7 @@ fn install_aoe_gathers_by_group_and_radius() {
     w.quant(TICK_MS);
     let k = w.player.unwrap();
     quiet(&mut w);
-    let Some(enemy) = visible_enemy(&w, k).and_then(|e| w.ents[&e].kingdom) else { return };
+    let Some(enemy) = (0..w.war.len()).find(|&o| ai::at_war(&w, Some(k), Some(o))) else { panic!("no kingdom at war") };
     let p = V2::new(0.0, 0.0);
     let base = w.ents.values().find(|e| e.kingdom == Some(k) && e.def.is_building()).map(|e| e.pos).unwrap();
     let c = near_spot(&w, V2::new(base.x + p.x, base.y + 30.0), 3.0);
@@ -1973,4 +1973,43 @@ fn install_aoe_gathers_by_group_and_radius() {
     act.aoe_radius = 100.0;
     let got = w.aoe_targets(hero, t, &act);
     assert!(got.contains(&hero) && !foes.iter().any(|f| got.contains(f)));
+}
+
+/// Knockback (0x4a9060 -> 0x70a9c0 ... 0x70b100): the thrown unit rises
+/// 1 m, flies away from the user and lands; the hit applies at the landing.
+/// A bearman (perk_imunity2specials) is not thrown.
+#[test]
+fn install_knockback_throws_and_lands() {
+    let Some(mut w) = single_01(4) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let Some(enemy) = (0..w.war.len()).find(|&o| ai::at_war(&w, Some(k), Some(o))) else { panic!("no kingdom at war") };
+    let base = w.ents.values().find(|e| e.kingdom == Some(k) && e.def.is_building()).map(|e| e.pos).unwrap();
+    let c = near_spot(&w, V2::new(base.x, base.y + 30.0), 3.0);
+    let hero = w.spawn_unit_at("hero_warrior", c, Some(k), None).unwrap();
+    let Some(foe) = w.spawn_unit_at("hero_warrior", near_spot(&w, V2::new(c.x + 2.0, c.y), 2.0), Some(enemy), None) else { panic!("no foe") };
+    assert!(w.ents[&foe].def.knockback);
+    let (p0, z0, hp0) = (w.ents[&foe].pos, w.ents[&foe].z, w.ents[&foe].hp);
+    let d0 = nav::dist(p0, w.ents[&hero].pos);
+    let c0 = w.rng.counter;
+    assert!(w.knockback(hero, foe, 0, 1.0));
+    assert_eq!(w.rng.counter, c0 + 1, "one synced draw for the force");
+    assert!((w.ents[&foe].z - z0 - 1.0).abs() < 1e-4);
+    assert!(!w.knockback(hero, foe, 0, 1.0), "not thrown twice");
+    let mut q = 0;
+    while w.ents[&foe].unit.as_ref().unwrap().flight.is_some() {
+        w.quant(TICK_MS);
+        q += 1;
+        assert!(q < 200, "lands");
+    }
+    let e = &w.ents[&foe];
+    assert!(nav::dist(e.pos, w.ents[&hero].pos) > d0, "thrown away from the user");
+    assert!((e.z - w.ground(e.pos).max(w.water - 0.6)).abs() < 1e-3);
+    assert!(e.hp < hp0 || !e.alive, "the deferred hit landed");
+    eprintln!("landed after {q} quants, {:.2} m away", nav::dist(e.pos, p0));
+    if let Some(bear) = w.spawn_unit_at("beast_bearman", near_spot(&w, V2::new(c.x - 3.0, c.y), 2.0), Some(enemy), None) {
+        assert!(w.immune(bear, "Imunity2Knockback") && w.immune(bear, "Imunity2Specials"));
+        assert!(!w.knockback(hero, bear, 0, 1.0));
+    }
 }

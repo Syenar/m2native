@@ -371,6 +371,17 @@ impl World {
                             None => {}
                         }
                     }
+                    // EmotionsManager Store 0x4ed930: `{".emotiocons" {emotion
+                    // "name"}}` as the entity's last block, left out when
+                    // the emotion is empty (quick save of run 31532) [O][R].
+                    if let Some(em) = e.unit.as_ref().and_then(|u| u.emotions.as_ref()) {
+                        match (s.child(".emotiocons"), emotion_text(em)) {
+                            (Some(b), Some(t)) => ed.replace(b, t),
+                            (Some(b), None) => ed.remove(b, src),
+                            (None, Some(t)) => ed.append_child(s, format!("\t{t}\r\n")),
+                            (None, None) => {}
+                        }
+                    }
                     if let Some(x) = exts.get(&e.id) {
                         self.patch_extenders(&mut ed, src, x, e, base, &tpl.at_load);
                         self.patch_seller(&mut ed, src, x, e, &mut orders.borrow_mut());
@@ -605,7 +616,11 @@ impl World {
         if e.is_unit() {
             s += &format!("\t{}\r\n", level_text(e));
         }
-        s += &format!("\t{}\r\n}}", health_text(e.max_hp, e.hp));
+        s += &format!("\t{}\r\n", health_text(e.max_hp, e.hp));
+        if let Some(t) = e.unit.as_ref().and_then(|u| u.emotions.as_ref()).and_then(emotion_text) {
+            s += &format!("\t{t}\r\n");
+        }
+        s += "}";
         s
     }
 
@@ -1099,7 +1114,7 @@ mod tests {
             .filter(|e| e.alive && e.hp > 0.0 && e.def.name != "null_spawner")
             .map(|e| {
                 let g = |v: f32| fmt_f(v as f64);
-                format!("{:#x} {} hp {} / {} exp {} gold {} home {:?} items {}", e.id, e.def.name, g(e.hp), g(e.max_hp), g(e.fighter.level.exp), g(e.gold), e.home, e.fighter.items.len())
+                format!("{:#x} {} hp {} / {} exp {} gold {} home {:?} items {} emotion {:?}", e.id, e.def.name, g(e.hp), g(e.max_hp), g(e.fighter.level.exp), g(e.gold), e.home, e.fighter.items.len(), e.unit.as_ref().and_then(|u| u.emotions.as_ref()).and_then(|m| m.cur))
             })
             .collect();
         for k in &w.kingdoms.list {
@@ -1111,8 +1126,8 @@ mod tests {
 
     /// Real saves (`M2_ORIG_SAVE`): load, play, write, read back: the world
     /// read from the written save is the world that wrote it (entities,
-    /// health, experience, purses, homes, items, treasuries, day, clock,
-    /// triggers, threads); a mission start written and read back too.
+    /// health, experience, purses, homes, items, emotions, treasuries, day,
+    /// clock, triggers, threads); a mission start written and read back too.
     #[test]
     fn original_save_written_reads_back() {
         let Ok(dirs) = std::env::var("M2_ORIG_SAVE") else {
@@ -1204,4 +1219,11 @@ mod thread_tests {
         eprintln!("{made} threads made");
         assert!(made > 0);
     }
+}
+
+/// The `.emotiocons` block of an entity (EmotionsManager Store 0x4ed930):
+/// none for the empty emotion.
+fn emotion_text(em: &super::emotion::Emotions) -> Option<String> {
+    let name = super::emotion::NAMES[em.cur? as usize];
+    Some(format!("{{\".emotiocons\" {{emotion {}}}\r\n\t}}", q(name)))
 }

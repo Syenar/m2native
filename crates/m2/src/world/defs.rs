@@ -39,6 +39,13 @@ pub struct DefData {
     pub mana: bool,
     /// The def has the `.emotiocons` property (EmotionsManager 0x4ed860).
     pub emotions: bool,
+    /// The def has a `Knockback` extender (start 0x70a9c0, end 0x70b100):
+    /// knockback effects can throw it.
+    pub knockback: bool,
+    /// The def's permanent perks (`{perks {perkinstance NAME}}` in the
+    /// RPGModule, e.g. bearman and ogre `perk_imunity2specials`); only the
+    /// immunity blocks are read (`fight::immune`).
+    pub default_perks: Vec<String>,
     /// Per action: in the ActionManager from the start (the upgrade-only
     /// ones are off until their level is built).
     pub actions_on: Vec<bool>,
@@ -325,6 +332,25 @@ impl Defs {
             actions,
             mana: def.component("Mana").is_some(),
             emotions: def.nodes.iter().any(|n| n.name.eq_ignore_ascii_case(".emotiocons")),
+            knockback: def.component("Knockback").is_some(),
+            default_perks: {
+                fn walk(n: &m2_sdl::Node, out: &mut Vec<String>) {
+                    for c in n.children() {
+                        if c.name.eq_ignore_ascii_case("perkinstance") {
+                            if let Some(v) = c.value(0).and_then(|v| v.as_str()) {
+                                out.push(v.to_owned());
+                            }
+                        } else {
+                            walk(c, out);
+                        }
+                    }
+                }
+                let mut out = Vec::new();
+                for n in &def.nodes {
+                    walk(n, &mut out);
+                }
+                out
+            },
             anims,
             view_radius,
             behaviour: EntityBehaviour::from_def(&def),
