@@ -95,6 +95,17 @@ pub enum UiEvent {
     Sound(String),
 }
 
+/// A list's prev / next scroll buttons (see [`Gui::list_buttons`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListButtons {
+    pub prev: Rect,
+    pub next: Rect,
+    /// Whether each is active.
+    pub on: [bool; 2],
+    /// Normal, down, disabled and highlight texture of each.
+    pub textures: [[String; 4]; 2],
+}
+
 /// Where a ScrollText's bar and its parts are (see
 /// [`Gui::scroll_text_bar`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -163,6 +174,9 @@ pub struct InputState {
     /// The mouse x while a slider's truck is dragged (pressed on the track
     /// and moved), for drawing the truck there (0x7e51a0 → 0x7e4e20).
     pub control_drag: Option<i32>,
+    /// A list whose `scroll_button_prev` (-1) or `scroll_button_next` (1)
+    /// the left button went down on, for the click on release.
+    pub list_button_press: Option<(Vec<usize>, i32)>,
     /// The screen size of the last [`Window::layout`], to lay out again after
     /// a drag moved a panel.
     pub size: (i32, i32),
@@ -813,6 +827,29 @@ impl Gui {
             if let Some(g) = self.list_bar(vfs, c) {
                 self.draw_scroll_bar(vfs, &g, win.input.mouse, clip, list);
             }
+            if let Some(b) = self.list_buttons(vfs, c) {
+                let held = win.input.list_button_press.as_ref().filter(|(p, _)| p == path).map(|(_, d)| *d);
+                for (i, r) in [b.prev, b.next].into_iter().enumerate() {
+                    let over = win.input.mouse.is_some_and(|(x, y)| r.contains(x, y));
+                    let dir = if i == 0 { -1 } else { 1 };
+                    // Normal, down, disabled, highlight; an empty one keeps
+                    // the normal texture, as for any Button.
+                    let [n, down, off, hl] = &b.textures[i];
+                    let alt = if !b.on[i] {
+                        off
+                    } else if held == Some(dir) && over {
+                        down
+                    } else if over {
+                        hl
+                    } else {
+                        n
+                    };
+                    let t = if alt.is_empty() { n } else { alt };
+                    if !t.is_empty() {
+                        self.draw_texture(vfs, t, r, 0xFFFF_FFFF, clip, list);
+                    }
+                }
+            }
         }
     }
 
@@ -1173,6 +1210,63 @@ impl Gui {
         Some(self.bar_geom(vfs, bar, size, c.props.int("current_slider_pos"), c.props.int("scroll_speed"), textures, highlight))
     }
 
+    /// The `scroll_button_prev` / `scroll_button_next` Buttons of a VERTICAL
+    /// or HORIZONTAL list (0x79f0d0): their `texture`, `down_texture`,
+    /// `disabled_texture` and `highlight_texture` are the list's
+    /// `button_prev_texture` … (0x780050 links them), they may stand
+    /// outside the list, and they click ActionScrollToPrevItem /
+    /// ActionScrollToNextItem (event 0xb). 0x7a25a0 shows them when
+    /// `show_scroll_buttons` is set and the lines are more than those shown
+    /// (`size_rows` < the longest column; for HORIZONTAL `size_columns` <
+    /// the columns), and then has the iterator switch them (0x79ec50: back
+    /// on while the view is past the first line, on while lines are left
+    /// after the view; the cyclic 0x79efd0: both on). 0x7a3fb0 (VERTICAL)
+    /// centres them across the list, `prev` at top `buttons_border` − its
+    /// height and `next` at the list's height − `buttons_border`; 0x7a5150
+    /// (HORIZONTAL) does the same sideways [O]. The list's size is that of
+    /// its shown items (0x7a27a0). The wheel's ActionMouseScrollItems
+    /// (event 0x13) names no action class: the string is used only in
+    /// 0x79f0d0, and only Prev/Next are registered (0x7a9b80, 0x7a9be0), so
+    /// the wheel on the buttons does nothing [O; I an unknown action is
+    /// ignored]. [I] each Button is its texture's size (Button
+    /// `adjust_bounds`), else the BUTTON default 48 × 48.
+    pub fn list_buttons(&mut self, vfs: &Vfs, c: &Component) -> Option<ListButtons> {
+        if !c.kind.eq_ignore_ascii_case("ControlsList") || !c.props.bool("show_scroll_buttons") {
+            return None;
+        }
+        let o = c.props.str("panel_orientation");
+        if o.eq_ignore_ascii_case("SYSTEM_SCROLL") {
+            return None;
+        }
+        let geo = crate::list::ListGeometry::decode(&c.props.str("list_geometry"))?;
+        let n = c.props.int("runtime_items_count").max(0) as usize;
+        if n.div_ceil(geo.unit()) <= geo.lines_shown() {
+            return None;
+        }
+        let line = crate::list::first_shown(n, &geo, c.props.int("current_slider_pos")) / geo.unit();
+        let on = if geo.cyclic { [true, true] } else { [line > 0, (line as i32) < crate::list::last_pos(n, &geo)] };
+        let tex = |k: &str| {
+            ["", "_down", "_disabled", "_highlight"].map(|s| c.props.str(&format!("button_{k}{s}_texture")).trim().to_owned())
+        };
+        let textures = [tex("prev"), tex("next")];
+        let d = self.skin.defaults.get("BUTTON").cloned().unwrap_or_default();
+        let dw = d.get("width").map_or(48, Value::as_int);
+        let dh = d.get("height").map_or(48, Value::as_int);
+        let mut size = |t: &str| if t.is_empty() { None } else { self.unit_size(vfs, t) };
+        let (pw, ph) = size(&textures[0][0]).unwrap_or((dw, dh));
+        let (nw, nh) = size(&textures[1][0]).unwrap_or((dw, dh));
+        let b = c.props.int("buttons_border");
+        let border = c.props.int("item_border");
+        let (w, h) = (geo.cols as i32 * geo.px - border, geo.rows as i32 * geo.py - border);
+        let (x, y) = (c.client.x, c.client.y);
+        let (prev, next) = if geo.col_major {
+            (Rect { x: x + b - pw, y: y + (h - ph) / 2, w: pw, h: ph }, Rect { x: x + w - b, y: y + (h - nh) / 2, w: nw, h: nh })
+        } else {
+            (Rect { x: x + (w - pw) / 2, y: y + b - ph, w: pw, h: ph }, Rect { x: x + (w - nw) / 2, y: y + h - b, w: nw, h: nh })
+        };
+        Some(ListButtons { prev, next, on, textures })
+    }
+
     /// The bar of a ScrollText or a ControlsList.
     fn bar_of(&mut self, vfs: &Vfs, c: &Component) -> Option<ScrollBarGeom> {
         if c.kind.eq_ignore_ascii_case("ScrollText") {
@@ -1338,6 +1432,9 @@ impl Gui {
     pub fn scroll_bar_input(&mut self, vfs: &Vfs, win: &mut Window, input: Input) -> bool {
         let (Input::Move { x, y } | Input::Down { x, y, .. } | Input::Up { x, y, .. }) = input;
         win.input.mouse = Some((x, y));
+        if self.list_button_input(vfs, win, input) {
+            return true;
+        }
         if let Input::Up { button: MouseButton::Left, .. } = input {
             if let Some((path, dir)) = win.input.bar_press.take() {
                 let Some(c) = win.component(&path) else { return true };
@@ -1382,6 +1479,55 @@ impl Gui {
                 true
             }
             Input::Up { button: MouseButton::Left, .. } => win.input.bar_drag.take().is_some(),
+            _ => false,
+        }
+    }
+
+    /// A list's prev / next button: a left press on an active one, then the
+    /// release on it, steps the list a line ([`Window::list_step`]).
+    fn list_button_input(&mut self, vfs: &Vfs, win: &mut Window, input: Input) -> bool {
+        match input {
+            Input::Down { x, y, button: MouseButton::Left } => {
+                fn find(c: &Component, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+                    if !c.visible() {
+                        return;
+                    }
+                    if c.kind.eq_ignore_ascii_case("ControlsList") && c.props.bool("show_scroll_buttons") {
+                        out.push(path.clone());
+                    }
+                    for (i, ch) in c.children.iter().enumerate() {
+                        path.push(i);
+                        find(ch, path, out);
+                        path.pop();
+                    }
+                }
+                let mut all = Vec::new();
+                find(&win.root, &mut Vec::new(), &mut all);
+                for path in all.into_iter().rev() {
+                    let Some(b) = win.component(&path).and_then(|c| self.list_buttons(vfs, c)) else { continue };
+                    for (i, r) in [b.prev, b.next].into_iter().enumerate() {
+                        if r.contains(x, y) {
+                            if b.on[i] {
+                                win.input.list_button_press = Some((path, if i == 0 { -1 } else { 1 }));
+                            }
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            Input::Up { x, y, button: MouseButton::Left } => {
+                let Some((path, dir)) = win.input.list_button_press.take() else { return false };
+                let Some(c) = win.component(&path) else { return true };
+                let name = c.name.clone();
+                let Some(b) = self.list_buttons(vfs, c) else { return true };
+                let r = if dir < 0 { b.prev } else { b.next };
+                if r.contains(x, y) && win.list_step(&name, dir > 0) {
+                    let (w, h) = win.input.size;
+                    win.layout(w, h);
+                }
+                true
+            }
             _ => false,
         }
     }
