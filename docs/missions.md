@@ -504,6 +504,14 @@ longer gives up on time. AttackEntityInZone's own AttackEntity is limited
 the same way [O], but with that limit the port's single_02 castle held to
 1220 s: the zone's re-pick after a pursuit differs, so zone fights still
 chase [I], open.
+
+AttackEntityInZone [O]: the order 0x4b8f60 keeps the zone's r at +0x54
+and 1.25 r at +0x50 (0x4c7d10 / 0x4c7e30); the static params 0x427fc0
+and OnStart 0x50a9d0 make them task +0x200 (r) and +0x204 (1.25 r). Its
+reaction 0x50ac70 takes a hitter within r (the port had 1.25 r; fixed),
+Process 0x50aa30 drops a target beyond 1.25 r and re-picks by allure
+(0x50a900) whenever its AttackEntity stops working. The fix leaves the 24
+castle-fall seeds unchanged (the wolves' hitters are within r).
 Peasant deaths by 10 min: single_02 game 25 / 36 / 31 (30740 / 32960 /
 45888), port 5-16 per seed (mean 9.3); single_03 game 15 / 14, port 5-13
 (mean 8.1). The port's peasants now die too seldom (before: far too

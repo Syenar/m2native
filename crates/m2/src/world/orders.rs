@@ -274,10 +274,15 @@ fn fight_on(w: &World, target: Id, chase: bool) -> Fight {
 pub fn react(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run, attacker: Option<Id>) -> bool {
     let Some(a) = attacker.filter(|a| w.ents.get(a).is_some_and(attackable)) else { return true };
     // AttackEntityInZone's reaction 0x50ac70 [O]: an attacker within the
-    // zone's external radius is asked of the running AttackEntity first
-    // (0x50c4d0), and taken as the new target when that lets go.
-    if let Run::AttackZone { center, external, .. } = run {
-        let near = w.ents.get(&a).is_some_and(|e| dist(e.pos, *center) < *external);
+    // zone's radius r (task +0x200) is asked of the running AttackEntity
+    // first (0x50c4d0), and taken as the new target when that lets go.
+    // +0x200 is r and +0x204 (Process 0x50aa30 drops a target beyond it)
+    // 1.25 r: the order 0x4b8f60 keeps r at +0x54 and 1.25 r at +0x50
+    // (from 0x4c7d10 via 0x4c7e30), the static params 0x427fc0 take
+    // (+0x54, +0x50) into +0x10, +0x14, and 0x50a9d0 copies those to
+    // +0x200, +0x204.
+    if let Run::AttackZone { center, internal, .. } = run {
+        let near = w.ents.get(&a).is_some_and(|e| dist(e.pos, *center) < *internal);
         // Open: its AttackEntity (+0x3c, ctor 0x50bc50 with static params
         // 0x4282b0) pursues for m2PursueTask_LimitTime only [O], but with
         // that limit the port's single_02 castle falls at 1220 s (game
