@@ -37,6 +37,9 @@ pub struct Chat {
     /// Shown at least once (the panel stays hidden in a single game).
     pub used: bool,
     dirty: bool,
+    /// A line was added: the owner puts `chat_text` at its end after the
+    /// next layout (0x5c13f0 → 0x795ae0).
+    pub scroll_end: bool,
     /// The edit box's `max_text_length` (140 in GAME_WINDOW), read from
     /// the layout by [`Chat::fill`].
     max: Option<usize>,
@@ -74,6 +77,7 @@ impl Chat {
         self.history.push('|');
         self.last = line;
         self.dirty = true;
+        self.scroll_end = true;
     }
 
     /// 0x61f760: the edit box opens, or closes when open.

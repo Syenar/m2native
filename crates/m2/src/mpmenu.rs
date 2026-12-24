@@ -87,6 +87,9 @@ pub struct MpMenu {
     marked_map: String,
     shown: u64,
     last_click: Option<(usize, Instant)>,
+    /// Chat lines shown so far: a new one puts `chat_text` at its end
+    /// (0x46a6a0 → 0x795ae0).
+    chat_lines: usize,
 }
 
 fn set(win: &mut Window, name: &str, prop: &str, v: Value) {
@@ -177,6 +180,7 @@ impl MpMenu {
             marked_map: String::new(),
             shown: 0,
             last_click: None,
+            chat_lines: 0,
         };
         m.refresh(gui, vfs);
         Ok(m)
@@ -408,6 +412,11 @@ impl MpMenu {
             }
         }
         self.win.layout(self.size.0, self.size.1);
+        let lines = self.net.as_ref().map_or(0, |n| n.chat.len());
+        if lines != self.chat_lines {
+            self.chat_lines = lines;
+            gui.scroll_text_to_end(vfs, &mut self.win, "chat_text");
+        }
     }
 
     /// Every frame: the network, and what it changed.

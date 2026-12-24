@@ -1052,7 +1052,7 @@ impl Hud {
 
     /// Fill the hero list, event log, entity card, hint panel and tool tip
     /// (each frame; the lists only change when their rows do).
-    pub fn fill_panels(&mut self, gui: &Gui, vfs: &Vfs, w: &World) {
+    pub fn fill_panels(&mut self, gui: &mut Gui, vfs: &Vfs, w: &World) {
         if std::mem::take(&mut self.card_default) {
             if let Some((id, _)) = self.panels.card {
                 self.panels.open_card(w, id);
@@ -1075,6 +1075,9 @@ impl Hud {
         self.chat.fill(&mut self.win);
         self.waiting.fill(&mut self.win);
         self.win.layout(self.size.0, self.size.1);
+        if self.chat.used && std::mem::take(&mut self.chat.scroll_end) {
+            gui.scroll_text_to_end(vfs, &mut self.win, "chat_text");
+        }
         if self.aftermath.is_none() {
             self.panels.fill_hint(&self.win, gui, vfs, self.size);
         } else {
