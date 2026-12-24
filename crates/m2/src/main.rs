@@ -32,6 +32,7 @@ mod siege;
 mod bars;
 mod bpanels;
 mod chat;
+mod cursor;
 mod loadscr;
 mod cinema;
 mod dialogs;
@@ -118,6 +119,7 @@ struct Opts {
     fx: Vec<String>,
     /// Shots: buy this building at the castle before the ticks run.
     build: Option<String>,
+    castle_level: Option<i64>,
     /// Shots: place a flag (attack, protect, fear, explore) before the ticks.
     flag: Option<String>,
     /// Shots: show this control group for the selection.
@@ -198,6 +200,7 @@ fn parse() -> Result<Opts> {
         aa: None,
         fx: Vec::new(),
         build: None,
+        castle_level: None,
         flag: None,
         open: None,
         chat: None,
@@ -236,6 +239,7 @@ fn parse() -> Result<Opts> {
             "--select" => o.select = Some(args.next().context("--select DEF")?),
             "--distance" => o.distance = Some(args.next().context("--distance M")?.parse()?),
             "--build" => o.build = Some(args.next().context("--build RAW")?),
+            "--castle-level" => o.castle_level = Some(args.next().context("--castle-level N")?.parse()?),
             "--flag" => o.flag = Some(args.next().context("--flag KIND")?),
             "--open" => o.open = Some(args.next().context("--open GROUP")?),
             "--chat" => o.chat = Some(args.next().context("--chat LINES")?),
@@ -440,6 +444,7 @@ fn main() -> Result<()> {
         movie_sounds: Default::default(),
         opts: o,
         cursor: (0.0, 0.0),
+        cursors: Default::default(),
         drag: None,
         last: None,
         keys: [false; 4],
@@ -633,6 +638,13 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         let t1 = std::time::Instant::now();
         game.frame(world::TICK_MS);
         let castle = game.castle();
+        if let (Some(n), Some(c)) = (o.castle_level, castle) {
+            // The castle at upgrade level N (a shot of an upgraded map
+            // building).
+            if let Some(e) = game.world.ents.get_mut(&c) {
+                e.upgrade = Some(n);
+            }
+        }
         let mut built = None;
         if let (Some(raw), Some(c)) = (&o.build, castle) {
             let cpos = game.world.ents[&c].pos;
@@ -888,9 +900,15 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         if let Some(img) = game.hud.advance_movie(0.04) {
             painter.update_image(hud::AFTERMATH_MOVIE, img);
         }
-        let list = game.hud_list(&mut gui);
+        let mut list = game.hud_list(&mut gui);
         if let Some((img, _)) = &game.hud.minimap_fog {
             painter.update_image("minimap_fog", img);
+        }
+        if let Some((x, y)) = o.cursor {
+            // The game cursor at `--cursor` (cursor.rs).
+            let name = if game.hud.spell_mode.is_some() { "cursor_magic" } else if game.hovered.is_some() { "pick" } else { "default" };
+            let mut cs = cursor::Cursors::default();
+            list.cmds.extend(cs.cmd(&vfs, name, (x as f64, y as f64), (w, h), |k, img| painter.update_image(k, img)));
         }
         painter.paint(&list, &gui.store);
         let mut enc = device.create_command_encoder(&Default::default());
@@ -1072,6 +1090,8 @@ enum Screen {
 struct App {
     /// The install, for mounting the edition the launcher picks.
     game: PathBuf,
+    /// The game cursor's bitmaps (cursor.rs).
+    cursors: cursor::Cursors,
     /// The launcher until the window opens.
     launcher: Option<Box<launcher::Launcher>>,
     instance: Option<wgpu::Instance>,
@@ -1823,6 +1843,31 @@ impl App {
         self.frame_at = std::time::Instant::now();
     }
 
+    /// The game cursor for the screen and what the player is doing
+    /// (cursor.rs).
+    fn cursor_name(&self) -> &'static str {
+        if self.load_scr.as_ref().is_some_and(|l| !l.0.ready) || matches!(self.screen, Screen::Loading(..)) {
+            return "busy";
+        }
+        let Screen::Game(g, _) = &self.screen else { return "default" };
+        if g.hud.spell_mode.is_some() {
+            return "cursor_magic";
+        }
+        if let Some(k) = g.hud.flag_mode {
+            use m2_game::targets::flags::FlagKind;
+            return match k {
+                FlagKind::Attack => "cursor_flag_attack",
+                FlagKind::Protect => "cursor_flag_protect",
+                FlagKind::Fear => "cursor_flag_fear",
+                FlagKind::Explore => "cursor_flag_explore",
+            };
+        }
+        if g.hovered.is_some() {
+            return "pick";
+        }
+        "default"
+    }
+
     fn redraw(&mut self) {
         // The loading screen is drawn once before the load blocks.
         let wait = matches!(self.screen, Screen::Loading(..)) && self.load_scr.as_ref().is_some_and(|l| !l.1);
@@ -1876,6 +1921,7 @@ impl App {
         let now = std::time::Instant::now();
         let ms = now.duration_since(self.frame_at).as_millis().min(1000) as u32;
         self.frame_at = now;
+        let cursor_name = self.cursor_name();
         let Some(g) = self.gfx.as_mut() else { return };
         let frame = match g.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -1892,6 +1938,8 @@ impl App {
             if !matches!(self.screen, Screen::Menu(_) | Screen::Start) {
                 l.advance(&self.gui, ms as f64 / 1000.0);
                 let list = l.draw(&mut self.gui, &self.vfs);
+                let mut list = list;
+                list.cmds.extend(self.cursors.cmd(&self.vfs, cursor_name, self.cursor, (w, h), |k, img| g.painter.update_image(k, img)));
                 g.painter.paint(&list, &self.gui.store);
                 let mut enc = g.device.create_command_encoder(&Default::default());
                 g.painter.render(&mut enc, &view, g.config.format, Some(wgpu::Color::BLACK));
@@ -1916,6 +1964,8 @@ impl App {
                     }
                 }
                 let list = m.draw(&mut self.gui, &self.vfs);
+                let mut list = list;
+                list.cmds.extend(self.cursors.cmd(&self.vfs, cursor_name, self.cursor, (w, h), |k, img| g.painter.update_image(k, img)));
                 g.painter.paint(&list, &self.gui.store);
                 let mut enc = g.device.create_command_encoder(&Default::default());
                 g.painter.render(&mut enc, &view, g.config.format, Some(wgpu::Color::BLACK));
@@ -2004,6 +2054,8 @@ impl App {
                 if let Some((img, _)) = &gm.hud.minimap_fog {
                     g.painter.update_image("minimap_fog", img);
                 }
+                let mut list = list;
+                list.cmds.extend(self.cursors.cmd(&self.vfs, cursor_name, self.cursor, (w, h), |k, img| g.painter.update_image(k, img)));
                 g.painter.paint(&list, &self.gui.store);
                 let mut enc = g.device.create_command_encoder(&Default::default());
                 g.painter.render(&mut enc, &view, g.config.format, None);
@@ -2011,6 +2063,8 @@ impl App {
             }
             Screen::Launcher(l) => {
                 let list = l.draw((w as i32, h as i32));
+                let mut list = list;
+                list.cmds.extend(self.cursors.cmd(&self.vfs, cursor_name, self.cursor, (w, h), |k, img| g.painter.update_image(k, img)));
                 g.painter.paint(&list, &self.gui.store);
                 let mut enc = g.device.create_command_encoder(&Default::default());
                 g.painter.render(&mut enc, &view, g.config.format, Some(wgpu::Color::BLACK));
@@ -2042,6 +2096,8 @@ impl ApplicationHandler for App {
             .with_inner_size(winit::dpi::PhysicalSize::new(w, h))
             .with_fullscreen(display_mode(self.fullscreen));
         let window = Arc::new(el.create_window(attrs).expect("window"));
+        // The game draws its own cursor (cursor.rs).
+        window.set_cursor_visible(false);
         let surface = instance.create_surface(window.clone()).expect("surface");
         let g = match pollster::block_on(gpu::Gpu::new(instance, Some(&surface))) {
             Ok(g) => g,

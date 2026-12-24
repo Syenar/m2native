@@ -254,6 +254,25 @@ ev_e756e26005e970df39a90bce4b6289fc3f1f3c00597f97649d90f2acf20fefc1].
 Not done: the party window's drag and drop, the graveyard's 3-D portrait,
 the lords' descriptions page.
 
+## Cursor, dimming, card marks
+
+* Game cursor (`cursor.rs`): `interface/cursor/<name>.ebm` (`{cursor 1}
+  {Axis X Y} {Frame ...}`) drawn last at the mouse, hot spot at `Axis`;
+  the system cursor is hidden. `busy` while loading, `cursor_flag_*`
+  while placing a flag, `cursor_magic` while a spell waits for a target,
+  `pick` over a selectable thing, else `default` [O names 0x88865c,
+  0x8aeb2c; I which when]. The magnet cursor (`cursor.con`
+  m2MagnetCursor*) is not done.
+* Dimming under message boxes is GAME_MSG's own root (BG_WHITE in
+  TRANS50DARK 0x80000000): background luminance 0.498 of the undimmed
+  frame, the real game 0.50 [R visual-compare round 3]. Menus dim by their
+  layouts (QUEST_LOG M2_RADIALGRAD, MENU_INGAME `spot` BG_GRAD_C, OPTIONS
+  M2_BG1 + TRANS50DARK).
+* Info card: `infopanel_marker_leader_status` for a party leader,
+  `infopanel_marker_lord_status` for a lord (0x5d8690) [O].
+* `<green>+50</green>` (0x5d7c30): a tag named after a skin colour pushes
+  that colour [I: the game's tag parser 0x7da1a0 reads font/block only].
+
 ## Minimap (MinimapPanel, `hud.rs`)
 
 Draw 0x5e1db0 [O]: `minimap.dds` over `PANEL_minimap`, then, with the fog

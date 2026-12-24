@@ -24,7 +24,7 @@ pub enum SkinError {
 
 /// Folder roots from `folders.xml` (`Platform_PC/GUI`), VFS-normalized
 /// with a trailing slash.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Folders {
     pub root: String,
     pub loc: String,
@@ -199,7 +199,7 @@ pub enum TextureKind {
 }
 
 /// The loaded registry.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Skin {
     pub folders: Folders,
     pub skin_name: String,

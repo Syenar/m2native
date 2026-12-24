@@ -315,9 +315,13 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
         K::GoSafetyBuilding | K::GoSafetyBuildingFear => {
             // The fear task runs when a reflex put the unit into safety mode.
             let homeless = matches!(params, TaskParams::GoSafety { homeless: true, .. }) || kind == K::GoSafetyBuildingFear;
-            if !homeless && find_enemy(w, id, DANGER).is_none() {
-                return None;
-            }
+            // Candidates 0x512bc0 ask for no enemy: a peasant's offer is its
+            // home, anyone else's the GoSafetyBuildingTestFunctor buildings
+            // (MCP procedure_pseudo_code
+            // ev_7d17ecc960aa1e160ad4ad0f9a7e16dfba4ef5cd36197e47276be496fd63a070),
+            // so idle peasants and taxers wait inside [R record_town.js,
+            // single_02: most of the peasants' seconds inside from the first
+            // minute].
             if me.has_class("hero") && !homeless {
                 return None;
             }
@@ -357,15 +361,24 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
             super::quest::best_of(w, id, kind).map(|(_, t)| Some(t))
         }
         K::RepairBuilding => {
-            // PeasantTargetManager's RepairBuildingTask score: the home
-            // first (1000), else the building missing the most health.
+            // RepairBuildingTestFunctor 0x51c1f0: an own, living building
+            // that is not under magic construction and whose brownie mood
+            // (Building +0x2c: value +0x30 against the scale +0x38) is below
+            // 100, unless it is the building a PeasantExit just adopted (MCP
+            // procedure_assembly
+            // ev_63ecade5430c1627051bbafa00b3ecd060dadd7b39e7fa9237ff8aafd3a417a0;
+            // [R exit3 trace, single_02: a castle at 1270/1500 health was
+            // refused 208 times out of 211]). The Process repairs while
+            // health < max. PeasantTargetManager's score: the claimed
+            // building first (1000), else the building missing the most
+            // health.
             let hurt = |b: &super::Ent| b.kind == Kind::Building && b.alive && b.kingdom.is_some() && b.kingdom == me.kingdom && b.hp < b.max_hp;
-            if let Some(h) = me.home.filter(|h| w.ents.get(h).is_some_and(hurt)) {
+            if let Some(h) = me.repair_claim.filter(|h| w.ents.get(h).is_some_and(hurt)) {
                 return Some(Some(h));
             }
             w.ents
                 .values()
-                .filter(|b| hurt(b))
+                .filter(|b| hurt(b) && b.mood < 100.0)
                 .max_by(|a, b| (a.max_hp - a.hp).total_cmp(&(b.max_hp - b.hp)).then(dist(me.pos, b.pos).total_cmp(&dist(me.pos, a.pos))))
                 .map(|b| Some(b.id))
         }
@@ -557,6 +570,17 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
             };
         }
         K::RepairBuilding => {
+            // OnStart 0x51ba60: 0x543c70(target, 0.5) cheers the brownie
+            // (mood + m2Repair_DeltaMood) and halves its repair factor.
+            if let Some(e) = t.target.and_then(|b| w.ents.get_mut(&b)) {
+                let set = m2_game::buildings::consts::BuildingSettings::default();
+                let mut br = m2_game::buildings::building::Brownie::default();
+                br.mood.value = e.mood;
+                br.factor = e.mood_factor;
+                br.on_repair(0.5, &set);
+                e.mood = br.mood.value;
+                e.mood_factor = br.factor;
+            }
             let at = t.target.and_then(|b| w.ents.get(&b)).map(|b| site_point(b, pos));
             let walk = at.and_then(|at| {
                 let mut wk = WalkTask::new(WalkParams { point: p2(at), distance: 1.0, stop_at_end: true });
@@ -614,6 +638,21 @@ fn safety_exit(w: &World, id: Id) -> bool {
     if e.has_class("hero") {
         return true;
     }
+    // IsDone 0x514450: while the behaviour is in safety mode (+0x34) the
+    // stay goes on and the exit condition is not asked (MCP
+    // procedure_pseudo_code
+    // ev_3e8579c6f8e4e7ea5733da598f94e158b57c2721a7d499ed986bbbdc47068fc5)
+    // [R record_town.js single_02: fear stays median 140 s].
+    if e.unit.as_ref().and_then(|u| u.behaviour.as_ref()).is_some_and(|b| b.is_safety_mode) {
+        return false;
+    }
+    // A homeless peasant's GoSafetyBuilding {1, 0} (0x4e48f0) gets no exit
+    // condition, so IsDone asks 0x514050, a sensor test around the
+    // building [I: modelled as "no enemy within DANGER"]; PeasantExit is not
+    // polled (its claim would cheer the castle on every pass).
+    if e.has_class("peasant") && !e.home.is_some_and(|h| w.ents.get(&h).is_some_and(|b| b.alive)) {
+        return find_enemy(w, id, DANGER).is_none();
+    }
     let none = TaskParams::None;
     if e.has_class("peasant") {
         evaluate(w, id, TaskKind::RepairBuilding, &none).flatten().is_some()
@@ -621,6 +660,55 @@ fn safety_exit(w: &World, id: Id) -> bool {
         evaluate(w, id, TaskKind::CollectDuty, &none).flatten().is_some()
     } else {
         true
+    }
+}
+
+/// A repairer's death stops its RepairBuildingTask too.
+pub(super) fn repair_death(w: &mut World, id: Id) {
+    let b = w.ents.get(&id).and_then(|e| e.unit.as_ref()).and_then(|u| u.task.as_ref()).filter(|t| matches!(t.body, Body::Repair { .. })).and_then(|t| t.target);
+    if let Some(b) = b {
+        repair_stop(w, id, b);
+    }
+}
+
+/// RepairBuildingTask OnStop 0x51bac0: the brownie's repair factor is
+/// doubled back (0x4c8df0(2.0)); a building still hurt with no peasant
+/// living in it has its mood capped at 80 (0x4c9120). [R mood.js
+/// single_02: the castle's factor goes 1 -> 0.5 at a repair start and back
+/// to 1 when it ends.]
+pub(super) fn repair_stop(w: &mut World, id: Id, b: Id) {
+    // 0x56bc00: the repairer leaves the building's list, so its claim ends.
+    if let Some(e) = w.ents.get_mut(&id) {
+        e.repair_claim = None;
+    }
+    let resident = w.ents.values().any(|e| e.alive && e.home == Some(b) && e.has_class("peasant"));
+    let Some(e) = w.ents.get_mut(&b) else { return };
+    let mut br = m2_game::buildings::building::Brownie::default();
+    br.mood.value = e.mood;
+    br.factor = e.mood_factor;
+    br.on_repair_stop();
+    if e.hp < e.max_hp && !resident && br.mood.value > 80.0 {
+        br.mood.value = 80.0;
+    }
+    e.mood = br.mood.value;
+    e.mood_factor = br.factor;
+}
+
+/// PeasantExit 0x4e4cf0 when it lets a peasant out: the RepairBuilding
+/// target it found becomes the peasant's (0x4e50f0 / 0x56be80) and its
+/// brownie is cheered (0x543c40: mood + m2Repair_DeltaMood).
+fn claim_repair(w: &mut World, id: Id) {
+    // Only the {0, 0} stay of a peasant with a living home polls PeasantExit.
+    if !w.ents.get(&id).is_some_and(|e| e.has_class("peasant") && e.home.is_some_and(|h| w.ents.get(&h).is_some_and(|b| b.alive))) {
+        return;
+    }
+    let Some(b) = evaluate(w, id, TaskKind::RepairBuilding, &TaskParams::None).flatten() else { return };
+    let d = m2_game::buildings::consts::BuildingSettings::default().repair_delta_mood;
+    if let Some(e) = w.ents.get_mut(&b) {
+        e.mood = m2_sim::num::st(e.mood as f64 + d as f64);
+    }
+    if let Some(e) = w.ents.get_mut(&id) {
+        e.repair_claim = Some(b);
     }
 }
 
@@ -937,6 +1025,9 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 }
                 Status::Working
             } else {
+                if *purpose == Purpose::Safety {
+                    claim_repair(w, id);
+                }
                 settle(w, id, *purpose, b);
                 leave(w, id);
                 Status::Done
@@ -1151,6 +1242,9 @@ impl UnitEnv<'_> {
         }
         if matches!(t.kind, TaskKind::AttackQuest | TaskKind::ProtectQuest | TaskKind::ExploreQuest) {
             super::quest::remove_hero(self.w, id);
+        }
+        if let (Body::Repair { .. }, Some(b)) = (&t.body, t.target) {
+            repair_stop(self.w, id, b);
         }
         match &t.body {
             Body::Loot { loot, .. } => super::heroes::loot_stop(self.w, *loot),

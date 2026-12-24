@@ -404,8 +404,20 @@ impl World {
     /// The per-quant health check of every building (0x549820), in id order.
     pub(super) fn building_pieces(&mut self) {
         let ids: Vec<Id> = self.ents.values().filter(|e| e.kind == Kind::Building && e.alive && e.ruined.is_none()).map(|e| e.id).collect();
+        let set = m2_game::buildings::consts::BuildingSettings::default();
+        let delta = self.clock.delta as f32;
         for id in ids {
             self.building_hp_update(id, [0.0; 3]);
+            // The brownie quant 0x4c9150 (from 0x549820): full health sets
+            // the mood to 100, else it falls with the missing health. [I]
+            // the visual state 5 that skips it is not modelled.
+            if let Some(e) = self.ents.get_mut(&id).filter(|e| e.max_hp > 0.0) {
+                let mut b = m2_game::buildings::building::Brownie::default();
+                b.mood.value = e.mood;
+                b.factor = e.mood_factor;
+                b.quant(&m2_game::buildings::building::ValueBounds::bounded(e.hp, 0.0, e.max_hp), delta, 0, &set);
+                e.mood = b.mood.value;
+            }
         }
     }
 
@@ -540,5 +552,81 @@ mod tests {
         assert_eq!(split_level("guild_warrior_1"), ("guild_warrior", Some(1)));
         assert_eq!(split_level("market"), ("market", None));
         assert_eq!(split_level("statue_x"), ("statue_x", None));
+    }
+}
+
+/// Selection ids of the missions' building sites (`N@temple`,
+/// `N@tradepost` zones): the selection is a zone (type 0x40 in the game),
+/// not an entity; these ids stand above every entity id.
+pub const ZONE_ID_BASE: Id = 0xF000_0000;
+
+impl World {
+    /// The `@` building sites, by name (their selection ids in this order).
+    pub fn sites(&self) -> Vec<(&String, &super::Zone)> {
+        let mut v: Vec<_> = self.zones.iter().filter(|(n, _)| n.contains('@')).collect();
+        v.sort_by(|a, b| a.0.cmp(b.0));
+        v
+    }
+
+    /// The site of a selection id.
+    pub fn site(&self, id: Id) -> Option<(&String, &super::Zone)> {
+        id.checked_sub(ZONE_ID_BASE).and_then(|i| self.sites().get(i as usize).copied())
+    }
+
+    /// The site under a ground point the player can see (0x43cf50: the
+    /// zone's name has `@`).
+    pub fn site_at(&self, p: V2) -> Option<Id> {
+        if self.fog.as_ref().zip(self.player).is_some_and(|(f, k)| f.fogged(k, p.x, p.y)) {
+            return None;
+        }
+        self.sites().iter().position(|(_, z)| (p.x - z.center.x).powi(2) + (p.y - z.center.y).powi(2) <= z.radius * z.radius).map(|i| ZONE_ID_BASE + i as Id)
+    }
+
+    /// The site's kind, the name after its last `@` (`temple`, `tradepost`).
+    pub fn site_kind(&self, id: Id) -> Option<String> {
+        self.site(id).map(|(n, _)| n.rsplit('@').next().unwrap_or("").to_ascii_lowercase())
+    }
+
+    /// A living building stands on the site [I].
+    fn site_taken(&self, z: &super::Zone) -> bool {
+        self.ents.values().any(|e| e.kind == Kind::Building && e.alive && e.kingdom.is_some() && (e.pos.x - z.center.x).powi(2) + (e.pos.y - z.center.y).powi(2) <= z.radius * z.radius)
+    }
+
+    /// CheckBuildInZoneAction (vt 0x8a99c8, execute 0x622090 → 0x602f70):
+    /// for a selected site the player sees, a building the site takes
+    /// (0x601790: the name after `@` is the building, `temple` or
+    /// `tradepost`) is offered as the castle (0x63e810) offers it: hidden
+    /// unless its shop sells it, active when 0x6018d0 lets the kingdom buy.
+    /// A site already built on offers nothing [I].
+    pub fn site_offer(&self, site: Id, raw: &str) -> OfferState {
+        let (Some((_, z)), Some(kind)) = (self.site(site), self.site_kind(site)) else { return OfferState::HIDDEN };
+        if self.fog.as_ref().zip(self.player).is_some_and(|(f, k)| f.fogged(k, z.center.x, z.center.y)) {
+            return OfferState::HIDDEN;
+        }
+        if !(kind == raw.to_ascii_lowercase() || kind == "tradepost" || kind == "temple") {
+            return OfferState::HIDDEN;
+        }
+        let Some(castle) = self.player_castle() else { return OfferState::HIDDEN };
+        let st = self.build_offer(castle, raw);
+        if st.offer == Offer::Active && self.site_taken(z) {
+            return OfferState { offer: Offer::Inactive, ..st };
+        }
+        st
+    }
+
+    /// The player's castle (0x63e810).
+    pub fn player_castle(&self) -> Option<Id> {
+        let k = self.player?;
+        self.ents.values().find(|e| e.kind == Kind::Building && e.alive && e.kingdom == Some(k) && e.has_class("castle")).map(|e| e.id)
+    }
+}
+
+impl World {
+    /// A map building upgraded past the level the map placed it at: the
+    /// static scene's model is the old level, so it is drawn like a
+    /// spawned building instead [I: the game rebuilds the entity's model
+    /// on an upgrade].
+    pub fn upgraded_map_building(&self, e: &super::Ent) -> bool {
+        !e.spawned && e.kind == Kind::Building && e.alive && e.upgrade.unwrap_or(0) > self.map_upgrade.get(&e.id).copied().unwrap_or(0)
     }
 }

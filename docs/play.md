@@ -232,11 +232,17 @@ is [gaps.md](gaps.md). In short:
   and UseBuilding tasks.
 * Task internals draw from a generator of their own (`World::task_rng`); the
   game draws behaviour and task decisions from one generator.
-* Destroyed map buildings are hidden and drawn as ruins; upgrades of the
-  map's own buildings (the castle) are paid and built but their model does
-  not change. The game hides a disabled commodity by version and mission
-  filters (0x4cf230) that are not applied here; temple and market items
-  show greyed. The graveyard, party, Hall of Lords and flag list buttons
+* Destroyed map buildings are hidden and drawn as ruins; an upgraded map
+  building (the castle) hides its map model and draws its def's model at
+  the new level [I: the game's map castle is an ordinary building]. The
+  game hides a disabled commodity by version and mission filters
+  (0x4cf230: edition 0x40afa0, prerequisites 0x43e660) that are not
+  applied here. Temple and trade-post sites (zones named `...@temple`,
+  `...@tradepost`) select and offer their buildings
+  (CheckBuildInZoneAction 0x622090 / 0x601790, BuildInZoneAction 0x622200,
+  group `<kind>_zone[_<castle>]_main` 0x622b10) [O]. A script's `Spawn` of
+  a building def (a lair, `null_spawner`) puts down a building with its
+  spawner [I]. The graveyard, party, Hall of Lords and flag list buttons
   act without opening their windows. No demolish or repair button exists in
   the shipped menus (the game repairs with peasants only).
 * The path network holds the placed entities' obstacles (in-game
