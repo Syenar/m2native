@@ -352,7 +352,8 @@ not applicable (old → new: 45 → 46, 86 → 86, 31 → 31, 8 → 8, 4 → 4).
    in (they match the game's but for 0.03 % of the samples), and buildings
    put down in play flatten their `build_area` (0x54e8b0) and re-insert
    the regions there. Left: comparing that with oracle_netedit's 37
-   recorded terrain changes, the drawn land, and 11_tutorial's river   crossing (closed in the port: row 108). **Effort:** S.
+   recorded terrain changes, the drawn land, and 11_tutorial's river
+   crossing (closed in the port: row 108). **Effort:** S.
 9. **Emoticons over units.** Done (world/emotion.rs); the icon's
    on-screen size is [I]. **Effort:** -.
 10. **Multiplayer leftovers.** Traffic is tagged, not encrypted; no rate
