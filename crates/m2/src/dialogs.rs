@@ -501,6 +501,9 @@ impl Dialog {
             return (evs, Act::None);
         }
         let evs = self.win.handle(input);
+        if gui.scroll_bar_input(vfs, &mut self.win, input) {
+            return (evs, Act::None);
+        }
         if let Some(o) = &mut self.options {
             let a = o.input(&mut self.win, gui, vfs, input, &evs);
             self.win.layout(self.size.0, self.size.1);

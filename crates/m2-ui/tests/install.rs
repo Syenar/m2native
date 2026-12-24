@@ -106,3 +106,59 @@ fn dynamic_menus_load_with_their_textures() {
         }
     }
 }
+
+/// A ScrollText with more text than room shows its bar (0x795d10): the
+/// text narrows by the bar's width, the wheel moves it one step (0x7e0120)
+/// and the slider can be dragged.
+#[test]
+fn an_overflowing_scroll_text_shows_and_drives_its_bar() {
+    use m2_ui::widget::Component;
+    fn find(c: &Component, path: &mut Vec<usize>) -> Option<Vec<usize>> {
+        if c.kind.eq_ignore_ascii_case("ScrollText") && c.props.bool_or("scroll_bar_visible", true) {
+            return Some(path.clone());
+        }
+        for (i, ch) in c.children.iter().enumerate() {
+            path.push(i);
+            if let Some(p) = find(ch, path) {
+                return Some(p);
+            }
+            path.pop();
+        }
+        None
+    }
+    let Some(g) = game() else { return };
+    let vfs = Vfs::mount_install(&g, Edition::Base).unwrap();
+    let mut gui = Gui::load(&vfs).unwrap();
+    let mut names: Vec<_> = gui.skin.windows.keys().cloned().collect();
+    names.sort();
+    let (mut win, path) = names
+        .iter()
+        .find_map(|n| {
+            let w = gui.window(&vfs, n).ok()?;
+            let p = find(&w.root, &mut Vec::new())?;
+            Some((w, p))
+        })
+        .expect("a ScrollText with a bar");
+    let long = "Lorem ipsum dolor sit amet consectetur adipiscing elit. ".repeat(60);
+    win.component_mut(&path).unwrap().props.set("caption", m2_ui::Value::Str(long));
+    win.component_mut(&path).unwrap().props.set("visible", m2_ui::Value::Bool(true));
+    win.layout(1024, 768);
+    let c = win.component(&path).unwrap().clone();
+    let (w, bar) = gui.scroll_text_bar(&vfs, &c);
+    let g = bar.expect("bar shown");
+    assert_eq!(w, c.client.w - g.bar.w);
+    assert_eq!(g.bar.x + g.bar.w, c.client.x + c.client.w);
+    assert!(g.size > 0);
+    assert_eq!(g.slider.y, g.track.y);
+    assert!(gui.wheel_scroll_text(&vfs, &mut win, g.bar.x - 5, g.bar.y + 5, -1));
+    assert_eq!(win.component(&path).unwrap().props.int("current_slider_pos"), g.step_from(0, 1));
+    // Drag the slider to the bottom.
+    let (x, y) = (g.slider.x + g.slider.w / 2, g.slider.y + 2);
+    let c = win.component(&path).unwrap().clone();
+    let g = gui.scroll_text_bar(&vfs, &c).1.unwrap();
+    let y = y.max(g.slider.y + 1);
+    assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Down { x, y, button: MouseButton::Left }));
+    assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Move { x, y: y + 2000 }));
+    assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Up { x, y: y + 2000, button: MouseButton::Left }));
+    assert_eq!(win.component(&path).unwrap().props.int("current_slider_pos"), g.size);
+}
