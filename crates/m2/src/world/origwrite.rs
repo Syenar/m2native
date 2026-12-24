@@ -251,8 +251,20 @@ impl World {
         // Removed in play: tracked, and gone or dead; then what hangs under them.
         let gone = |id: &Id| tpl.at_load.get(id).map_or(true, |b| b.alive) && self.ents.get(id).map_or(true, |e| !e.alive && e.kind == Kind::Unit);
         let mut removed: BTreeSet<Id> = tpl.tracked.iter().copied().filter(|id| ents.contains_key(id) && gone(id)).collect();
+        // A building's pieces name it (`buildingpiece {ownerbuilding id}`):
+        // the game stops loading at a piece whose building is missing
+        // ("Building piece ...: missing owner building!", BuildingPiece
+        // load 0x540880) [S: a save without a destroyed guild_hunter but
+        // with its pieces ends the game].
+        let pieces: Vec<(Id, Id)> = exts
+            .iter()
+            .filter_map(|(id, x)| x.child("buildingpiece").and_then(|b| b.child("ownerbuilding")).and_then(|o| o.int(0)).map(|o| (*id, o as Id)))
+            .collect();
         loop {
-            let more: Vec<Id> = links.iter().filter(|(c, p, _)| removed.contains(p) && !removed.contains(c)).map(|l| l.0).collect();
+            let mut more: Vec<Id> = links.iter().filter(|(c, p, _)| removed.contains(p) && !removed.contains(c)).map(|l| l.0).collect();
+            more.extend(pieces.iter().filter(|(c, o)| removed.contains(o) && !removed.contains(c)).map(|p| p.0));
+            more.sort_unstable();
+            more.dedup();
             if more.is_empty() {
                 break;
             }
