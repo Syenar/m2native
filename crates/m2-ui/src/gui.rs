@@ -951,6 +951,66 @@ impl Gui {
         self.text_height(c)
     }
 
+    /// The mouse wheel over a `ScrollText` (GUI::ScrollText 0x795680 and
+    /// its ScrollBar child +0x18b4) [O exe decompile-all]. The label's
+    /// vertical offset (+0x1860, `current_slider_pos`) is the bar's
+    /// position in pixels (0x795750 → 0x7c6000); the bar's `size` is the
+    /// text's height less the box's (0x795d10), so the offset runs 0..that.
+    /// A notch moves the bar's target by 5 × `wheel_size` (ScrollText
+    /// layouts give 5, the ScrollBar default is 25), up for a forward notch
+    /// (0x7e0330). Returns whether a ScrollText under (x, y) moved. [gap]
+    /// the bar moves to its target at once (the game's glide from +0x108 to
+    /// +0x118 was not traced), and the bar itself is not drawn.
+    pub fn wheel_scroll_text(&mut self, vfs: &Vfs, win: &mut Window, x: i32, y: i32, notches: i32) -> bool {
+        fn find(c: &Component, x: i32, y: i32, path: &mut Vec<usize>, best: &mut Option<Vec<usize>>) {
+            if c.props.get("visible").is_some() && !c.props.bool("visible") {
+                return;
+            }
+            if c.kind.eq_ignore_ascii_case("ScrollText") && c.client.contains(x, y) {
+                *best = Some(path.clone());
+            }
+            for (i, ch) in c.children.iter().enumerate() {
+                path.push(i);
+                find(ch, x, y, path, best);
+                path.pop();
+            }
+        }
+        let mut best = None;
+        find(&win.root, x, y, &mut Vec::new(), &mut best);
+        match best {
+            Some(path) => self.scroll_text_by(vfs, win, &path, notches),
+            None => false,
+        }
+    }
+
+    /// [`Gui::wheel_scroll_text`] for the hovered component: the nearest
+    /// `ScrollText` at or above it.
+    pub fn wheel_scroll_hovered(&mut self, vfs: &Vfs, win: &mut Window, notches: i32) -> bool {
+        let Some(mut path) = win.input.hover.clone() else { return false };
+        loop {
+            if win.component(&path).is_some_and(|c| c.kind.eq_ignore_ascii_case("ScrollText")) {
+                return self.scroll_text_by(vfs, win, &path, notches);
+            }
+            if path.pop().is_none() {
+                return false;
+            }
+        }
+    }
+
+    fn scroll_text_by(&mut self, vfs: &Vfs, win: &mut Window, path: &[usize], notches: i32) -> bool {
+        let Some(c) = win.component(path) else { return false };
+        let max = (self.caption_height(vfs, c) - c.client.h).max(0);
+        let wheel = match c.props.get("wheel_size") {
+            Some(v) => v.as_int(),
+            None => 25,
+        };
+        let Some(c) = win.component_mut(path) else { return false };
+        let old = c.props.int("current_slider_pos");
+        let new = (old - notches * 5 * wheel).clamp(0, max);
+        c.props.set("current_slider_pos", Value::Int(new));
+        new != old
+    }
+
     /// [`Gui::caption_height`] with the fonts loaded so far only (a font
     /// not drawn yet counts as missing).
     pub fn text_height(&self, c: &Component) -> i32 {

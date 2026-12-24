@@ -490,6 +490,25 @@ horizontal scroll of a long text (+0x18e4, 0x7ccae0), no clipboard, and
 what a password box shows (the port shows stars); the save window's box
 is typed into without a click (no 0x793d00 call names it).
 
+**ScrollText** [O exe decompile-all]. GUI::ScrollText (constructor
+0x795680, properties 0x7949e0) is a Label with a ScrollBar child (+0x18b4;
+ScrollBar properties 0x7def90: `size` 10, `step_size` 5, `page_size` 10,
+`wheel_size` 25, `orientation` 1, `buttons_size` 50, `slider_stretch`).
+Its layout (0x795d10) shows the bar when the text is taller than the box
+(and `scroll_bar_visible`), narrows the label by the bar's width and
+sets the bar's `size` to the text's height less the box's; the label's
+vertical offset (+0x1860, `current_slider_pos`) is the bar's position in
+pixels (0x795750 → 0x7c6000). 0x795ae0 puts a text taller than the box at
+its end (offset = `size`). A wheel notch moves the bar's target (+0x118)
+by 5 × `wheel_size` from its position (+0x108), up for a forward notch
+(0x7e0330); the shipped ScrollTexts have `wheel_size` 5, so 25 px.
+Port: the text is drawn moved up by `current_slider_pos`, and
+`Gui::wheel_scroll_text` / `wheel_scroll_hovered` step it by the wheel,
+clamped to 0..text height − box height; the dialogs give the wheel to a
+hovered ScrollText first. [gap] the bar is not drawn and does not narrow
+the text, it is not dragged, the glide to the target is instant, and
+0x795ae0's jump to the end is not done.
+
 ## Dragging
 
 The GUI manager drags in its mouse handler (0x7942d0) [O]. A left press
@@ -567,8 +586,8 @@ tallest glyph, which the Font constructor 0x7e1c00 keeps as the largest
 
 - Component types beyond panels, buttons, labels, text, progress bars,
   sliders and counters are drawn only through their textures and captions.
-  `ScrollText`, the minimap and the 3-D portrait have no behaviour of
-  their own yet; edit boxes take typed text by the game's rules but
+  The minimap and the 3-D portrait have no behaviour of their own yet;
+  `ScrollText` scrolls by the wheel but draws no bar (above); edit boxes take typed text by the game's rules but
   without a cursor (above). No layout has a separate scroll-bar control.
 - Effects (`effect_type`, fade timing): not drawn; no starter found (above).
 - `adjust_bounds` is read but not applied.

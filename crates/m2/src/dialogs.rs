@@ -407,6 +407,10 @@ impl Dialog {
 
     /// The mouse wheel scrolls the list a row per notch.
     pub fn wheel(&mut self, gui: &mut Gui, vfs: &Vfs, notches: i32) {
+        // A ScrollText under the mouse takes the wheel (0x7e0330).
+        if gui.wheel_scroll_hovered(vfs, &mut self.win, notches) {
+            return;
+        }
         if let Some(o) = &mut self.options {
             o.wheel(&mut self.win, gui, vfs, notches);
             self.win.layout(self.size.0, self.size.1);
