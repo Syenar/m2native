@@ -40,12 +40,14 @@ const selCtl = new NativeFunction(ptr(0x574a50), 'pointer', [], 'mscdecl', { exc
 // control itself and faulted at 0x96d4.
 const selectRaw = new NativeFunction(ptr(0x6287a0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
 const select = (ctl, e) => selectRaw(ctl.add(0x108), e);
-// The message box's OK: Game::Ui::CloseM2MsgBox's vtable slot 0x8a3828
-// holds 0x5de8f0 -> 0x5de750 (cdecl, no args), which hides the box window
-// (0x5de260(0) on the singleton 0x5de320) and sends event 0x6ddd35 with the
-// box id (singleton +0x24); eAtom_Message_Box (ctor 0x6eac80) handles that
-// event and its next run (0x6ea810) lets the script go on [O].
-const closeBox = new NativeFunction(ptr(0x5de750), 'void', [], 'mscdecl', { exceptions: 'propagate' });
+// The message box's OK: 0x5de200 (cdecl, no args) closes the box held by
+// the ManagerWindows singleton (0x5dee90, "WR_singlet") and sends event
+// 0x6ddd35 with its id (singleton +0x34); eAtom_Message_Box (ctor 0x6eac80)
+// handles that event and its next run (0x6ea810) lets the script go on [O].
+// It closes single_01's opening box [R, interface agent's run]. 0x5de750
+// (CloseM2MsgBox's slot 0x8a3828 -> 0x5de8f0) works on another singleton
+// (0x5de320) and does not close it [R].
+const closeBox = new NativeFunction(ptr(0x5de200), 'void', [], 'mscdecl', { exceptions: 'propagate' });
 // The RTTI class name of xSceneControl::Current() (its vtable[-1] is the
 // MSVC complete object locator, +0xc its type descriptor, name at +8).
 let curExp = null;
@@ -103,7 +105,9 @@ function special(cmd) {
   if ((m = /^gui\s+(\S+)$/.exec(cmd))) return null; // rewritten below
   if ((m = /^select\s+(\S+)(?:\s+(\d+))?$/.exec(cmd))) {
     const l = living(m[1]); const e = l[parseInt(m[2] || '0', 10)];
-    if (!e) return 'select ' + m[1] + ': none of ' + units.size;
+    // Units are seen as 0x4ebb90 runs on them, which misses those already
+    // there when exec.js loads: load it before the mission starts.
+    if (!e) return 'select ' + m[1] + ': none of ' + units.size + ' units seen (load exec.js before the units appear)';
     const ctl = selCtl();
     // 0x574a50 is a dynamic cast of xSceneControl::Current() to
     // GameEntitySelectionControl: null while another control is current
@@ -120,7 +124,9 @@ function special(cmd) {
     const ev = Memory.alloc(0x40); evCtor(ev, 0x6ad0e5, d); evSend(ev);
     return 'selev ' + nameOf(e);
   }
-  // `okbox`: press OK on the shown message box.
+  // `call0 0xADDR`: call a cdecl function with no arguments.
+  if ((m = /^call0\s+(0x[0-9a-f]+)$/i.exec(cmd))) { new NativeFunction(ptr(m[1]), 'void', [], 'mscdecl', { exceptions: 'propagate' })(); return 'called ' + m[1]; }
+  // `okbox`: press OK on the shown message box (0x5de200).
   if (cmd === 'okbox') { closeBox(); return 'okbox'; }
   // `selcastle`: select the castle (opens its build menu).
   if (cmd === 'selcastle') {
