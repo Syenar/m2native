@@ -529,6 +529,14 @@ fn read_behaviour(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> us
     let mut unknown = std::collections::BTreeSet::new();
     let inline: Vec<(Id, &Node)> = save.mission.nodes().filter(|n| n.name == "entity").filter_map(|n| Some((n.value(1)?.as_i64()? as Id, n))).collect();
     for (id, en) in inline {
+        // EmotionsManager Load 0x4ed9b0: `{emotion "name"}` sets the
+        // current emotion only (previous and time keep their defaults).
+        if let Some(name) = quoted(en, ".emotiocons").and_then(|n| n.child("emotion")).and_then(|c| c.value(0)).and_then(Value::as_str) {
+            let em = super::emotion::NAMES.iter().position(|n| n.eq_ignore_ascii_case(name)).map(|i| i as u8);
+            if let Some(e) = w.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).and_then(|u| u.emotions.as_mut()) {
+                e.cur = em;
+            }
+        }
         let Some(b) = quoted(en, "behaviour") else { continue };
         if !w.ents.get(&id).is_some_and(|e| e.alive && e.unit.is_some()) {
             continue;
@@ -566,14 +574,6 @@ fn read_behaviour(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> us
                 None => {
                     unknown.insert(name);
                 }
-            }
-        }
-        // EmotionsManager Load 0x4ed9b0: `{emotion "name"}` sets the
-        // current emotion only (previous and time keep their defaults).
-        if let Some(name) = quoted(en, ".emotiocons").and_then(|n| n.child("emotion")).and_then(|c| c.value(0)).and_then(Value::as_str) {
-            let em = super::emotion::NAMES.iter().position(|n| n.eq_ignore_ascii_case(name)).map(|i| i as u8);
-            if let Some(e) = w.ents.get_mut(&id).and_then(|e| e.unit.as_mut()).and_then(|u| u.emotions.as_mut()) {
-                e.cur = em;
             }
         }
     }
@@ -876,6 +876,11 @@ mod tests {
                     if let Some(m) = f(v, "max") {
                         assert_eq!(e.max_hp, m as f32, "{id:#x} max health");
                     }
+                }
+                // The emotion (EmotionsManager Load 0x4ed9b0).
+                if let Some(m) = e.unit.as_ref().and_then(|u| u.emotions.as_ref()) {
+                    let saved = quoted(n, ".emotiocons").and_then(|b| b.child("emotion")).and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("");
+                    assert_eq!(m.cur.map_or("", |i| super::super::emotion::NAMES[i as usize]), saved, "{id:#x} emotion");
                 }
                 if let Some(x) = quoted(n, "level").and_then(|l| f(l, "currentexperience")) {
                     assert_eq!(e.fighter.level.exp, x as f32, "{id:#x} experience");

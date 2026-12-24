@@ -672,11 +672,23 @@ REA evidence (3.11): all addresses here are function entries in exe-decomp; 0x51
   `m = fmod(t, logic + pause)`; the shipped unit_emotions.xml is empty, so
   every name gets the default entry 0x422fa0, logic 1 s, pause 0).
 - Knockback (`Game::Knockback`, start 0x70a9c0, end 0x70b100, simulation.md
-  §4.7): the flight is a rigid-body throw (force 300..800 along
-  normalize(n.x, n.y, 1)) integrated by the physics scene, so the landing
-  point depends on the scene's solver; the port does not model it. [I] The
-  rule-level parts (hit stored and applied at the end, Health/Mana floors,
-  Level lock, `test_knockback`) would only matter together with the flight.
+  §4.7) [O]: 0x4a8e30 tries the hit's type-5 effect first; 0x4a9060 needs
+  the target's Knockback extender (0x44a0c0, 75 unit defs) not already
+  flying (+0x18) and the Perks guard 0x66c750 (`test_knockback`, block
+  `Knockback`); direction normalize2(target − user) on the plane (default
+  vector at [0x87d1b4] when they coincide), then normalize(d.x, d.y, 1);
+  force `300 + (r >> 8) · 2.9802322e-05` with one synced draw (300..800).
+  0x70a9c0 stores the hit without its knockback effect, stops the
+  behaviour (0x4b4dc0) and throws the body; 0x70b100 puts it on the land
+  and applies the stored hit. [R] (record_actions.js, run 31532, 6 throws
+  of heroes, guards and a peasant, recordings/actions-31532.jsonl): the
+  body starts 1 m up, flies at ≈ force / 50 under g ≈ 9.6 (heroes; guards
+  and peasants fit noisier), a wall stops its horizontal motion, lands
+  after 1.7..2.4 s; the deferred hit is applied at the landing time. Port
+  (world/fight.rs `knockback`, `fly`): that ballistic model; the hit's
+  numbers are computed at the landing [I] (the game computes them before
+  the throw), and a perk with an `Imunity2Knockback` block refuses it [I]
+  (bearman, ogre, wolfman, dragon, elementals: `perk_imunity2specials`).
 
 REA evidence (3.12): 0x44a180, 0x716950 and 0x7172c0 are function entries in exe-decomp; 0x4b6980.c shows the lock test reading 0x44a180(owner) +0x18 and the 0x415590 gate before 0x716950. The unknowns stay unknown.
 
@@ -1196,7 +1208,8 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
 - [O] **Effect types** (parser 0x4a6590, handlers filled by 0x4a9750 at
   0xa1358c): 1 the implicit hit of `attack`/`heal` types (0x4a8de0 →
   ApplyHit 0x4d2d80); 2 `Summon {name; cap; removePets}` (0x4a94e0: the
-  def spawned 2 m short of the target on the line from the user, in the
+  def spawned 2 m short of the target along x (the direction is
+  normalize(dx, 0, dheight), a quirk: the plane's y is not used), in the
   user's kingdom, golem ProtectEntityTask(user, 12, 15) via 0x4d2bf0, at
   most 3 a hit, into the pet list; CanUse's cap 0x4a1cc0 refuses once the
   living pets reach `cap`); 3 `theft` (0x4a8e00 → the steal 0x4d2fd0); 4
@@ -1210,7 +1223,9 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   their effects (no damage, no experience); the AoE lists are walked in id
   order; the taunt guard passes; a self-target summon is placed along the
   user's facing; missiles compute their hit when they land; the knockback
-  flight is not simulated (its other effects apply at once); a unit
+  flight is the fitted ballistic throw above; a perk with an
+  `Imunity2Specials` block refuses a taunt (the bearman's two recorded
+  refusals, run 31532 [R]); a unit
   killed by no hero keeps its purse on the corpse for a rogue; corpse theft
   uses "dead unit still in the world" for Death state 4; the enemy code of the
   sensor lists follows the world's war table (scripts change it).
