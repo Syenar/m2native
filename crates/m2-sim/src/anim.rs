@@ -93,8 +93,9 @@ pub struct AnimEntry {
 }
 
 /// Weighted pick (0x4c87b0): `r = ((s >> 8) % 100) * 0.01`, first entry
-/// with `r <= cumulative` wins. Without `{random}` the first entry is used
-/// and no draw is made.
+/// with `r <= cumulative` wins; none past the last cumulative weight (0x4c87b0
+/// returns 0 and StartAnim 0x4c8930 starts nothing) [O]. Without `{random}`
+/// (set +0x11) the first entry is used and no draw is made.
 pub fn pick<'a>(entries: &'a [AnimEntry], random: bool, rng: &mut Lcg) -> Option<&'a AnimEntry> {
     if !random {
         return entries.first();
@@ -108,7 +109,7 @@ pub fn pick<'a>(entries: &'a [AnimEntry], random: bool, rng: &mut Lcg) -> Option
             return Some(e);
         }
     }
-    entries.last()
+    None
 }
 
 /// `round_half_away`, used for frame events.

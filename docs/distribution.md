@@ -168,6 +168,7 @@ folder (which is then dropped). Every archive contains the **release manifest**
 ```
 m2native 0.2.0 x86_64-unknown-linux-gnu
 m2launch
+m2
 m2tool
 m2view
 README.md
@@ -181,7 +182,7 @@ the list must name `m2launch` (`m2launch.exe` on Windows) and every listed file
 must be in the archive. Files in the archive but not listed (such as macOS
 `__MACOSX/` or `._*` entries) are not installed. A manifest may not list
 `m2native.ini`, the updater's own files or `*.old` names. Releases ship the
-programs `m2launch`, `m2tool`, `m2view`, `m2net` and `m2relay` (`.exe` on
+programs `m2launch`, `m2` (the game), `m2tool`, `m2view`, `m2net` and `m2relay` (`.exe` on
 Windows); on Unix those, anything the archive marks executable, and anything
 starting with an ELF, Mach-O or `#!` header are installed with mode 755, the
 rest 644.
@@ -204,6 +205,19 @@ The release build has to produce exactly this: per target, the archive with
 the programs and the manifest, uploaded to a release whose tag matches the
 version in the manifests. Until every target's archive is uploaded, updaters on
 the missing targets simply see no update.
+
+**The workflows** (`.github/workflows`). `ci.yml` builds the workspace and
+runs the in-process tests on Windows, Linux and macOS for every push to main
+and every pull request (the four `mp_local` tests that start several `m2`
+games are skipped; tests that need the install skip on their own).
+`release.yml` builds and smoke-tests the archives above for
+x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu (on Ubuntu 22.04, for its
+glibc), aarch64-apple-darwin and x86_64-apple-darwin (cross-built), checks
+that the workspace version matches a pushed tag, and adds `SHA256SUMS`. Run by
+hand it keeps them as workflow artifacts; with the `draft` input, or on a
+pushed `v*` tag, it also uploads them to a **draft** pre-release `v<version>`.
+It never publishes: m2launch ignores drafts, and a maintainer publishes the
+draft (which creates the tag when there was none).
 
 ### What an install does
 

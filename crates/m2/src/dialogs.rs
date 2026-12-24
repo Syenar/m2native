@@ -171,7 +171,7 @@ impl Dialog {
     }
 
     fn rows(&self, gui: &Gui, vfs: &Vfs) -> usize {
-        list_name(&self.kind).and_then(|l| self.win.list_geometry(gui, vfs, l)).map_or(1, |g| g.rows)
+        list_name(&self.kind).and_then(|l| self.win.list_geometry(gui, vfs, l)).map_or(1, |g| g.shown())
     }
 
     fn len(&self) -> usize {
@@ -215,7 +215,7 @@ impl Dialog {
                 }
             }
             self.scroll = self.scroll.min(n.saturating_sub(rows));
-            self.win.fill_list(gui, vfs, l, &items, self.sel, self.scroll);
+            self.win.fill_list(gui, vfs, l, &items, self.sel, Some(self.scroll));
         }
         self.image = None;
         match self.kind.clone() {
@@ -241,6 +241,7 @@ impl Dialog {
                 if matches!(self.kind, Kind::Save) {
                     // The port types into the box without a click [I].
                     if let Some(e) = self.win.root.find_mut("new_save_name") {
+                        gui.fit_edit(e, &mut self.edit);
                         self.edit.show(e, true);
                     }
                 }
@@ -389,6 +390,14 @@ impl Dialog {
         if self.kind != Kind::Save || self.msg.is_some() {
             return Act::None;
         }
+        if let Some(p) = text.strip_prefix(m2_ui::edit::KEY_PASTE) {
+            // The paste keeps out the file-name characters too [I].
+            let p: String = p.chars().filter(|c| *c != '"' && !"\\/:*?<>|".contains(*c)).collect();
+            let max = self.win.root.find("new_save_name").map_or(64, m2_ui::edit::max_text_length);
+            self.edit.paste(&p, max);
+            self.refresh(gui, vfs);
+            return Act::None;
+        }
         for ch in text.chars() {
             match ch {
                 '\r' | '\n' => return self.save_clicked(gui, vfs),
@@ -407,8 +416,10 @@ impl Dialog {
 
     /// The mouse wheel scrolls the list a row per notch.
     pub fn wheel(&mut self, gui: &mut Gui, vfs: &Vfs, notches: i32) {
-        // A ScrollText under the mouse takes the wheel (0x7e0330).
+        // A ScrollText, or a list's bar, under the mouse takes the wheel
+        // (0x7e0330).
         if gui.wheel_scroll_hovered(vfs, &mut self.win, notches) {
+            self.follow_bar();
             return;
         }
         if let Some(o) = &mut self.options {
@@ -423,6 +434,17 @@ impl Dialog {
         self.scroll = (self.scroll as i64 - notches as i64).clamp(0, max as i64) as usize;
         self.follow = false;
         self.refresh(gui, vfs);
+    }
+
+    /// A list's bar moved its rows: follow it.
+    fn follow_bar(&mut self) {
+        if let Some(l) = list_name(&self.kind) {
+            self.scroll = self.win.list_scroll(l);
+            self.follow = false;
+        }
+        if let Some(o) = &mut self.options {
+            o.scroll = self.win.list_scroll("LIST_Resolution");
+        }
     }
 
     fn select(&mut self, gui: &mut Gui, vfs: &Vfs, i: usize) {
@@ -502,6 +524,7 @@ impl Dialog {
         }
         let evs = self.win.handle(input);
         if gui.scroll_bar_input(vfs, &mut self.win, input) {
+            self.follow_bar();
             return (evs, Act::None);
         }
         if let Some(o) = &mut self.options {

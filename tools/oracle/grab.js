@@ -62,7 +62,7 @@ function png(w, h, rows /* Uint8Array, h*(1+3w) with filter bytes */) {
 }
 
 // ---- the grab ------------------------------------------------------------
-function grab(dev, path, step) {
+function grab(dev, path, step, box) {
   step = step || 1;
   const pp = Memory.alloc(8);
   pp.writePointer(ptr(0));
@@ -91,10 +91,13 @@ function grab(dev, path, step) {
   if (hr < 0) { rel(off); rel(bb); if (tmp) rel(tmp); throw new Error('LockRect ' + hr); }
   const pitch = lr.readS32(), bits = lr.add(4).readPointer();
   // `step` > 1 keeps every step-th pixel of every step-th line (bursts).
-  const ow = Math.floor(w / step), oh = Math.floor(h / step);
+  // `box` [x0, y0, x1, y1] in a 1280x720 frame keeps only that part.
+  const bx0 = box ? Math.floor(box[0] * w / 1280) : 0, by0 = box ? Math.floor(box[1] * h / 720) : 0;
+  const bw = box ? Math.floor((box[2] - box[0]) * w / 1280) : w, bh = box ? Math.floor((box[3] - box[1]) * h / 720) : h;
+  const ow = Math.floor(bw / step), oh = Math.floor(bh / step);
   const stride = 1 + 3 * ow, rows = new Uint8Array(stride * oh);
   for (let y = 0; y < oh; y++) {
-    const line = new Uint8Array(bits.add(y * step * pitch).readByteArray(w * 4));
+    const line = new Uint8Array(bits.add((by0 + y * step) * pitch + bx0 * 4).readByteArray(bw * 4));
     let o = y * stride; rows[o++] = 0;
     for (let x = 0; x < ow; x++) { const i = x * step * 4; rows[o++] = line[i + 2]; rows[o++] = line[i + 1]; rows[o++] = line[i]; }
   }
@@ -125,22 +128,24 @@ Interceptor.attach(present, {
           // `burst NAME COUNT [STEP] [EVERY]`: COUNT grabs NAME_000.. one
           // every EVERY frames (default 1), STEP-times smaller (default 4),
           // e.g. to see which way a UI panel slides.
-          const b = /^burst\s+(\S+)\s+(\d+)(?:\s+(\d+))?(?:\s+(\d+))?$/.exec(l);
+          // Four more numbers keep only that box of a 1280x720 frame.
+          const b = /^burst\s+(\S+)\s+(\d+)(?:\s+(\d+))?(?:\s+(\d+))?((?:\s+\d+){4})?$/.exec(l);
           if (b) {
             const every = parseInt(b[4] || '1', 10);
-            for (let i = 0; i < parseInt(b[2], 10); i++) pending.push({ name: b[1] + '_' + String(i).padStart(3, '0'), step: parseInt(b[3] || '4', 10), at: frame + 1 + i * every });
+            const box = b[5] ? b[5].trim().split(/\s+/).map(Number) : null;
+            for (let i = 0; i < parseInt(b[2], 10); i++) pending.push({ name: b[1] + '_' + String(i).padStart(3, '0'), step: parseInt(b[3] || '4', 10), box, at: frame + 1 + i * every });
           } else pending.push({ name: l, step: 1, at: 0 });
         }
       } catch (e) {}
     }
     if (!pending.length || pending[0].at > frame) return;
-    const { name, step } = pending.shift();
+    const { name, step, box } = pending.shift();
     let path = /[\\/]/.test(name) ? name : dir + '/m2oracle-' + Process.id + '-' + name;
     if (!/\.png$/i.test(path)) path += '.png';
     try {
       const dev = this.context.ecx.add(0x18).readPointer();
       const t0 = Date.now();
-      const what = grab(dev, path, step);
+      const what = grab(dev, path, step, box);
       log('grabbed ' + path + ' (' + what + ', frame ' + frame + ', game ' + gameMs() + ' ms, ' + (Date.now() - t0) + ' ms, wall ' + Date.now() + ')');
     } catch (e) { log('grab ' + path + ' failed: ' + e); }
   },

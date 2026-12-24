@@ -327,18 +327,19 @@ impl CurveBuilder {
     }
 
     /// 0x10106030: collapse rotors whose arc, or whose connecting line, is
-    /// impassable (cost >= 100000), then clean again. `arc_blocked` and
-    /// `line_blocked` stand for the pather's passage cost check.
-    pub fn check_passability(&mut self, arc_blocked: impl Fn(&Arc) -> bool, line_blocked: impl Fn(&Line) -> bool) {
+    /// impassable (cost >= 100000), then clean again. `blocked` stands for
+    /// the pather's passage cost check (`xPather::PassageCost` over the
+    /// trajectory from 0 to 1), called for each arc and line in turn.
+    pub fn check_passability(&mut self, mut blocked: impl FnMut(&Traj) -> bool) {
         let n = self.rotors.len();
         for i in 0..n {
             let r = self.rotors[i];
-            if 0.0 < r.r && arc_blocked(&r.arc(r.tin, r.tout)) {
+            if 0.0 < r.r && blocked(&Traj::Arc(r.arc(r.tin, r.tout))) {
                 self.collapse(i);
             }
             if i + 1 != n {
                 let line = Line::new(self.rotors[i].tout, self.rotors[i + 1].tin);
-                if line_blocked(&line) {
+                if blocked(&Traj::Line(line)) {
                     self.collapse(i);
                     self.collapse(i + 1);
                 }

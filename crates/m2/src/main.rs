@@ -11,7 +11,7 @@
 //! ```text
 //! m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]
 //! m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M]
-//!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo] [--aa MODE]] [--menu NAME] [--size WxH]
+//!     [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--close-boxes | --okbox-at S,..] [--fxdemo] [--aa MODE]] [--menu NAME] [--size WxH]
 //! m2 --map NAME --ticks N --headless      (the world tick alone; prints its state hash and explored share)
 //! m2 --headless --mp host|join [--map MP] ...  (a multiplayer player without a screen; docs/net.md)
 //! m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F]  (a bot plays one mission; docs/playthrough.md)
@@ -28,6 +28,7 @@
 
 mod audio;
 mod autoplay;
+mod kingdom_bot;
 mod siege;
 mod bars;
 mod bpanels;
@@ -85,7 +86,7 @@ use painter::UiPainter;
 use world::{Command, Event};
 
 const USAGE: &str = "usage: m2 [--game DIR] [--expansion N] [--map NAME] [--windowed | --fullscreen] [--mute] [--seed N]\n       \
-                     m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--fxdemo] [--aa MODE]] [--menu NAME] [--size WxH]\n       \
+                     m2 --shot OUT.png [--map NAME [--ticks N] [--select DEF] [--distance M] [--build RAW] [--flag KIND] [--open GROUP] [--place RAW] [--bars] [--card] [--cursor X,Y] [--camera X,Y,Z,YAW,PITCH,DIST] [--close-boxes | --okbox-at S,..] [--fxdemo] [--aa MODE]] [--menu NAME] [--size WxH]\n       \
                      m2 --map NAME --ticks N --headless\n       \
                      m2 --headless --autoplay DIR [--minutes N] [--assist] [--report F] [--stall-minutes N] [--no-desync] [--no-save-check]\n       \
                      m2 --playthrough [--jobs N] [--minutes N] [--assist] [--out DIR] [--only S] [--wall S]\n       \
@@ -145,6 +146,10 @@ struct Opts {
     camera: Option<[f32; 6]>,
     /// Shots: the player closes every script message box at once.
     close_boxes: bool,
+    /// `--okbox-at S,S,..`: shots press OK on the oldest open box at these
+    /// game seconds, as the oracle's exec.js `okbox` (0x5de200) does in a
+    /// real run, so the script goes on as it did there.
+    okbox_at: Vec<f32>,
     /// `--mp host|join` (with `--headless`): play a multiplayer game.
     mp: Option<String>,
     mp_players: usize,
@@ -213,6 +218,7 @@ fn parse() -> Result<Opts> {
         cursor: None,
         camera: None,
         close_boxes: false,
+        okbox_at: Vec::new(),
         mp: None,
         mp_players: 2,
         mp_seconds: None,
@@ -247,6 +253,11 @@ fn parse() -> Result<Opts> {
             "--waiting" => o.waiting = Some(args.next().context("--waiting NAME:SECS,..")?),
             "--aftermath" => o.aftermath = Some(args.next().context("--aftermath win|lose")? == "win"),
             "--close-boxes" => o.close_boxes = true,
+            "--okbox-at" => {
+                let s = args.next().context("--okbox-at SECONDS,..")?;
+                o.okbox_at = s.split(',').map(|t| t.trim().parse()).collect::<Result<_, _>>().context("--okbox-at SECONDS,..")?;
+                o.okbox_at.sort_by(f32::total_cmp);
+            }
             "--place" => o.place = Some(args.next().context("--place RAW")?),
             "--bars" => o.bars = true,
             "--card" => o.card = true,
@@ -448,7 +459,7 @@ fn main() -> Result<()> {
         cursors: Default::default(),
         drag: None,
         last: None,
-        keys: [false; 4],
+        keys: [false; 8],
         modifiers: ModifiersState::empty(),
         frame_at: std::time::Instant::now(),
         store,
@@ -690,8 +701,16 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                 println!("fx {name}: not started");
             }
         }
+        let mut okbox = o.okbox_at.iter().copied().peekable();
         for _ in 0..o.ticks {
             game.frame(world::TICK_MS);
+            let now_s = game.world.now() as f32 / 1000.0;
+            while okbox.next_if(|&t| t <= now_s).is_some() {
+                if game.boxes.open() {
+                    println!("okbox at {now_s:.1} s");
+                    game.close_box();
+                }
+            }
             if o.fxdemo || !o.fx.is_empty() {
                 // Pose the units every frame: effects ride on their bones.
                 game.upload(&mut r);
@@ -1046,6 +1065,13 @@ fn key_name(k: &Key) -> Option<String> {
     }
 }
 
+/// The clipboard's text behind [`m2_ui::edit::KEY_PASTE`], for the edit
+/// boxes; None when there is no text.
+fn clipboard_paste() -> Option<String> {
+    let text = arboard::Clipboard::new().ok()?.get_text().ok()?;
+    Some(format!("{}{text}", m2_ui::edit::KEY_PASTE))
+}
+
 /// Fullscreen is borderless windowed (Alt+Tab is instant); Alt+Enter toggles it.
 fn display_mode(fullscreen: bool) -> Option<Fullscreen> {
     fullscreen.then_some(Fullscreen::Borderless(None))
@@ -1113,7 +1139,8 @@ struct App {
     cursor: (f64, f64),
     drag: Option<MouseButton>,
     last: Option<(f64, f64)>,
-    keys: [bool; 4],
+    /// Up, Down, Left, Right, then W, S, A, D.
+    keys: [bool; 8],
     modifiers: ModifiersState,
     frame_at: std::time::Instant,
     store: SaveStore,
@@ -1426,11 +1453,15 @@ impl App {
                         let s = (g.world.clock.speed * 0.5).max(0.25);
                         g.command(Command::Speed(s));
                     }
+                    // 0x626b30: F and B both run SelectMyCastleAction
+                        // (0x6241d0); only F then sends the camera event
+                        // 0x6ad0f0 (0x435460) [O].
                     B::FocusPalace | B::BuildMenu => {
                         let c = g.castle();
                         g.sel = c;
-                        g.focus(c);
-                        if bind == B::BuildMenu {
+                        if bind == B::FocusPalace {
+                            g.focus(c);
+                        } else {
                             g.hud.update(&g.world, g.sel);
                             g.hud.menu.group = "castle_build_guild".into();
                         }
@@ -1470,6 +1501,22 @@ impl App {
                     B::Recruit => {
                         if let Some(cmd) = g.recruit() {
                             g.command(cmd);
+                        }
+                    }
+                    B::Lords => {
+                        // L (0x6233f0): close the lords' list if open, else
+                        // open it at the player's first Hall of Lords that
+                        // can offer a lord (0x5c0050), selecting the hall [O].
+                        if g.hud.bp.lords.is_some() {
+                            g.hud.bp.lords = None;
+                        } else {
+                            let w = &g.world;
+                            let can = w.player.is_some_and(|k| w.lords_present(k) < m2_game::lords::MAX_PRESENT && !w.lord_offers(k).is_empty());
+                            let hall = w.ents.values().filter(|e| e.alive && !e.in_build && e.kingdom.is_some() && e.kingdom == w.player && e.def.name.eq_ignore_ascii_case("hall_of_lords")).map(|e| e.id).min();
+                            if let (true, Some(h)) = (can, hall) {
+                                g.sel = Some(h);
+                                g.hud.bp.open_lords(h);
+                            }
                         }
                     }
                     B::Graveyard => {
@@ -1683,7 +1730,7 @@ impl App {
                 }
             }
             Screen::Game(g, _) => {
-                // A ScrollText's bar under the mouse takes the event.
+                // A ScrollText's or a list's bar under the mouse takes the event.
                 let bar = self.gui.scroll_bar_input(&self.vfs, &mut g.hud.win, input);
                 let (evs, over) = if bar { (Vec::new(), true) } else { g.hud.input(input) };
                 let acts: Vec<HudAction> = evs.iter().map(|e| g.hud.action(e)).collect();
@@ -2232,7 +2279,8 @@ impl ApplicationHandler for App {
                     Screen::Game(g, _) => match &mut g.overlay {
                         Some(d) => d.wheel(&mut self.gui, &self.vfs, notches),
                         None if g.cinema.locked() => {}
-                        // A ScrollText under the mouse takes the wheel (0x7e0330).
+                        // A ScrollText, or a list with a scroll bar, under the mouse takes
+                        // the wheel (0x7e0330).
                         None if self.gui.wheel_scroll_hovered(&self.vfs, &mut g.hud.win, notches) => {}
                         None => g.cam.cam.zoom_wheel(notches, self.modifiers.control_key(), self.modifiers.shift_key()),
                     },
@@ -2247,14 +2295,24 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::ArrowDown) => Some(1),
                     Key::Named(NamedKey::ArrowLeft) => Some(2),
                     Key::Named(NamedKey::ArrowRight) => Some(3),
-                    Key::Character(c) => ["w", "s", "a", "d"].iter().position(|k| c.eq_ignore_ascii_case(k)),
+                    Key::Character(c) => ["w", "s", "a", "d"].iter().position(|k| c.eq_ignore_ascii_case(k)).map(|i| i + 4),
                     _ => None,
                 };
                 if let Some(k) = key {
                     self.keys[k] = down;
-                    let [up, dn, lf, rt] = self.keys.map(i32::from);
                     if let Screen::Game(g, _) = &mut self.screen {
-                        g.cam.cam.set_scroll_keys(up - dn, rt - lf);
+                        // 0x4cb950: the arrows with `cam_enableArrows`; WASD
+                        // with `cam_enableWASD` and only while GAME_WINDOW is
+                        // the top window (0x61f7f0) [O] — here no overlay
+                        // and the chat not being typed in [I]. Up wins over
+                        // Down and Left over Right (if / else if).
+                        let c = &g.cam.cam.cfg;
+                        let arrows = c.enable_arrows;
+                        let wasd = c.enable_wasd && g.overlay.is_none() && g.hud.chat.mode != 2;
+                        let held = |i: usize| (arrows && self.keys[i]) || (wasd && self.keys[i + 4]);
+                        let fwd = if held(0) { 1 } else if held(1) { -1 } else { 0 };
+                        let right = if held(2) { -1 } else if held(3) { 1 } else { 0 };
+                        g.cam.cam.set_scroll_keys(fwd, right);
                     }
                 }
                 if !down {
@@ -2277,6 +2335,10 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::Home) => Some(m2_ui::edit::KEY_HOME.to_string()),
                     Key::Named(NamedKey::End) => Some(m2_ui::edit::KEY_END.to_string()),
                     Key::Named(NamedKey::Delete) => Some(m2_ui::edit::KEY_DELETE.to_string()),
+                    // Ctrl+V and Shift+Insert paste the clipboard's text
+                    // (0x7cf0f0: CF_TEXT); nothing when it holds none.
+                    Key::Named(NamedKey::Insert) if self.modifiers.shift_key() => clipboard_paste(),
+                    Key::Character(c) if self.modifiers.control_key() && c.eq_ignore_ascii_case("v") => clipboard_paste(),
                     _ => event.text.as_ref().map(|t| t.to_string()),
                 };
                 // The loading screen over the loaded game: Enter or Space

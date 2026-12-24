@@ -111,6 +111,10 @@ impl Chat {
         if self.mode != 2 {
             return false;
         }
+        if self.edit.type_paste(t, self.max.unwrap_or(32000)) {
+            self.dirty = true;
+            return true;
+        }
         for c in t.chars() {
             match c {
                 '\r' | '\n' => self.send(),
@@ -135,7 +139,7 @@ impl Chat {
     }
 
     /// Fill the panel (0x5c0ef0, 0x5c0ce0) when something changed.
-    pub fn fill(&mut self, win: &mut Window) {
+    pub fn fill(&mut self, win: &mut Window, gui: &m2_ui::Gui) {
         if self.max.is_none() {
             self.max = win.root.find("new_message_text").map(m2_ui::edit::max_text_length);
         }
@@ -160,6 +164,7 @@ impl Chat {
             }
         }
         if let Some(e) = win.root.find_mut("new_message_text") {
+            gui.fit_edit(e, &mut self.edit);
             self.edit.show(e, self.mode == 2);
         }
     }

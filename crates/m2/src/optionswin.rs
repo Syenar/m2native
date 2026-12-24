@@ -120,7 +120,7 @@ pub struct OptionsWin {
     page: usize,
     /// The resolution rows (tag, text).
     pub modes: Vec<(String, String)>,
-    scroll: usize,
+    pub scroll: usize,
 }
 
 impl OptionsWin {
@@ -169,11 +169,11 @@ impl OptionsWin {
         let cur = s.resolution().map(|(w, h)| format!("{w}x{h}"));
         let items: Vec<ListItem> = self.modes.iter().map(|(_, t)| ListItem { captions: Vec::new(), textures: Vec::new(), vars: vec![("item_text".into(), Value::Str(t.replace('\t', "   ")))] }).collect();
         let sel = self.modes.iter().position(|(tag, _)| Some(tag) == cur.as_ref());
-        win.fill_list(gui, vfs, "LIST_Resolution", &items, sel, self.scroll);
+        win.fill_list(gui, vfs, "LIST_Resolution", &items, sel, Some(self.scroll));
         // The hot keys: the game's text, then the port's bindings.
         let mut text: Vec<String> = HOTKEYS.split_whitespace().map(|k| gui.loc.resolve(k).to_owned()).collect();
         text.push("<br>".into());
-        for (name, key) in s.keys.list() {
+        for (name, key) in s.keys.list().into_iter().filter(|(_, k)| !k.is_empty()) {
             text.push(format!("<br>{name}: {key}"));
         }
         if let Some(c) = win.root.find_mut("Hotkeys_SCROLLTEXT") {
@@ -232,12 +232,12 @@ impl OptionsWin {
     /// Route a mouse event. The window events are the window's own.
     pub fn input(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, input: Input, evs: &[UiEvent]) -> OptionsAct {
         let mut changed = false;
+        if let Some(name) = win.control_input(input) {
+            changed |= self.read(win, &name);
+        }
         if let Input::Down { x, y, .. } = input {
-            if let Some(name) = win.adjust_control(x, y) {
-                changed |= self.read(win, &name);
-            }
             if let Some(i) = win.list_item_at("LIST_Resolution", x, y) {
-                if let Some((tag, _)) = self.modes.get(i + self.scroll) {
+                if let Some((tag, _)) = self.modes.get(i) {
                     self.cur.set("video/screen/resolution", tag.clone());
                     changed = true;
                 }
@@ -296,7 +296,7 @@ impl OptionsWin {
 
     /// The wheel scrolls the resolution list.
     pub fn wheel(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, notches: i32) {
-        let rows = win.list_geometry(gui, vfs, "LIST_Resolution").map_or(5, |g| g.rows);
+        let rows = win.list_geometry(gui, vfs, "LIST_Resolution").map_or(5, |g| g.shown());
         let max = self.modes.len().saturating_sub(rows);
         self.scroll = (self.scroll as i64 - notches as i64).clamp(0, max as i64) as usize;
         self.fill(win, gui, vfs);

@@ -71,13 +71,23 @@ other windows.
     `wheel X Y N` moves the pointer to (X, Y) of a 1280x720 frame and posts
     N WM_MOUSEWHEEL notches there (negative: down), e.g. over a card's
     description.
+  * `record_card.js`: follows event 0x6ad0e2 (selection → entity card)
+    through the interface handler 0x625060 and logs which gate stops it
+    (0x5747b0, GameWindow+0x48 states 4 and 2, item type 0x100) or that
+    0x623b10 / 0x5d8690 / 0x622d40 ran, with the item's fields and
+    GameWorkspace (DAT_00acfc34) +0xd0/+0xd1, in `m2oracle-<pid>-card.jsonl`.
   * `record_scroll.js`: the UI transition writer 0x7b8e10 (component,
     step argument, reverse flag +0x1815) and the rect properties it sets
     through 0x77e610 (property id named by its DAT_00a0d5xx slot, int and
-    float value), in `m2oracle-<pid>-scroll.jsonl`. `grab.js` takes
+    float value), in `m2oracle-<pid>-scroll.jsonl`; also each transition
+    start, 0x7b9500 (type string FADE/SCROLL_*, show flag, the start offset
+    left at +0x18a4). `grab.js` takes
     `burst NAME COUNT [STEP] [EVERY]` lines: COUNT grabs, one every EVERY
     frames, STEP times smaller (default 4), with the wall clock logged, to
-    see which way a panel slides.
+    see which way a panel slides; MENU_SINGLE's Back button is
+    evBackToMainMenu, `event 0x6ad02f` (0x59d560 registers SelectMission →
+    main menu on it; 0x6c5693 evBack only leaves SelectMissionDialog); four more numbers `X0 Y0 X1 Y1` (in a
+    1280x720 frame) keep only that box, so a small STEP stays fast.
   * `record_death.js`: UnitDeath (0x553e90) phase and fade changes with the
     game ms, and when a corpse is last seen, in `m2oracle-<pid>-death.jsonl`.
   * `grab.js` writes the game ms (eQuantControl +0x40) with each grab;
@@ -131,6 +141,7 @@ other windows.
     not by return address.
     | `record_siege.js` | the player's castle health on every change; every unit or building with Health as it appears (`new`), dies (`dead`) and leaves the scene (`gone`), with name, position, health, max and level; a snapshot of all of them every 5 s (`<tmp>/m2oracle-<pid>-siege.jsonl`); use with `record_quests.js` (`CLOSE_BOXES`) and `record_combat.js` | `m2 --headless --siege DIR --compare REC` and `siege_replay` in m2 (`M2_SIEGE_RECORDINGS`; docs/missions.md §8.1) |
     | `record_rng.js` | every reader of the synced generator: the 124 exe sites of IAT 0x87d0d0 and the scene.dll / render.dll functions that step it; the synced object's counter (randomizer + 0x550, not the variable, which render and 0x48f190 swap to `xRnd::std`) charged to sites per quant (`{ev:"q",t,c,s,d}`), plus sampled call stacks every 10 s (`<tmp>/m2oracle-<pid>-rng.jsonl`; CRLF lines); load after background.js and statewatch.js, before startmission.js | `M2_RNG_LOG=1 m2 --headless --siege DIR` (docs/missions.md §8.2) |
+    | `record_loaddraws.js` | the synced draws of scene 0x10013300 (periodic random start, from 0x10013410) and render 0x100134f0 / 0x10014db0 (sprite animation phase, eSprite::MakeInstance) counted by their first two return addresses (`<tmp>/m2oracle-<pid>-loaddraws.jsonl`, cumulative every 5 s); load after background.js, before startmission.js | the port's load draws (docs/missions.md §8.2) |
     | `record_town.js` | once a second every peasant, guard and taxer: position, behaviour task and sub-task (RTTI), the Unit extender's inside fields, safety mode (Behaviour +0x34); notifies 0x45..0x5c with the sender (`<tmp>/m2oracle-<pid>-town.jsonl`; skip the records with task null, they are duplicates) | by hand against `M2_SIEGE_TOWN=F m2 --headless --siege DIR` (docs/missions.md §8.1) |
     | `record_exit.js` | every call of the safety-stay exit conditions PeasantExit 0x4e4cf0, PeasantBreak 0x4e4dd0 and TaxerExit 0x4e39f0 with the unit and the result (`<tmp>/m2oracle-<pid>-exit.jsonl`) | by hand (docs/missions.md §8.1) |
     | `record_mood.js` | every building's brownie mood and repair factor about once a second (`<tmp>/m2oracle-<pid>-mood.jsonl`) | by hand (docs/gameplay.md 6.9) |
@@ -171,6 +182,12 @@ other windows.
     GetRenderTargetData (device vtable +0x80; resolved through a render
     target first when multisampled), LockRect, and a PNG written in JS. A
     3840x2160 grab takes 13-19 s; log in `m2oracle-<pid>-grab.log`.
+  * `exec.js` `kaifix` hooks the Kingdom Bot's special-site branch
+    (0x673e00 at 0x674016) to fill its placer callback as the normal branch
+    does (0x4a0af0), so `m2KingdomAI 1` then builds trade posts and temples
+    through the game's own BuildingUserAction (0x464270, ApplyUserAction);
+    unpatched, that branch places the last normal pick or reads a null
+    descriptor. The port's bot mirrors both (`M2_KINGDOM_AI_PLACER=fixed`).
   * `exec.js` command lines beyond console commands: `shot NAME` (queue a
     grab), `gui ACTION` (`m2ExecuteGUIAction`: `QuestlogOpenAction`,
     `IngameOpenOptionsAction`, `SelectMyCastleAction`,
@@ -183,7 +200,13 @@ other windows.
     advisor's message boxes; posted window messages do not reach the game,
     which reads DirectInput), `cam` (log `xRender::cameraPerspective`:
     pitch +0xc, yaw +0x10, fov +0x14, distance +0x18, target +0x2c, eye
-    +0x3c). Unload and load `exec.js` again to run a new commands file.
+    +0x3c), `dikeydown CODE` / `dikeyup CODE` (hold a key over the frames
+    between), `uimouse X Y` / `uimousedown X Y` / `uimouseup X Y` /
+    `uiwheel X Y N` (the GUI's own mouse events through
+    eDesktop::ProcessInterface: type 2 with flags 0x10 move, 1 down, 2 up;
+    type 3 the wheel; the pointer position the desktop reports through its
+    vfunc +0xc4 is overridden to (X, Y) of a 1280x720 frame). Unload and
+    load `exec.js` again to run a new commands file.
     `click`/`key` (posted messages) and `callv` stay for reference; they do
     not work. `select` still faults (selection control 0x574a50).
   * `closebox.js` marks the script's message box atom closed (0x6ea810);

@@ -43,3 +43,11 @@ Interceptor.attach(ptr(0x77e610), {
     log({ ev: 'set', comp: this.context.ecx.toString(), prop, id: ids[prop] || null, v, f: fl });
   },
 });
+// 0x7b9500 (REA decompile-all) starts a transition: arg 1 is its type
+// string (FADE / SCROLL_LEFT / RIGHT / TOP / BOTTOM), arg 2 a byte (show or
+// hide), and it leaves the start offset at component +0x18a4.
+const str = (s) => { try { return (s.add(0x18).readU32() >= 16 ? s.add(4).readPointer() : s.add(4)).readCString(); } catch (e) { return null; } };
+Interceptor.attach(ptr(0x7b9500), {
+  onEnter(a) { this.c = this.context.ecx; log({ ev: 'start', comp: this.c.toString(), type: str(a[0]), show: a[1].toInt32() & 0xff, arg3: a[2].toInt32() }); },
+  onLeave() { try { log({ ev: 'started', comp: this.c.toString(), offset: this.c.add(0x18a4).readS32() }); } catch (e) {} },
+});
