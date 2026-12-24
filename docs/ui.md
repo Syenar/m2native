@@ -607,9 +607,9 @@ tallest glyph, which the Font constructor 0x7e1c00 keeps as the largest
 
 - Component types beyond panels, buttons, labels, text, progress bars,
   sliders and counters are drawn only through their textures and captions.
-  The minimap and the 3-D portrait have no behaviour of their own yet;
-  `ScrollText` and its bar: above (the button repeat and highlight are
-  not done). No layout has a separate scroll-bar control.
+  The minimap's click: hud.md "Minimap"; there is no 3-D portrait
+  (hud.md); `ScrollText` and its bar: above (the button repeat and
+  highlight are not done). No layout has a separate scroll-bar control.
 - Effects (`effect_type`, fade timing): not drawn; no starter found (above).
 - `adjust_bounds` is read but not applied.
 - Keyboard input reaches only the boxes and keys listed above.

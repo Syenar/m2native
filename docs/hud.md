@@ -299,7 +299,15 @@ PanelDragAction, whose execute is empty (0x5b3890); the game code names
 no MT_DROP handler [O]. The window itself is dragged by its title bar as
 every draggable panel (docs/ui.md "Dragging").
 
-Not done: the graveyard's 3-D portrait, the lords' descriptions page.
+There is no 3-D portrait: the GUI classes (the GUI:: vftables of the
+exe: Panel, Label, Button, ScrollText, ScrollBar, Edit, ControlsList,
+Counter, OptionsSlider, ProgressBar, MinimapPanel and their helpers) have
+no model view, no game panel between 0x5b0000 and 0x640000 renders a model
+or a camera other than the minimap's, and the graveyard layout has no
+portrait component; the card's portraits are textures (`entity_portrait`
+→ `portrait_img`.`texture`, `building_portrait_img`) [O].
+
+Not done: the lords' descriptions page.
 
 ## Cursor, dimming, card marks
 
