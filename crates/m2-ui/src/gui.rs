@@ -152,9 +152,14 @@ pub struct InputState {
     /// A ScrollText whose `dec_button` (-1) or `inc_button` (1) the left
     /// button went down on, for the click on release [I].
     pub bar_press: Option<(Vec<usize>, i32)>,
-    /// The last mouse position [`Gui::scroll_bar_input`] saw, for the bar
-    /// buttons' highlight.
+    /// The last mouse position [`Window::handle`] or
+    /// [`Gui::scroll_bar_input`] saw, for the highlight of the bar,
+    /// counter and slider buttons.
     pub mouse: Option<(i32, i32)>,
+    /// The slider or counter, and its part (-1 decrease button, 1
+    /// increase button, 0 slider track), the left button went down on;
+    /// it acts on the click (see `controls`).
+    pub control_press: Option<(String, i32)>,
     /// The screen size of the last [`Window::layout`], to lay out again after
     /// a drag moved a panel.
     pub size: (i32, i32),
@@ -397,6 +402,7 @@ impl Window {
         let (x, y) = match input {
             Input::Move { x, y } | Input::Down { x, y, .. } | Input::Up { x, y, .. } => (x, y),
         };
+        self.input.mouse = Some((x, y));
         if self.drag_input(input, x, y, &mut out) {
             return out;
         }
@@ -736,7 +742,7 @@ impl Gui {
             self.draw_progress(vfs, c, clip, list);
         }
         if kind == "OPTIONSSLIDER" || kind == "COUNTER" {
-            self.draw_value_control(vfs, c, &kind, clip, list);
+            self.draw_value_control(vfs, c, &kind, win.input.mouse, clip, list);
         }
         if is_button {
             let icon = c.props.str("icon_texture");
@@ -882,12 +888,18 @@ impl Gui {
 
     /// An `OptionsSlider` or `Counter` over its background (see
     /// `controls`): the two buttons, then the slider's dents and truck or
-    /// the counter's value text.
-    fn draw_value_control(&mut self, vfs: &Vfs, c: &Component, kind: &str, clip: Rect, list: &mut DrawList) {
+    /// the counter's value text. A button under the mouse shows its
+    /// highlight texture: the counter's buttons are Buttons whose
+    /// `highlight_texture` is `cn_button_*_texture_highlight` (0x7b4390)
+    /// [O]; the slider's is `sb_button_*_highlight_texture` (0x7e3cc0) [O].
+    fn draw_value_control(&mut self, vfs: &Vfs, c: &Component, kind: &str, mouse: Option<(i32, i32)>, clip: Rect, list: &mut DrawList) {
         let (dec, inc) = crate::controls::control_buttons(c);
         let pre = if kind == "COUNTER" { "cn" } else { "sb" };
         for (r, k) in [(dec, "dec"), (inc, "inc")] {
-            let t = c.props.str(&format!("{pre}_button_{k}_texture"));
+            let over = c.active() && mouse.is_some_and(|(x, y)| r.contains(x, y));
+            let hl = if kind == "COUNTER" { format!("cn_button_{k}_texture_highlight") } else { format!("sb_button_{k}_highlight_texture") };
+            let hl = c.props.str(&hl);
+            let t = if over && !hl.trim().is_empty() { hl } else { c.props.str(&format!("{pre}_button_{k}_texture")) };
             if !t.trim().is_empty() {
                 self.draw_texture(vfs, t.trim(), r, 0xFFFF_FFFF, clip, list);
             }

@@ -274,9 +274,6 @@ impl MpMenu {
         if let Some(c) = w.root.find_mut("server_pwd_text2") {
             gui.fit_edit(c, &mut self.pwd_edit);
             self.pwd_edit.show(c, self.field == Field::Password);
-            // What a password box shows was not traced; stars [I].
-            let stars = "*".repeat(self.pwd_edit.visible().chars().count());
-            c.props.set("caption", Value::Str(stars));
         }
     }
 
@@ -764,8 +761,8 @@ impl MpMenu {
         // the host only): the game's value handler 0x5eaf70 parses the
         // counter's text into the flag limit 0x9b40e0 (0x750f50) when
         // this machine hosts [O]; here it goes into the shared setup.
-        if let (Input::Down { x, y, .. }, Which::Fraction) = (input, self.which) {
-            if self.win.adjust_control(x, y).is_some_and(|n| n.eq_ignore_ascii_case("COUNTER_flag_count")) {
+        if self.which == Which::Fraction {
+            if self.win.control_input(input).is_some_and(|n| n.eq_ignore_ascii_case("COUNTER_flag_count")) {
                 let v = self.win.root.find("COUNTER_flag_count").map(|c| c.props.str("value"));
                 if let (Some(n), Some(Ok(l))) = (&mut self.net, v.map(|s| s.trim().parse::<u32>())) {
                     let z = n.setup.zero_flags;
@@ -962,9 +959,18 @@ mod tests {
         b.refresh(&mut gui, &vfs);
         assert!(!kick(&a, 1) && kick(&a, 2));
         assert!(!kick(&b, 1) && !kick(&b, 2));
-        // The host steps the flag limit (0x5eaf70); Bob's counter is
+        // The host steps the flag limit (0x5eaf70) with the counter's
+        // increase button (its label does nothing); Bob's counter is
         // inactive and his setup follows the host's.
-        click(&mut a, &mut gui, &vfs, "COUNTER_flag_count");
+        let r = a.win.rect_of("COUNTER_flag_count").unwrap();
+        let (x, y) = (r.x + r.w - r.h / 2, r.y + r.h / 2);
+        assert_eq!(a.win.root.find("COUNTER_flag_count").map(|c| c.props.str("value")).as_deref(), Some("20"));
+        a.input(&mut gui, &vfs, Input::Down { x: r.x + r.w / 2, y, button: MouseButton::Left });
+        a.input(&mut gui, &vfs, Input::Up { x: r.x + r.w / 2, y, button: MouseButton::Left });
+        assert_eq!(a.net.as_ref().unwrap().setup.flag_limit, 20);
+        for i in [Input::Move { x, y }, Input::Down { x, y, button: MouseButton::Left }, Input::Up { x, y, button: MouseButton::Left }] {
+            a.input(&mut gui, &vfs, i);
+        }
         assert_eq!(a.net.as_ref().unwrap().setup.flag_limit, 21);
         until(&mut [&mut a, &mut b], &mut gui, &vfs, "Bob's flag limit", |m| m[1].net.as_ref().unwrap().setup.flag_limit == 21);
         b.refresh(&mut gui, &vfs);

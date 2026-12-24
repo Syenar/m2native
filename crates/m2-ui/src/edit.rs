@@ -37,11 +37,13 @@ pub fn max_text_length(c: &Component) -> usize {
 }
 
 /// The text as the box shows it (0x7ce270): `UPPER_CASE` first, then
-/// `lower_case`. A `password_mode` box skips both; what it shows instead
-/// (masking) was not traced [gap].
+/// `lower_case`. A `password_mode` box skips both and shows a `*` for
+/// each character: its draw (0x7cd2f0) passes the flag to the text draw
+/// 0x7e2210, which then takes glyph `*` for every character, and the
+/// widths (0x7e1ae0) count n × (advance of `*` + kerning) [O].
 pub fn shown(c: &Component, text: &str) -> String {
     if c.props.bool("password_mode") {
-        text.to_owned()
+        "*".repeat(text.chars().count())
     } else if c.props.bool("UPPER_CASE") {
         text.to_uppercase()
     } else if c.props.bool("lower_case") {
@@ -437,7 +439,7 @@ mod tests {
         c.props.set("UPPER_CASE", Value::Bool(true));
         assert_eq!(shown(&c, "Abc"), "ABC");
         c.props.set("password_mode", Value::Bool(true));
-        assert_eq!(shown(&c, "Abc"), "Abc");
+        assert_eq!(shown(&c, "Abc"), "***");
         let mut e = EditLine::new("ab");
         assert!(e.type_str("c", 3));
         assert!(!e.type_str("d", 3));

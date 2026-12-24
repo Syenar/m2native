@@ -232,10 +232,10 @@ impl OptionsWin {
     /// Route a mouse event. The window events are the window's own.
     pub fn input(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, input: Input, evs: &[UiEvent]) -> OptionsAct {
         let mut changed = false;
+        if let Some(name) = win.control_input(input) {
+            changed |= self.read(win, &name);
+        }
         if let Input::Down { x, y, .. } = input {
-            if let Some(name) = win.adjust_control(x, y) {
-                changed |= self.read(win, &name);
-            }
             if let Some(i) = win.list_item_at("LIST_Resolution", x, y) {
                 if let Some((tag, _)) = self.modes.get(i + self.scroll) {
                     self.cur.set("video/screen/resolution", tag.clone());

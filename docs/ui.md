@@ -451,7 +451,20 @@ property). Lists lay rows in a grid of `i_size_columns` × `i_size_rows`
 gap after each row but the last. `ProgressBar` draws `texture_bar` tinted
 by `bar_color` over `value`% of the client less `bar_hspace`/`bar_vspace`,
 then `texture_frame` (0x7e90a0, 0x7ea150). `OptionsSlider` and `Counter`
-are drawn and stepped by `controls.rs`. `hint.rs` finds the tool tip under
+are drawn and stepped by `controls.rs`. Both act on a click, a press and a
+release on the same part. The Counter (0x7b4390) builds a value `label`
+and the Buttons `but_dec` / `but_inc`, whose textures are
+`cn_button_*_texture` and highlight textures `cn_button_*_texture_highlight`;
+a CounterSubscriber (vftable 0x8ce234) on each calls 0x7b4270 / 0x7b3f50,
+one value down or up, wrapping at an end when `cycled` and else staying
+there; a click on the label does nothing. The slider (0x7e6b00) has
+MouseClickSubscribers on its buttons and track (0x7e6540 → 0x7e5600: the
+option nearest the click's x, halfway going to the upper) and a
+DragSubscriber on its truck (0x7e88f0 → 0x7e51a0, 0x7e4e20); its buttons
+take `sb_button_*_highlight_texture` under the mouse (0x7e3cc0) [O]. [I]
+the subscriber slot that is the click; [gap] the truck is not drawn
+following a drag (the release snaps as a track click), and the
+`sb_button_*_disabled_texture` are not shown. `hint.rs` finds the tool tip under
 the cursor and places it as HintWindow 0x7edbe0 does. See docs/hud.md.
 
 **Edit boxes.** `Edit` (GUI::Edit, vftable 0x8cfe44; properties
@@ -464,7 +477,10 @@ and at it, Ctrl+V and Shift+Insert paste the clipboard. A typed character
 its own is at most `max_text_length` (default 32000), so nothing is cut to
 fit; the text goes to the `text` property after each key. `UPPER_CASE`
 and `lower_case` change only the shown text, and a `password_mode` box
-skips them. The shipped boxes: the chat `new_message_text` 140, the save
+skips them and shows a `*` for every character: the box's draw (0x7cd2f0)
+hands the flag to the text draw 0x7e2210, which then takes glyph `*`
+whatever the character, and the widths (0x7e1ae0) count n × (width of `*`
++ kerning) [O]; the multiplayer password `server_pwd_text2` sets it. The shipped boxes: the chat `new_message_text` 140, the save
 name `new_save_name` 64, `new_load_name` 32, the multiplayer game's name
 `server_name_text` and password `server_pwd_text2` 16. Port:
 `m2_ui::edit` (`EditLine`, `type_at_end`, `max_text_length`, `shown`);
@@ -503,8 +519,7 @@ Port: `EditLine::paste` / `fit` / `visible`, `Gui::fit_edit` before each
 part), the clipboard through arboard (`KEY_PASTE`). [I] the width is the
 client's and the fit runs once per refresh, not after every key of a
 string typed in one frame; the save name's paste also drops the file-name
-characters. [gap] what a password box shows (the port shows stars); the
-save window's box is typed into without a click (no 0x793d00 call names
+characters. The save window's box is typed into without a click (no 0x793d00 call names
 it).
 
 **ScrollText** [O exe decompile-all; assembly of 0x7df3f0 and 0x7e0120
