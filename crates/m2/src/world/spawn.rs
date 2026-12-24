@@ -70,9 +70,20 @@ impl PlaceWorld for SpawnAdapter<'_> {
         let p = V2::new(xy[0], xy[1]);
         self.w.ents.values().filter(|e| e.kind == Kind::Building && nav::dist(e.pos, p) < r + e.def.radius).count() as u32
     }
+    /// Sewers count within a radius (0x53cdd0) [O]: the entries of the
+    /// Sewers scene list (every entity with a `Sewers` extender, graveyards
+    /// included; notify 9 drops dead links), `sqrt(dx² + dy² + z²) < r`
+    /// with the entry's own height z not differenced (a quirk).
     fn sewers_within(&self, xy: [f32; 2], r: f32) -> u32 {
-        let p = V2::new(xy[0], xy[1]);
-        self.w.ents.values().filter(|e| e.has_class("sewers") && nav::dist(e.pos, p) < r).count() as u32
+        self.w
+            .ents
+            .values()
+            .filter(|e| e.def.sewers && e.alive)
+            .filter(|e| {
+                let (dx, dy) = (e.pos.x - xy[0], e.pos.y - xy[1]);
+                (dx * dx + dy * dy + e.z * e.z).sqrt() < r
+            })
+            .count() as u32
     }
     fn land_altitude(&self, xy: [f32; 2]) -> f32 {
         self.w.heightmap.ground(xy[0], xy[1])

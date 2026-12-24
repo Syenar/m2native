@@ -42,6 +42,11 @@ pub struct DefData {
     /// The def has a `Knockback` extender (start 0x70a9c0, end 0x70b100):
     /// knockback effects can throw it.
     pub knockback: bool,
+    /// The def has a `Sewers` extender (sewers, sewers_collector, laystalls,
+    /// graveyards): it joins the Sewers scene list 0xacae30.
+    pub sewers: bool,
+    /// The def has an `ActionManager` extender (index 0x4f8ba0).
+    pub action_manager: bool,
     /// The def's permanent perks (`{perks {perkinstance NAME}}` in the
     /// RPGModule, e.g. bearman and ogre `perk_imunity2specials`); only the
     /// immunity blocks are read (`fight::immune`).
@@ -392,6 +397,8 @@ impl Defs {
             mana: def.component("Mana").is_some(),
             emotions: def.nodes.iter().any(|n| n.name.eq_ignore_ascii_case(".emotiocons")),
             knockback: def.component("Knockback").is_some(),
+            sewers: def.component("Sewers").is_some(),
+            action_manager: def.component("ActionManager").is_some(),
             default_perks: {
                 fn walk(n: &m2_sdl::Node, out: &mut Vec<String>) {
                     for c in n.children() {

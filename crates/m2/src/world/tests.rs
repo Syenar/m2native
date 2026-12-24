@@ -1463,10 +1463,14 @@ fn install_hero_opens_a_chest() {
     let items0 = w.ents[&hero].fighter.items.len();
     let g0 = w.ents[&hero].gold;
     let mut asked = false;
+    let mut fx = None;
     let mut saved = None;
     for i in 0..(40_000 / TICK_MS) {
         w.quant(TICK_MS);
         asked |= w.events.iter().any(|e| *e == Event::Ask { unit: hero, event: "collect_loot" });
+        if let Some(Event::LootFx { name, .. }) = w.events.iter().find(|e| matches!(e, Event::LootFx { .. })) {
+            fx = Some(*name);
+        }
         w.events.clear();
         if saved.is_none() && w.heroes.loot.get(&chest).is_some_and(|l| l.opened) {
             saved = Some((i, w.state().expect("save")));
@@ -1481,6 +1485,8 @@ fn install_hero_opens_a_chest() {
     let got = w.ents[&hero].gold - g0;
     let items = w.ents[&hero].fighter.items.len();
     assert!(got > 0.0 && got <= 100.0 || items > items0 || w.ents[&hero].fighter.items != w.ents[&hero].def.items, "nothing picked up: {got} gold");
+    // 0x414dc0's fx at the chest: coins for gold, the bag for an item.
+    assert_eq!(fx, Some(if got > 0.0 { heroes::CHEST_GOLD_FX } else { heroes::CHEST_ITEMS_FX }));
     // The saved world opens and picks up the same way.
     let mut b = World::restore(w.vfs.clone(), 0.0, &bytes).expect("load");
     assert!(b.heroes.loot[&chest].opened);
