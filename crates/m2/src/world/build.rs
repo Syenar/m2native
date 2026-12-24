@@ -117,6 +117,33 @@ impl World {
         p.buildings.iter().all(built) && p.inventions.iter().all(|i| self.invented(k, i))
     }
 
+    /// 0x486aa0 (from the commodity checks 0x4cf230, 0x440f90, 0x444c50):
+    /// a prerequisite building at level L can still be had. For each one a
+    /// shop sells, the commodity's max upgrade (+0x408) and the mission's
+    /// `upgrades_limitations` `max_up_level` (read only here, through
+    /// 0x539b50; none = no limit) must reach L, or the commodity is hidden
+    /// [O]. Not ported: the commodity's own visibility (vt+0x38), the
+    /// check of buildings no shop sells, and the recursion into the
+    /// prerequisites of level L (0x53c6d0) [I].
+    pub fn prereq_reachable(&self, p: &Prerequisites) -> bool {
+        p.buildings.iter().all(|s| {
+            let (name, level) = split_level(s);
+            let l = level.unwrap_or(1);
+            let shop_max = self.shops.all(CommodityType::Buildings).filter_map(|(_, c)| match &c.kind {
+                CommodityKind::Building { entity, max_upgrade, .. } if entity.eq_ignore_ascii_case(name) => Some(*max_upgrade),
+                _ => None,
+            });
+            let mut sold = false;
+            for m in shop_max {
+                sold = true;
+                if m.is_some_and(|m| (m as i64) < l) {
+                    return false;
+                }
+            }
+            !sold || self.script.upgrade_limits.get(&name.to_ascii_lowercase()).is_none_or(|m| *m >= l)
+        })
+    }
+
     /// 0x43e660 (on the commodity's prerequisites, from 0x4cf230): the
     /// invention commodities of every shop that sell a prerequisite
     /// invention (0x449800, at most 4) are asked whether they show
@@ -174,7 +201,7 @@ impl World {
         if self.shops.by_entity(raw).is_some_and(|sh| !self.version_ok(sh.version)) {
             return OfferState::HIDDEN;
         }
-        if !micropayment_shown(raw) || !self.prereq_inventions_shown(seller, prerequisites) {
+        if !micropayment_shown(raw) || !self.prereq_inventions_shown(seller, prerequisites) || !self.prereq_reachable(prerequisites) {
             return OfferState::HIDDEN;
         }
         let cost = self.building_price(k, c);
@@ -289,6 +316,9 @@ impl World {
             return OfferState::HIDDEN;
         };
         let CommodityKind::Unit { max_count, buildings, .. } = &c.kind else { return OfferState::HIDDEN };
+        if buildings.as_ref().is_some_and(|b| !self.prereq_reachable(&Prerequisites { buildings: vec![b.clone()], ..Default::default() })) {
+            return OfferState::HIDDEN;
+        }
         let price = c.money();
         let have = self.ents.values().filter(|e| e.alive && e.home == Some(guild) && e.def.name.eq_ignore_ascii_case(raw)).count() + g.hire.iter().filter(|o| o.name.eq_ignore_ascii_case(raw)).count();
         let room = g.hire.len() < MAX_QUEUE && max_count.is_none_or(|m| (have as i64) < m);

@@ -214,8 +214,12 @@ is [gaps.md](gaps.md). In short:
 * Saves hold the whole world but not the game's own `.sav` files (see
   [saves.md](saves.md)); no screenshot (`sshot.dds`) is written. Campaign
   levels complete with gold (the game's only result), lords are carried
-  between levels (LORD_TRANSFER); the level's starting shop is only the
-  mission's `upgrades_limitations` [I].
+  between levels (LORD_TRANSFER); the level's starting shop is the
+  mission's `upgrades_limitations`: the game reads its `max_up_level` only in
+  the prerequisite check 0x486aa0 (through 0x539b50), which hides a building
+  or hero whose prerequisite building cannot reach the level it needs [O]
+  (`World::prereq_reachable`); the port also caps the building's own upgrade
+  button by it [I].
 * Fog of war ([render/fog.md](render/fog.md)): FogVisors explore as units
   move and autofog zones and script reveals apply; hidden entities pop in
   without the game's one-second fade, and the minimap has no fog shading.

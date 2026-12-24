@@ -516,7 +516,8 @@ A pursuit ends after `m2PursueTask_LimitTime` (10 s; PursueTask 0x507f10 /
 limited pursuit, ctor 0x50bc50 / 0x4282b0) [O], and a fight in reach no
 longer gives up on time. AttackEntityInZone's own AttackEntity is limited
 the same way [O], but with that limit the port's single_02 castle held to
-1220 s: the zone's re-pick after a pursuit differs, so zone fights still
+1211 s over 12 seeds (rechecked after the guards' patrol zone: chasing 1026 s,
+game 902 s; single_03 777 s against 766 s): the zone's re-pick after a pursuit differs, so zone fights still
 chase [I], open.
 
 AttackEntityInZone [O]: the order 0x4b8f60 keeps the zone's r at +0x54
