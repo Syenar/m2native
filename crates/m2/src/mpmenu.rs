@@ -313,16 +313,16 @@ impl MpMenu {
                 if self.gsel.is_some_and(|i| i >= rows.len()) {
                     self.gsel = None;
                 }
-                w.fill_list(gui, vfs, "LIST_server", &rows, self.gsel, 0);
+                w.fill_list(gui, vfs, "LIST_server", &rows, self.gsel, None);
                 caption(w, "LABEL_servercount", &rows.len().to_string());
                 let ms: Vec<ListItem> = self
                     .missions
                     .iter()
                     .map(|m| ListItem::vars(vec![("mission_name".into(), Value::Str(loc.resolve(&m.title).to_owned())), ("mission_type".into(), Value::Str(m.players.clone())), ("player_count".into(), Value::Str(m.places.len().to_string()))]))
                     .collect();
-                w.fill_list(gui, vfs, "LIST_mp_mission", &ms, self.msel, 0);
+                w.fill_list(gui, vfs, "LIST_mp_mission", &ms, self.msel, None);
                 let ps: Vec<ListItem> = net.room_players().into_iter().map(|p| ListItem::vars(vec![("player_name".into(), Value::Str(p)), ("panel_player_visible".into(), Value::Bool(true))])).collect();
-                w.fill_list(gui, vfs, "LIST_players", &ps, None, 0);
+                w.fill_list(gui, vfs, "LIST_players", &ps, None, None);
                 set(w, "but_server_connect", "active", Value::Bool(self.gsel.is_some() && net.phase == Phase::Room));
                 set(w, "but_server_create", "active", Value::Bool(self.msel.is_some()));
                 set(w, "but_statistics", "active", Value::Bool(false));
@@ -656,6 +656,10 @@ impl MpMenu {
     }
 
     pub fn input(&mut self, gui: &mut Gui, vfs: &Vfs, input: Input) -> (Vec<UiEvent>, MpAct) {
+        // A list's scroll bar under the mouse takes the event.
+        if self.msg.is_none() && self.popup.is_none() && gui.scroll_bar_input(vfs, &mut self.win, input) {
+            return (Vec::new(), MpAct::None);
+        }
         if let Some((m, _)) = &mut self.msg {
             let evs = m.handle(input);
             for e in &evs {

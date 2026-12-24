@@ -137,7 +137,7 @@ impl QuestLog {
                 })
                 .collect();
             let sel = self.sel.and_then(|s| idx.iter().position(|&i| i == s));
-            win.fill_list(gui, vfs, list, &items, sel, 0);
+            win.fill_list(gui, vfs, list, &items, sel, None);
         }
         let r = self.sel.and_then(|s| self.rows.get(s));
         let left = r.and_then(|r| r.remain);

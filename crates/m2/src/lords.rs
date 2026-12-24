@@ -109,8 +109,8 @@ impl LordsTransfer {
         };
         let heroes: Vec<ListItem> = self.heroes.iter().map(|h| row(&h.name, h.level)).collect();
         let lords: Vec<ListItem> = self.roster.lords.iter().map(|l| row(&l.name, l.level)).collect();
-        self.win.fill_list(gui, vfs, "heroes_LIST", &heroes, self.sel_hero, 0);
-        self.win.fill_list(gui, vfs, "greveyard_LIST", &lords, self.sel_lord, 0);
+        self.win.fill_list(gui, vfs, "heroes_LIST", &heroes, self.sel_hero, None);
+        self.win.fill_list(gui, vfs, "greveyard_LIST", &lords, self.sel_lord, None);
         let cur = self.current();
         set(&mut self.win, "selected_lord", "visible", Value::Bool(cur.is_some()));
         set(&mut self.win, "BUT_disband_lord", "active", Value::Bool(cur.is_some() || self.sel_lord.is_some()));

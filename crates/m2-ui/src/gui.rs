@@ -805,6 +805,11 @@ impl Gui {
             self.draw_component(vfs, win, child, path, inner, list);
             path.pop();
         }
+        if kind == "CONTROLSLIST" {
+            if let Some(g) = self.list_bar(vfs, c) {
+                self.draw_scroll_bar(vfs, &g, win.input.mouse, clip, list);
+            }
+        }
     }
 
     /// An `Edit`'s selection and caret (0x7cd2f0) [O]: both stand on the
@@ -1076,17 +1081,24 @@ impl Gui {
             return (r.w, None);
         }
         let tex = |n: &str| d.str(n).trim().to_owned();
-        let (inc, dec, back, slider) = (tex("inc_button_texture"), tex("dec_button_texture"), tex("back_texture"), tex("slider_texture"));
+        let textures = [tex("dec_button_texture"), tex("inc_button_texture"), tex("back_texture"), tex("slider_texture")];
         let highlight = [tex("dec_button_highlight_texture"), tex("inc_button_highlight_texture")];
-        let (btw, bth) = self.unit_size(vfs, &inc).unwrap_or((bw, bw));
-        let (sw, sh) = self.unit_size(vfs, &slider).unwrap_or((bw, bw));
         let bar = Rect { x: r.x + r.w - bw, y: r.y, w: bw, h: r.h };
+        let step = d.get("step_size").map_or(5, Value::as_int);
+        let g = self.bar_geom(vfs, bar, th - r.h, c.props.int("current_slider_pos"), step, textures, highlight);
+        (narrowed, Some(g))
+    }
+
+    /// A vertical ScrollBar's parts in `bar` (0x7df3f0, see
+    /// [`Gui::scroll_text_bar`]).
+    #[allow(clippy::too_many_arguments)]
+    fn bar_geom(&mut self, vfs: &Vfs, bar: Rect, size: i32, pos: i32, step: i32, textures: [String; 4], highlight: [String; 2]) -> ScrollBarGeom {
+        let (btw, bth) = self.unit_size(vfs, &textures[1]).unwrap_or((bar.w, bar.w));
+        let (sw, sh) = self.unit_size(vfs, &textures[3]).unwrap_or((bar.w, bar.w));
         let track = Rect { x: bar.x, y: bar.y + bth, w: btw, h: bar.h - 2 * bth };
-        let size = th - r.h;
-        let pos = c.props.int("current_slider_pos");
-        let ratio = (track.h - sh) as f32 / size as f32;
+        let ratio = if size > 0 { (track.h - sh) as f32 / size as f32 } else { 0.0 };
         let off = if pos >= size { track.h - sh } else { (ratio * pos as f32) as i32 };
-        let g = ScrollBarGeom {
+        ScrollBarGeom {
             bar,
             dec: Rect { x: bar.x, y: bar.y, w: btw, h: bth },
             inc: Rect { x: bar.x, y: bar.y + bar.h - bth, w: btw, h: bth },
@@ -1094,11 +1106,74 @@ impl Gui {
             slider: Rect { x: bar.x + (btw - sw) / 2, y: track.y + off, w: sw, h: sh },
             size,
             ratio,
-            step: d.get("step_size").map_or(5, Value::as_int),
-            textures: [dec, inc, back, slider],
+            step,
+            textures,
             highlight,
-        };
-        (narrowed, Some(g))
+        }
+    }
+
+    /// The ScrollBar of a `SYSTEM_SCROLL` ControlsList (orientation
+    /// strategy vftable 0x8cd6dc) [O exe decompile-all; vftables via REA
+    /// read_bytes]. 0x7a70c0 makes the child `scroll_bar` with the list's
+    /// `sb_button_inc/dec_texture`, their `_highlight_texture`s,
+    /// `sb_scroll_line_texture` (back) and `sb_slider_texture`; 0x7a4e20
+    /// puts it at top 0, left = the list's `width` + `buttons_border`, as
+    /// high as the list (its width the SCROLLBAR default, 20); 0x7a45c0
+    /// sets `size` = items − `size_columns` × `size_rows`, `step_size` and
+    /// `wheel_size` = `scroll_speed`, `page_size` = `size_rows`. 0x7a25a0
+    /// shows it when `show_scroll_buttons` is set and the lines are more
+    /// than `size_rows` (0x79ea00), else hides it. Moving it shows the
+    /// rows from that line on (0x7a9320, [`Window::place_list`]).
+    pub fn list_bar(&mut self, vfs: &Vfs, c: &Component) -> Option<ScrollBarGeom> {
+        if !c.kind.eq_ignore_ascii_case("ControlsList") || !crate::list::has_bar(c) {
+            return None;
+        }
+        let n = c.props.int("runtime_items_count").max(0);
+        let cols = c.props.int("size_columns").max(1);
+        let rows = c.props.int("size_rows").max(1);
+        if (n + cols - 1) / cols <= rows {
+            return None;
+        }
+        let d = self.skin.defaults.get("SCROLLBAR").cloned().unwrap_or_default();
+        let bw = d.get("width").map_or(20, Value::as_int);
+        let tex = |n: &str| c.props.str(n).trim().to_owned();
+        let textures = [tex("sb_button_dec_texture"), tex("sb_button_inc_texture"), tex("sb_scroll_line_texture"), tex("sb_slider_texture")];
+        let highlight = [tex("sb_button_dec_highlight_texture"), tex("sb_button_inc_highlight_texture")];
+        let r = c.client;
+        let bar = Rect { x: r.x + c.props.int("width") + c.props.int("buttons_border"), y: r.y, w: bw, h: r.h };
+        let size = (n - cols * rows).max(0);
+        Some(self.bar_geom(vfs, bar, size, c.props.int("current_slider_pos"), c.props.int("scroll_speed"), textures, highlight))
+    }
+
+    /// The bar of a ScrollText or a ControlsList.
+    fn bar_of(&mut self, vfs: &Vfs, c: &Component) -> Option<ScrollBarGeom> {
+        if c.kind.eq_ignore_ascii_case("ScrollText") {
+            self.scroll_text_bar(vfs, c).1
+        } else {
+            self.list_bar(vfs, c)
+        }
+    }
+
+    /// The ScrollText or list whose bar is under (x, y).
+    fn bar_at(&mut self, vfs: &Vfs, win: &Window, x: i32, y: i32) -> Option<Vec<usize>> {
+        // A ScrollText's bar is inside it; a list's is beside it.
+        fn find(c: &Component, x: i32, y: i32, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+            if !c.visible() {
+                return;
+            }
+            let text = c.kind.eq_ignore_ascii_case("ScrollText") && c.client.contains(x, y);
+            if text || (c.kind.eq_ignore_ascii_case("ControlsList") && crate::list::has_bar(c)) {
+                out.push(path.clone());
+            }
+            for (i, ch) in c.children.iter().enumerate() {
+                path.push(i);
+                find(ch, x, y, path, out);
+                path.pop();
+            }
+        }
+        let mut all = Vec::new();
+        find(&win.root, x, y, &mut Vec::new(), &mut all);
+        all.into_iter().rev().find(|p| win.component(p).and_then(|c| self.bar_of(vfs, c)).is_some_and(|g| g.bar.contains(x, y)))
     }
 
     /// 0x795ae0: when a ScrollText's text is taller than its box, put its
@@ -1199,6 +1274,12 @@ impl Gui {
         let Some(c) = win.component_mut(path) else { return false };
         let old = c.props.int("current_slider_pos");
         c.props.set("current_slider_pos", Value::Int(pos));
+        if c.kind.eq_ignore_ascii_case("ControlsList") && pos != old {
+            let name = c.name.clone();
+            win.place_list(&name);
+            let (w, h) = win.input.size;
+            win.layout(w, h);
+        }
         pos != old
     }
 
@@ -1226,7 +1307,7 @@ impl Gui {
         if let Input::Up { button: MouseButton::Left, .. } = input {
             if let Some((path, dir)) = win.input.bar_press.take() {
                 let Some(c) = win.component(&path) else { return true };
-                let (_, Some(g)) = self.scroll_text_bar(vfs, c) else { return true };
+                let Some(g) = self.bar_of(vfs, c) else { return true };
                 let on = if dir < 0 { g.dec } else { g.inc };
                 if on.contains(x, y) {
                     let pos = c.props.int("current_slider_pos");
@@ -1237,9 +1318,9 @@ impl Gui {
         }
         match input {
             Input::Down { x, y, button: MouseButton::Left } => {
-                let Some(path) = self.scroll_text_at(win, x, y) else { return false };
+                let Some(path) = self.bar_at(vfs, win, x, y) else { return false };
                 let Some(c) = win.component(&path) else { return false };
-                let (_, Some(g)) = self.scroll_text_bar(vfs, c) else { return false };
+                let Some(g) = self.bar_of(vfs, c) else { return false };
                 if !g.bar.contains(x, y) {
                     return false;
                 }
@@ -1262,7 +1343,7 @@ impl Gui {
             Input::Move { y, .. } => {
                 let Some((path, grab)) = win.input.bar_drag.clone() else { return false };
                 let Some(c) = win.component(&path) else { return false };
-                let (_, Some(g)) = self.scroll_text_bar(vfs, c) else { return false };
+                let Some(g) = self.bar_of(vfs, c) else { return false };
                 self.set_slider(win, &path, g.pos_at(y - grab));
                 true
             }

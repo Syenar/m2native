@@ -329,6 +329,52 @@ mission rows `TMP_LIST_MISSION` and `TMP_SELECT_MISSION` ship as layouts).
 `LIST_mission`, `list_save`, `list_load` and `list_campaign` this way
 (docs/saves.md).
 
+**GUI::ControlsList** (0x7ab950, properties 0x79dbe0) [O exe
+decompile-all; vftables via REA read_bytes]. `panel_orientation` picks an
+orientation strategy: `VERTICAL` (0x8cd6b0), `HORIZONTAL` (0x8cd684) or
+`SYSTEM_SCROLL` (0x8cd6dc), anything else `VERTICAL` (0x7aad30).
+- *Scroll buttons.* VERTICAL and HORIZONTAL lists make the Buttons
+  `scroll_button_prev` / `scroll_button_next` (`button_prev_texture`,
+  `_down_`, `_disabled_`, `_highlight_`; actions ActionScrollToPrevItem /
+  ActionScrollToNextItem, the wheel ActionMouseScrollItems; 0x79f0d0),
+  centred across the list's ends (0x7a3fb0). 0x7a25a0 shows them when
+  `show_scroll_buttons` is set and the lines are more than `size_rows`
+  (`size_columns` for HORIZONTAL), else hides them. Only `LIST_magic` has
+  textures for them, and its 13 columns hold every spell. [gap] not made.
+- *Scroll bar.* A SYSTEM_SCROLL list makes a ScrollBar `scroll_bar`
+  (0x7a70c0) from its `sb_button_inc/dec_texture`, their
+  `_highlight_texture`s, `sb_scroll_line_texture` and `sb_slider_texture`.
+  0x7a4e20 puts it beside the list: top 0, left = `width` +
+  `buttons_border`, the list's height. 0x7a45c0 gives it `size` = items −
+  `size_columns` × `size_rows`, `step_size` and `wheel_size` =
+  `scroll_speed`, and `page_size` = `size_rows`. It shows under the same
+  rule as the buttons. When its position changes, 0x7a9320 steps the rows
+  from the top that many lines (0x7a8c60); a step stops once the lines
+  left fit. Port: `Gui::list_bar`, drawn after the rows and driven by
+  `Gui::scroll_bar_input` like a ScrollText's bar (press, click, track,
+  slider drag); such a list keeps all its rows, the ones out of view
+  hidden (`Window::place_list`), and `fill_list(…, None)` keeps the
+  position. The HUD, the dialogs (save, load, missions, options) and the
+  multiplayer menu route the mouse to it. [I] a step is a line of
+  `size_columns` items; the wheel over the rows keeps the port's one row
+  per notch in the dialogs and the options [gap: elsewhere no wheel].
+- *Rows and selection.* An unnamed row is `item` + a counter (0x7a9c40).
+  Each row gets its own selection template, made after it or, with
+  `template_place` `BOTTOM`, moved under it (0x77b900), and shown while
+  the row is selected (0x7a82d0); the port makes one for the selected row.
+  0x7a82d0 also ANDs every row's `color` and `font_color`, and those of
+  everything in it, with `color_selected` (when selected) or
+  `color_not_selected` (0x7a31c0, 0x7a62a0, which keeps the first
+  colours). Nine lists (the graveyard, flag heroes, lord choice,
+  resolutions, quests and the multiplayer lists) have `GUI_ITEM_NO_SELECT`
+  (0xFFC0C0C0), so their other rows are dimmed; the rest are white.
+  `selection_strategy` (NO_SELECTION, CHECKBOX, RADIOGROUP, RADIO_OFF)
+  picks how a click selects; the port's callers keep the selection.
+- [gap] `iteration_strategy` CYCLIC, `inversed`, `autoscroll`, `autosize`
+  and `program_selection_only` are not applied; [I] how the game deals
+  items to its columns is not traced (the port's grid is read from the
+  layouts).
+
 ## Dynamic menus: the action panel
 
 The buttons in the bottom-right of the game window are not in any layout.

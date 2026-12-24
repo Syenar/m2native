@@ -10,10 +10,29 @@
 //! `s_panel_orientation` `HORIZONTAL` (the magic panel's `LIST_magic`) puts
 //! its rows left to right, `i_size_columns` of them [I].
 //!
-//! [I] The row stacking (top to bottom, `i_item_border` apart) and the
-//! selection drawn as the selected template under the row are read from
-//! the layout properties; the list's own code (GUI::ControlsList) was not
-//! traced line by line.
+//! GUI::ControlsList (0x7ab950; properties 0x79dbe0) [O exe
+//! decompile-all, vftables via REA read_bytes]: `panel_orientation` picks
+//! an orientation strategy, `VERTICAL` (vftable 0x8cd6b0), `HORIZONTAL`
+//! (0x8cd684) or `SYSTEM_SCROLL` (0x8cd6dc), anything else `VERTICAL`
+//! (0x7aad30). `VERTICAL` / `HORIZONTAL` lists make the Buttons
+//! `scroll_button_prev` / `scroll_button_next` (`button_prev_texture` …,
+//! ActionScrollToPrevItem / ActionScrollToNextItem, the wheel
+//! ActionMouseScrollItems; 0x79f0d0) shown when `show_scroll_buttons` is
+//! set and the lines exceed `size_rows` (`size_columns` for HORIZONTAL;
+//! 0x7a25a0); `SYSTEM_SCROLL` lists make a ScrollBar ([`Gui::list_bar`]).
+//! An unnamed row is `item` + a counter (0x7a9c40); the selection
+//! template is made per row, after it or, with `template_place` `BOTTOM`,
+//! moved under it (0x7a9c40 → 0x77b900), and shown while the row is
+//! selected (0x7a82d0). `selection_strategy` is NO_SELECTION, CHECKBOX,
+//! RADIOGROUP or RADIO_OFF (0x7a82d0); the port's callers keep the
+//! selection.
+//!
+//! [I] The grid (rows top to bottom, `i_item_border` apart, lines of
+//! `size_columns`) is read from the layouts; how the game deals items to
+//! its columns (0x1958) was not traced. [gap] The prev/next buttons of
+//! VERTICAL / HORIZONTAL lists (only `LIST_magic` has textures for them)
+//! are not made; `iteration_strategy` CYCLIC, `inversed`, `autoscroll`
+//! and `autosize` are not applied.
 
 use m2_vfs::Vfs;
 
@@ -59,7 +78,84 @@ pub struct ListGeometry {
     pub cross: i32,
 }
 
+/// A `SYSTEM_SCROLL` list with `show_scroll_buttons` gets a ScrollBar
+/// (0x7ab950 → 0x7a70c0) [O].
+pub fn has_bar(list: &Component) -> bool {
+    list.props.str("panel_orientation").eq_ignore_ascii_case("SYSTEM_SCROLL") && list.props.bool("show_scroll_buttons")
+}
+
+/// The first shown item of `n` at bar position `pos`: a step of the bar is
+/// one line (0x7a9320 calls the next-line step 0x7a8c60 `pos` times), and
+/// stepping stops once the lines left fit (0x7a8c60) [O; I lines of a
+/// multi-column list].
+fn first_shown(n: usize, geo: &ListGeometry, pos: i32) -> usize {
+    let unit = geo.unit();
+    let lines = n.div_ceil(unit);
+    let shown = geo.rows.div_ceil(unit).max(1);
+    (pos.max(0) as usize).min(lines.saturating_sub(shown)) * unit
+}
+
+/// Place the rows of a filled list for its position: the shown ones at
+/// their slots, the others hidden, and the selection mark at its row.
+fn place_rows(list: &mut Component) {
+    let Some(geo) = ListGeometry::decode(&list.props.str("list_geometry")) else { return };
+    let n = list.props.int("runtime_items_count").max(0) as usize;
+    let first = first_shown(n, &geo, list.props.int("current_slider_pos"));
+    let sel = list.props.int("list_selected");
+    let (sl, st) = (list.props.int("template_selected_left"), list.props.int("template_selected_top"));
+    let mut at = None;
+    for c in &mut list.children {
+        let Some(i) = c.name.strip_prefix("item").and_then(|s| s.parse::<usize>().ok()) else { continue };
+        let shown = i >= first && i < first + geo.rows;
+        let (left, top) = geo.offset(i.saturating_sub(first));
+        c.props.set("left", Value::Int(left));
+        c.props.set("top", Value::Int(top));
+        c.props.set("visible", Value::Bool(shown));
+        if i as i32 == sel {
+            at = Some((left, top, shown));
+        }
+    }
+    if let Some(m) = list.children.iter_mut().find(|c| c.name == "item_selected") {
+        let (left, top, shown) = at.unwrap_or((0, 0, false));
+        m.props.set("left", Value::Int(left + sl));
+        m.props.set("top", Value::Int(top + st));
+        m.props.set("visible", Value::Bool(shown));
+    }
+}
+
+/// AND `color` and `font_color` of a row and all in it with `tint`
+/// (0x7a62a0 masks the remembered colours) [O].
+fn tint_row(gui: &Gui, c: &mut Component, tint: u32) {
+    if tint != 0xFFFF_FFFF {
+        for k in ["color", "font_color"] {
+            if k == "font_color" && c.props.get(k).is_none() {
+                continue;
+            }
+            let v = gui.skin.color(&c.props.str(k)).unwrap_or(0xFFFF_FFFF) & tint;
+            c.props.set(k, Value::Str(format!("0x{v:08X}")));
+        }
+    }
+    for ch in &mut c.children {
+        tint_row(gui, ch, tint);
+    }
+}
+
 impl ListGeometry {
+    /// Items per scroll step: a line of a row-major grid, else one.
+    pub fn unit(&self) -> usize {
+        if self.horizontal { self.per_line.max(1) } else { 1 }
+    }
+
+    fn encode(&self) -> String {
+        format!("{},{},{},{},{}", self.pitch, self.rows, self.horizontal as i32, self.per_line, self.cross)
+    }
+
+    fn decode(s: &str) -> Option<ListGeometry> {
+        let v: Vec<i32> = s.split(',').filter_map(|x| x.parse().ok()).collect();
+        let [pitch, rows, h, per_line, cross] = v[..] else { return None };
+        Some(ListGeometry { pitch, rows: rows.max(0) as usize, horizontal: h != 0, per_line: per_line.max(1) as usize, cross })
+    }
+
     /// Offset of the `k`-th shown item from the list's corner.
     pub fn offset(&self, k: usize) -> (i32, i32) {
         let (line, at) = ((k / self.per_line) as i32, (k % self.per_line) as i32);
@@ -126,25 +222,48 @@ impl Window {
         Some(ListGeometry { pitch: px, rows: cols * lines, horizontal: true, per_line: cols, cross: py })
     }
 
-    /// Replace the rows of list `name` with `items`, showing rows from
-    /// `scroll` on, `selected` marked by the selection template. Lay the
-    /// window out again afterwards. False when there is no such list or
-    /// template.
-    pub fn fill_list(&mut self, gui: &Gui, vfs: &Vfs, name: &str, items: &[ListItem], selected: Option<usize>, scroll: usize) -> bool {
+    /// Replace the rows of list `name` with `items`, `selected` marked by
+    /// the selection template. `scroll` sets the first shown item (a
+    /// multiple of the items per line); `None` keeps the list's own
+    /// position (`current_slider_pos`, moved by its scroll bar, see
+    /// [`Gui::list_bar`]). A list with a scroll bar keeps every row, the
+    /// ones out of view hidden, so the bar can move them
+    /// ([`Window::place_list`]); others hold the shown rows only. Each row
+    /// and everything in it has `color` and `font_color` ANDed with
+    /// `color_selected` or `color_not_selected` (0x7a82d0 → 0x7a31c0,
+    /// 0x7a62a0) [O]. Lay the window out again afterwards. False when
+    /// there is no such list or template.
+    pub fn fill_list(&mut self, gui: &Gui, vfs: &Vfs, name: &str, items: &[ListItem], selected: Option<usize>, scroll: Option<usize>) -> bool {
         let Some(geo) = self.list_geometry(gui, vfs, name) else { return false };
         let Some(list) = self.root.find_mut(name) else { return false };
         let Some(row) = gui.template(vfs, &list.props.str("template_name")) else { return false };
         let sel_tpl = gui.template(vfs, &list.props.str("template_selected"));
-        let (sl, st) = (list.props.int("template_selected_left"), list.props.int("template_selected_top"));
         let under = !list.props.str("template_place").eq_ignore_ascii_case("TOP");
+        let keep_all = has_bar(list);
+        let unit = geo.unit();
+        let n = items.len();
+        let size = n.saturating_sub(geo.rows) as i32;
+        let pos = match scroll {
+            Some(s) => (s / unit) as i32,
+            None => list.props.int("current_slider_pos"),
+        };
+        let pos = pos.clamp(0, size.max(0));
+        let first = first_shown(n, &geo, pos);
+        let tint = |sel: bool| {
+            let c = list.props.str(if sel { "color_selected" } else { "color_not_selected" });
+            gui.skin.color(&c).unwrap_or(0xFFFF_FFFF)
+        };
+        let (tint_on, tint_off) = (tint(true), tint(false));
         list.props.set("clip", Value::Bool(true));
+        list.props.set("runtime_items_count", Value::Int(n as i32));
+        list.props.set("current_slider_pos", Value::Int(pos));
+        list.props.set("list_geometry", Value::Str(geo.encode()));
+        list.props.set("list_selected", Value::Int(selected.map_or(-1, |s| s as i32)));
         list.children.clear();
-        for (i, item) in items.iter().enumerate().skip(scroll).take(geo.rows) {
-            let (left, top) = geo.offset(i - scroll);
+        let range = if keep_all { 0..n } else { first..(first + geo.rows).min(n) };
+        for (i, item) in items.iter().enumerate().take(range.end).skip(range.start) {
             let mut c = row.clone();
             c.name = format!("item{i}");
-            c.props.set("left", Value::Int(left));
-            c.props.set("top", Value::Int(top));
             c.props.set("align", Value::Str("AL_NONE".into()));
             for (child, text) in &item.captions {
                 if let Some(t) = c.find_mut(child) {
@@ -161,10 +280,9 @@ impl Window {
                     c.props.set(&k.to_ascii_lowercase(), v.clone());
                 }
             }
+            tint_row(gui, &mut c, if selected == Some(i) { tint_on } else { tint_off });
             let mark = (selected == Some(i)).then(|| sel_tpl.clone()).flatten().map(|mut s| {
                 s.name = "item_selected".into();
-                s.props.set("left", Value::Int(left + sl));
-                s.props.set("top", Value::Int(top + st));
                 s.props.set("align", Value::Str("AL_NONE".into()));
                 s.props.set("mouse_transparent", Value::Bool(true));
                 s
@@ -181,7 +299,24 @@ impl Window {
                 (None, _) => list.children.push(c),
             }
         }
+        place_rows(list);
         true
+    }
+
+    /// Show the rows of list `name` from its `current_slider_pos` on (see
+    /// [`Window::fill_list`]); lay the window out again afterwards.
+    pub fn place_list(&mut self, name: &str) {
+        if let Some(list) = self.root.find_mut(name) {
+            place_rows(list);
+        }
+    }
+
+    /// The first item list `name` shows.
+    pub fn list_scroll(&self, name: &str) -> usize {
+        let Some(list) = self.root.find(name) else { return 0 };
+        let Some(geo) = ListGeometry::decode(&list.props.str("list_geometry")) else { return 0 };
+        let n = list.props.int("runtime_items_count").max(0) as usize;
+        first_shown(n, &geo, list.props.int("current_slider_pos"))
     }
 
     /// The entry index of the row of list `name` under a point.
@@ -192,7 +327,7 @@ impl Window {
         }
         list.children
             .iter()
-            .filter(|c| c.client.contains(x, y))
+            .filter(|c| c.visible() && c.client.contains(x, y))
             .find_map(|c| c.name.strip_prefix("item").and_then(|n| n.parse().ok()))
     }
 

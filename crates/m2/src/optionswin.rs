@@ -120,7 +120,7 @@ pub struct OptionsWin {
     page: usize,
     /// The resolution rows (tag, text).
     pub modes: Vec<(String, String)>,
-    scroll: usize,
+    pub scroll: usize,
 }
 
 impl OptionsWin {
@@ -169,7 +169,7 @@ impl OptionsWin {
         let cur = s.resolution().map(|(w, h)| format!("{w}x{h}"));
         let items: Vec<ListItem> = self.modes.iter().map(|(_, t)| ListItem { captions: Vec::new(), textures: Vec::new(), vars: vec![("item_text".into(), Value::Str(t.replace('\t', "   ")))] }).collect();
         let sel = self.modes.iter().position(|(tag, _)| Some(tag) == cur.as_ref());
-        win.fill_list(gui, vfs, "LIST_Resolution", &items, sel, self.scroll);
+        win.fill_list(gui, vfs, "LIST_Resolution", &items, sel, Some(self.scroll));
         // The hot keys: the game's text, then the port's bindings.
         let mut text: Vec<String> = HOTKEYS.split_whitespace().map(|k| gui.loc.resolve(k).to_owned()).collect();
         text.push("<br>".into());
@@ -237,7 +237,7 @@ impl OptionsWin {
         }
         if let Input::Down { x, y, .. } = input {
             if let Some(i) = win.list_item_at("LIST_Resolution", x, y) {
-                if let Some((tag, _)) = self.modes.get(i + self.scroll) {
+                if let Some((tag, _)) = self.modes.get(i) {
                     self.cur.set("video/screen/resolution", tag.clone());
                     changed = true;
                 }

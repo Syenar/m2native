@@ -444,7 +444,7 @@ impl Hud {
             .iter()
             .map(|k| ListItem { vars: vec![("item_text".into(), Value::Str(gui.loc.resolve(k).to_owned()))], ..Default::default() })
             .collect();
-        win.fill_list(gui, vfs, "param_LIST", &rows, None, 0);
+        win.fill_list(gui, vfs, "param_LIST", &rows, None, None);
         for i in 1..=4 {
             let Some(c) = win.root.find_mut(&format!("TMP_LIST_STATISTIC{i}")) else { continue };
             let Some((name, color, s)) = cols.get(i - 1) else {
@@ -660,7 +660,7 @@ impl Hud {
                 m2_ui::ListItem { captions: vec![("spell_cost".into(), format!("{cost}"))], textures: vec![("spell_icon".into(), format!("BUT_{icon}"))], vars: Vec::new() }
             })
             .collect();
-        self.win.fill_list(gui, vfs, "LIST_magic", &items, None, 0);
+        self.win.fill_list(gui, vfs, "LIST_magic", &items, None, None);
         if let Some(l) = self.win.root.find_mut("LIST_magic") {
             for (c, (_, _, ready)) in l.children.iter_mut().filter(|c| c.name.starts_with("item")).zip(&shown) {
                 c.props.set("active", Value::Bool(*ready));
@@ -1229,7 +1229,7 @@ impl Hud {
             win.set_var("hint_primary_about_text", Value::Str(primary));
             win.set_var("hint_secondary_text", Value::Str(extra));
             win.set_var("hint_footer_text", Value::Str(footer));
-            win.fill_list(gui, vfs, "defence_LIST", &rows, None, 0);
+            win.fill_list(gui, vfs, "defence_LIST", &rows, None, None);
             set_panel_visible(win, "PANEL_hint", true);
             self.hint_shown = Some((s, now));
             return;

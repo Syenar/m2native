@@ -215,7 +215,7 @@ impl Dialog {
                 }
             }
             self.scroll = self.scroll.min(n.saturating_sub(rows));
-            self.win.fill_list(gui, vfs, l, &items, self.sel, self.scroll);
+            self.win.fill_list(gui, vfs, l, &items, self.sel, Some(self.scroll));
         }
         self.image = None;
         match self.kind.clone() {
@@ -511,6 +511,14 @@ impl Dialog {
         }
         let evs = self.win.handle(input);
         if gui.scroll_bar_input(vfs, &mut self.win, input) {
+            // A list's bar moved its rows: follow it.
+            if let Some(l) = list_name(&self.kind) {
+                self.scroll = self.win.list_scroll(l);
+                self.follow = false;
+            }
+            if let Some(o) = &mut self.options {
+                o.scroll = self.win.list_scroll("LIST_Resolution");
+            }
             return (evs, Act::None);
         }
         if let Some(o) = &mut self.options {

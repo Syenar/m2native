@@ -1711,7 +1711,7 @@ impl App {
                 }
             }
             Screen::Game(g, _) => {
-                // A ScrollText's bar under the mouse takes the event.
+                // A ScrollText's or a list's bar under the mouse takes the event.
                 let bar = self.gui.scroll_bar_input(&self.vfs, &mut g.hud.win, input);
                 let (evs, over) = if bar { (Vec::new(), true) } else { g.hud.input(input) };
                 let acts: Vec<HudAction> = evs.iter().map(|e| g.hud.action(e)).collect();

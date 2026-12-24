@@ -365,7 +365,7 @@ impl Panels {
         self.heroes = Panels::hero_ids(w);
         let items: Vec<ListItem> = self.heroes.iter().map(|&id| Panels::hero_row(gui, w, id)).collect();
         if items != self.heroes_shown {
-            win.fill_list(gui, vfs, "allheroes_LIST", &items, None, 0);
+            win.fill_list(gui, vfs, "allheroes_LIST", &items, None, None);
             self.heroes_shown = items;
         }
     }
@@ -382,7 +382,7 @@ impl Panels {
             return;
         }
         let items: Vec<ListItem> = rows.iter().map(|(id, _)| ListItem { captions: Vec::new(), textures: Vec::new(), vars: vec![("tag".into(), Value::Str(format!("{id} name{{}}")))] }).collect();
-        win.fill_list(gui, vfs, "party_LIST", &items, None, 0);
+        win.fill_list(gui, vfs, "party_LIST", &items, None, None);
         if let Some(list) = win.root.find_mut("party_LIST") {
             let rows_c = list.children.iter_mut().filter(|c| c.name.starts_with("item") && c.name[4..].chars().all(|ch| ch.is_ascii_digit()));
             for (row, (_, members)) in rows_c.zip(&rows) {
@@ -421,7 +421,7 @@ impl Panels {
                 ListItem { captions: Vec::new(), textures: Vec::new(), vars }
             })
             .collect();
-        win.fill_list(gui, vfs, "EVENT_LOG_LIST", &items, None, 0);
+        win.fill_list(gui, vfs, "EVENT_LOG_LIST", &items, None, None);
         self.log_shown = shown;
     }
 
@@ -538,22 +538,22 @@ impl Panels {
                 c.props.set("visible", Value::Bool(!perks.is_empty()));
             }
         }
-        win.fill_list(gui, vfs, "perk_LIST", &perks, None, 0);
+        win.fill_list(gui, vfs, "perk_LIST", &perks, None, None);
         match tab {
             Tab::Stats => Panels::fill_stats(win, gui, vfs, w, id),
             Tab::Backpack => {
                 let items = Panels::backpack_rows(gui, w, id);
-                win.fill_list(gui, vfs, "backpack_bg_LIST", &vec![ListItem::default(); 8], None, 0);
-                win.fill_list(gui, vfs, "backpack_LIST", &items, None, 0);
+                win.fill_list(gui, vfs, "backpack_bg_LIST", &vec![ListItem::default(); 8], None, None);
+                win.fill_list(gui, vfs, "backpack_LIST", &items, None, None);
             }
             Tab::Actions => {
                 let items = Panels::action_rows(gui, w, id);
-                win.fill_list(gui, vfs, "action_bg_LIST", &vec![ListItem::default(); 8], None, 0);
-                win.fill_list(gui, vfs, "action_LIST", &items, None, 0);
+                win.fill_list(gui, vfs, "action_bg_LIST", &vec![ListItem::default(); 8], None, None);
+                win.fill_list(gui, vfs, "action_LIST", &items, None, None);
             }
             Tab::Merchandise => {
-                win.fill_list(gui, vfs, "merchandise_bg_LIST", &vec![ListItem::default(); 8], None, 0);
-                win.fill_list(gui, vfs, "merchandise_LIST", &merch, None, 0);
+                win.fill_list(gui, vfs, "merchandise_bg_LIST", &vec![ListItem::default(); 8], None, None);
+                win.fill_list(gui, vfs, "merchandise_LIST", &merch, None, None);
             }
             Tab::Visitors | Tab::Tenants => {
                 let list = if tab == Tab::Visitors { "visitors_LIST" } else { "tenants_LIST" };
@@ -569,7 +569,7 @@ impl Panels {
                         ListItem { captions: Vec::new(), textures: Vec::new(), vars }
                     })
                     .collect();
-                win.fill_list(gui, vfs, list, &items, None, 0);
+                win.fill_list(gui, vfs, list, &items, None, None);
             }
             _ => {}
         }
@@ -616,16 +616,16 @@ impl Panels {
                 def.push(row(icon, colored(v, r.base.defence[ch as usize]), name));
             }
         }
-        win.fill_list(gui, vfs, "rpg_ttx_LIST", &ttx, None, 0);
-        win.fill_list(gui, vfs, "rpg_atack_LIST", &atk, None, 0);
-        win.fill_list(gui, vfs, "rpg_defence_LIST", &def, None, 0);
+        win.fill_list(gui, vfs, "rpg_ttx_LIST", &ttx, None, None);
+        win.fill_list(gui, vfs, "rpg_atack_LIST", &atk, None, None);
+        win.fill_list(gui, vfs, "rpg_defence_LIST", &def, None, None);
         // 0x5da300: a unit with a purse gets two ICON_COUNTER_GOLD rows,
         // PersonalMoney (the purse's +0x40) and TaxMoney (+0x3c, the duty a
         // taxer carries) [O: ev_4d35ba66]. The port keeps one purse, so a
         // taxer's gold is its tax and its own money 0 [I].
         let (own, tax) = if e.has_class("taxer") { (0, e.gold as i64) } else { (e.gold as i64, 0) };
-        win.fill_list(gui, vfs, "owngold_LIST", &[row("ICON_COUNTER_GOLD", format!("{own}"), "PersonalMoney")], None, 0);
-        win.fill_list(gui, vfs, "taxgold_LIST", &[row("ICON_COUNTER_GOLD", format!("{tax}"), "TaxMoney")], None, 0);
+        win.fill_list(gui, vfs, "owngold_LIST", &[row("ICON_COUNTER_GOLD", format!("{own}"), "PersonalMoney")], None, None);
+        win.fill_list(gui, vfs, "taxgold_LIST", &[row("ICON_COUNTER_GOLD", format!("{tax}"), "TaxMoney")], None, None);
     }
 
     /// A TMP_LIST_ICON48 / ICON32 row: `obj_icon`, `obj_text`, `tag`.
