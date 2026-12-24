@@ -434,3 +434,44 @@ A hidden copy (pid 6248) ran the main menu and single_01. Its shots are in
 * **Felled trees** [O]: no house came up over a tree in this run. A new
   house rose northwest of the castle between 183 and 370 s on open ground.
   The big tree east of the castle still stood at 520 s.
+
+## Round 9: menu, keys, options, card gate (single_01)
+
+A hidden copy (pid 25504) ran this round. Its recordings were moved to
+`target/oracle-recordings/av2-25504`; none are committed.
+
+* **MENU_SINGLE** [O]: `event 0x6ad02f` (evBackToMainMenu) closes it, and
+  the state went back to MainMenu. Cropped bursts at about 4 grabs a
+  second showed no slide either way: the panel is in place in the first
+  frame after the menu scene loads. On close, the main menu's panel
+  replaces it from one frame to the next. Neither 0x7b9500 (transition
+  start) nor 0x7b8e10 ran. This panel shows and hides without a SCROLL
+  transition.
+* **Start camera** [R]: the real game reads pitch 0.7600, yaw 0.3109, fov
+  1.1345, distance 43.6, target (13.0827, 32.0303, 6.2352), eye (22.7514,
+  62.1178, 36.2722). The port's own start camera is the same: target z
+  6.2659, eye z 36.3028. Round 3's pitch 0.6 was a moved camera, not the
+  start one. Shots at 183 s from both frame the same view.
+* **Camera keys** [O]: W, Right, and W with Left held for 40 frames as
+  ui.dll key events (`dikeydown`/`dikeyup`) did not move the camera, and
+  `cam` was unchanged. The game's scrolling does not read those events,
+  so the ramp still needs another input path. B and L sent the same way
+  changed nothing on screen either.
+* **Options** [O]: `event 0x6ad028` in a level opens GameStateOptions on
+  the Video tab. LIST_Resolution shows 5 rows. Unselected rows have dark,
+  rounded row backgrounds; the selected row (1024x768 (4:3)) has a blue
+  glow bar. The scroll bar is at the right, with up and down buttons and a
+  thumb. `event 0x6c5693` put the state back to GameStateLevel, but the
+  options window stayed on screen over a dark scene. Only the real close
+  path closes it.
+* **Card gate** [O]: 0x625060 does receive 0x6ad0e2 (event id at +0 of the
+  eEvent). Its gate at 0x62522e, vfunc +0x34 = 0x61f9e0 (`mgr+0x44 ==
+  this` on the StackWindow at *(DAT_00b43ce8+0x1c)), returned 0, so none of
+  the later gates ran. The stack's current window was still OptionsWindow
+  (see above). The interface only acts on the event while MainGameWindow
+  ("GAME_WINDOW") is the current window. Calling 0x7897b0 with that name
+  faulted, so the current window is not set from a script yet.
+* **Script** [O]: with `--okbox-at 47` the port's single_01 closed D1 at
+  47 s. By 183 s it showed no D2 box and no ogre at the north-east tower,
+  where the real game had both (first_ogre's arrival in `ogre_appear`).
+  That is a gameplay difference, for the gameplay side.
