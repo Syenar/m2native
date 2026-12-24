@@ -698,7 +698,7 @@ impl World {
 
     fn load_docs_with(vfs: std::sync::Arc<Vfs>, dir: &str, docs: &[m2_sdl::Document], water: f32, seed: u32, mp_start_gold: Option<f32>) -> Result<World> {
         let dir = m2_vfs::normalize(dir).trim_end_matches('/').to_owned();
-        let heightmap = m2_terrain::parse_heightmap(&vfs.read(&format!("{dir}/.heightmap"))?).context("heightmap")?;
+        let mut heightmap = m2_terrain::parse_heightmap(&vfs.read(&format!("{dir}/.heightmap"))?).context("heightmap")?;
         let (mut clip_world, mut clip_pather, mut clip_haze) = (None, None, None);
         let mut kingdoms = Kingdoms::default();
         let mut extra: HashMap<i64, Extra> = HashMap::new();
@@ -894,7 +894,12 @@ impl World {
             ents.insert(id as Id, ent);
         }
         let mut nav_rng = Lcg::new(seed ^ 0x5eed_0001);
-        let terrain = nav::field(&heightmap);
+        let mut terrain = nav::field(&heightmap);
+        // The map's buildings flatten their ground as they are put down
+        // (0x53d190 on notify 7), before the network is built.
+        for e in ents.values().filter(|e| e.kind == Kind::Building) {
+            build::flatten_under(&mut terrain, &mut heightmap, e);
+        }
         let t0 = std::time::Instant::now();
         let (nav, idx) = Nav::build(clip_world, clip_pather, &outlines, Some(&terrain), &mut nav_rng);
         for (owner, i) in owner_of.iter().zip(idx) {

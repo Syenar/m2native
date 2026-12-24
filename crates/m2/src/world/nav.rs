@@ -464,7 +464,9 @@ mod tests {
             portal_free: Vec::new(),
             pending: Vec::new(),
         };
-        let field = field(&hm);
+        // The world's heightfield: the map's, flattened under its buildings.
+        let _ = &hm;
+        let field = crate::world::World::load(std::sync::Arc::new(m2_game::install::vfs().unwrap()), "map/single_missions/single_01", 0.0, 1).unwrap().terrain;
         let n = field.insert_regions(&mut net, &[default_profile()]);
         let want: Vec<&serde_json::Value> = inp["obstacles"].as_array().unwrap().iter().filter(|o| o["flags"] == 9).collect();
         let bits = |v: &serde_json::Value| v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect::<Vec<u32>>();
@@ -505,11 +507,11 @@ mod tests {
         let differ = ours.iter().zip(&game).filter(|(a, b)| a != b).count();
         eprintln!("terrain regions: {n} (game {}), {same} with the game's rectangle, {differ} samples of {} cost otherwise", want.len(), ours.len());
         // Every region the game also has is bit for bit the same box (its
-        // cost can differ, below); 128
+        // cost can differ, below); 111
         // samples (0.03 %) sit within 0.2 of a slope-level boundary and
         // fall on the other side in the game (cause not found; docs/gaps.md 108).
         assert_eq!(bad, 0, "boxes that differ");
-        assert!(same * 100 >= want.len() * 98 && differ <= 128, "{same} {differ}");
+        assert!(same * 100 >= want.len() * 98 && differ <= 111, "{same} {differ}");
 
     }
 
