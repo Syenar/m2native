@@ -270,8 +270,18 @@ the SafetyReflex runs only in the quant whose field poll rebuilt the field
 (event 0x6ad096), and HealthReflex, GoSafetyBuilding's stay and the
 behaviour port's `is_safe` read the same query. The sensed enemy a unit
 reacts to is the AttackEntity choice over the sensor's enemy list in allure
-order (`ability::attack_target`), not the nearest. [O; I: the peasants'
-GoSafetyBuilding evaluate still asks for an enemy within 12 m]
+order (`ability::attack_target`), not the nearest. [O]
+
+GoSafetyBuilding candidates 0x512bc0 ask for no enemy: a peasant's offer is its
+home (0x429480 +0x58), the castle with `to_castle`, anyone else's the
+GoSafetyBuildingTestFunctor buildings (MCP procedure_pseudo_code
+ev_7d17ecc9…) [O]. So an idle peasant or taxer waits inside until its exit
+condition holds [R record_town.js single_02 30740 / 45888: 62-80 % of the
+peasants' seconds are inside from the first minute]. IsDone 0x514450 does
+not ask the exit condition while the behaviour is in safety mode (+0x34)
+(ev_3e8579c6…) [O]. A homeless peasant's GoSafetyBuilding {1, 0} (0x4e48f0)
+has no exit condition, and IsDone then asks the sensor test 0x514050
+[O; the port models it as "no enemy within 12 m" (I)].
 
 #### 3.1.5 Behaviour properties
 
@@ -2043,7 +2053,21 @@ Ctor 0x4c8f00 [O]: mood 80, lower bound 0, no upper bound, scale max 100, factor
 - The repair step 0x543c70 (from RepairBuildingTask 0x51ba60) sets mood = f32(mood +
   m2Repair_DeltaMood) and factor = f32(factor x k); factor snaps to 1.0 when within 0.01
   (0x4c8df0). 0x543c40 (from 0x4e4cf0) only adds the delta. With no upper bound the mood can
-  pass 100 while repairs continue. Who reads the mood is [U]. `building::Brownie`.
+  pass 100 while repairs continue. `building::Brownie`.
+- Readers [O]: RepairBuildingTestFunctor 0x51c1f0 takes a building only
+  when 0x4a3cd0 finds the mood below its scale (100), unless the building's
+  Home list holds the asking peasant (flag +0xc, 0x56ba50) (MCP
+  procedure_assembly ev_63ecade5…). PeasantExit 0x4e4cf0 puts the peasant
+  on that list (0x56be80) and cheers the mood; RepairBuildingTask OnStop
+  0x51bac0 multiplies the factor by 2.0 (undoing the start's 0.5), takes the
+  peasant off the list (0x56bc00) and, when the building is still hurt and
+  no peasant lives in it, caps the mood at 80 (0x4c9120). [R mood.js,
+  single_02 45888: the castle's mood 138 falling 0.75/s at 823/1500 health,
+  factor 1 -> 0.5 at each repair start and back to 1 at its end; exit3 trace:
+  the castle at 1270/1500 refused 208 of 211 times for its mood.] So one
+  peasant at a time repairs a lightly hurt building, and only once its mood
+  has fallen below 100. Port: `Ent::mood`, `ai::repair_stop`,
+  `ai::claim_repair`.
 
 REA evidence: exe-decomp 0x4c8f00.c (`Game::Utils::Brownie::vftable`, +8 = 80.0, +0xc = 0, +0x10 =
 100.0, lower-bound flag 1, upper-bound flag 0, +0x18 = 1.0), 0x4c9150.c (skip when +0x50 == 5,

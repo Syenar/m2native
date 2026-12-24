@@ -380,6 +380,14 @@ impl Brownie {
         }
     }
 
+    /// RepairBuildingTask OnStop 0x51bac0: `factor *= 2` through 0x4c8df0.
+    pub fn on_repair_stop(&mut self) {
+        self.factor = st(2.0 * self.factor as f64);
+        if (self.factor as f64 - 1.0).abs() <= 0.01f32 as f64 {
+            self.factor = 1.0;
+        }
+    }
+
     /// Mood boost without the factor (0x543c40, called from 0x4e4cf0).
     pub fn cheer(&mut self, s: &BuildingSettings) {
         self.mood.set(st(self.mood.value as f64 + s.repair_delta_mood as f64));

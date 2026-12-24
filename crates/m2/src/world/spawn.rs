@@ -211,6 +211,9 @@ impl World {
             ruined: None,
             tower: Default::default(),
             hp_last: f32::NAN,
+            mood: 80.0,
+            mood_factor: 1.0,
+            repair_claim: None,
         };
         self.ents.insert(id, e);
         self.raise_obstacles(id);
