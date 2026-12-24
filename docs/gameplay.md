@@ -1201,7 +1201,10 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   0x4a2960: at most 30 hits, the dead skipped (Death +0x18), only with an
   effect (+0x68) and passing the class filter 0x4a2290, ComputeHit
   0x4d2730 and the per-type hit test. Harm actions add the weapon
-  enchants (0x4a2010). Ranged: `gunsCount` missiles to the action's target, each
+  enchants (0x4a2010). Ranged (Missile extender, setup 0x723ca0 / 0x723420, quant 0x7234d0): each quant
+  the missile steps `delta · velocity` (the action's `missile_velocity`, +0x18, default 13) along the
+  chord to its arc point towards the aim, re-taken from the target every quant, and lands (its hits
+  apply) in the first quant whose step is longer than the ground distance left [O]. `gunsCount` missiles to the action's target, each
   carrying the whole hit list, so all hits land together (0x4a3280; [R] runs 4112
   and 44092: one landing time for every hit of an AoE execute), else the
   hits apply at once (0x4a9390 → 0x4a8e30: nothing on a dead target or one
@@ -1225,7 +1228,7 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   `dmg = −|v · raw|`).
 - [I] Port choices: help and buff actions other than `heal` only carry
   their effects (no damage, no experience); the AoE lists are walked in id
-  order; the taunt guard passes; missiles compute their hit when they land; the knockback
+  order; the taunt guard passes; missiles compute their hit when they land; a missile starts 1 m from the shooter towards the aim, 1.5 m up, and aims 1 m above the target's feet (the game uses the `p_missile` bones and `chest_fx_point`, 0x52b9d0; fitted to runs 4112 / 44092) and at a building's centre (the game picks one of its attack points with a synced draw, 0x52c020); the knockback
   flight is the fitted ballistic throw above; a perk with an
   `Imunity2Specials` block refuses a taunt (the bearman's two recorded
   refusals, run 31532 [R]); a unit

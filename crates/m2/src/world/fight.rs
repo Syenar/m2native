@@ -35,14 +35,87 @@ pub struct Swing {
     pub hit_done: bool,
 }
 
-/// A missile in flight: the hit is applied when it lands.
+/// A missile in flight (the `Game::Missile` extender, ctor 0x723de0,
+/// setup 0x723ca0 / 0x723420, quant 0x7234d0): it flies at the action's
+/// `missile_velocity` (parser 0x4a6590 +0x18, default 13) towards the
+/// flight target `to`, re-aiming every quant, and its hit is applied when
+/// it lands. One record per hit: the hits of one Execute share the flight.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Missile {
     pub attacker: Id,
+    /// Who the hit applies to.
     pub target: Id,
+    /// What the missile flies at (the action's target, 0x4a3280).
+    pub to: Id,
     pub action: usize,
-    pub lands: i64,
     pub duration: f64,
+    /// The quant time it was sent (tells apart missiles of one shooter).
+    pub born: i64,
+    /// +0x18 start point, the entity position, +0x24 aim point.
+    pub start: [f32; 3],
+    pub pos: [f32; 3],
+    pub aim: [f32; 3],
+    /// +0x1740 velocity, m/s.
+    pub speed: f32,
+}
+
+/// [I] Fitted: the missile starts this far from the shooter towards the
+/// aim (the game spawns it at the shooter's `p_missile` bones, 0x4a3030;
+/// the world has no bones). Runs 4112 and 44092, 362 shots at units that
+/// stood still: landing quants match best with 1 m (40 % exact, the rest
+/// within a quant or two) [R].
+pub const MISSILE_START_AHEAD: f32 = 1.0;
+/// [I] The start height above the shooter's feet and the aim height above
+/// the target's (the game aims at `chest_fx_point`, 0x52b9d0).
+pub const MISSILE_START_HEIGHT: f32 = 1.5;
+pub const MISSILE_AIM_HEIGHT: f32 = 1.0;
+
+impl Missile {
+    /// The arc of 0x723420: `k = 0.01 · d2^0.04` and
+    /// `slope = (k · d2 + Δz) / √d2`, `d2` the squared ground distance from
+    /// the start to the aim.
+    pub fn arc(start: [f32; 3], aim: [f32; 3]) -> (f32, f32) {
+        let (dx, dy) = (aim[0] - start[0], aim[1] - start[1]);
+        let d2 = dx * dx + dy * dy;
+        let k = (0.01 * (d2 as f64).powf(0.04)) as f32;
+        let slope = if d2 > 0.0 { (k * d2 + aim[2] - start[2]) / d2.sqrt() } else { 0.0 };
+        (k, slope)
+    }
+
+    /// One quant of 0x7234d0 [O]: with `step = delta · velocity` no longer
+    /// than the ground distance left, the missile steps `step` along the
+    /// chord to the arc point `step` further along the ground; else it
+    /// lands (true). [I] The game also lands it above a height limit
+    /// (DAT_00a0b84c, not read).
+    pub fn fly(&mut self, delta: f32) -> bool {
+        let step = delta * self.speed;
+        let (dx, dy) = (self.aim[0] - self.pos[0], self.aim[1] - self.pos[1]);
+        let left = (dx * dx + dy * dy).sqrt();
+        if step > left {
+            return true;
+        }
+        let l2 = dx * dx + dy * dy;
+        let (ux, uy) = if l2 <= 1e-5 { (1.0, 0.0) } else { (dx / l2.sqrt(), dy / l2.sqrt()) };
+        let (nx, ny) = (self.pos[0] + ux * step, self.pos[1] + uy * step);
+        let (k, slope) = Missile::arc(self.start, self.aim);
+        let (sx, sy) = (nx - self.start[0], ny - self.start[1]);
+        let s2 = sx * sx + sy * sy;
+        let nz = s2.sqrt() * slope - k * s2 + self.start[2];
+        let d = [nx - self.pos[0], ny - self.pos[1], nz - self.pos[2]];
+        let n2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        let u = if n2 <= 1e-12 { [0.0, 0.0, 1.0] } else { let r = 1.0 / n2.sqrt(); [d[0] * r, d[1] * r, d[2] * r] };
+        for i in 0..3 {
+            self.pos[i] += u[i] * step;
+        }
+        false
+    }
+
+    /// How far along the ground from the start to the aim it is (0..1).
+    pub fn progress(&self) -> f32 {
+        let g = |a: [f32; 3], b: [f32; 3]| ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        let all = g(self.start, self.aim);
+        if all <= 1e-6 { 1.0 } else { (g(self.start, self.pos) / all).clamp(0.0, 1.0) }
+    }
 }
 
 /// A knockback throw (`Game::Knockback`, start 0x70a9c0, end 0x70b100):
@@ -310,11 +383,15 @@ impl World {
         // so every hit lands together [O]; [R] runs 4112 and 44092: the
         // hits of one AoE execute (beastmaster heal_beast and enrage, dark
         // priest pestilence) share one landing time whatever each target's
-        // distance. The port keeps one record per hit with that time.
-        let lands = {
+        // distance. The port keeps one record per hit on one flight.
+        let flight = {
             let (a, te) = (&self.ents[&id], &self.ents[&target]);
-            let v = act.missile_velocity.max(1.0);
-            now + (super::nav::dist(a.pos, te.pos) / v * 1000.0) as i64
+            let aim = [te.pos.x, te.pos.y, te.z + MISSILE_AIM_HEIGHT];
+            let (dx, dy) = (aim[0] - a.pos.x, aim[1] - a.pos.y);
+            let l = (dx * dx + dy * dy).sqrt();
+            let ahead = if l > 1e-6 { MISSILE_START_AHEAD.min(l) / l } else { 0.0 };
+            let start = [a.pos.x + dx * ahead, a.pos.y + dy * ahead, a.z + MISSILE_START_HEIGHT];
+            (start, aim, act.missile_velocity)
         };
         for t in targets.into_iter().take(MAX_HITS) {
             let Some(te) = self.ents.get(&t) else { continue };
@@ -322,7 +399,8 @@ impl World {
                 continue;
             }
             if act.ranged {
-                self.missiles.push(Missile { attacker: id, target: t, action, lands, duration });
+                let (start, aim, speed) = flight;
+                self.missiles.push(Missile { attacker: id, target: t, to: target, action, duration, born: now, start, pos: start, aim, speed });
             } else if self.apply_hit(id, t, action, duration) && t == target {
                 killed = true;
             }
@@ -688,7 +766,20 @@ impl World {
     /// Per quant: missiles that land, perks (periodic health changes, skill
     /// and resistance in the cache block) and healing inside buildings.
     pub fn combat_quant(&mut self, now: i64, delta: f32) {
-        let (landed, flying): (Vec<Missile>, Vec<Missile>) = std::mem::take(&mut self.missiles).into_iter().partition(|m| now >= m.lands);
+        // 0x7234d0 per missile, then the re-aim of 0x723420 at the flight
+        // target's current spot (kept while the target is gone).
+        let mut landed = Vec::new();
+        let mut flying = Vec::new();
+        for mut m in std::mem::take(&mut self.missiles) {
+            if m.fly(delta) {
+                landed.push(m);
+                continue;
+            }
+            if let Some(t) = self.ents.get(&m.to) {
+                m.aim = [t.pos.x, t.pos.y, t.z + MISSILE_AIM_HEIGHT];
+            }
+            flying.push(m);
+        }
         self.missiles = flying;
         for m in landed {
             self.apply_hit(m.attacker, m.target, m.action, m.duration);
@@ -736,5 +827,26 @@ impl World {
         for id in dead {
             self.kill(id, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod missile_tests {
+    use super::Missile;
+
+    /// Run 44092: priest_mass_heal (no velocity: 13 m/s) at a warrior
+    /// 8.88 m away landed 626 and 736 ms after Execute, 5 and 6 quants of
+    /// about 123 ms [R]; the port's flight lands in the 5th.
+    #[test]
+    fn missile_lands_when_a_step_passes_the_aim() {
+        let start = [1.0, 0.0, 1.5];
+        let mut m = Missile { attacker: 1, target: 2, to: 2, action: 0, duration: 0.0, born: 0, start, pos: start, aim: [8.88, 0.0, 1.39], speed: 13.0 };
+        let mut n = 0;
+        while !m.fly(0.1233) {
+            n += 1;
+            assert!(n < 50);
+        }
+        assert_eq!(n + 1, 5);
+        assert!(m.progress() > 0.75 && m.progress() <= 1.0);
     }
 }
