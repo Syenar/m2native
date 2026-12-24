@@ -459,11 +459,22 @@ screen. The handler those layouts name, PanelDragAction (vftable
 `SCROLL_LEFT`, …) are read; StartEffect (0x7b9500 / 0x7bc590, vftable
 slot +0x60) fades a component's alpha by elapsed / `effect_time` (0x7bc8c0,
 0x7c6360) and recurses into children with the property at 0xa0cd80 set.
-Only list-row templates (`TMP_EVENT_LOG`, `TMP_LIST_INDEX`, the campaign
-mission info, statistics rows) enable it. REA found no caller of slot +0x60
-besides its own recursion (xrefs `ev_7a1e3e69…`, `ev_ba146fbf…`: only
-vftables), so no effect is started in the shipped game as far as static
-analysis shows [O; a live hook would settle it]. The screen fades
+The list-row templates (`TMP_EVENT_LOG`, `TMP_LIST_INDEX`, the campaign
+mission info, statistics rows) enable it, and so do 34 components of
+`game_window.xml`, 12 of `lord_transfer.xml`, 6 of `campaign_map.xml`, the
+hint, loading-screen and menu windows. The xrefs to slot +0x60 list only
+vftables (`ev_7a1e3e69…`, `ev_ba146fbf…`), but the call is virtual: the
+component's property refresh 0x7bd220 compares the new `visible` (+0x17b9)
+with the last one (+0x1814) and, when it changed and `effect_enabled`
+(property id 0xa0cd84) is set, calls `vt+0x60(effect_type upper-cased,
+visible, !visible)` [O exe decompile-all 0x7bd220, 0x7ba6d0 property ids].
+So effects do run whenever such a component is shown or hidden. Game code
+also writes `effect_enabled` on list rows (0x5c3b10, 0x5c9280, 0x604390,
+…). StartEffect 0x7bc590 stores `effect_time` × 0.001 s as the length
+(+0x5ff), the hide-after flag (+0x1815), resets the elapsed time and, for
+FADE, starts the children with property 0xa0cd80 set too. The port has no
+effects yet: a shown component appears at once [gap].
+The screen fades
 (`m2FadeIn` / `m2FadeOut`) are the ScreenFader in cinema.rs.
 
 **Line step.** A plain text control (not `formatted_mode`) steps from one

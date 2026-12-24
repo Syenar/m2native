@@ -109,7 +109,10 @@ were; 12 differences remain (below).
   instead of collapsing [O]; port shot checked against
   `real_g11_options` [R]. Still different: the real grey backdrop
   instead of the scene (the port dims the scene to half through the root's
-  TRANS50DARK) [R].
+  TRANS50DARK) [R]. The port draws `M2_BG1` (m2_gui tuv 13, an opaque
+  256 px tile averaging RGB 28,51,71) tiled and tinted 0x80000000, i.e. a
+  half-black veil; a real-game pixel sample of the backdrop would tell
+  whether the original keeps the tile's colour [to check].
 * Waiting bars: the magenta is the real game's too. GUI::ProgressBar
   0x7e9da0 tints its `bar` child with `color AND bar_color` (`and eax, edi`
   at 0x7e9f5d) and `bar_frame` with `color`; the waiting bar's
