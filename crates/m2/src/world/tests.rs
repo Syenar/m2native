@@ -2019,3 +2019,35 @@ fn install_knockback_throws_and_lands() {
         assert!(!w.knockback(hero, bear, 0, 1.0));
     }
 }
+
+/// Building force points (0x52bf90 → 0x5488b0, 0x52c020): two attackers
+/// of one building take different points (the fewest holders first, then
+/// the nearest); a missile at the held point draws nothing from the synced
+/// randomizer; once the building's level differs from the held one, each
+/// missile draws once over the points of the new level.
+#[test]
+fn install_attackers_take_building_force_points() {
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let Some(b) = w.ents.values().filter(|e| e.kind == Kind::Building && e.alive).find(|e| e.def.attack_points.iter().filter(|p| p.0 as i64 == e.upgrade.unwrap_or(0)).count() >= 2).map(|e| e.id) else {
+        panic!("no building with two force points")
+    };
+    let p = w.ents[&b].pos;
+    let r = w.ents[&b].def.radius + 3.0;
+    let a1 = w.spawn_unit_at("hero_warrior", V2::new(p.x + r, p.y), w.player, None).expect("spawn");
+    let a2 = w.spawn_unit_at("hero_warrior", V2::new(p.x + r, p.y + 0.5), w.player, None).expect("spawn");
+    w.take_force_point(a1, b);
+    w.take_force_point(a2, b);
+    let f1 = w.ents[&a1].fighter.force_point.expect("a point");
+    let f2 = w.ents[&a2].fighter.force_point.expect("a point");
+    assert_eq!((f1.building, f2.building), (b, b));
+    assert_ne!(f1.slot, f2.slot, "the second attacker takes a free point");
+    let n = w.rng.counter;
+    let aim = w.missile_aim(a1, b);
+    assert_eq!(w.rng.counter, n, "a held point draws nothing");
+    assert!((aim[0] - p.x).abs() > 1e-3 || (aim[1] - p.y).abs() > 1e-3);
+    w.ents.get_mut(&a1).unwrap().fighter.force_point = Some(super::fight::ForcePoint { level: f1.level + 1, ..f1 });
+    w.missile_aim(a1, b);
+    assert_eq!(w.rng.counter, n + 1, "a stale level draws once");
+    assert_eq!(w.ents[&a1].fighter.force_point.unwrap().slot, f1.slot, "the held slot stays");
+}

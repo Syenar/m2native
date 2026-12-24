@@ -65,6 +65,10 @@ pub struct Missile {
 /// stood still: landing quants match best with 1 m (40 % exact, the rest
 /// within a quant or two) [R].
 pub const MISSILE_START_AHEAD: f32 = 1.0;
+/// The missile height limit DAT_00a0b84c (200.0, file offset 0x60b84c) [O].
+pub const MISSILE_MAX_Z: f32 = 200.0;
+/// DAT_00a0b850 (1e-10): a shorter step vector uses the default direction [O].
+pub const MISSILE_EPS: f32 = 1e-10;
 /// [I] The start height above the shooter's feet and the aim height above
 /// the target's (the game aims at `chest_fx_point`, 0x52b9d0).
 pub const MISSILE_START_HEIGHT: f32 = 1.5;
@@ -91,7 +95,10 @@ impl Missile {
         let step = delta * self.speed;
         let (dx, dy) = (self.aim[0] - self.pos[0], self.aim[1] - self.pos[1]);
         let left = (dx * dx + dy * dy).sqrt();
-        if step > left {
+        // It flies on while the step fits in the ground distance left and
+        // it is below the height limit (DAT_00a0b84c = 200.0, script
+        // setter 0x7245a0) [O].
+        if !(step <= left && self.pos[2] < MISSILE_MAX_Z) {
             return true;
         }
         let l2 = dx * dx + dy * dy;
@@ -103,7 +110,7 @@ impl Missile {
         let nz = s2.sqrt() * slope - k * s2 + self.start[2];
         let d = [nx - self.pos[0], ny - self.pos[1], nz - self.pos[2]];
         let n2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        let u = if n2 <= 1e-12 { [0.0, 0.0, 1.0] } else { let r = 1.0 / n2.sqrt(); [d[0] * r, d[1] * r, d[2] * r] };
+        let u = if n2 <= MISSILE_EPS { [0.0, 0.0, 1.0] } else { let r = 1.0 / n2.sqrt(); [d[0] * r, d[1] * r, d[2] * r] };
         for i in 0..3 {
             self.pos[i] += u[i] * step;
         }
@@ -172,6 +179,19 @@ pub struct Fighter {
     /// links): the units its summons spawned, dropped once dead (Execute
     /// 0x4a3820 prunes them first).
     pub pets: Vec<Id>,
+    /// The Attacker extender's force point at a building target: the
+    /// building, the level it was taken at (+0x2c) and the point (+0x30),
+    /// taken when the target is set (0x52bf90 → 0x5488b0) [O].
+    #[serde(default)]
+    pub force_point: Option<ForcePoint>,
+}
+
+/// A held building force point (Attacker +0x2c/+0x30) [O].
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct ForcePoint {
+    pub building: Id,
+    pub level: i64,
+    pub slot: u32,
 }
 
 impl Fighter {
@@ -198,6 +218,7 @@ impl Fighter {
             item_cache: d.item_cache,
             active: d.actions_on.clone(),
             pets: Vec::new(),
+            force_point: None,
         }
     }
 
@@ -359,7 +380,11 @@ impl World {
     /// target (0x4a3280) and they land together, else the hits apply at
     /// once (0x4a9390). Returns true when `target` died.
     fn release(&mut self, id: Id, target: Id, action: usize, duration: f64) -> bool {
-        let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) else { return false };
+        if !self.ents.contains_key(&id) || !self.ents.contains_key(&target) {
+            return false;
+        }
+        self.take_force_point(id, target);
+        let (a, t) = (&self.ents[&id], &self.ents[&target]);
         let act = a.def.actions[action].clone();
         let alive_target = t.alive;
         let pets: Vec<Id> = a.fighter.pets.iter().copied().filter(|p| self.ents.get(p).is_some_and(|e| e.alive)).collect();
@@ -384,28 +409,117 @@ impl World {
         // hits of one AoE execute (beastmaster heal_beast and enrage, dark
         // priest pestilence) share one landing time whatever each target's
         // distance. The port keeps one record per hit on one flight.
-        let flight = {
-            let (a, te) = (&self.ents[&id], &self.ents[&target]);
-            let aim = [te.pos.x, te.pos.y, te.z + MISSILE_AIM_HEIGHT];
-            let (dx, dy) = (aim[0] - a.pos.x, aim[1] - a.pos.y);
-            let l = (dx * dx + dy * dy).sqrt();
-            let ahead = if l > 1e-6 { MISSILE_START_AHEAD.min(l) / l } else { 0.0 };
-            let start = [a.pos.x + dx * ahead, a.pos.y + dy * ahead, a.z + MISSILE_START_HEIGHT];
-            (start, aim, act.missile_velocity)
-        };
+        // The flight, set up with the first missile hit (0x4a3280 runs only
+        // with a hit list; its aim may draw from the randomizer).
+        let mut flight: Option<([f32; 3], [f32; 3], f32)> = None;
         for t in targets.into_iter().take(MAX_HITS) {
             let Some(te) = self.ents.get(&t) else { continue };
             if !te.alive || !(act.filter.is_empty() || act.filter.iter().any(|c| te.has_class(c))) {
                 continue;
             }
             if act.ranged {
-                let (start, aim, speed) = flight;
+                let (start, aim, speed) = *flight.get_or_insert_with(|| {
+                    let aim = self.missile_aim(id, target);
+                    let a = &self.ents[&id];
+                    let (dx, dy) = (aim[0] - a.pos.x, aim[1] - a.pos.y);
+                    let l = (dx * dx + dy * dy).sqrt();
+                    let ahead = if l > 1e-6 { MISSILE_START_AHEAD.min(l) / l } else { 0.0 };
+                    ([a.pos.x + dx * ahead, a.pos.y + dy * ahead, a.z + MISSILE_START_HEIGHT], aim, act.missile_velocity)
+                });
                 self.missiles.push(Missile { attacker: id, target: t, to: target, action, duration, born: now, start, pos: start, aim, speed });
             } else if self.apply_hit(id, t, action, duration) && t == target {
                 killed = true;
             }
         }
         killed
+    }
+
+    /// The building's force points for `level` (BuildingForcePoints
+    /// bones, 0x433410 / 0x433840), in world space: model x along the
+    /// facing, y to its left, z up, as the door and fire points.
+    fn force_points(&self, b: Id, level: i64) -> Vec<[f32; 3]> {
+        let Some(t) = self.ents.get(&b) else { return Vec::new() };
+        let l = (t.fwd.x * t.fwd.x + t.fwd.y * t.fwd.y).sqrt();
+        let f = if l > 1e-6 { (t.fwd.x / l, t.fwd.y / l) } else { (1.0, 0.0) };
+        t.def
+            .attack_points
+            .iter()
+            .filter(|p| p.0 as i64 == level)
+            .map(|&(_, p)| [t.pos.x + f.0 * p[0] - f.1 * p[1], t.pos.y + f.1 * p[0] + f.0 * p[1], t.z + p[2]])
+            .collect()
+    }
+
+    /// The attacker takes a force point at building `b` (0x52bf90 →
+    /// 0x5488b0) [O]: the point with the fewest attackers, then the nearest
+    /// in xy to the attacker; ties keep the first (the insertion sort
+    /// 0x54d720 moves only on a strict less). The level is the building's
+    /// current upgrade (+0x108). No point → the slot is invalid (-1, the
+    /// game's "Incorrect sorting data"). [I] the port takes it at the first
+    /// release at `b` (it has no Attacker target-set event) and counts
+    /// occupancy from the living holders (the game's counters +0x128 go up
+    /// at 0x432fa0 and down at the attacker stop 0x544210).
+    pub(super) fn take_force_point(&mut self, id: Id, b: Id) {
+        let Some(t) = self.ents.get(&b) else { return };
+        if t.kind != super::Kind::Building {
+            if let Some(e) = self.ents.get_mut(&id) {
+                e.fighter.force_point = None;
+            }
+            return;
+        }
+        if self.ents.get(&id).and_then(|e| e.fighter.force_point).is_some_and(|fp| fp.building == b) {
+            return;
+        }
+        let level = t.upgrade.unwrap_or(0);
+        let points = self.force_points(b, level);
+        let Some(a) = self.ents.get(&id) else { return };
+        let (ax, ay) = (a.pos.x, a.pos.y);
+        let mut occ = vec![0u32; points.len()];
+        for (&o, e) in &self.ents {
+            if o == id || !e.alive {
+                continue;
+            }
+            if let Some(fp) = e.fighter.force_point {
+                if fp.building == b && fp.level == level && (fp.slot as usize) < occ.len() {
+                    occ[fp.slot as usize] += 1;
+                }
+            }
+        }
+        let mut best: Option<(u32, f32, usize)> = None;
+        for (i, p) in points.iter().enumerate() {
+            let d = (p[0] - ax) * (p[0] - ax) + (p[1] - ay) * (p[1] - ay);
+            if best.map_or(true, |(o, bd, _)| occ[i] < o || (occ[i] == o && d < bd)) {
+                best = Some((occ[i], d, i));
+            }
+        }
+        let slot = best.map_or(u32::MAX, |b| b.2 as u32);
+        if let Some(e) = self.ents.get_mut(&id) {
+            e.fighter.force_point = Some(ForcePoint { building: b, level, slot });
+        }
+    }
+
+    /// Where a missile of `id` aims at `target` (0x723ca0). A unit: its
+    /// chest (0x52b9d0; [I] [`MISSILE_AIM_HEIGHT`] above its feet). A
+    /// building: 0x52c020(1) [O]: the held force point while the building's
+    /// upgrade is still the one it was taken at; otherwise one synced draw
+    /// `(s >> 8) % n` over the points of the current level (no draw when
+    /// there are none), the held slot left as it is. [I] a building with
+    /// no point at its level is aimed at its centre (the game's 0x433060
+    /// has none to give).
+    pub(super) fn missile_aim(&mut self, id: Id, target: Id) -> [f32; 3] {
+        let Some(t) = self.ents.get(&target) else { return [0.0; 3] };
+        let centre = [t.pos.x, t.pos.y, t.z + MISSILE_AIM_HEIGHT];
+        if t.kind != super::Kind::Building {
+            return centre;
+        }
+        let level = t.upgrade.unwrap_or(0);
+        let points = self.force_points(target, level);
+        let held = self.ents.get(&id).and_then(|e| e.fighter.force_point).filter(|fp| fp.building == target);
+        let i = match held {
+            Some(fp) if fp.level == level && (fp.slot as usize) < points.len() => fp.slot as usize,
+            _ if points.is_empty() => return centre,
+            _ => ((self.rng.next_raw() >> 8) % points.len() as u32) as usize,
+        };
+        points[i]
     }
 
     /// The AoE gather 0x4a3440 [O]: around the user (`location "self"`)
@@ -775,8 +889,10 @@ impl World {
                 landed.push(m);
                 continue;
             }
-            if let Some(t) = self.ents.get(&m.to) {
-                m.aim = [t.pos.x, t.pos.y, t.z + MISSILE_AIM_HEIGHT];
+            // A building target keeps its force point (0x723420 re-aims
+            // only at a target without the Building extender) [O].
+            if self.ents.get(&m.to).is_some_and(|t| t.kind != super::Kind::Building) {
+                m.aim = self.missile_aim(m.attacker, m.to);
             }
             flying.push(m);
         }

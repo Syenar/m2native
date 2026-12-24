@@ -82,6 +82,11 @@ pub struct DefData {
     pub actor: bool,
     /// The `door_p` bone (model space).
     pub door: Option<[f32; 3]>,
+    /// The building's force points (BuildingForcePoints, Building +0x104):
+    /// the skeleton's bones named `attack_p…`, in skeleton order, with the
+    /// level 0x53ad00 reads from the name (the digit after the first `_l`,
+    /// else 0), model space times the def scale [O].
+    pub attack_points: Vec<(u8, [f32; 3])>,
     /// Bounding radius of the obstacles (selection and spacing).
     pub radius: f32,
     /// `{xform scale S}` of the def (1 without one). The entity's world
@@ -327,11 +332,20 @@ impl Defs {
         let mdl = vfs.read(&format!("{dir}/{stem}.mdl")).ok().and_then(|d| m2_sdl::parse(&d).ok());
         let scale = def.nodes.iter().filter_map(m2_render::scene::def_scale_of).last().unwrap_or(1.0);
         let mut volumes = Vec::new();
+        let mut attack_points = Vec::new();
         let (obstacles, door) = match &mdl {
             Some(doc) => {
                 let sk = Skeleton::parse(doc);
                 volumes = sel_volumes(doc, &sk, scale);
                 let door = sk.find("door_p").map(|b| sk.world()[b].pos.map(|v| v * scale));
+                let world = sk.world();
+                for (b, w) in sk.bones.iter().zip(&world) {
+                    let n = b.name.to_ascii_lowercase();
+                    if n.contains("attack_p") {
+                        let level = n.find("_l").and_then(|i| n.as_bytes().get(i + 2)).filter(|c| c.is_ascii_digit()).map_or(0, |c| c - b'0');
+                        attack_points.push((level, w.pos.map(|v| v * scale)));
+                    }
+                }
                 let mut obstacles = zone_obstacles(doc);
                 for o in &mut obstacles {
                     for v in &mut o.verts {
@@ -430,6 +444,7 @@ impl Defs {
             build_area,
             sel_volumes: volumes,
             door,
+            attack_points,
             radius,
             scale,
             fog: m2_render::fog::FogDef::load(vfs, Some(&path)),
