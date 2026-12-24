@@ -1046,6 +1046,13 @@ fn key_name(k: &Key) -> Option<String> {
     }
 }
 
+/// The clipboard's text behind [`m2_ui::edit::KEY_PASTE`], for the edit
+/// boxes; None when there is no text.
+fn clipboard_paste() -> Option<String> {
+    let text = arboard::Clipboard::new().ok()?.get_text().ok()?;
+    Some(format!("{}{text}", m2_ui::edit::KEY_PASTE))
+}
+
 /// Fullscreen is borderless windowed (Alt+Tab is instant); Alt+Enter toggles it.
 fn display_mode(fullscreen: bool) -> Option<Fullscreen> {
     fullscreen.then_some(Fullscreen::Borderless(None))
@@ -2308,6 +2315,10 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::Home) => Some(m2_ui::edit::KEY_HOME.to_string()),
                     Key::Named(NamedKey::End) => Some(m2_ui::edit::KEY_END.to_string()),
                     Key::Named(NamedKey::Delete) => Some(m2_ui::edit::KEY_DELETE.to_string()),
+                    // Ctrl+V and Shift+Insert paste the clipboard's text
+                    // (0x7cf0f0: CF_TEXT); nothing when it holds none.
+                    Key::Named(NamedKey::Insert) if self.modifiers.shift_key() => clipboard_paste(),
+                    Key::Character(c) if self.modifiers.control_key() && c.eq_ignore_ascii_case("v") => clipboard_paste(),
                     _ => event.text.as_ref().map(|t| t.to_string()),
                 };
                 // The loading screen over the loaded game: Enter or Space

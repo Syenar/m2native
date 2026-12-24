@@ -262,18 +262,20 @@ impl MpMenu {
         self.pwd_edit.clear();
         w.layout(self.size.0, self.size.1);
         self.popup = Some((w, p));
-        self.fill_popup();
+        self.fill_popup(gui);
     }
 
-    fn fill_popup(&mut self) {
+    fn fill_popup(&mut self, gui: &Gui) {
         let Some((w, _)) = &mut self.popup else { return };
         if let Some(c) = w.root.find_mut("server_name_text") {
+            gui.fit_edit(c, &mut self.name_edit);
             self.name_edit.show(c, self.field == Field::Name);
         }
         if let Some(c) = w.root.find_mut("server_pwd_text2") {
+            gui.fit_edit(c, &mut self.pwd_edit);
             self.pwd_edit.show(c, self.field == Field::Password);
             // What a password box shows was not traced; stars [I].
-            let stars = "*".repeat(self.pwd_edit.text.chars().count());
+            let stars = "*".repeat(self.pwd_edit.visible().chars().count());
             c.props.set("caption", Value::Str(stars));
         }
     }
@@ -332,6 +334,7 @@ impl MpMenu {
                 set(w, "chat_text", "word_wrap", Value::Bool(true));
                 w.set_var("new_message_text", Value::Str(self.chat_edit.text.clone()));
                 if let Some(c) = w.root.find_mut("new_message_text") {
+                    gui.fit_edit(c, &mut self.chat_edit);
                     self.chat_edit.show(c, self.field == Field::Chat && self.popup.is_none());
                 }
             }
@@ -408,6 +411,7 @@ impl MpMenu {
                 set(w, "chat_text", "word_wrap", Value::Bool(true));
                 w.set_var("new_message_text", Value::Str(self.chat_edit.text.clone()));
                 if let Some(c) = w.root.find_mut("new_message_text") {
+                    gui.fit_edit(c, &mut self.chat_edit);
                     self.chat_edit.show(c, true);
                 }
             }
@@ -525,6 +529,18 @@ impl MpMenu {
         }
         // Each box's `max_text_length` (0x7cf0f0): 140 for the chat, 16 for
         // the game's name and password [O].
+        if let Some(p) = t.strip_prefix(m2_ui::edit::KEY_PASTE) {
+            let (box_win, box_name, edit) = match self.field {
+                Field::Chat => (&self.win, "new_message_text", &mut self.chat_edit),
+                Field::Name => (self.popup.as_ref().map_or(&self.win, |p| &p.0), "server_name_text", &mut self.name_edit),
+                Field::Password => (self.popup.as_ref().map_or(&self.win, |p| &p.0), "server_pwd_text2", &mut self.pwd_edit),
+            };
+            let max = box_win.root.find(box_name).map_or(32000, m2_ui::edit::max_text_length);
+            edit.paste(p, max);
+            self.fill_popup(gui);
+            self.refresh(gui, vfs);
+            return MpAct::None;
+        }
         for ch in t.chars() {
             let (box_win, box_name) = match self.field {
                 Field::Chat => (&self.win, "new_message_text"),
@@ -560,7 +576,7 @@ impl MpMenu {
                 }
             }
         }
-        self.fill_popup();
+        self.fill_popup(gui);
         self.refresh(gui, vfs);
         MpAct::None
     }
@@ -673,7 +689,7 @@ impl MpMenu {
             };
             if let Some(f) = field {
                 self.field = f;
-                self.fill_popup();
+                self.fill_popup(gui);
             }
             for e in &evs {
                 let UiEvent::Message { action: Some(a), message, component } = e else { continue };
@@ -690,7 +706,7 @@ impl MpMenu {
                     _ if component.eq_ignore_ascii_case("but_random") => {
                         let n = gui.loc.resolve("#uiServer").to_owned();
                         self.name_edit = EditLine::new(format!("{n} {}", std::process::id() % 1000));
-                        self.fill_popup();
+                        self.fill_popup(gui);
                     }
                     _ => {}
                 }

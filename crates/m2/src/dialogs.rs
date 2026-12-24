@@ -241,6 +241,7 @@ impl Dialog {
                 if matches!(self.kind, Kind::Save) {
                     // The port types into the box without a click [I].
                     if let Some(e) = self.win.root.find_mut("new_save_name") {
+                        gui.fit_edit(e, &mut self.edit);
                         self.edit.show(e, true);
                     }
                 }
@@ -387,6 +388,14 @@ impl Dialog {
     /// Typed text (SAVE_GAME's name box). Enter saves.
     pub fn key_text(&mut self, gui: &mut Gui, vfs: &Vfs, text: &str) -> Act {
         if self.kind != Kind::Save || self.msg.is_some() {
+            return Act::None;
+        }
+        if let Some(p) = text.strip_prefix(m2_ui::edit::KEY_PASTE) {
+            // The paste keeps out the file-name characters too [I].
+            let p: String = p.chars().filter(|c| *c != '"' && !"\\/:*?<>|".contains(*c)).collect();
+            let max = self.win.root.find("new_save_name").map_or(64, m2_ui::edit::max_text_length);
+            self.edit.paste(&p, max);
+            self.refresh(gui, vfs);
             return Act::None;
         }
         for ch in text.chars() {

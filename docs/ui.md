@@ -485,10 +485,27 @@ the multiplayer boxes (Tab between the popup's two selects the next);
 Left, Right, Home, End and Delete reach them; `Gui` draws the selection
 and caret of an `Edit` from the port's `caret` / `select_all` props.
 [I] the caret's colour (`font_color`); the blink runs on the interface
-clock and is steady in shots, and a key does not restart it. [gap] no
-horizontal scroll of a long text (+0x18e4, 0x7ccae0), no clipboard, and
-what a password box shows (the port shows stars); the save window's box
-is typed into without a click (no 0x793d00 call names it).
+clock and is steady in shots, and a key does not restart it.
+Clipboard: only pasting (CF_TEXT through OpenClipboard / GetClipboardData
+on Ctrl+V or Shift+Insert); no copy or cut. A typed or pasted text loses
+its characters below 0x20 and `#` (remove_if with the predicate at
+0x7ccb00: `al < 0x20 || al == 0x23`) and goes in whole or not at all.
+Sideways scroll: the box shows the text from a first character (+0x18e4)
+as far as it fits (+0x18c8, 0x7cded0), or all of it from 0 when its width
+is less than the box's (0x7cdda0). Home shows from 0, End the longest
+tail that fits (0x7ce0a0); Left, Backspace and Delete bring the first
+character back to a cursor before it, Backspace one more when the cursor
+reaches it; Right and an insertion move it to cursor − shown length once
+the cursor reaches the shown part's end (0x7ccae0, one further when it is
+already there); a text set from outside starts again at 0 (0x7ce680) [O].
+Port: `EditLine::paste` / `fit` / `visible`, `Gui::fit_edit` before each
+`show` (the box's font, its client width; the caret counts from the shown
+part), the clipboard through arboard (`KEY_PASTE`). [I] the width is the
+client's and the fit runs once per refresh, not after every key of a
+string typed in one frame; the save name's paste also drops the file-name
+characters. [gap] what a password box shows (the port shows stars); the
+save window's box is typed into without a click (no 0x793d00 call names
+it).
 
 **ScrollText** [O exe decompile-all; assembly of 0x7df3f0 and 0x7e0120
 via REA]. GUI::ScrollText (constructor 0x795680, properties 0x7949e0) is

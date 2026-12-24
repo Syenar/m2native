@@ -812,6 +812,17 @@ impl Gui {
     /// `caret` (-1 for none) and `select_all` (`edit::EditLine::show`).
     /// [I] the caret's colour is `font_color`; the blink runs on the
     /// interface clock from 0 and is steady without it (shots).
+    /// Lay an edit line out in its box (`edit::EditLine::fit`): the text
+    /// as shown, measured in the box's font (loaded fonts only; nothing
+    /// happens before the font is drawn once) against the client width.
+    pub fn fit_edit(&self, c: &Component, line: &mut crate::edit::EditLine) {
+        let key = c.props.str("font").trim().to_ascii_uppercase();
+        let Some(Some(f)) = self.fonts.get(&key) else { return };
+        let kerning = c.props.int("kerning");
+        let width = |s: &str| crate::edit::shown(c, s).chars().map(|ch| f.advance(ch, kerning)).sum::<f32>();
+        line.fit(&width, c.client.w as f32);
+    }
+
     fn draw_edit_marks(&mut self, vfs: &Vfs, c: &Component, text: &str, font: &str, clip: Rect, list: &mut DrawList) {
         let caret = c.props.get("caret").map_or(-1, Value::as_int);
         let select = c.props.bool("select_all");

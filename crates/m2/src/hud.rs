@@ -1075,7 +1075,7 @@ impl Hud {
         self.bp.update(&mut self.win, gui, vfs, w, self.sel);
         self.fill_hint_panel(gui, vfs, w);
         layout_hint_panel(&mut self.win, gui);
-        self.chat.fill(&mut self.win);
+        self.chat.fill(&mut self.win, gui);
         self.waiting.fill(&mut self.win);
         self.win.layout(self.size.0, self.size.1);
         if self.chat.used && std::mem::take(&mut self.chat.scroll_end) {

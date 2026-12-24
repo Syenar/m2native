@@ -10,6 +10,21 @@
 //! most `max_text_length` (default 32000); nothing is cut to fit. The text
 //! is written to the `text` property after each key. `UPPER_CASE` and
 //! `lower_case` change only the shown text (0x7ce270), not `text`.
+//!
+//! The clipboard is read only (Ctrl+V, Shift+Insert: `CF_TEXT` through
+//! OpenClipboard / GetClipboardData); there is no copy or cut. A typed or
+//! pasted text loses its characters below 0x20 and its `#` (the predicate
+//! 0x7ccb00 given to remove_if) before it goes in.
+//!
+//! A text wider than the box scrolls sideways: the box shows the text from
+//! a first character (+0x18e4) as far as it fits (+0x18c8, 0x7cded0), or
+//! all of it from 0 when its width is less than the box's (0x7cdda0).
+//! Home shows from 0; End shows the longest tail that fits (0x7ce0a0);
+//! Left, Backspace and Delete bring the first character back to a cursor
+//! before it, Backspace one more when the cursor reaches it; Right and an
+//! insertion move it to cursor − shown length once the cursor passes the
+//! shown part (0x7ccae0, which adds one when that is where it already
+//! was) [O].
 
 use crate::widget::{Component, Value};
 
@@ -55,6 +70,9 @@ pub const KEY_RIGHT: char = '\u{F703}';
 pub const KEY_HOME: char = '\u{F729}';
 pub const KEY_END: char = '\u{F72B}';
 pub const KEY_DELETE: char = '\u{F728}';
+/// Leads a typed string that is the clipboard's text, for
+/// [`EditLine::type_paste`].
+pub const KEY_PASTE: char = '\u{F7FF}';
 
 impl EditKey {
     pub fn from_char(c: char) -> EditKey {
@@ -70,20 +88,34 @@ impl EditKey {
     }
 }
 
-/// An edit box's text, cursor (in characters, +0x18e8) and select-all
-/// state (+0x190c).
+/// The characters a typed or pasted text keeps (0x7ccb00 drops
+/// those below 0x20 and `#`).
+pub fn keeps(c: char) -> bool {
+    c >= ' ' && c != '#'
+}
+
+/// An edit box's text, cursor (in characters, +0x18e8), select-all
+/// state (+0x190c) and sideways scroll: the first shown character
+/// (+0x18e4) and how many are shown (+0x18c8's length).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EditLine {
     pub text: String,
     pub cursor: usize,
     pub select_all: bool,
+    pub offset: usize,
+    pub shown_len: usize,
+    /// End was pressed: the next [`EditLine::fit`] shows the tail.
+    end: bool,
+    /// [`EditLine::fit`] has run since the text was set: until then all
+    /// of it is shown and nothing scrolls.
+    fitted: bool,
 }
 
 impl EditLine {
     pub fn new(text: impl Into<String>) -> EditLine {
         let text = text.into();
         let cursor = text.chars().count();
-        EditLine { text, cursor, select_all: false }
+        EditLine { text, cursor, select_all: false, offset: 0, shown_len: cursor, end: false, fitted: false }
     }
 
     /// The box gets the focus (vt+0x40 = 0x7cdcc0): all of a non-empty
@@ -105,6 +137,81 @@ impl EditLine {
         self.text.char_indices().nth(i).map_or(self.text.len(), |(b, _)| b)
     }
 
+    /// 0x7ccae0: a new first character; one further when it is already
+    /// there.
+    fn set_offset(&mut self, v: usize) {
+        self.offset = if self.offset == v { v + 1 } else { v };
+    }
+
+    /// After the cursor moved right: keep it in the shown part.
+    fn follow(&mut self) {
+        if self.fitted && self.shown_len + self.offset <= self.cursor {
+            self.set_offset(self.cursor - self.shown_len);
+        }
+    }
+
+    /// Insert `s` at the cursor (a typed character or the clipboard):
+    /// only when it fits `max` whole.
+    fn insert(&mut self, s: &str, max: usize) -> bool {
+        let s: String = s.chars().filter(|c| keeps(*c)).collect();
+        let n = s.chars().count();
+        let len = self.text.chars().count();
+        if n == 0 || len + n > max {
+            return false;
+        }
+        let b = self.byte(self.cursor);
+        self.text.insert_str(b, &s);
+        self.cursor += n;
+        self.follow();
+        true
+    }
+
+    /// Ctrl+V / Shift+Insert with the clipboard's text: as a typed
+    /// character, a selected text is emptied first.
+    pub fn paste(&mut self, s: &str, max: usize) -> bool {
+        let mut changed = false;
+        if self.select_all {
+            if !s.chars().any(keeps) {
+                return false;
+            }
+            self.clear();
+            changed = true;
+        }
+        let len = self.text.chars().count();
+        self.cursor = self.cursor.min(len);
+        self.insert(s, max) || changed
+    }
+
+    /// Lay the text out in the box (0x7cded0 / 0x7ce0a0): `width` measures
+    /// a string, `w` is the box's width.
+    pub fn fit(&mut self, width: &dyn Fn(&str) -> f32, w: f32) {
+        let chars: Vec<char> = self.text.chars().collect();
+        let len = chars.len();
+        let s = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
+        let end = std::mem::take(&mut self.end);
+        self.fitted = true;
+        if width(&self.text) < w {
+            self.offset = 0;
+            self.shown_len = len;
+            return;
+        }
+        if end {
+            let mut u = len;
+            while u > 1 && width(&s(u - 1, len)) <= w {
+                u -= 1;
+            }
+            self.offset = u;
+            self.shown_len = len - u;
+            return;
+        }
+        self.offset = self.offset.min(len);
+        let mut n = 0;
+        while self.offset + n < len && width(&s(self.offset, self.offset + n + 1)) <= w {
+            n += 1;
+        }
+        self.shown_len = n;
+    }
+
     /// One key (0x7cf0f0). True when the text changed. With all selected,
     /// a cursor key drops the selection (Left as Home, Right as End) and
     /// Backspace, Delete or a typed character first empties the text.
@@ -119,7 +226,7 @@ impl EditLine {
                     self.clear();
                     return true;
                 }
-                EditKey::Char(c) if !c.is_control() => {
+                EditKey::Char(c) if keeps(c) => {
                     self.clear();
                     changed = true;
                 }
@@ -129,34 +236,66 @@ impl EditLine {
         let len = self.text.chars().count();
         self.cursor = self.cursor.min(len);
         match k {
-            EditKey::Home => self.cursor = 0,
-            EditKey::End => self.cursor = len,
-            EditKey::Left => self.cursor = self.cursor.saturating_sub(1),
-            EditKey::Right => self.cursor = (self.cursor + 1).min(len),
+            EditKey::Home => {
+                self.cursor = 0;
+                self.offset = 0;
+            }
+            EditKey::End => {
+                self.cursor = len;
+                self.end = true;
+            }
+            EditKey::Left if self.cursor > 0 => {
+                self.cursor -= 1;
+                self.offset = self.offset.min(self.cursor);
+            }
+            EditKey::Right if self.cursor < len => {
+                self.cursor += 1;
+                self.follow();
+            }
             EditKey::Backspace if self.cursor > 0 => {
                 let b = self.byte(self.cursor - 1);
                 self.text.remove(b);
                 self.cursor -= 1;
+                if self.cursor < self.offset {
+                    self.offset = self.cursor;
+                } else if self.cursor == self.offset && self.offset > 0 {
+                    self.offset -= 1;
+                }
                 return true;
             }
             EditKey::Delete if self.cursor < len => {
                 let b = self.byte(self.cursor);
                 self.text.remove(b);
+                self.offset = self.offset.min(self.cursor);
                 return true;
             }
-            EditKey::Char(c) if !c.is_control() && len + 1 <= max => {
-                let b = self.byte(self.cursor);
-                self.text.insert(b, c);
-                self.cursor += 1;
-                return true;
+            EditKey::Char(c) => {
+                let mut buf = [0u8; 4];
+                return self.insert(c.encode_utf8(&mut buf), max) || changed;
             }
             _ => {}
         }
         changed
     }
 
+    /// A typed string from the window: a paste when it starts with
+    /// [`KEY_PASTE`] (true), else nothing (false) and the caller types it
+    /// a character at a time.
+    pub fn type_paste(&mut self, s: &str, max: usize) -> bool {
+        match s.strip_prefix(KEY_PASTE) {
+            Some(p) => {
+                self.paste(p, max);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// A typed string: [`EditKey::from_char`] for each character.
     pub fn type_str(&mut self, s: &str, max: usize) -> bool {
+        if let Some(p) = s.strip_prefix(KEY_PASTE) {
+            return self.paste(p, max);
+        }
         let mut changed = false;
         for c in s.chars() {
             changed |= self.key(EditKey::from_char(c), max);
@@ -164,13 +303,24 @@ impl EditLine {
         changed
     }
 
+    /// The shown part of the text (+0x18c8), from the last
+    /// [`EditLine::fit`].
+    pub fn visible(&self) -> String {
+        if !self.fitted {
+            return self.text.clone();
+        }
+        self.text.chars().skip(self.offset).take(self.shown_len).collect()
+    }
+
     /// Put the text and, when `focused`, the cursor and selection on the
-    /// box for drawing (`text`, `caption`, and the port's own `caret`
-    /// (-1: none) and `select_all`).
+    /// box for drawing (`text`, `caption` = the shown part, and the port's
+    /// own `caret` (-1: none, else counted from the shown part's start)
+    /// and `select_all`).
     pub fn show(&self, c: &mut Component, focused: bool) {
         c.props.set("text", Value::Str(self.text.clone()));
-        c.props.set("caption", Value::Str(shown(c, &self.text)));
-        c.props.set("caret", Value::Int(if focused { self.cursor as i32 } else { -1 }));
+        c.props.set("caption", Value::Str(shown(c, &self.visible())));
+        let caret = if self.fitted { self.cursor.saturating_sub(self.offset).min(self.shown_len) } else { self.cursor };
+        c.props.set("caret", Value::Int(if focused { caret as i32 } else { -1 }));
         c.props.set("select_all", Value::Bool(focused && self.select_all));
     }
 }
@@ -219,6 +369,63 @@ mod tests {
         e.focus();
         assert!(!e.select_all, "nothing to select");
         assert_eq!(EditKey::from_char(KEY_END), EditKey::End);
+    }
+
+    /// Each character 10 wide, a box 35 wide: three characters show.
+    fn fit(e: &mut EditLine) {
+        e.fit(&|s: &str| 10.0 * s.chars().count() as f32, 35.0);
+    }
+
+    #[test]
+    fn a_long_text_scrolls_sideways() {
+        let mut e = EditLine::default();
+        fit(&mut e);
+        for c in "abcdef".chars() {
+            e.key(EditKey::Char(c), 99);
+            fit(&mut e);
+        }
+        assert_eq!((e.offset, e.visible().as_str(), e.cursor), (3, "def", 6));
+        e.key(EditKey::Home, 99);
+        fit(&mut e);
+        assert_eq!((e.offset, e.visible().as_str()), (0, "abc"));
+        for _ in 0..3 {
+            e.key(EditKey::Right, 99);
+            fit(&mut e);
+        }
+        // 0x7ccae0: the cursor at offset + shown moves the start by one.
+        assert_eq!((e.offset, e.visible().as_str()), (1, "bcd"));
+        e.key(EditKey::Left, 99);
+        e.key(EditKey::Left, 99);
+        e.key(EditKey::Left, 99);
+        fit(&mut e);
+        assert_eq!((e.offset, e.cursor), (0, 0));
+        e.key(EditKey::End, 99);
+        fit(&mut e);
+        assert_eq!((e.offset, e.visible().as_str()), (3, "def"), "End shows the tail");
+        e.key(EditKey::Backspace, 99);
+        fit(&mut e);
+        assert_eq!((e.text.as_str(), e.offset), ("abcde", 3));
+        e.key(EditKey::Backspace, 99);
+        fit(&mut e);
+        // Two characters fit whole: back to the start.
+        e.key(EditKey::Backspace, 99);
+        fit(&mut e);
+        assert_eq!((e.text.as_str(), e.offset, e.visible().as_str()), ("abc", 0, "abc"));
+        e.key(EditKey::Backspace, 99);
+        fit(&mut e);
+        assert_eq!((e.offset, e.visible().as_str()), (0, "ab"));
+    }
+
+    #[test]
+    fn a_paste_goes_in_whole_without_controls_or_hashes() {
+        let mut e = EditLine::new("ab");
+        assert!(e.paste("x#y\r\nz", 9));
+        assert_eq!((e.text.as_str(), e.cursor), ("abxyz", 5));
+        assert!(!e.paste("12345", 9), "nothing is cut to fit");
+        assert!(!e.key(EditKey::Char('#'), 9));
+        e.focus();
+        assert!(e.type_str(&format!("{KEY_PASTE}new"), 9));
+        assert_eq!(e.text, "new", "a selected text is replaced");
     }
 
     #[test]
