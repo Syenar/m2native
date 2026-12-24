@@ -267,7 +267,7 @@ fn enemy_near(w: &World, id: Id, c: V2, r: f32) -> Option<Id> {
 }
 
 fn fight_on(w: &World, target: Id, chase: bool) -> Fight {
-    Fight { target, walk: None, repath: 0, give_up: w.now() + 30_000, chase }
+    Fight { target, walk: None, repath: 0, give_up: w.now() + 30_000, chase, pursue_until: 0 }
 }
 
 /// The task's reaction to an attacker (vt+0x3c): true when it took it.
@@ -278,6 +278,10 @@ pub fn react(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run, at
     // (0x50c4d0), and taken as the new target when that lets go.
     if let Run::AttackZone { center, external, .. } = run {
         let near = w.ents.get(&a).is_some_and(|e| dist(e.pos, *center) < *external);
+        // Open: its AttackEntity (+0x3c, ctor 0x50bc50 with static params
+        // 0x4282b0) pursues for m2PursueTask_LimitTime only [O], but with
+        // that limit the port's single_02 castle falls at 1220 s (game
+        // 809 s): the zone's re-pick differs, so zone fights still chase.
         if near && !fight.as_ref().is_some_and(|f| ai::attack_keeps(w, id, f.target, a)) {
             *fight = Some(fight_on(w, a, true));
         }

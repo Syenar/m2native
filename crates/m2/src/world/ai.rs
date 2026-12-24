@@ -115,6 +115,13 @@ pub struct Fight {
     /// on time (AttackQuest has no such limits).
     #[serde(default)]
     pub chase: bool,
+    /// PursueTask OnStart 0x507f10: a pursuit ends after
+    /// `m2PursueTask_LimitTime` (10 s) unless the AttackEntity static
+    /// params ask for an unlimited one (+5, default 0, ctor 0x4282b0);
+    /// Process 0x5080e0 then returns 0 and AttackEntity Process 0x50c790
+    /// ends with 2 (no `.black_out`) [O]. 0 = not pursuing.
+    #[serde(default)]
+    pub pursue_until: i64,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
@@ -519,7 +526,7 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
             let target = t.target.or_else(|| super::ability::attack_target(w, id, false));
             match target {
                 Some(target) => {
-                    t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: false });
+                    t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: false, pursue_until: 0 });
                     t.body = Body::Attack;
                 }
                 None => t.body = Body::Idle,
@@ -786,13 +793,25 @@ fn fight(w: &mut World, id: Id, f: &mut Fight) -> Status {
     let reach = melee.max(ranged);
     // Edge to edge (0x4f7c60).
     let d = (dist(me.pos, tp) - t_radius - my_radius).max(0.0);
-    if !swinging && !f.chase && (d > sight(w, id) * 2.0 || now > f.give_up) {
+    // Only a pursuit gives up: in reach, AttackEntity keeps striking until
+    // the target is gone or the attacker lets go (0x50c790) [O].
+    if !swinging && !f.chase && d > reach && (d > sight(w, id) * 2.0 || now > f.give_up) {
         if let Some(mut wk) = f.walk.take() {
             stop_walk(w, id, &mut wk);
         }
         return Status::Failed;
     }
     if !swinging && d > reach {
+        if !f.chase {
+            if f.pursue_until == 0 {
+                f.pursue_until = now + (w.task_set.pursue_limit_time * 1000.0) as i64;
+            } else if now >= f.pursue_until {
+                if let Some(mut wk) = f.walk.take() {
+                    stop_walk(w, id, &mut wk);
+                }
+                return Status::Done;
+            }
+        }
         if f.walk.is_none() || now >= f.repath {
             if let Some(mut wk) = f.walk.take() {
                 stop_walk(w, id, &mut wk);
@@ -804,6 +823,7 @@ fn fight(w: &mut World, id: Id, f: &mut Fight) -> Status {
         }
         return Status::Working;
     }
+    f.pursue_until = 0;
     if let Some(mut wk) = f.walk.take() {
         stop_walk(w, id, &mut wk);
         let _ = with_mover(w, id, |mv, _| mv.rotate(p2(tp)));
@@ -1120,7 +1140,7 @@ fn quest_attack(w: &mut World, id: Id, t: &mut Task) -> Status {
         return Status::Done;
     }
     let now = w.now();
-    t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: true });
+    t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: true, pursue_until: 0 });
     Status::Working
 }
 
@@ -1151,7 +1171,7 @@ fn quest_guard(w: &mut World, id: Id, t: &mut Task, walk: &mut Option<WalkTask>)
             stop_walk(w, id, &mut wk);
         }
         let now = w.now();
-        t.fight = Some(Fight { target: e, walk: None, repath: 0, give_up: now + 30_000, chase: false });
+        t.fight = Some(Fight { target: e, walk: None, repath: 0, give_up: now + 30_000, chase: false, pursue_until: 0 });
         return Status::Working;
     }
     if let Some(wk) = walk {
@@ -1226,7 +1246,7 @@ fn roam(w: &mut World, id: Id, t: &mut Task, started: Option<Attempt>, enemy: Op
                 });
             }
             let now = w.now();
-            t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: false });
+            t.fight = Some(Fight { target, walk: None, repath: 0, give_up: now + 30_000, chase: false, pursue_until: 0 });
             return Status::Working;
         }
     }

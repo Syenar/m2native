@@ -492,9 +492,18 @@ Port bugs found and fixed:
 
 Result, 12 seeds each (`siege_castle_fall`, `M2_SIEGE_RECORDINGS`; within
 10 % or two standard errors of the game's mean):
-single_02 port 708-1127 s, mean 979 s, game mean 809 s (+21 %, inside two
-standard errors, ±317 s, of three game runs 523-1071 s);
-single_03 port 538-1047 s, mean 809 s, game mean 774 s (+4.5 %).
+single_02 port 883-1157 s, mean 1072 s, game mean 809 s (+32 %, inside two
+standard errors, ±317 s, of three game runs 523-1071 s; 979 s before the
+pursuit limit below);
+single_03 port 647-1032 s, mean 796 s, game mean 774 s (+2.8 %).
+
+A pursuit ends after `m2PursueTask_LimitTime` (10 s; PursueTask 0x507f10 /
+0x5080e0, AttackEntity 0x50c790 ends with 2; static params default to a
+limited pursuit, ctor 0x50bc50 / 0x4282b0) [O], and a fight in reach no
+longer gives up on time. AttackEntityInZone's own AttackEntity is limited
+the same way [O], but with that limit the port's single_02 castle held to
+1220 s: the zone's re-pick after a pursuit differs, so zone fights still
+chase [I], open.
 Peasant deaths by 10 min: single_02 game 25 / 36 / 31 (30740 / 32960 /
 45888), port 5-16 per seed (mean 9.3); single_03 game 15 / 14, port 5-13
 (mean 8.1). The port's peasants now die too seldom (before: far too
@@ -502,7 +511,7 @@ often); fewer die, so fewer respawn (single_03 by 9 min: game 12.5
 females spawned, port 7.4).
 
 Left [I]:
-* single_02: the port's wolves strike the castle far less in minutes 8-10
+* single_02 (open): the port's wolves strike the castle far less in minutes 8-10
   (seed 1: 19-127 a minute, game 340-540), being on guards, taxers and
   peasants instead; the port keeps fewer guards alive (about 0.7 against
   the game's 1.9 on average).

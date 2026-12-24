@@ -204,6 +204,13 @@ fn term_goals(t: &Term, neg: bool, w: &World, depth: u32, out: &mut Vec<Goal>) {
                 out.push(Goal::Build { raw, count, level, zone });
             }
         }
+        // An enemy's buildings of a def gone (single_02's `destroy_boss_logos`:
+        // `building exist[kingdom=enemy building=logovo_dragon count=0 operation===]`).
+        "building exist" if !neg && !player(p.str("kingdom")) && p.num("count").unwrap_or(1.0) == 0.0 && p.str("operation").is_none_or(|o| o.contains("==") || o.contains('<')) => {
+            if let Some(raw) = p.str("building").filter(|b| !b.is_empty()) {
+                out.push(Goal::KillRaw(vec![raw]));
+            }
+        }
         "counter" if !neg => {
             let raws = p.list("raw");
             let ty = p.str("type").unwrap_or_default().to_ascii_lowercase();
