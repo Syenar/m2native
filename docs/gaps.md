@@ -181,7 +181,7 @@ marked [R] below).
 | Lists, scroll bars, edit boxes, progress bars, counters; 3-D portrait | partial | ui.md "Not done"; progress bar tint is `color` AND `bar_color` [O] | M |
 | Keyboard focus, tab order, hot keys, WASD camera | partial | hot keys as the game's fixed set (hud.md "Hot keys"); MENU_INGAME's first button focused as in the game [R]; the game has no Tab navigation (`tabOrder` +0x176c is only loaded and saved, 0x7815b0/0x781c80) [O]; the general focus rules are not traced | S |
 | Panel dragging, UI effects and fades | partial | dragging done as the GUI manager's (0x7942d0, 0x7c04e0; PanelDragAction's execute 0x5b3890 is empty) [O] (ui.md "Dragging"); screen fades are cinema.rs's ScreenFader; GUI component effects (StartEffect vt+0x60) have no caller found by REA [O] | S |
-| Runtime texts (counters, names, hint text), localized unit names (LocalizeUnitName) | partial | ui.md; `<green>`/`<red>` dropped as the game's text engine does (0x7da1a0) [O, by reading] | S |
+| Runtime texts (counters, names, hint text), localized unit names (LocalizeUnitName) | done-unverified | ui.md; `<green>`/`<red>` dropped as the game's text engine does (0x7da1a0) [O, by reading]; hero and tavern personal names with their synced draws (0x568240; hud.md "Personal names"; draw counts consistent with the recorded roll gaps [R]); not yet seen on a real card | S |
 | Cursors (GUICursor, programmable cursor, magnet cursor) | done-unverified | the game's bitmap cursor done; magnet cursor done (magnet.rs: box 0x574bb0, tests 0x576a80/0x577cd0/0x577000, filter 0x43add0, order 0x43ad00, sites 0x43af20) [O]; pieces' volumes not tested (the game sends a piece on to its building, 0x5753f0); not compared with a recording (hud.md) | – |
 | Game-speed switcher and pause widgets | done-unverified | +/− and Space (GameSpeedSwitcher exe@0x6247e0) | – |
 | In-game chat | done-unverified | chat.rs (IngameChatPanel exe@0x5c0b80); hud.md "Multiplayer in the game" | – |
@@ -292,8 +292,8 @@ are counted apart.
 | Status | Rows |
 |---|---|
 | done-verified | 46 |
-| done-unverified | 96 |
-| partial | 24 |
+| done-unverified | 97 |
+| partial | 23 |
 | missing | 4 |
 | not applicable | 6 |
 

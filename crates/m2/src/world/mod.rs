@@ -28,6 +28,7 @@ pub mod items;
 pub mod magic;
 pub mod mp;
 pub mod mstate;
+pub mod names;
 pub mod nav;
 pub mod orders;
 pub mod origsave;
@@ -577,6 +578,8 @@ pub struct World {
     /// draws that level (not saved: rebuilt from the map on a restore).
     pub map_upgrade: HashMap<Id, i64>,
     pub shops: Shops,
+    /// Personal name keys and upgrade bases (`names`; not saved).
+    pub name_table: std::rc::Rc<names::NameTable>,
     pub behaviour_set: Settings,
     pub task_set: m2_game::tasks::consts::Settings,
     /// Diplomacy: `war[a][b]` (relation 1 in the mission's table).
@@ -943,6 +946,7 @@ impl World {
         let monster_factors = m2_game::targets::data::load_monster_factors(&vfs).unwrap_or_default();
         let globals = ProgramDb::load(&vfs).map_err(|e| anyhow::anyhow!("spawn programs: {e:?}"))?;
         let shops = Shops::load(&vfs).unwrap_or_default();
+        let name_table = std::rc::Rc::new(names::NameTable::load(&vfs, &shops));
         let player = kingdoms.list.iter().position(|k| k.human);
         let script = m2_game::mission::MissionScript::parse(trigger_node.as_ref(), quest_node.as_ref()).map_err(|e| anyhow::anyhow!("mission script: {e}"))?;
         let vfs_spells = vfs.clone();
@@ -972,6 +976,7 @@ impl World {
             zones,
             map_upgrade,
             shops,
+            name_table,
             behaviour_set: Settings::shipped(),
             task_set: m2_game::tasks::consts::Settings::shipped(),
             war,
@@ -1125,6 +1130,7 @@ impl World {
             repair_claim: None,
         };
         let mut e = e;
+        self.name_spawned(&e);
         roll_spawn_stats(&mut e, &mut self.rng);
         self.ents.insert(id, e);
         self.events.push(Event::Spawned(id));
