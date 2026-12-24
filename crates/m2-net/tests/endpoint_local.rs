@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,8 @@ use m2_net::mqtt::Broker;
 use m2_net::relay::{Relay, RelayServer, DATA_IN};
 use m2_net::stun::StunServer;
 use m2_net::util::no_log;
-use m2_net::{Config, Endpoint, Event, GameInfo, Namespace, PeerId, ServerBrowser, Session, SessionConfig, SessionEvent, Simulation, StateHasher};
+use m2_net::{frame, secure};
+use m2_net::{Config, Endpoint, Event, GameInfo, Namespace, PeerId, Room, ServerBrowser, Session, SessionConfig, SessionEvent, Simulation, StateHasher};
 
 // Timeouts are a few times the real-time needs: the full workspace suite runs
 // many test binaries at once, and a starved thread once let a direct link time
@@ -281,6 +282,224 @@ fn messages_survive_a_lossy_path() {
     assert!(eps[0].links()[0].retransmits > 0);
 }
 
+/// A relay that keeps a copy of every packet it forwards between players, and
+/// delivers each one twice and a damaged copy of it as well.
+fn meddling_relay(stop: Arc<AtomicBool>, seen: Arc<Mutex<Vec<Vec<u8>>>>) -> SocketAddrV4 {
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+    let addr = match sock.local_addr().unwrap() {
+        SocketAddr::V4(a) => a,
+        _ => unreachable!(),
+    };
+    thread::spawn(move || {
+        let mut relay = Relay::new(no_log());
+        let mut buf = [0u8; 2048];
+        while !stop.load(Ordering::Relaxed) {
+            if let Ok((n, SocketAddr::V4(from))) = sock.recv_from(&mut buf) {
+                for (pkt, to) in relay.handle(&buf[..n], from, Instant::now()) {
+                    let _ = sock.send_to(&pkt, to);
+                    if pkt[0] == DATA_IN {
+                        let _ = sock.send_to(&pkt, to);
+                        let mut bad = pkt.clone();
+                        let last = bad.len() - 1;
+                        bad[last] ^= 0x20;
+                        let _ = sock.send_to(&bad, to);
+                        seen.lock().unwrap().push(pkt);
+                    }
+                }
+            }
+        }
+    });
+    addr
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn traffic_is_sealed_and_tampering_is_refused() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let relay = meddling_relay(stop.clone(), seen.clone());
+    let names = ["Annabelle Longname", "Bartholomew Longname"];
+    let mut eps: Vec<Endpoint> = names.iter().map(|n| Endpoint::new(relay_config(relay, "sealed", n, false)).unwrap()).collect();
+    let mut events = vec![Vec::new(); 2];
+    assert!(poll_until(&mut eps, &mut events, 30, |e, _| all_linked(e, 1)));
+    let b = eps[1].id();
+    let sent: Vec<Vec<u8>> = (0..60).map(|i| [b"SECRET ORDERS FOR THE KING ".as_slice(), &[i as u8; 3000]].concat()).collect();
+    for m in &sent {
+        eps[0].send(b, 4, m).unwrap();
+    }
+    assert!(poll_until(&mut eps, &mut events, 30, |_, ev| messages(&ev[1], 4).len() >= sent.len()));
+    // A moment more for any duplicate to show up.
+    poll_until(&mut eps, &mut events, 1, |_, _| false);
+    stop.store(true, Ordering::Relaxed);
+    // Every message once, in order, despite every packet arriving twice and damaged.
+    assert_eq!(messages(&events[1], 4), sent);
+    assert_eq!(eps[0].connected(), vec![b]);
+    // The relay saw no plaintext: neither the messages nor the names.
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() > 100);
+    for p in seen.iter() {
+        assert!(!contains(p, b"SECRET ORDERS"));
+        for n in names {
+            assert!(!contains(p, n.as_bytes()));
+        }
+    }
+}
+
+/// A player in the room driven by hand over the relay, to misbehave.
+struct Eve {
+    sock: UdpSocket,
+    relay: SocketAddrV4,
+    token: u32,
+    to: u8,
+}
+
+impl Eve {
+    fn join(relay: SocketAddrV4, room: &str, target: &str) -> Eve {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let mut buf = [0u8; 2048];
+        for _ in 0..100 {
+            sock.send_to(&m2_net::relay::enc_join(&Namespace::M2Native.relay_room(room), "Eve", "127.0.0.1:1".parse().unwrap()), relay).unwrap();
+            while let Ok((n, _)) = sock.recv_from(&mut buf) {
+                if let Some(w) = m2_net::relay::dec_welcome(&buf[..n]) {
+                    if let Some(p) = w.peers.iter().find(|p| p.name == target) {
+                        sock.set_nonblocking(true).unwrap();
+                        return Eve { sock, relay, token: w.token, to: p.vip };
+                    }
+                }
+            }
+        }
+        panic!("no welcome");
+    }
+
+    fn send(&self, payload: &[u8]) {
+        let _ = self.sock.send_to(&m2_net::relay::enc_data(self.token, self.to, m2_net::relay::APP_PORT, m2_net::relay::APP_PORT, payload), self.relay);
+    }
+
+    /// Packets from the target that arrived.
+    fn recv(&self) -> Vec<frame::Packet> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, _)) = self.sock.recv_from(&mut buf) {
+            if buf[0] == DATA_IN {
+                if let Some((src, _, _, payload)) = m2_net::relay::dec_game(&buf[1..n]) {
+                    if src == self.to {
+                        out.extend(frame::decode(payload));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Handshake with the target as `claimed`: the session.
+    fn handshake(&self, eps: &mut [Endpoint], events: &mut [Vec<Event>], key: &[u8; 32], claimed: u64, target: u64) -> secure::Session {
+        let (hs, m1) = secure::Handshake::initiate(key, Instant::now()).unwrap();
+        self.send(&frame::encode(&frame::Packet { src: claimed, dst: target, kind: frame::Kind::Hello1(m1) }));
+        let mut answer = None;
+        assert!(poll_until(eps, events, 10, |_, _| {
+            for p in self.recv() {
+                if let frame::Kind::Hello2(m) = p.kind {
+                    if p.dst == claimed {
+                        answer = Some(m);
+                    }
+                }
+            }
+            answer.is_some()
+        }));
+        hs.finish(&answer.unwrap()).unwrap()
+    }
+
+    /// Answer the target's handshake as `me`: the session.
+    fn answer(&self, eps: &mut [Endpoint], events: &mut [Vec<Event>], key: &[u8; 32], me: u64) -> (secure::Session, u64) {
+        let mut done = None;
+        assert!(poll_until(eps, events, 10, |_, _| {
+            for p in self.recv() {
+                if let frame::Kind::Hello1(m) = p.kind {
+                    let (s, m2) = secure::Handshake::respond(key, &m).unwrap();
+                    self.send(&frame::encode(&frame::Packet { src: me, dst: p.src, kind: frame::Kind::Hello2(m2) }));
+                    done = Some((s, p.src));
+                }
+            }
+            done.is_some()
+        }));
+        done.unwrap()
+    }
+
+    fn sealed(&self, s: &mut secure::Session, src: u64, dst: u64, body: &frame::Body) {
+        let (counter, ct) = s.seal(&frame::encode_body(body));
+        self.send(&frame::encode(&frame::Packet { src, dst, kind: frame::Kind::Sealed { counter, ct } }));
+    }
+}
+
+#[test]
+fn a_room_member_can_neither_pose_as_another_nor_flood() {
+    let relay = RelayServer::start("127.0.0.1:0", no_log()).unwrap();
+    let mut eps: Vec<Endpoint> = ["Ann", "Bob"]
+        .iter()
+        .map(|n| {
+            let mut c = relay_config(relay.addr(), "hostile", n, false);
+            c.limits.packets = 300.0;
+            c.limits.packet_burst = 300.0;
+            Endpoint::new(c).unwrap()
+        })
+        .collect();
+    let mut events = vec![Vec::new(); 2];
+    assert!(poll_until(&mut eps, &mut events, 30, |e, _| all_linked(e, 1)));
+    let (ann, bob) = (eps[0].id(), eps[1].id());
+    let key = *Room::new(Namespace::M2Native, "hostile").link_key();
+    let eve = Eve::join(relay.addr(), "hostile", "Bob");
+    let me = secure::Identity::generate();
+
+    // Eve knows the room code: as herself she links like anyone in the room.
+    let (mut s, from) = eve.answer(&mut eps, &mut events, &key, me.id());
+    assert_eq!(from, bob.0);
+    let sig = me.sign(&secure::auth_message(s.hash(), me.id(), bob.0));
+    let hello = frame::Hello { time_ms: 0, proto: frame::PROTO, name: "Eve".into(), key: me.public(), sig };
+    assert!(poll_until(&mut eps, &mut events, 10, |e, _| {
+        eve.sealed(&mut s, me.id(), bob.0, &frame::Body::Ping(hello.clone()));
+        e[1].is_connected(PeerId(me.id()))
+    }));
+
+    // She completes a handshake claiming Ann's id, but cannot prove it: Bob
+    // keeps his link with the real Ann.
+    let mut s = eve.handshake(&mut eps, &mut events, &key, ann.0, bob.0);
+    let sig = me.sign(&secure::auth_message(s.hash(), ann.0, bob.0));
+    let hello = frame::Hello { time_ms: 0, proto: frame::PROTO, name: "Ann".into(), key: me.public(), sig };
+    for _ in 0..5 {
+        eve.sealed(&mut s, ann.0, bob.0, &frame::Body::Ping(hello.clone()));
+    }
+    poll_until(&mut eps, &mut events, 1, |_, _| false);
+    assert!(eps[1].is_connected(ann));
+    assert!(!events[1].iter().any(|e| matches!(e, Event::PeerDisconnected { .. })), "{:?}", events[1]);
+    eps[0].send(bob, 4, b"still me").unwrap();
+    assert!(poll_until(&mut eps, &mut events, 10, |_, ev| messages(&ev[1], 4) == [b"still me".to_vec()]));
+
+    // Then she floods Bob: her link is dropped, Ann's is not.
+    // (In bursts between polls: a socket's receive buffer holds only so much.)
+    let flooding = Event::PeerDisconnected { peer: PeerId(me.id()), reason: "flooding".into() };
+    let mut i = 0u64;
+    assert!(
+        poll_until(&mut eps, &mut events, 10, |_, ev| {
+            for _ in 0..100 {
+                i += 1;
+                eve.send(&frame::encode(&frame::Packet { src: me.id(), dst: bob.0, kind: frame::Kind::Sealed { counter: i, ct: vec![0; 100] } }));
+            }
+            ev[1].contains(&flooding)
+        }),
+        "{:?}",
+        events[1]
+    );
+    assert!(eps[1].dropped().0 > 300);
+    assert_eq!(eps[1].connected(), vec![ann]);
+    eps[0].send(bob, 4, b"after the flood").unwrap();
+    assert!(poll_until(&mut eps, &mut events, 10, |_, ev| messages(&ev[1], 4).len() == 2));
+}
+
 #[test]
 fn hosted_games_reach_the_room_and_the_server_browser() {
     let net = Net::start(1);
@@ -333,6 +552,30 @@ struct Counter {
     left: Vec<(u32, u8)>,
     /// The state after every tick.
     history: Vec<u64>,
+    /// Corrupt the state after this tick (desync tests).
+    corrupt_at: Option<u32>,
+}
+
+impl Counter {
+    /// The state as bytes, padded to `pad` bytes (a world save stands in).
+    fn save(&self, pad: usize) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&self.ticks.to_be_bytes());
+        v.extend_from_slice(&self.sum.to_be_bytes());
+        v.extend_from_slice(&(self.history.len() as u32).to_be_bytes());
+        for h in &self.history {
+            v.extend_from_slice(&h.to_be_bytes());
+        }
+        v.extend((0..pad).map(|i| (i * 7 % 251) as u8));
+        v
+    }
+
+    fn load(&mut self, b: &[u8]) {
+        self.ticks = u32::from_be_bytes(b[0..4].try_into().unwrap());
+        self.sum = u64::from_be_bytes(b[4..12].try_into().unwrap());
+        let n = u32::from_be_bytes(b[12..16].try_into().unwrap()) as usize;
+        self.history = (0..n).map(|i| u64::from_be_bytes(b[16 + 8 * i..24 + 8 * i].try_into().unwrap())).collect();
+    }
 }
 
 impl Simulation for Counter {
@@ -345,6 +588,9 @@ impl Simulation for Counter {
             for c in cmds {
                 self.sum = self.sum.rotate_left(3) ^ StateHasher::new().u8(*s).bytes(c).finish();
             }
+        }
+        if self.corrupt_at == Some(f.tick) {
+            self.sum ^= 1;
         }
         self.ticks += 1;
         self.history.push(self.sum);
@@ -421,4 +667,73 @@ fn a_lockstep_game_over_real_links() {
     assert!(sevents[1].iter().any(|e| matches!(e, SessionEvent::Started { seed: 99, .. })));
     let host_peers: HashMap<PeerId, String> = sessions[0].roster().into_iter().map(|p| (p.peer, p.name)).collect();
     assert_eq!(host_peers.len(), 2);
+}
+
+#[test]
+fn a_desync_is_mended_over_encrypted_links() {
+    let net = Net::start(1);
+    let mut eps: Vec<Endpoint> = ["Host", "P1", "P2"].iter().map(|n| Endpoint::new(net.config("restore", n)).unwrap()).collect();
+    let mut events = vec![Vec::new(); 3];
+    assert!(poll_until(&mut eps, &mut events, 20, |e, _| all_linked(e, 2)));
+    let host = eps[0].id();
+    let cfg = SessionConfig { tick: Duration::from_millis(20), input_delay: 5, build: "test".into(), ..SessionConfig::default() };
+    let mut sessions = vec![Session::host(host, "Host", cfg.clone())];
+    for e in &eps[1..] {
+        sessions.push(Session::join(e.id(), e.name(), host, cfg.clone()));
+    }
+    let mut sims: Vec<Counter> = (0..3).map(|_| Counter::default()).collect();
+    sims[2].corrupt_at = Some(60);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while sessions[0].roster().len() < 3 && Instant::now() < deadline {
+        let now = Instant::now();
+        for i in 0..3 {
+            sessions[i].pump(&mut eps[i], now);
+            sessions[i].events();
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    sessions[0].start(7, Vec::new(), Instant::now());
+    let (mut held, mut sent, mut resumed) = (None, false, None);
+    let mut restores = [0u32; 3];
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && !(resumed.is_some() && sims.iter().all(|s| s.ticks > held.unwrap_or(0) + 100)) {
+        let now = Instant::now();
+        for i in 0..3 {
+            sessions[i].pump(&mut eps[i], now);
+            for e in sessions[i].events() {
+                match e {
+                    SessionEvent::Desync { .. } if i == 0 && held.is_none() => held = sessions[0].hold_for_restore(),
+                    SessionEvent::Restore { tick, state } => {
+                        sims[i].load(&state);
+                        assert_eq!(sims[i].ticks, tick + 1);
+                        restores[i] += 1;
+                        sessions[i].restored(tick);
+                    }
+                    SessionEvent::Resumed { tick } => resumed = Some(tick),
+                    _ => {}
+                }
+            }
+            if sessions[i].state() == &State::Running {
+                sessions[i].submit(format!("cmd {i} {}", sims[i].ticks).into_bytes());
+            }
+            run_ready(&mut sessions[i], &mut sims[i], 5);
+            if let (0, Some(t), false) = (i, held, sent) {
+                if sims[0].ticks == t + 1 {
+                    // 700 KB: three RESTORE parts, some 650 sealed chunks each way.
+                    sessions[0].send_restore(&sims[0].save(700_000));
+                    sent = true;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    let t = held.expect("the host held the game after the desync");
+    assert!(t >= 60);
+    assert_eq!(resumed, Some(t));
+    assert_eq!(&restores[1..], &[1, 1]);
+    let n = sims.iter().map(|s| s.history.len()).min().unwrap();
+    assert!(n > t as usize + 100, "ran {n} ticks");
+    for s in &sims[1..] {
+        assert_eq!(s.history[..n], sims[0].history[..n], "back in step");
+    }
 }

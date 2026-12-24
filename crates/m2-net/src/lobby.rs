@@ -14,6 +14,16 @@
 //! count it. [`Browser`] is the logic of m2online's `docs/index.html` page in Rust:
 //! the same validation and cleaning of untrusted notes, 30 s staleness, rooms sorted
 //! by player count, then code.
+//!
+//! m2native's own lobby ([`crate::room::Namespace::M2Native`]) is signed: each note
+//! ends with `,"key":"<64 hex>","sig":"<128 hex>"}`, the player's Ed25519 key
+//! (whose hash is the note's `id`) and its signature over
+//! `"m2native-lobby:" || note`, where `note` is the same JSON without those two
+//! fields ([`sign_note`]). The notes stay readable by anyone (the lobby is a public
+//! list), but nobody can post a note under another player's id, and a browser
+//! that requires signatures ([`Browser::signed`]) also refuses notes older than
+//! the last one seen from that player or more than ten minutes away from its
+//! clock (`t`), so old notes cannot be replayed to keep a player listed.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -21,6 +31,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::room::is_listable_code;
+use crate::secure::{id_of, verify, Identity};
+use crate::util::{hex, unix_secs};
 
 /// A game a player hosts, as shown in the browser ("Hosting: name (1/2)").
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -69,6 +81,56 @@ pub fn note_json(id: u64, name: &str, room: Option<&str>, players: usize, versio
         room.map(json_str).unwrap_or_else(|| "null".into()),
         json_str(version)
     )
+}
+
+/// Length of the signature fields at the end of a signed note:
+/// `,"key":"` 64 hex `","sig":"` 128 hex `"}`.
+const SIG_SUFFIX: usize = 8 + 64 + 9 + 128 + 2;
+
+fn lobby_signed_bytes(note: &[u8]) -> Vec<u8> {
+    let mut v = b"m2native-lobby:".to_vec();
+    v.extend_from_slice(note);
+    v
+}
+
+/// Sign a note made by [`note_json`] with the player's key.
+pub fn sign_note(note: &str, id: &Identity) -> String {
+    let sig = id.sign(&lobby_signed_bytes(note.as_bytes()));
+    let open = note.strip_suffix('}').unwrap_or(note);
+    format!("{open},\"key\":\"{}\",\"sig\":\"{}\"}}", hex(&id.public()), hex(&sig))
+}
+
+fn unhex<const N: usize>(s: &[u8]) -> Option<[u8; N]> {
+    if s.len() != 2 * N {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (i, o) in out.iter_mut().enumerate() {
+        let d = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            _ => None,
+        };
+        *o = d(s[2 * i])? << 4 | d(s[2 * i + 1])?;
+    }
+    Some(out)
+}
+
+/// The id (16 hex digits) whose key signed `payload`, if it is a correctly signed note.
+pub fn note_signer(payload: &[u8]) -> Option<String> {
+    let n = payload.len();
+    if n <= SIG_SUFFIX {
+        return None;
+    }
+    let (head, tail) = payload.split_at(n - SIG_SUFFIX);
+    if !tail.starts_with(b",\"key\":\"") || &tail[72..81] != b"\",\"sig\":\"" || !tail.ends_with(b"\"}") {
+        return None;
+    }
+    let key: [u8; 32] = unhex(&tail[8..72])?;
+    let sig: [u8; 64] = unhex(&tail[81..209])?;
+    let mut note = head.to_vec();
+    note.push(b'}');
+    verify(&key, &lobby_signed_bytes(&note), &sig).then(|| format!("{:016x}", id_of(&key)))
 }
 
 /// One player as the browser shows it.
@@ -145,7 +207,18 @@ pub fn parse_note(payload: &[u8], now: Instant) -> Option<Listing> {
 pub struct Browser {
     players: HashMap<String, Listing>,
     stale: Duration,
+    /// Take only signed notes, each newer than the last from its player.
+    require_signed: bool,
+    /// Per player: the last note taken (to skip checking it again when it is
+    /// posted again) and its time `t`.
+    last: HashMap<String, (Vec<u8>, i64)>,
 }
+
+/// At most this many players are kept (a flood of notes must not grow memory
+/// without bound); past it the least recently seen are dropped.
+pub const MAX_LISTINGS: usize = 4096;
+/// A signed note's `t` may be this far from our clock.
+pub const NOTE_CLOCK_SLACK: u64 = 600;
 
 impl Default for Browser {
     fn default() -> Self {
@@ -157,24 +230,56 @@ impl Browser {
     /// Notes older than 30 s are dropped, as on the page.
     pub const STALE: Duration = Duration::from_secs(30);
 
+    /// A browser that takes any note, as m2online's page does.
     pub fn new() -> Browser {
-        Browser { players: HashMap::new(), stale: Self::STALE }
+        Browser { players: HashMap::new(), stale: Self::STALE, require_signed: false, last: HashMap::new() }
+    }
+
+    /// A browser that takes only signed notes (m2native's lobby).
+    pub fn signed() -> Browser {
+        Browser { require_signed: true, ..Browser::new() }
     }
 
     /// Take one note off the lobby topic. Returns false if it was not a valid note.
     pub fn ingest(&mut self, payload: &[u8], now: Instant) -> bool {
-        match parse_note(payload, now) {
-            Some(l) => {
-                self.players.insert(l.id.clone(), l);
-                true
+        self.ingest_at(payload, now, unix_secs())
+    }
+
+    /// [`Browser::ingest`] with the Unix time `unix` as our clock.
+    pub fn ingest_at(&mut self, payload: &[u8], now: Instant, unix: u64) -> bool {
+        let Some(l) = parse_note(payload, now) else { return false };
+        if self.require_signed {
+            let again = self.last.get(&l.id).is_some_and(|(p, _)| p.as_slice() == payload);
+            if !again {
+                if note_signer(payload).as_deref() != Some(l.id.as_str()) {
+                    return false;
+                }
+                let t = serde_json::from_slice::<Value>(payload).ok().and_then(|v| v.get("t").and_then(Value::as_i64)).unwrap_or(-1);
+                if t < 0 || (t as u64).abs_diff(unix) > NOTE_CLOCK_SLACK || self.last.get(&l.id).is_some_and(|(_, last)| t < *last) {
+                    return false;
+                }
+                self.last.insert(l.id.clone(), (payload.to_vec(), t));
             }
-            None => false,
         }
+        if !self.players.contains_key(&l.id) && self.players.len() >= MAX_LISTINGS {
+            self.expire(now);
+            if self.players.len() >= MAX_LISTINGS {
+                if let Some(oldest) = self.players.values().min_by_key(|p| p.seen).map(|p| p.id.clone()) {
+                    self.players.remove(&oldest);
+                }
+            }
+        }
+        self.players.insert(l.id.clone(), l);
+        true
     }
 
     pub fn expire(&mut self, now: Instant) {
         let stale = self.stale;
         self.players.retain(|_, p| now.saturating_duration_since(p.seen) <= stale);
+        let players = &self.players;
+        if self.last.len() > players.len() + MAX_LISTINGS / 4 {
+            self.last.retain(|id, _| players.contains_key(id));
+        }
     }
 
     /// Everyone seen in the last 30 s.
@@ -232,7 +337,9 @@ impl ServerBrowser {
     pub fn start(brokers: Vec<String>, ns: crate::room::Namespace, log: crate::util::Logger) -> ServerBrowser {
         let mut cfg = crate::board::BoardConfig::new(brokers, None, ns.lobby_topic(), log);
         cfg.read_lobby = true;
-        ServerBrowser { board: crate::board::Board::start(cfg), browser: Browser::new() }
+        // m2native's lobby is signed; m2online's is not.
+        let browser = if ns == crate::room::Namespace::M2Native { Browser::signed() } else { Browser::new() };
+        ServerBrowser { board: crate::board::Board::start(cfg), browser }
     }
 
     /// Take the notes that arrived; true if any was valid.
@@ -306,6 +413,47 @@ mod tests {
         assert_eq!((p.name.as_str(), p.room), ("Player", None));
         let n = parse_note(br#"{"v":1,"id":"0000000000000001","room":12}"#, t).unwrap();
         assert_eq!(n.room.as_deref(), Some("12"));
+    }
+
+    #[test]
+    fn signed_notes_and_their_checks() {
+        let t = Instant::now();
+        let me = Identity::generate();
+        let now = 1_766_400_000;
+        let note = |time: u64, name: &str| sign_note(&note_json(me.id(), name, Some("PUBLIC"), 1, "0.1.0", None, time), &me);
+        let n = note(now, "Ann");
+        // Still valid JSON that m2online's page reads.
+        let v: Value = serde_json::from_str(&n).unwrap();
+        assert_eq!(v["name"], "Ann");
+        assert_eq!(note_signer(n.as_bytes()), Some(format!("{:016x}", me.id())));
+        let mut b = Browser::signed();
+        assert!(b.ingest_at(n.as_bytes(), t, now));
+        assert!(b.ingest_at(n.as_bytes(), t, now), "the same note again");
+        // Unsigned, tampered, someone else's id, too old, older than the last: refused.
+        assert!(!b.ingest_at(note_json(me.id(), "Ann", Some("PUBLIC"), 1, "0.1.0", None, now).as_bytes(), t, now));
+        let tampered = n.replace("Ann", "Bob");
+        assert!(note_signer(tampered.as_bytes()).is_none());
+        assert!(!b.ingest_at(tampered.as_bytes(), t, now));
+        let other = sign_note(&note_json(me.id() ^ 1, "Eve", Some("PUBLIC"), 1, "0.1.0", None, now), &me);
+        assert!(!b.ingest_at(other.as_bytes(), t, now));
+        assert!(!b.ingest_at(note(now - 3600, "Ann").as_bytes(), t, now));
+        assert!(b.ingest_at(note(now + 10, "Ann").as_bytes(), t, now));
+        assert!(!b.ingest_at(note(now + 5, "Ann").as_bytes(), t, now), "older than the last");
+        assert_eq!(b.online(t), 1);
+        // A browser without the requirement (m2online's lobby) takes both kinds.
+        let mut open = Browser::new();
+        assert!(open.ingest(note_json(1, "x", None, 0, "v", None, 0).as_bytes(), t));
+        assert!(open.ingest(n.as_bytes(), t));
+    }
+
+    #[test]
+    fn listings_are_capped() {
+        let t = Instant::now();
+        let mut b = Browser::new();
+        for i in 0..(MAX_LISTINGS as u64 + 100) {
+            b.ingest(note_json(i + 1, "p", None, 0, "v", None, 0).as_bytes(), t + Duration::from_millis(i));
+        }
+        assert_eq!(b.listings(t + Duration::from_secs(5)).len(), MAX_LISTINGS);
     }
 
     #[test]

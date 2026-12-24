@@ -27,15 +27,18 @@ use std::time::{Duration, Instant};
 
 use crate::announce::{self, Announce};
 use crate::board::{Board, BoardConfig, PUBLIC_BROKERS};
-use crate::frame::{self, Body, Frame, PROTO};
-use crate::lobby::{note_json, GameInfo};
+use crate::frame::{self, Body, Hello, Kind, Packet, PROTO};
+use crate::limit::{Limiter, Limits, Source, Verdict, MAX_DATAGRAM};
+use crate::lobby::{note_json, sign_note, GameInfo};
 use crate::relay::{self, APP_PORT, DATA_IN, DIRECT, ERROR, KEEPALIVE, PEERS, PUNCH, PUNCH_ACK, WELCOME};
 use crate::reliable::{self, Reliable};
 use crate::room::{Namespace, Room, DEFAULT_ROOM};
+use crate::secure::{auth_message, check_auth, Handshake, Identity, Session, Sig};
 use crate::stun;
 use crate::util::{no_log, put_str8, random_u64, Logger, Rd};
 
-/// A player, by its random 64-bit id (chosen anew each time the game starts).
+/// A player, by its 64-bit id: the hash of a signing key made anew each time the
+/// game starts ([`crate::secure::id_of`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct PeerId(pub u64);
 
@@ -135,6 +138,8 @@ pub struct Config {
     /// Shown in the server browser.
     pub version: String,
     pub timing: Timing,
+    /// Rate limits on what arrives ([`crate::limit`]).
+    pub limits: Limits,
     pub log: Logger,
 }
 
@@ -155,6 +160,7 @@ impl Config {
             vip: None,
             version: env!("CARGO_PKG_VERSION").into(),
             timing: Timing::default(),
+            limits: Limits::default(),
             log: no_log(),
         }
     }
@@ -258,8 +264,22 @@ struct Link {
     name: String,
     rel: Reliable,
     last_rx: Instant,
+    /// The other end proved its id (a PING or PONG signed for this link).
     up: bool,
     rtt: Option<Duration>,
+    session: Session,
+    /// Our proof of identity on this link.
+    auth: Sig,
+    /// A newer handshake with the same player (it restarted its side of the
+    /// link); it replaces this link once the player proves its id on it.
+    next: Option<(Session, Sig)>,
+}
+
+/// A handshake we started with whoever is at a slot address.
+struct Initiating {
+    hs: Handshake,
+    /// The id we expect there (0: anyone).
+    dst: u64,
 }
 
 enum Mode {
@@ -355,6 +375,18 @@ pub struct Endpoint {
     events: Vec<Event>,
     epoch: Instant,
     buf: Vec<u8>,
+    identity: Identity,
+    initiating: HashMap<u8, Initiating>,
+    limiter: Limiter,
+    /// Players dropped for flooding, and until when they are not linked again.
+    banned: HashMap<u64, Instant>,
+    /// Highest announce sequence seen per player (signed announces).
+    ann_seq: HashMap<u64, u64>,
+    next_ann_seq: u64,
+    /// Per player, the last first handshake message we answered and our answer:
+    /// a copy of it (UDP may deliver a packet twice) gets the same answer instead
+    /// of a new session the other side never sees.
+    answered: HashMap<u64, (Vec<u8>, Vec<u8>)>,
 }
 
 fn log(cfg: &Config, msg: &str) {
@@ -384,12 +416,8 @@ impl Endpoint {
             SocketAddr::V4(a) => a,
             SocketAddr::V6(_) => return Err(std::io::Error::other("m2-net needs an IPv4 socket (as m2online)")),
         };
-        let id = loop {
-            let x = random_u64();
-            if x != 0 {
-                break x;
-            }
-        };
+        let identity = Identity::generate();
+        let id = identity.id();
         let room = Room::new(cfg.namespace, &cfg.room);
         let lan_ip = match cfg.lan_ip {
             Some(ip) => ip,
@@ -443,6 +471,13 @@ impl Endpoint {
             events: Vec::new(),
             epoch: now,
             buf: vec![0u8; 65536],
+            identity,
+            initiating: HashMap::new(),
+            limiter: Limiter::new(cfg.limits, now),
+            banned: HashMap::new(),
+            ann_seq: HashMap::new(),
+            next_ann_seq: 1,
+            answered: HashMap::new(),
             cfg,
         };
         match &ep.cfg.relay {
@@ -613,14 +648,61 @@ impl Endpoint {
 
     /// Say goodbye to every linked player (also done on drop).
     pub fn close(&mut self) {
-        let ids: Vec<(u64, u8)> = self.links.iter().map(|(id, l)| (*id, l.vip)).collect();
+        let ids: Vec<u64> = self.links.keys().copied().collect();
         let now = Instant::now();
-        for (id, vip) in ids {
-            let f = frame::encode(&Frame { src: self.id, dst: id, body: Body::Bye });
-            self.send_payload(vip, &f, now);
-            self.send_payload(vip, &f, now);
+        for id in ids {
+            self.send_body(id, &Body::Bye, now);
+            self.send_body(id, &Body::Bye, now);
         }
         self.links.clear();
+    }
+
+    /// Packets dropped by the rate limits, and datagrams too large to be ours.
+    pub fn dropped(&self) -> (u64, u64) {
+        (self.limiter.dropped, self.limiter.oversized)
+    }
+
+    /// Seal `body` for the linked player `id` and send it.
+    fn send_body(&mut self, id: u64, body: &Body, now: Instant) -> bool {
+        let Some(l) = self.links.get_mut(&id) else { return false };
+        let vip = l.vip;
+        let (counter, ct) = l.session.seal(&frame::encode_body(body));
+        let pkt = frame::encode(&Packet { src: self.id, dst: id, kind: Kind::Sealed { counter, ct } });
+        self.send_payload(vip, &pkt, now)
+    }
+
+    fn hello(&self, auth: Sig, time_ms: u32) -> Hello {
+        Hello { time_ms, proto: PROTO, name: self.cfg.name.clone(), key: self.identity.public(), sig: auth }
+    }
+
+    /// PING a linked player (on its newer handshake too, if there is one), which
+    /// also proves who we are.
+    fn send_ping(&mut self, id: u64, now: Instant) {
+        let t = self.now_ms(now);
+        let Some(l) = self.links.get(&id) else { return };
+        let ping = Body::Ping(self.hello(l.auth, t));
+        self.send_body(id, &ping, now);
+        let me = self.id;
+        let next = self.links.get(&id).and_then(|l| l.next.as_ref().map(|(_, a)| *a));
+        if let Some(auth) = next {
+            let ping = frame::encode_body(&Body::Ping(self.hello(auth, t)));
+            let l = self.links.get_mut(&id).expect("present");
+            let vip = l.vip;
+            let (counter, ct) = l.next.as_mut().expect("present").0.seal(&ping);
+            let pkt = frame::encode(&Packet { src: me, dst: id, kind: Kind::Sealed { counter, ct } });
+            self.send_payload(vip, &pkt, now);
+        }
+    }
+
+    fn is_banned(&mut self, id: u64, now: Instant) -> bool {
+        match self.banned.get(&id) {
+            Some(until) if now < *until => true,
+            Some(_) => {
+                self.banned.remove(&id);
+                false
+            }
+            None => false,
+        }
     }
 
     /// Do all pending network work; returns what happened. Call it every frame.
@@ -729,6 +811,7 @@ impl Endpoint {
         let mut errors = 0;
         for _ in 0..10_000 {
             match self.sock.recv_from(&mut buf) {
+                Ok((n, _)) if n > MAX_DATAGRAM => self.limiter.oversized += 1,
                 Ok((n, SocketAddr::V4(from))) => self.on_datagram(&buf[..n], from, now),
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -750,7 +833,12 @@ impl Endpoint {
             return;
         }
         if stun::is_response(p) {
-            self.on_stun(p, from);
+            // Only from the servers we asked: anyone else could tell us a false
+            // public address.
+            let asked = self.stun_lookup.as_mut().and_then(|l| l.get(now)).is_some_and(|s| s.contains(&from));
+            if asked {
+                self.on_stun(p, from);
+            }
             return;
         }
         let from_relay = self.relay_addr() == Some(from);
@@ -795,13 +883,16 @@ impl Endpoint {
             KEEPALIVE if from_relay => {}
             DATA_IN if from_relay => {
                 if let Some((src_vip, sp, dp, payload)) = relay::dec_game(&p[1..]) {
-                    if sp == APP_PORT && dp == APP_PORT {
+                    if sp == APP_PORT && dp == APP_PORT && self.admit(Source::Relayed(src_vip), now) {
                         let payload = payload.to_vec();
-                        self.on_payload(src_vip, &payload, now);
+                        self.on_payload(src_vip, &payload, Source::Relayed(src_vip), now);
                     }
                 }
             }
             PUNCH | PUNCH_ACK => {
+                if !self.admit(Source::Direct(from), now) {
+                    return;
+                }
                 if let Some((s, src_vip, dst_vip)) = relay::dec_punch(p) {
                     if s != self.secret || dst_vip != self.vip || self.vip == 0 || !self.cfg.p2p {
                         return;
@@ -814,6 +905,9 @@ impl Endpoint {
                 }
             }
             DIRECT => {
+                if !self.admit(Source::Direct(from), now) {
+                    return;
+                }
                 if let Some((s, src_vip, sp, dp, payload)) = relay::dec_direct(p) {
                     if s != self.secret || self.vip == 0 {
                         return;
@@ -821,11 +915,36 @@ impl Endpoint {
                     self.mark_direct(src_vip, from, now);
                     if sp == APP_PORT && dp == APP_PORT {
                         let payload = payload.to_vec();
-                        self.on_payload(src_vip, &payload, now);
+                        self.on_payload(src_vip, &payload, Source::Direct(from), now);
                     }
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Whether a packet from `src` is within its budget. A source that floods has
+    /// its links dropped and its players are not linked again for a while.
+    fn admit(&mut self, src: Source, now: Instant) -> bool {
+        match self.limiter.packet(src, now) {
+            Verdict::Pass => true,
+            Verdict::Drop => false,
+            Verdict::Flood => {
+                let vips: Vec<u8> = match src {
+                    Source::Relayed(v) => vec![v],
+                    Source::Direct(a) => {
+                        self.members.iter().filter(|(_, m)| m.direct == Some(a) || m.public == a || m.lan == a).map(|(v, _)| *v).collect()
+                    }
+                };
+                let ids: Vec<u64> = self.links.iter().filter(|(_, l)| vips.contains(&l.vip)).map(|(id, _)| *id).collect();
+                let until = now + self.cfg.limits.ban;
+                for id in ids {
+                    log(&self.cfg, &format!("player {} floods us; dropping the link", PeerId(id)));
+                    self.banned.insert(id, until);
+                    self.drop_link(id, "flooding");
+                }
+                false
+            }
         }
     }
 
@@ -891,10 +1010,27 @@ impl Endpoint {
             Mode::Serverless { board: Some(b) } => b.take_inbox(),
             _ => return,
         };
+        let signed = self.cfg.namespace == Namespace::M2Native;
         for n in notes {
-            if let Some(a) = announce::decode(&n) {
-                self.on_note(a, now);
+            if !signed {
+                if let Some(a) = announce::decode(&n) {
+                    self.on_note(a, now);
+                }
+                continue;
             }
+            // m2native's notes are signed by the player whose id they carry, with a
+            // sequence number against replays of older notes.
+            let Some((a, seq)) = announce::decode_signed(&n, self.room.topic()) else { continue };
+            let last = self.ann_seq.entry(a.id).or_insert(0);
+            if seq < *last {
+                continue;
+            }
+            *last = seq;
+            self.on_note(a, now);
+        }
+        if self.ann_seq.len() > 1024 {
+            let keep: HashSet<u64> = self.members.values().filter_map(|m| m.id).collect();
+            self.ann_seq.retain(|id, _| keep.contains(id));
         }
     }
 
@@ -1031,13 +1167,18 @@ impl Endpoint {
                         }
                     }
                 }
-                let note = announce::encode(&Announce {
+                let mut note = announce::encode(&Announce {
                     id: self.id,
                     vip: self.vip,
                     public: self.public.unwrap_or(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)),
                     lan: self.lan_addr(),
                     name: self.cfg.name.clone(),
                 });
+                let signed = self.cfg.namespace == Namespace::M2Native;
+                if signed {
+                    note = announce::sign(note, self.room.topic(), self.next_ann_seq, &self.identity);
+                    self.next_ann_seq += 1;
+                }
                 self.expire_members(now);
                 let players = self.members.len() + 1;
                 let listed = self.cfg.listed.unwrap_or(self.room.code() == DEFAULT_ROOM);
@@ -1047,6 +1188,7 @@ impl Endpoint {
                 } else {
                     note_json(self.id, "", None, players, &self.cfg.version, None, t)
                 };
+                let lobby = if signed { sign_note(&lobby, &self.identity) } else { lobby };
                 if let Mode::Serverless { board: Some(b) } = &self.mode {
                     b.set_announce(Some(note));
                     b.set_lobby(Some(lobby.into_bytes()));
@@ -1105,96 +1247,203 @@ impl Endpoint {
         now.saturating_duration_since(self.epoch).as_millis() as u32
     }
 
-    /// Ping every player in the room that we have a path to: keeps links alive,
-    /// measures the round trip, and tells players who do not know our id who we are.
+    /// Every tick, for each player in the room that we have a path to: PING it if
+    /// we have a link (keeps the link alive, measures the round trip, proves who
+    /// we are), else start a handshake.
     fn ping_all(&mut self, now: Instant) {
-        let targets: Vec<(u8, u64)> = self
+        let targets: Vec<(u8, Option<u64>, Option<u64>)> = self
             .members
             .iter()
             .map(|(v, m)| {
-                let known = m.id.or_else(|| self.links.iter().find(|(_, l)| l.vip == *v).map(|(id, _)| *id));
-                (*v, known.unwrap_or(0))
+                let linked = m.id.filter(|id| self.links.contains_key(id)).or_else(|| self.links.iter().find(|(_, l)| l.vip == *v).map(|(id, _)| *id));
+                (*v, linked, m.id)
             })
             .collect();
-        let t = self.now_ms(now);
-        for (vip, dst) in targets {
-            let f = frame::encode(&Frame { src: self.id, dst, body: Body::Ping { time_ms: t, proto: PROTO, name: self.cfg.name.clone() } });
-            self.send_payload(vip, &f, now);
+        for (vip, linked, known) in targets {
+            match linked {
+                Some(id) => self.send_ping(id, now),
+                None => self.start_handshake(vip, known.unwrap_or(0), now),
+            }
         }
     }
 
-    /// One of our frames from the player at `vip`.
-    fn on_payload(&mut self, vip: u8, payload: &[u8], now: Instant) {
-        let Some(f) = frame::decode(payload) else { return };
-        if f.src == self.id || f.src == 0 {
+    /// Start (or restart, when the last one went unanswered) a handshake with the
+    /// player at `vip`, expected to be `dst` (0: whoever is there).
+    fn start_handshake(&mut self, vip: u8, dst: u64, now: Instant) {
+        if self.vip == 0 || self.path_for(vip, now).is_none() || (dst != 0 && self.is_banned(dst, now)) {
             return;
         }
-        let to_us = f.dst == self.id;
-        // Only a PING may go to "whoever is at this address".
-        let anyone = f.dst == 0 && matches!(f.body, Body::Ping { .. });
-        if !to_us && !anyone {
+        if self.initiating.get(&vip).is_some_and(|p| now.saturating_duration_since(p.hs.started) < self.cfg.timing.tick / 2) {
             return;
         }
-        // PING and PONG say who is talking; another protocol version does not link.
-        let hello = match &f.body {
-            Body::Ping { proto, name, .. } | Body::Pong { proto, name, .. } => {
-                if *proto != PROTO {
+        let Some((hs, msg1)) = Handshake::initiate(self.room.link_key(), now) else { return };
+        let pkt = frame::encode(&Packet { src: self.id, dst, kind: Kind::Hello1(msg1) });
+        self.send_payload(vip, &pkt, now);
+        self.initiating.insert(vip, Initiating { hs, dst });
+    }
+
+    /// A new session with player `id` at `vip`: a new link, or the next session of
+    /// a link that is up (until the player proves its id on it).
+    fn install(&mut self, id: u64, vip: u8, session: Session, now: Instant) {
+        let auth = self.identity.sign(&auth_message(session.hash(), self.id, id));
+        match self.links.get_mut(&id) {
+            Some(l) if l.up => l.next = Some((session, auth)),
+            _ => {
+                let link = Link { vip, name: String::new(), rel: Reliable::new(), last_rx: now, up: false, rtt: None, session, auth, next: None };
+                self.links.insert(id, link);
+            }
+        }
+        self.send_ping(id, now);
+    }
+
+    /// One of our packets from the player at `vip`.
+    fn on_payload(&mut self, vip: u8, payload: &[u8], src: Source, now: Instant) {
+        let Some(p) = frame::decode(payload) else { return };
+        if p.src == self.id || p.src == 0 || self.is_banned(p.src, now) {
+            return;
+        }
+        match p.kind {
+            Kind::Hello1(m) => {
+                if (p.dst != 0 && p.dst != self.id) || !self.limiter.handshake(src, now) {
                     return;
                 }
-                Some(name.clone())
+                // Both started at once: the handshake of the lower id goes on.
+                let crossing = self.initiating.get(&vip).is_some_and(|i| i.dst == 0 || i.dst == p.src);
+                if crossing && self.id < p.src {
+                    return;
+                }
+                if let Some((m1, m2)) = self.answered.get(&p.src) {
+                    if *m1 == m {
+                        let pkt = frame::encode(&Packet { src: self.id, dst: p.src, kind: Kind::Hello2(m2.clone()) });
+                        self.send_payload(vip, &pkt, now);
+                        return;
+                    }
+                }
+                let Some((session, msg2)) = Handshake::respond(self.room.link_key(), &m) else { return };
+                if crossing {
+                    self.initiating.remove(&vip);
+                }
+                let pkt = frame::encode(&Packet { src: self.id, dst: p.src, kind: Kind::Hello2(msg2.clone()) });
+                self.send_payload(vip, &pkt, now);
+                if self.answered.len() >= 256 {
+                    let links = &self.links;
+                    self.answered.retain(|id, _| links.contains_key(id));
+                }
+                self.answered.insert(p.src, (m, msg2));
+                self.install(p.src, vip, session, now);
             }
-            _ => None,
+            Kind::Hello2(m) => {
+                if p.dst != self.id || !self.limiter.handshake(src, now) {
+                    return;
+                }
+                let Some(i) = self.initiating.remove(&vip) else { return };
+                if i.dst != 0 && i.dst != p.src {
+                    self.initiating.insert(vip, i);
+                    return;
+                }
+                if let Some(session) = i.hs.finish(&m) {
+                    self.install(p.src, vip, session, now);
+                }
+            }
+            Kind::Sealed { counter, ct } => {
+                if p.dst == self.id {
+                    self.on_sealed(vip, p.src, counter, &ct, now);
+                }
+            }
+        }
+    }
+
+    fn on_sealed(&mut self, vip: u8, from: u64, counter: u64, ct: &[u8], now: Instant) {
+        let me = self.id;
+        let Some(l) = self.links.get_mut(&from) else { return };
+        let (plain, on_next) = match l.session.open(counter, ct) {
+            Some(p) => (p, false),
+            None => match l.next.as_mut().and_then(|(n, _)| n.open(counter, ct)) {
+                Some(p) => (p, true),
+                None => return,
+            },
         };
-        if matches!(f.body, Body::Bye) {
-            self.drop_link(f.src, "left");
+        let Some(body) = frame::decode_body(&plain) else {
+            // Sealed by the player itself, yet malformed: not a peer to keep.
+            log(&self.cfg, &format!("malformed packet from {}", PeerId(from)));
+            self.drop_link(from, "malformed packet");
             return;
+        };
+        if on_next {
+            // The player restarted its side of the link: once it proves its id on
+            // the new session, that session replaces the old link.
+            let proven = match &body {
+                Body::Ping(h) | Body::Pong(h) => {
+                    h.proto == PROTO && l.next.as_ref().is_some_and(|(n, _)| check_auth(n.hash(), from, me, &h.key, &h.sig))
+                }
+                _ => false,
+            };
+            if !proven {
+                return;
+            }
+            let (session, auth) = l.next.take().expect("present");
+            self.drop_link(from, "reconnected");
+            let link = Link { vip, name: String::new(), rel: Reliable::new(), last_rx: now, up: false, rtt: None, session, auth, next: None };
+            self.links.insert(from, link);
+        }
+        let link = self.links.get_mut(&from).expect("present");
+        link.vip = vip;
+        link.last_rx = now;
+        let mut came_up = false;
+        match &body {
+            Body::Bye => {
+                self.drop_link(from, "left");
+                return;
+            }
+            Body::Ping(h) | Body::Pong(h) => {
+                // Another protocol version does not link.
+                if h.proto != PROTO {
+                    return;
+                }
+                if !link.up {
+                    if !check_auth(link.session.hash(), from, me, &h.key, &h.sig) {
+                        return;
+                    }
+                    link.up = true;
+                    came_up = true;
+                }
+                link.name = h.name.clone();
+            }
+            Body::Data { .. } | Body::Ack { .. } => {
+                // Data that overtook the proof of identity is resent by its sender.
+                if !link.up {
+                    return;
+                }
+            }
         }
         if let Some(m) = self.members.get_mut(&vip) {
             if m.id.is_none() {
-                m.id = Some(f.src);
+                m.id = Some(from);
             }
-        }
-        if hello.is_none() && !self.links.contains_key(&f.src) {
-            return;
-        }
-        let link = self.links.entry(f.src).or_insert_with(|| Link { vip, name: String::new(), rel: Reliable::new(), last_rx: now, up: false, rtt: None });
-        link.vip = vip;
-        link.last_rx = now;
-        if let Some(name) = hello.clone() {
-            link.name = name;
-        }
-        // A link is up once a PING or PONG addressed to us came: then both ends know
-        // each other's id and name. Data that overtook it is resent by its sender.
-        let mut came_up = false;
-        if to_us && hello.is_some() && !link.up {
-            link.up = true;
-            came_up = true;
-        }
-        if !link.up && hello.is_none() {
-            return;
         }
         let mut delivered = Vec::new();
         let mut broken = None;
-        match f.body {
-            Body::Ping { time_ms, .. } => {
-                let pong = frame::encode(&Frame { src: self.id, dst: f.src, body: Body::Pong { time_ms, proto: PROTO, name: self.cfg.name.clone() } });
-                self.send_payload(vip, &pong, now);
+        match body {
+            Body::Ping(h) => {
+                let auth = self.links.get(&from).map(|l| l.auth).expect("present");
+                let pong = Body::Pong(self.hello(auth, h.time_ms));
+                self.send_body(from, &pong, now);
             }
-            Body::Pong { time_ms, .. } => {
-                let rtt = self.now_ms(now).wrapping_sub(time_ms);
+            Body::Pong(h) => {
+                let rtt = self.now_ms(now).wrapping_sub(h.time_ms);
                 if rtt < 60_000 {
-                    if let Some(l) = self.links.get_mut(&f.src) {
+                    if let Some(l) = self.links.get_mut(&from) {
                         l.rtt = Some(Duration::from_millis(rtt as u64));
                     }
                 }
             }
             Body::Ack { ack, bitmap } => {
-                if let Some(l) = self.links.get_mut(&f.src) {
+                if let Some(l) = self.links.get_mut(&from) {
                     l.rel.on_ack_bitmap(ack, &bitmap, now);
                 }
             }
             Body::Data { ack, sack, chunk } => {
-                if let Some(l) = self.links.get_mut(&f.src) {
+                if let Some(l) = self.links.get_mut(&from) {
                     l.rel.on_ack(ack, sack, now);
                     match l.rel.on_data(chunk) {
                         Ok(msgs) => delivered = msgs,
@@ -1205,20 +1454,20 @@ impl Endpoint {
             Body::Bye => {}
         }
         if came_up {
-            let name = self.links.get(&f.src).map(|l| l.name.clone()).unwrap_or_default();
-            log(&self.cfg, &format!("linked with {name} ({})", PeerId(f.src)));
-            self.events.push(Event::PeerConnected { peer: PeerId(f.src), name });
+            let name = self.links.get(&from).map(|l| l.name.clone()).unwrap_or_default();
+            log(&self.cfg, &format!("linked with {name} ({})", PeerId(from)));
+            self.events.push(Event::PeerConnected { peer: PeerId(from), name });
             if self.hosting.is_some() {
                 let msg = self.game_msg();
-                self.send_raw_msg(f.src, &msg);
+                self.send_raw_msg(from, &msg);
             }
         }
         for m in delivered {
-            self.on_message(f.src, m);
+            self.on_message(from, m);
         }
         if let Some(e) = broken {
-            log(&self.cfg, &format!("link to {} broken: {e}", PeerId(f.src)));
-            self.drop_link(f.src, "protocol error");
+            log(&self.cfg, &format!("link to {} broken: {e}", PeerId(from)));
+            self.drop_link(from, "protocol error");
         }
     }
 
@@ -1266,6 +1515,7 @@ impl Endpoint {
 
     fn expire_links(&mut self, now: Instant) {
         let timeout = self.cfg.timing.link_timeout;
+        self.initiating.retain(|_, i| now.saturating_duration_since(i.hs.started) <= timeout);
         let stale: Vec<u64> = self.links.iter().filter(|(_, l)| now.saturating_duration_since(l.last_rx) > timeout).map(|(id, _)| *id).collect();
         for id in stale {
             self.drop_link(id, "timed out");
@@ -1279,21 +1529,19 @@ impl Endpoint {
         if !l.up || self.path_for(l.vip, now).is_none() {
             return;
         }
-        let vip = l.vip;
         let l = self.links.get_mut(&id).expect("present");
         let chunks = l.rel.poll(now);
         let ack_due = l.rel.take_ack_due();
         let (ack, sack) = l.rel.ack_fields();
         let (_, bitmap) = l.rel.ack_bitmap(reliable::RECV_WINDOW);
-        let mut frames: Vec<Vec<u8>> =
-            chunks.into_iter().map(|chunk| frame::encode(&Frame { src: self.id, dst: id, body: Body::Data { ack, sack, chunk } })).collect();
+        let mut bodies: Vec<Body> = chunks.into_iter().map(|chunk| Body::Data { ack, sack, chunk }).collect();
         // Data carries the first 32 bits of the acknowledgement; send the whole
         // bitmap separately when it is longer, or when there is no data to carry it.
-        if ack_due && (frames.is_empty() || bitmap.len() > 4) {
-            frames.push(frame::encode(&Frame { src: self.id, dst: id, body: Body::Ack { ack, bitmap } }));
+        if ack_due && (bodies.is_empty() || bitmap.len() > 4) {
+            bodies.push(Body::Ack { ack, bitmap });
         }
-        for f in frames {
-            self.send_payload(vip, &f, now);
+        for b in bodies {
+            self.send_body(id, &b, now);
         }
     }
 }

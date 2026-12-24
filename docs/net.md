@@ -14,7 +14,8 @@ links carry m2native's own messages.
      ├─ STUN: our public address                      (stun.rs)
      ├─ hole punching, or the optional UDP relay      (endpoint.rs, relay.rs)
      │
-     └─ per player: a reliable ordered link           (frame.rs, reliable.rs)
+     └─ per player: an encrypted, authenticated link  (secure.rs, frame.rs)
+        with a reliable ordered stream                (reliable.rs)
             └─ channel 0: endpoint control (hosted game info)
             └─ channel 1: lockstep session            (lockstep.rs)
             └─ channels 2-255: the application
@@ -37,11 +38,12 @@ for m2online's boards and `m2native` for m2native's own (`Namespace`):
 | MQTT topic | `<prefix>/v1/` + hex of the first 16 bytes of `sha256("<prefix>-topic:" + CODE)` |
 | Note key | `sha256("<prefix>-key:" + CODE)`, for ChaCha20-Poly1305 |
 | Packet tag ("secret") | first 4 bytes, big-endian, of `sha256("<prefix>-secret:" + CODE)` |
+| Link key (pre-shared key of link handshakes) | `sha256("<prefix>-link:" + CODE)` |
 | Relay room name | `CODE` (m2online) or `M2N-CODE` (m2native) |
 
 The brokers see only the hashed topic and sealed notes. The packet tag marks
-PUNCH and DIRECT packets so that strays from other rooms are dropped; it is not
-encryption (see "Not done yet").
+PUNCH and DIRECT packets so that strays from other rooms are dropped; what
+DIRECT and relayed packets carry is encrypted per link (see "Security").
 
 ## Signalling: notes on public MQTT brokers
 
@@ -56,7 +58,13 @@ announce = "M2A1" id:u64 vip:u8 public_ip[4] public_port:u16 lan_ip[4] lan_port:
            name_len:u8 name[name_len <= 32]
 ```
 
-`id` is a random 64-bit player id, new each start. `vip` is the player's slot
+`id` is the player's 64-bit id, new each start (the hash of its signing key,
+see "Security"). In m2native's own rooms the announce is followed by
+`"SIG1" seq:u64 key[32] sig[64]`: the Ed25519 signature, by the key whose hash
+is `id`, of `"m2native-announce:" || topic || announce || seq`. Notes without a
+valid signature, or with a `seq` lower than the last one seen from that id, are
+ignored, so a player in the room cannot move another player's address, and old
+notes cannot be posted again (m2online's notes are unsigned and read as before). `vip` is the player's slot
 address in the room, 1 to 250 (shown as `10.77.0.<vip>`): `id % 250 + 1` at
 first; when two players claim the same one, the one with the higher id picks
 another. A note that does not open with the room key is ignored. A broker
@@ -106,23 +114,36 @@ uses `0x4D4E` for both and drops anything else.
 
 ## Links between players
 
-Inside a DIRECT or relayed payload travels one **frame**:
+Inside a DIRECT or relayed payload travels one **packet**:
 
 ```
 "MN" kind:u8 src_id:u64 dst_id:u64 ...
-  1 DATA  ack:u32 sack:u32 seq:u32 frag:u16 nfrag:u16 bytes     (a chunk of the stream)
-  2 ACK   ack:u32 n:u16 bitmap[n <= 512]
-  3 PING  time_ms:u32 proto:u16 name:str8      (dst_id 0: "whoever is at this address")
-  4 PONG  time_ms:u32 proto:u16 name:str8      (time_ms echoed)
-  5 BYE                                          (quitting: drop the link now)
+  0x10 HELLO1  noise[48]                 (handshake; dst_id 0: "whoever is at this address")
+  0x11 HELLO2  noise[48]                 (handshake answer)
+  0x20 SEALED  counter:u64 ciphertext    (one body, ChaCha20-Poly1305, 16-byte tag)
 ```
 
-Both ends are named by their player ids, so a frame meant for an earlier
+and inside every SEALED packet one **body**:
+
+```
+kind:u8 ...
+  1 DATA  ack:u32 sack:u32 seq:u32 frag:u16 nfrag:u16 bytes     (a chunk of the stream)
+  2 ACK   ack:u32 n:u16 bitmap[n <= 512]
+  3 PING  time_ms:u32 proto:u16 name:str8 key[32] sig[64]
+  4 PONG  time_ms:u32 proto:u16 name:str8 key[32] sig[64]    (time_ms echoed)
+  5 BYE                                                       (quitting: drop the link now)
+```
+
+Both ends are named by their player ids, so a packet meant for an earlier
 holder of an address (a restarted game, a brief address clash) is never taken
-for someone else's. Every tick each player pings every room member it has a
-path to; a link is **up** once a PING or PONG addressed to its id arrived (then
-both ends know each other's id, name and protocol version `proto`, currently
-1). Links drop after 10 s without a frame, or at once on BYE.
+for someone else's. Every tick each player sends to every room member it has a
+path to: a PING if it has a link, else a HELLO1 (a new one each tick until a
+HELLO2 answers). When two players start at once, the handshake started by the
+lower id goes on. A link is **up** once a PING or PONG proving the other's id
+arrived on it (then both ends know each other's id, name and protocol version
+`proto`, currently 2; another version does not link). Links drop after 10 s
+without a packet, or at once on BYE. How the keys and proofs work is under
+"Security".
 
 Each link carries one **reliable, ordered stream** of messages (up to 4 MiB).
 Messages are cut into chunks of 1,100 bytes (a full frame stays under 1,200
@@ -144,12 +165,21 @@ session, 2 and up are free (`m2net room` chats on 2).
 ## The server browser
 
 Every 10 s each player also posts a plain JSON **lobby note** on
-`<prefix>/v1/lobby`, exactly as m2online does:
+`<prefix>/v1/lobby`, as m2online does:
 
 ```json
 {"v":1,"id":"<16 hex>","name":"Sam","room":"PUBLIC","players":2,"ver":"0.1.0",
  "host":{"name":"Duel","map":"mp_01","players":1,"max":2,"pw":false},"t":1766400000}
 ```
+
+In m2native's own lobby the note ends with `,"key":"<64 hex>","sig":"<128 hex>"}`:
+the player's Ed25519 key and its signature of `"m2native-lobby:"` followed by
+the note without those two fields. The lobby stays readable by anyone (it is a
+public list, so it is signed, not encrypted), but `ServerBrowser` on the
+m2native lobby (`Browser::signed`) takes only notes signed by the key of their
+`id`, whose `t` is within 10 minutes of its clock and not older than the last
+note of that player; a note seen before is not checked again. The browser keeps
+at most 4,096 players. m2online's lobby is read unsigned, as its page does.
 
 A room is listed (`room` set, `name` shown) only if the player chose so
 (`listed`; by default only `PUBLIC` is), and only codes of 1 to 16 characters
@@ -338,6 +368,63 @@ upgrade, explore flags), printing `tick N hash H` every 200 ticks.
 `m2 --shot out.png --mp host --menu MPLAYER_LOBBY_NEW|MULT_FRACTION_NEW
 [--map mp_04]` draws the windows.
 
+## Security
+
+**Identity.** Each start, every endpoint makes an Ed25519 key (`ed25519-dalek`);
+its player id is the first 8 bytes, big-endian, of
+`sha256("m2native-id:" || public key)`. Ids are thus self-certifying: whoever
+proves the key behind an id is that player. The same key signs announces and
+lobby notes.
+
+**Handshake.** A link starts with `Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s`
+(the `snow` crate; prologue `m2native link v2`, pre-shared key the room's link
+key): HELLO1 carries the initiator's fresh X25519 key, HELLO2 the responder's.
+Only someone who knows the room code completes one, and each link gets keys of
+its own from the two fresh keys (forward secrecy: recording the traffic and
+learning the room code later does not open it). A copy of a HELLO1 (UDP may
+deliver one twice) gets the same HELLO2 again, not a new session.
+
+**Proof of identity.** Over the new keys, PING and PONG carry the sender's key
+and its signature of `"m2native-auth/2:" || handshake hash || sender id ||
+receiver id`. The receiver checks that the key hashes to the sender id and the
+signature holds; only then is the link up, and only then is data taken. The
+handshake hash ties the proof to this one link and the two ids keep it from
+being reflected or used toward someone else. A player who knows the room code
+can therefore talk to everyone in the room as itself, but cannot pose as
+another player: a handshake under someone else's id never comes up, and an
+established link is replaced by a newer handshake with the same id only once
+the newcomer proves that id (a player who restarted its side of the link).
+
+**Packets.** Every body is ChaCha20-Poly1305 under the link's key for its
+direction, with the 64-bit counter of the SEALED header as nonce (Noise's
+stateless transport). The receiver keeps a sliding window of 1,024 counters:
+packets may come out of order, but each is taken at most once, and older ones
+not at all. A packet that does not decrypt is dropped silently; one that
+decrypts but does not parse drops the link (only the other player could have
+sent it). A sealed DATA chunk still fits 1,200 bytes on the wire. The relay
+forwards ciphertext only. Lockstep is untouched: the same messages arrive in
+the same order, only their transport changed.
+
+**Limits** (`limit.rs`, `Config::limits`; the relay has `RelayLimits`):
+
+| What | Limit |
+|---|---|
+| Datagram size | over 1,472 bytes: dropped before parsing (endpoint and relay) |
+| Packets per source (an address, or a slot behind the relay) | 8,000/s, bursts of 16,000; over it: dropped before decryption, so a fast sender's packets are simply resent later and the stream, and lockstep, are unchanged |
+| Flooding | a source dropping more than its per-second budget within one second has its links dropped ("flooding") and is not linked again for 30 s |
+| Handshake messages | 20/s per source (bursts of 40), 200/s in all (each costs a Diffie-Hellman) |
+| STUN answers | only from the STUN servers asked |
+| Relay | 8,000 packets/s and 5 JOINs/s per address; at most 4,096 players in all ("relay full") |
+| Lockstep host | commands over 64 KiB for one tick: the player is removed (at a sealed tick, on every machine alike); lobby CUSTOM messages over 256 KiB/s (bursts of 4 MiB, each counting at least 256 bytes): removed; HASH only for sealed, remembered ticks |
+| Already there | MQTT packets over 1 MiB end the broker session; 4,096 unread notes per board; reliable messages up to 4 MiB, 4,096-chunk receive window; 1,024 commands per tick, 1 MiB per CUSTOM |
+
+**What it does not do.** With no server there is no authority to vouch for a
+key: anyone who knows a room code (everyone, for PUBLIC) can join that room,
+read the room's notes and talk to its players under an id of its own, and the
+first message of a handshake is only as secret as the room code. The traffic
+to the MQTT brokers is plain TCP (as m2online's): the brokers and the network
+see who posts when, the sealed notes and the signed lobby notes. IPv4 only.
+
 ## Compatibility with m2online
 
 | Part | Same as m2online? | Notes |
@@ -349,7 +436,8 @@ upgrade, explore flags), printing `tick N hash H` every 200 ticks.
 | STUN | same requests and parsing | |
 | Relay protocol | byte for byte | `m2relay` can replace `relay.ts`; one relay serves m2online and m2native players, whose rooms never meet (`M2N-` names) |
 | PUNCH, PUNCH_ACK, DIRECT | byte for byte | |
-| What the links carry | **no** | m2online carries the original game's LAN packets; m2native its own frames (ports `0x4D4E`), so the two games never play each other, and separate namespaces keep them from meeting |
+| What the links carry | **no** | m2online carries the original game's LAN packets in the clear; m2native its own encrypted packets (ports `0x4D4E`), so the two games never play each other, and separate namespaces keep them from meeting |
+| Signed announces and lobby notes | m2native's namespace only | the signature follows the m2online layout (after the name; extra JSON fields), so m2online's readers still parse them |
 | Timings (3 s notes, 10 s lobby, 1 s punch, 6 s direct, 15 s forget, STUN 2 s/25 s, relay 1 s/15 s) | same | `Timing` can change them (tests run faster) |
 
 This was checked against m2online's own code: unmodified copies of its
@@ -377,21 +465,33 @@ Nothing leaves 127.0.0.1: the tests start a local MQTT broker
 (`mqtt::Broker`), STUN server (`stun::StunServer`) and relay
 (`relay::RelayServer`).
 
-* Unit tests: packet layouts, m2online vectors, the relay state machine, the
-  reliable stream over a simulated channel with loss, duplicates and
-  reordering, the session frame codec.
+* Unit tests: packet layouts, m2online vectors, the relay state machine and
+  its limits, the reliable stream over a simulated channel with loss,
+  duplicates and reordering, the session frame codec; handshakes only between
+  equal room keys, forged, replayed, reflected and out-of-order packets, the
+  replay window, identity proofs; signed announces (every flipped byte
+  refused) and lobby notes (tampered, foreign id, stale, replayed); the token
+  buckets.
 * `tests/endpoint_local.rs`: three players find each other through two brokers
   and STUN and exchange 210 messages up to 20 KB in order, while players in
   another room and another namespace see nobody; an address clash is settled;
   players talk through the relay with p2p off and punch through with it on; a
   full relay room; a relay that drops 25 % of what it forwards; hosted games in
   the room and the server browser; BYE; a lockstep game of three players over
-  real links, with one leaving.
+  real links, with one leaving; a desync mended by a sync restore over the
+  encrypted links. A meddling relay that records every packet it forwards,
+  delivers each twice and a damaged copy: every message arrives once and in
+  order, and no recorded packet holds the messages or the names. A
+  hand-driven room member ("Eve") completes a handshake under another
+  player's id and cannot take over its link, links as herself, then floods
+  and has her link dropped while the others go on.
 * `tests/lockstep_mem.rs`: four players run 300 ticks of random commands to the
   same state; a desync is reported to everyone; leaves and stalls are applied
   at the same tick everywhere; admission rules; lobby chat, kick and
   disconnects; the host leaving; no catch-up burst after a slow start; a
-  desync mended by a sync restore, everyone in step 100+ ticks later.
+  desync mended by a sync restore, everyone in step 100+ ticks later; a lobby
+  chat flood and an oversized input remove the sender (the latter at the same
+  tick on every machine).
 * `tests/cli.rs`: `m2relay`, `m2net stun` and two `m2net room` chatting.
 * `crates/m2/tests/mp_local.rs` (install): three `m2 --headless --mp`
   processes on mp_02 over a local broker and STUN for three game minutes
@@ -412,10 +512,10 @@ Nothing leaves 127.0.0.1: the tests start a local MQTT broker
 
 * **Hot-join, reconnect, host migration**: not in the original either (above);
   the sync restore could carry a joining player's state if ever wanted.
-* **Traffic is tagged, not encrypted** (as in m2online): anyone who knows the
-  room code can read and forge packets. Sealing frames with the room key, or a
-  key agreed per link, would fix that.
-* **No rate limits** on what a player or a relay client may send.
+* **No authority for keys** (see "Security"): room codes are the only shared
+  secret, ids are per start, and broker traffic is plain TCP (TLS to the
+  brokers on port 8883 would hide it from the network, at the cost of a TLS
+  library in the game).
 * IPv4 only (as m2online).
 * From the game: races (SelectRaceMonster, Monster Kingdom edition only) are
   carried in the lobby but not applied; BUTTON_sendTEAM is team chat, and no
