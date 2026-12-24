@@ -332,3 +332,17 @@ Counts this round: 30 frames grabbed (fights, arrows, corpses, lava; the
 350 repair quants recorded; 1 difference fixed (missile arc), 2 matched
 (corpse timing, lava scroll), 1 reported (repair speed), 3 not compared
 (hero card, refraction, state effects).
+
+## Round (HUD requests, run 58476)
+
+A hidden copy (pid 58476) ran single_01 for the castle panel and the quest
+log title pitch. The advisor's opening box stayed open through 7
+`dikey 0x1c` (also after 40 game minutes), so `gui SelectMyCastleAction`
+and `gui QuestlogOpenAction` grabs show only the box over the dimmed scene
+(`hud-58476-castle*.png`, `hud-58476-questlog*.png` in
+target/oracle-recordings, 3840x2160): neither the empty-slot row question
+nor the 22/23 px pitch could be read [R: open]. The castle's build list was
+still filtered (record_hud.js, `hud-58476.jsonl`): 25 buildings, of which
+the micropayment table holds guild_ice_mage (state 0x9b7a, shown) and
+guild_death_knight (0xfffe, hidden). Closing the box needs its button's
+handler, not a DirectInput key.
