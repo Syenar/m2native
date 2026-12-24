@@ -205,6 +205,11 @@ function special(cmd) {
   // +0x1d W, +0xdc Down, +0x2b S, +0xd7 Left) [R]; arrows count when
   // DAT_00abf6a4 is set, WASD when DAT_00abf674 and 0x61f7f0() are.
   if ((m = /^holdkey\s+(0x[0-9a-f]+|\d+)\s+(\d+)$/i.exec(cmd))) { holdKeys.set(parseInt(m[1]), parseInt(m[2], 10)); hookCamKeys(); return 'holdkey ' + m[1] + ' for ' + m[2] + ' camera updates; arrows ' + ptr(0xabf6a4).readU8() + ' wasd ' + ptr(0xabf674).readU8(); }
+  // `wsflag`: log GameWorkspace (DAT_00acfc34) +0xd1, which makes 0x5747b0
+  // drop the card event; `wsclear` sets it to 0 (a test only: the game
+  // sets it from 0x63aa00 = vfunc +0xc4, as `a window covers the game`,
+  // 0x63b1c0) [O: r10].
+  if (cmd === 'wsflag' || cmd === 'wsclear') { const w = ptr(0xacfc34).readPointer(); if (cmd === 'wsclear') w.add(0xd1).writeU8(0); return cmd + ' d1=' + w.add(0xd1).readU8(); }
   if (cmd === 'card') { const ctl = selCtl(); return ctl.isNull() ? 'card: current control is ' + currentControl() : openCard(ctl); }
   // `okbox`: press OK on the shown message box (0x5de200).
   if (cmd === 'okbox') { closeBox(); return 'okbox'; }

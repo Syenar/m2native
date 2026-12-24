@@ -475,3 +475,39 @@ A hidden copy (pid 25504) ran this round. Its recordings were moved to
   47 s. By 183 s it showed no D2 box and no ogre at the north-east tower,
   where the real game had both (first_ogre's arrival in `ogre_appear`).
   That is a gameplay difference, for the gameplay side.
+
+## Round 10: card opened, camera keys, options close
+
+A hidden copy (pid 49916) ran this round. Its recordings were moved to
+`target/oracle-recordings/av2-49916`; none are committed.
+
+* **Top window** [O]: GAME_MSG before `okbox`, GAME_WINDOW after it, after
+  `select` and after the options window closed. A later script box puts
+  GAME_MSG back on top.
+* **Card gate** [O]: with GAME_WINDOW on top, 0x5747b0 still dropped
+  0x6ad0e2 because GameWorkspace (DAT_00acfc34) +0xd1 was 1. That flag is
+  written only by 0x63aa00 (vfunc +0xc4): either its argument, or 0x63b1c0
+  (`0x7cfe80() && !0x61f7f0()`). It stayed 1 after the boxes closed
+  through 0x5de200. With it cleared by hand (exec `wsclear`), the gates
+  passed and 0x623b10 ran: castle item {kind 3, type 4, ok 1}, hunter item
+  {kind 1, type 2, ok 1}. Both cards then showed. How the real OK click
+  clears +0xd1 is still to find.
+* **Royal Palace card** [R] (real at 3840x2160 against the port's
+  `--select castle --card`; the times differ, so the gold and unit counts
+  differ):
+  * the real title ribbon is blue; the port's is dark grey;
+  * the port draws the portrait, the icons and the frame darker;
+  * the real card has a fourth unit slot (a chest with 5) in the second
+    row, which the port leaves empty;
+  * the layout, the health bar and the gold line match.
+* **Hero card** [O]: hunter "Diameth Huntswell - Ranger", "is protecting
+  lands", a Level 1 bar, 72/72 health, gold 0, and bow and armour slots.
+* **Camera keys** [O]: `holdkey` (0x80 into the camera's keyboard state at
+  +0xc) moves the camera. Per camera update (0x4cb950, dt ≈ 5.3–6.9 cs),
+  the speed factor at control +0x7c went 0.533, 0.787, 1.0 and then stayed
+  at 1.0. At 1.0 the target moved about 2.0 m per update at distance
+  43.6. One release step later, the target snapped back inside the map
+  bounds (x 124.96). Held for 40 updates, W and Right ran the camera to
+  the map edge.
+* **Options** [O]: `event 0x6ad02b` closes the window and puts the state
+  back to GameStateLevel, with GAME_WINDOW on top again.
