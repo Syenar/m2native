@@ -296,7 +296,7 @@ impl OptionsWin {
 
     /// The wheel scrolls the resolution list.
     pub fn wheel(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, notches: i32) {
-        let rows = win.list_geometry(gui, vfs, "LIST_Resolution").map_or(5, |g| g.rows);
+        let rows = win.list_geometry(gui, vfs, "LIST_Resolution").map_or(5, |g| g.shown());
         let max = self.modes.len().saturating_sub(rows);
         self.scroll = (self.scroll as i64 - notches as i64).clamp(0, max as i64) as usize;
         self.fill(win, gui, vfs);

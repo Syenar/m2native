@@ -585,7 +585,12 @@ impl MpMenu {
         }
     }
 
-    pub fn wheel(&mut self, _gui: &mut Gui, _vfs: &Vfs, _notches: i32) {}
+    /// The wheel over a list with a scroll bar, or a ScrollText, moves it.
+    pub fn wheel(&mut self, gui: &mut Gui, vfs: &Vfs, notches: i32) {
+        if self.msg.is_none() && self.popup.is_none() {
+            gui.wheel_scroll_hovered(vfs, &mut self.win, notches);
+        }
+    }
 
     /// Escape: close what is on top, else leave the game or the room.
     pub fn back(&mut self, gui: &mut Gui, vfs: &Vfs) -> MpAct {

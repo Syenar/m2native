@@ -2260,7 +2260,8 @@ impl ApplicationHandler for App {
                     Screen::Game(g, _) => match &mut g.overlay {
                         Some(d) => d.wheel(&mut self.gui, &self.vfs, notches),
                         None if g.cinema.locked() => {}
-                        // A ScrollText under the mouse takes the wheel (0x7e0330).
+                        // A ScrollText, or a list with a scroll bar, under the mouse takes
+                        // the wheel (0x7e0330).
                         None if self.gui.wheel_scroll_hovered(&self.vfs, &mut g.hud.win, notches) => {}
                         None => g.cam.cam.zoom_wheel(notches, self.modifiers.control_key(), self.modifiers.shift_key()),
                     },

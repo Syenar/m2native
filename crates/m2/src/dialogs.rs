@@ -171,7 +171,7 @@ impl Dialog {
     }
 
     fn rows(&self, gui: &Gui, vfs: &Vfs) -> usize {
-        list_name(&self.kind).and_then(|l| self.win.list_geometry(gui, vfs, l)).map_or(1, |g| g.rows)
+        list_name(&self.kind).and_then(|l| self.win.list_geometry(gui, vfs, l)).map_or(1, |g| g.shown())
     }
 
     fn len(&self) -> usize {
@@ -416,8 +416,10 @@ impl Dialog {
 
     /// The mouse wheel scrolls the list a row per notch.
     pub fn wheel(&mut self, gui: &mut Gui, vfs: &Vfs, notches: i32) {
-        // A ScrollText under the mouse takes the wheel (0x7e0330).
+        // A ScrollText, or a list's bar, under the mouse takes the wheel
+        // (0x7e0330).
         if gui.wheel_scroll_hovered(vfs, &mut self.win, notches) {
+            self.follow_bar();
             return;
         }
         if let Some(o) = &mut self.options {
@@ -432,6 +434,17 @@ impl Dialog {
         self.scroll = (self.scroll as i64 - notches as i64).clamp(0, max as i64) as usize;
         self.follow = false;
         self.refresh(gui, vfs);
+    }
+
+    /// A list's bar moved its rows: follow it.
+    fn follow_bar(&mut self) {
+        if let Some(l) = list_name(&self.kind) {
+            self.scroll = self.win.list_scroll(l);
+            self.follow = false;
+        }
+        if let Some(o) = &mut self.options {
+            o.scroll = self.win.list_scroll("LIST_Resolution");
+        }
     }
 
     fn select(&mut self, gui: &mut Gui, vfs: &Vfs, i: usize) {
@@ -511,14 +524,7 @@ impl Dialog {
         }
         let evs = self.win.handle(input);
         if gui.scroll_bar_input(vfs, &mut self.win, input) {
-            // A list's bar moved its rows: follow it.
-            if let Some(l) = list_name(&self.kind) {
-                self.scroll = self.win.list_scroll(l);
-                self.follow = false;
-            }
-            if let Some(o) = &mut self.options {
-                o.scroll = self.win.list_scroll("LIST_Resolution");
-            }
+            self.follow_bar();
             return (evs, Act::None);
         }
         if let Some(o) = &mut self.options {

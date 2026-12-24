@@ -160,6 +160,9 @@ pub struct InputState {
     /// increase button, 0 slider track), the left button went down on;
     /// it acts on the click (see `controls`).
     pub control_press: Option<(String, i32)>,
+    /// The mouse x while a slider's truck is dragged (pressed on the track
+    /// and moved), for drawing the truck there (0x7e51a0 → 0x7e4e20).
+    pub control_drag: Option<i32>,
     /// The screen size of the last [`Window::layout`], to lay out again after
     /// a drag moved a panel.
     pub size: (i32, i32),
@@ -742,7 +745,8 @@ impl Gui {
             self.draw_progress(vfs, c, clip, list);
         }
         if kind == "OPTIONSSLIDER" || kind == "COUNTER" {
-            self.draw_value_control(vfs, c, &kind, win.input.mouse, clip, list);
+            let drag = win.input.control_press.as_ref().filter(|(n, p)| *p == 0 && n.eq_ignore_ascii_case(&c.name)).and(win.input.control_drag);
+            self.draw_value_control(vfs, c, &kind, win.input.mouse, drag, clip, list);
         }
         if is_button {
             let icon = c.props.str("icon_texture");
@@ -897,14 +901,28 @@ impl Gui {
     /// highlight texture: the counter's buttons are Buttons whose
     /// `highlight_texture` is `cn_button_*_texture_highlight` (0x7b4390)
     /// [O]; the slider's is `sb_button_*_highlight_texture` (0x7e3cc0) [O].
-    fn draw_value_control(&mut self, vfs: &Vfs, c: &Component, kind: &str, mouse: Option<(i32, i32)>, clip: Rect, list: &mut DrawList) {
+    /// A slider or counter. `drag` is the mouse x while the slider's truck
+    /// is dragged. The slider hands its buttons `sb_button_*_texture`,
+    /// `*_highlight_texture` and `*_disabled_texture` (0x7e6b00); a Button
+    /// shows the disabled texture while inactive, and the slider code never
+    /// switches its buttons off itself (no use of the ids 0xa0de20 /
+    /// 0xa0de2c outside 0x7e3cc0) [O], so [I] they show it while the slider
+    /// is inactive.
+    fn draw_value_control(&mut self, vfs: &Vfs, c: &Component, kind: &str, mouse: Option<(i32, i32)>, drag: Option<i32>, clip: Rect, list: &mut DrawList) {
         let (dec, inc) = crate::controls::control_buttons(c);
         let pre = if kind == "COUNTER" { "cn" } else { "sb" };
         for (r, k) in [(dec, "dec"), (inc, "inc")] {
             let over = c.active() && mouse.is_some_and(|(x, y)| r.contains(x, y));
             let hl = if kind == "COUNTER" { format!("cn_button_{k}_texture_highlight") } else { format!("sb_button_{k}_highlight_texture") };
             let hl = c.props.str(&hl);
-            let t = if over && !hl.trim().is_empty() { hl } else { c.props.str(&format!("{pre}_button_{k}_texture")) };
+            let off = c.props.str(&format!("sb_button_{k}_disabled_texture"));
+            let t = if kind != "COUNTER" && !c.active() && !off.trim().is_empty() {
+                off
+            } else if over && !hl.trim().is_empty() {
+                hl
+            } else {
+                c.props.str(&format!("{pre}_button_{k}_texture"))
+            };
             if !t.trim().is_empty() {
                 self.draw_texture(vfs, t.trim(), r, 0xFFFF_FFFF, clip, list);
             }
@@ -940,9 +958,19 @@ impl Gui {
         }
         if !truck.trim().is_empty() {
             let (tw, th) = size(self, truck.trim());
-            let x = crate::controls::slider_x(t, at, vals.len());
+            let x = crate::controls::slider_x(t, at, vals.len()) - tw / 2;
+            // Dragged, the truck's left edge follows the mouse, kept to
+            // hspace − truck/2 ..= width − hspace − truck/2 (0x7e4e20) [O].
+            let x = match drag {
+                Some(mx) => {
+                    let hs = c.props.int("slider_hspace");
+                    let (lo, hi) = (hs - tw / 2, c.client.w - hs - tw / 2);
+                    c.client.x + if (lo..=hi).contains(&(mx - c.client.x)) { mx - c.client.x } else if mx - c.client.x < lo { lo } else { hi }
+                }
+                None => x,
+            };
             let y = c.client.y + (c.client.h - th) / 2 + c.props.int("truck_vpos");
-            self.draw_texture(vfs, truck.trim(), Rect { x: x - tw / 2, y, w: tw, h: th }, 0xFFFF_FFFF, clip, list);
+            self.draw_texture(vfs, truck.trim(), Rect { x, y, w: tw, h: th }, 0xFFFF_FFFF, clip, list);
         }
     }
 
@@ -1243,11 +1271,17 @@ impl Gui {
     }
 
     /// [`Gui::wheel_scroll_text`] for the hovered component: the nearest
-    /// `ScrollText` at or above it.
+    /// `ScrollText`, or `ControlsList` showing a scroll bar, at or above
+    /// it. A list's bar has `wheel_size` = `scroll_speed` (0x7a45c0) [O];
+    /// [I] the wheel over its rows reaches the bar as over a ScrollText.
+    /// Returns whether it moved.
     pub fn wheel_scroll_hovered(&mut self, vfs: &Vfs, win: &mut Window, notches: i32) -> bool {
         let Some(mut path) = win.input.hover.clone() else { return false };
         loop {
-            if win.component(&path).is_some_and(|c| c.kind.eq_ignore_ascii_case("ScrollText")) {
+            let takes = win.component(&path).is_some_and(|c| {
+                c.kind.eq_ignore_ascii_case("ScrollText") || (c.kind.eq_ignore_ascii_case("ControlsList") && crate::list::has_bar(c))
+            });
+            if takes {
                 return self.scroll_text_by(vfs, win, &path, notches);
             }
             if path.pop().is_none() {
@@ -1258,8 +1292,8 @@ impl Gui {
 
     fn scroll_text_by(&mut self, vfs: &Vfs, win: &mut Window, path: &[usize], notches: i32) -> bool {
         let Some(c) = win.component(path) else { return false };
-        let wheel = c.props.get("wheel_size").map_or(25, Value::as_int);
-        let (_, Some(g)) = self.scroll_text_bar(vfs, c) else { return false };
+        let wheel = if c.kind.eq_ignore_ascii_case("ControlsList") { c.props.int("scroll_speed") } else { c.props.get("wheel_size").map_or(25, Value::as_int) };
+        let Some(g) = self.bar_of(vfs, c) else { return false };
         let old = c.props.int("current_slider_pos");
         let mut pos = old;
         for _ in 0..notches.unsigned_abs() {

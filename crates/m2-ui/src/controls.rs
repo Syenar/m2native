@@ -14,9 +14,14 @@
 //! is not a button, so a click on it does nothing. The slider's buttons
 //! and track have MouseClickSubscribers (0x7e6b00); the track's
 //! (0x7e6540 → 0x7e5600) snaps to the nearest option of the click's x.
-//! The truck's DragSubscriber (0x7e88f0 → 0x7e51a0, 0x7e4e20) moves the
-//! truck with the mouse while held, clamped to the track; the port does
-//! not draw that drag, the release snaps as a track click [gap].
+//! The truck's DragSubscriber (vftable 0x8d1590: 0x7e88f0 → 0x7e51a0 →
+//! 0x7e4e20) puts the truck's left edge at the mouse while dragged, kept
+//! to `slider_hspace` − truck/2 ..= width − `slider_hspace` − truck/2,
+//! and its other slider slot (0x7e8910) is the track click 0x7e6540, so
+//! the drop snaps to the option nearest the mouse [O; I which slot is the
+//! drop]. Both only act while the slider is `active` (0x7e51a0, 0x7e6540).
+//! [I] the port starts the drag on a press anywhere on the track, not
+//! only on the truck; the result is the same, as the click snaps too.
 
 use crate::gui::{Input, MouseButton, Window};
 use crate::widget::{Component, Rect, Value};
@@ -93,7 +98,9 @@ impl Window {
     /// them). A left press records the part under the mouse; the release
     /// on the same part acts and returns the control's name: a track click
     /// snaps to the nearest option, the buttons step one option (a counter
-    /// wraps when `cycled`).
+    /// wraps when `cycled`). A move while the track is held drags the
+    /// slider's truck; its release, wherever it is, snaps to the option
+    /// nearest the mouse.
     pub fn control_input(&mut self, input: Input) -> Option<String> {
         match input {
             Input::Down { x, y, button: MouseButton::Left } => {
@@ -101,12 +108,20 @@ impl Window {
                 visible_controls(&self.root, &mut found);
                 let hit = found.into_iter().rev().find(|c| c.active() && c.client.contains(x, y));
                 self.input.control_press = hit.and_then(|c| part_at(c, x, y).map(|p| (c.name.clone(), p)));
+                self.input.control_drag = None;
+                None
+            }
+            Input::Move { x, .. } => {
+                if self.input.control_press.as_ref().is_some_and(|(_, p)| *p == 0) {
+                    self.input.control_drag = Some(x);
+                }
                 None
             }
             Input::Up { x, y, button: MouseButton::Left } => {
                 let (name, part) = self.input.control_press.take()?;
+                let dragged = self.input.control_drag.take().is_some();
                 let c = self.root.find(&name)?;
-                if !(c.visible() && c.active()) || part_at(c, x, y) != Some(part) {
+                if !(c.visible() && c.active()) || (part_at(c, x, y) != Some(part) && !dragged) {
                     return None;
                 }
                 self.adjust_control(&name, part, x)
@@ -194,6 +209,17 @@ mod tests {
         w.control_input(Input::Down { x: 110, y: 480, button: MouseButton::Left });
         assert_eq!(w.control_input(Input::Up { x: 300, y: 480, button: MouseButton::Left }), None);
         assert_eq!(w.root.find("s").unwrap().props.int("value"), 10);
+        // The truck dragged off the slider drops on the nearest option.
+        w.control_input(Input::Down { x: 300, y: 480, button: MouseButton::Left });
+        w.control_input(Input::Move { x: 150, y: 520 });
+        assert_eq!(w.input.control_drag, Some(150));
+        assert_eq!(w.control_input(Input::Up { x: 150, y: 520, button: MouseButton::Left }).as_deref(), Some("s"));
+        assert_eq!(w.root.find("s").unwrap().props.int("value"), 0);
+        assert_eq!(w.input.control_drag, None);
+        // An inactive slider takes nothing.
+        w.root.find_mut("s").unwrap().props.set("active", Value::Bool(false));
+        assert_eq!(click(&mut w, 462, 480), None);
+        assert_eq!(w.root.find("s").unwrap().props.int("value"), 0);
     }
 
     fn click(w: &mut Window, x: i32, y: i32) -> Option<String> {

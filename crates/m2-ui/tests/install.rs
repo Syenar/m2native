@@ -215,4 +215,15 @@ fn an_overflowing_system_scroll_list_shows_and_drives_its_bar() {
     // A refill keeps the position.
     assert!(win.fill_list(&gui, &vfs, "LIST_Resolution", &items, Some(0), None));
     assert_eq!(win.list_scroll("LIST_Resolution"), first);
+    // `autoscroll`: a new selection out of view scrolls it to the second
+    // of the five rows (0x7a9710: sel + 1 − rows / 2 steps).
+    assert!(win.fill_list(&gui, &vfs, "LIST_Resolution", &items, Some(20), None));
+    assert_eq!(win.list_scroll("LIST_Resolution"), 20 + 1 - rows / 2);
+    // The wheel over the list moves its bar a step per notch.
+    win.layout(1024, 768);
+    win.input.hover = win.path_of("LIST_Resolution");
+    assert!(gui.wheel_scroll_hovered(&vfs, &mut win, 1));
+    let c = win.root.find("LIST_Resolution").unwrap().clone();
+    let b = gui.list_bar(&vfs, &c).unwrap();
+    assert_eq!(win.list_scroll("LIST_Resolution") as i32, b.step_from(20 + 1 - rows as i32 / 2, -1));
 }

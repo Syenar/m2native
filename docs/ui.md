@@ -320,8 +320,8 @@ boxes is the same rule.
 `ControlsList` rows are built from templates (`list.rs`):
 `Window::fill_list` instances `s_template_name` once per item as children
 `item0`, `item1` … stacked at the template height plus `i_item_border`,
-from the scroll row, and puts `s_template_selected` under (or over, per
-`s_template_place`) the selected row; the list clips its rows. A template is
+in the game's columns (below), and puts `s_template_selected` under (or
+over, per `s_template_place`) the selected row. A template is
 looked up in `templates.xml`, then as a window layout of that name (the
 mission rows `TMP_LIST_MISSION` and `TMP_SELECT_MISSION` ship as layouts).
 `ListItem` sets captions of named children of a row (`mission_name`).
@@ -355,9 +355,13 @@ orientation strategy: `VERTICAL` (0x8cd6b0), `HORIZONTAL` (0x8cd684) or
   slider drag); such a list keeps all its rows, the ones out of view
   hidden (`Window::place_list`), and `fill_list(…, None)` keeps the
   position. The HUD, the dialogs (save, load, missions, options) and the
-  multiplayer menu route the mouse to it. [I] a step is a line of
-  `size_columns` items; the wheel over the rows keeps the port's one row
-  per notch in the dialogs and the options [gap: elsewhere no wheel].
+  multiplayer menu route the mouse to it. A step is a line: a row of
+  `size_columns` items (the bar's size counts items, its steps lines).
+  The wheel over such a list (`Gui::wheel_scroll_hovered`, as over a
+  ScrollText) moves the bar one step of max(`scroll_speed`, size ×
+  `scroll_speed` / 100) per notch in the HUD, the dialogs, the options
+  and the multiplayer menu [I that the wheel over the rows reaches the
+  bar]; elsewhere in the dialogs the wheel keeps its row per notch.
 - *Rows and selection.* An unnamed row is `item` + a counter (0x7a9c40).
   Each row gets its own selection template, made after it or, with
   `template_place` `BOTTOM`, moved under it (0x77b900), and shown while
@@ -370,10 +374,41 @@ orientation strategy: `VERTICAL` (0x8cd6b0), `HORIZONTAL` (0x8cd684) or
   (0xFFC0C0C0), so their other rows are dimmed; the rest are white.
   `selection_strategy` (NO_SELECTION, CHECKBOX, RADIOGROUP, RADIO_OFF)
   picks how a click selects; the port's callers keep the selection.
-- [gap] `iteration_strategy` CYCLIC, `inversed`, `autoscroll`, `autosize`
-  and `program_selection_only` are not applied; [I] how the game deals
-  items to its columns is not traced (the port's grid is read from the
-  layouts).
+- *Columns.* Items live in a vector of columns (+0x1958). AddItem
+  (0x7ac7a0) appends to the last column and calls for a new deal
+  (vt+0x88 = 0x7ac320): every item, in the order of the number after
+  `item` (0x7ab3d0 with SortItemsByName 0x640280), is dealt round
+  `size_columns` columns for VERTICAL and SYSTEM_SCROLL (item k in
+  column k mod columns, so the list reads in rows and scrolls by rows),
+  or into columns of `size_rows` for HORIZONTAL (scrolled by columns).
+  The placement (vt+0x84 = 0x7a27a0) shows the columns from +0x1a30 and
+  the rows from +0x1a34, `size_columns` × `size_rows` of them, at the
+  template's size plus `item_border`, and sizes the list to them; so a
+  layout rectangle too small for its rows does not cut them (three
+  inventory lists show two rows in 100 pixels). Port: `ListGeometry`;
+  [I] the list keeps its layout rectangle.
+- *Steps.* ActionScrollToNextItem / PrevItem (0x7a93e0 → 0x7a8c60,
+  0x7a93b0 → 0x7a8980) take a line on or back, swapped when `inversed`.
+  The iterator (0x7a2440) is CYCLIC only for a list of fewer than two
+  columns (vftable 0x8cd7dc: 0x7a6e50 moves the first item to the end,
+  0x7a6f80 the last to the front), else normal (0x8cd7c8: 0x79eea0,
+  0x79ef50, stopping at the ends). `inversed` puts row r at `size_rows`
+  − 1 − r − first row (0x7a27a0); no shipped list sets it. Port:
+  `Window::list_step`.
+- *autoscroll.* When the program selects a new row that is hidden
+  (0x7aa210), 0x7a9710 scrolls a list of one row or one column from the
+  top by selected + 1 − lines / 2 steps. Port: `fill_list(…, None)` with
+  a new selection [I that the port's callers select as the program].
+- *autosize* (0x7ad190): the list takes its parent's height (width for
+  HORIZONTAL) and (parent + border) / (item + border) − 1 rows (columns),
+  at least one [I: +0x58 is the parent]; the shipped lists come out at
+  their layout counts.
+- *program_selection_only*: a click does not set a row's selected flags
+  (0x7a9220 sets them for kind 3, the program, or when the property is
+  off; 0x7a2350). Only LIST_event_log and LIST_chat_log set it, and the
+  port selects nothing on them.
+- [gap] the prev/next buttons and their wheel (ActionMouseScrollItems on
+  event 0x13 of those buttons) are not made.
 
 ## Dynamic menus: the action panel
 
