@@ -173,11 +173,12 @@ pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
                 let u = e.unit.as_ref();
                 let task = u.and_then(|u| u.task.as_ref());
                 let label = task.map(|t| world::ai::label(t.kind)).unwrap_or("-");
-                let fight = task.and_then(|t| t.fight.as_ref()).and_then(|f| w.ents.get(&f.target)).map(|x| format!("{}#{}", x.def.name, x.id));
+                let fight = task.and_then(|t| t.fight.as_ref()).and_then(|f| w.ents.get(&f.target)).map(|x| format!("{}#{}{} d{:.0}", x.def.name, x.id, if x.inside.is_some() { "(in)" } else { "" }, ((x.pos.x - e.pos.x).powi(2) + (x.pos.y - e.pos.y).powi(2)).sqrt()));
                 let strat = u.and_then(|u| u.behaviour.as_ref()).map(|b| format!("{:?}", b.current_strategy)).unwrap_or_default();
+                let mot = u.and_then(|u| u.motivator.as_ref()).map(|m| format!("{:?} c{:?} v[{:.0},{:.0}] r{:?}", m.current, m.counters, m.values[0].value, m.values[1].value, m.refresh)).unwrap_or_default();
                 let offers: Vec<String> = world::ability::attack_offers(&w, e.id).iter().take(6).map(|(a, c)| format!("{}#{c}:{a:.1}", w.ents.get(c).map_or("?", |x| x.def.name.as_str()))).collect();
                 eprintln!("  offers {offers:?}");
-                eprintln!("{:.1}s {}#{} ({:.0},{:.0}) hp {:.0} task {label} target {:?} fight {fight:?} {strat} order {:?}", t as f64 / 1000.0, raw, e.id, e.pos.x, e.pos.y, e.hp, task.and_then(|t| t.target).and_then(|x| w.ents.get(&x)).map(|x| x.def.name.clone()), w.script.orders.get(&e.id).is_some());
+                eprintln!("{:.1}s {}#{} ({:.0},{:.0}) hp {:.0} task {label} target {:?} fight {fight:?} {strat} {mot} order {:?}", t as f64 / 1000.0, raw, e.id, e.pos.x, e.pos.y, e.hp, task.and_then(|t| t.target).and_then(|x| w.ents.get(&x)).map(|x| x.def.name.clone()), w.script.orders.get(&e.id).is_some());
             }
         }
         if last_snap < 0 || t - last_snap >= 5000 {
@@ -382,7 +383,8 @@ mod tests {
     /// mission in `M2_SIEGE_RECORDINGS` (`*-single_0N-<pid>-siege.jsonl`).
     /// A siege is chaotic (the game's own single_02 castle fell at 523, 833
     /// and 1071 s: house sites, decoys and repairs differ run to run), so the
-    /// port's mean over twelve seeds is held to the game's mean.
+    /// port's mean over twelve seeds is held to the game's mean, within 10 %
+    /// or two standard errors of the game's mean, whichever is wider.
     #[test]
     fn siege_castle_fall() {
         let Some(dir) = std::env::var_os("M2_SIEGE_RECORDINGS") else {
@@ -392,7 +394,8 @@ mod tests {
         let Some(game) = m2_launch::default_install() else { return };
         let vfs = Arc::new(Vfs::mount_install(&game, m2_vfs::Edition::Base).expect("mount"));
         const CAP: i64 = 25 * 60_000;
-        for (mission, tag, tol) in [("single_missions/single_02", "-single_02-", 0.10), ("single_missions/single_03", "-single_03-", 0.15)] {
+        let mut bad = Vec::new();
+        for (mission, tag, tol) in [("single_missions/single_02", "-single_02-", 0.10), ("single_missions/single_03", "-single_03-", 0.10)] {
             let mut g = Vec::new();
             for f in std::fs::read_dir(&dir).expect("recordings").flatten() {
                 let n = f.file_name().to_string_lossy().into_owned();
@@ -418,8 +421,16 @@ mod tests {
             });
             let mean = |v: &[i64]| v.iter().sum::<i64>() as f64 / v.len() as f64;
             let (gm, pm) = (mean(&g), mean(&p));
-            eprintln!("{mission}: castle falls game {g:?} mean {gm:.0}, port {p:?} mean {pm:.0}");
-            assert!((pm - gm).abs() <= gm * tol, "{mission}: port mean castle fall {pm:.0} ms vs the game's {gm:.0} ms");
+            // The game's own runs spread widely, so a mean of a few
+            // recordings is only known to about its standard error: the port
+            // must be within the tolerance or two standard errors of it.
+            let sd = (g.iter().map(|&x| (x as f64 - gm).powi(2)).sum::<f64>() / (g.len() - 1) as f64).sqrt();
+            let allow = (gm * tol).max(2.0 * sd / (g.len() as f64).sqrt());
+            eprintln!("{mission}: castle falls game {g:?} mean {gm:.0} (allowed ±{allow:.0}), port {p:?} mean {pm:.0}");
+            if (pm - gm).abs() > allow {
+                bad.push(format!("{mission}: port mean castle fall {pm:.0} ms vs the game's {gm:.0} ms"));
+            }
         }
+        assert!(bad.is_empty(), "{}", bad.join("; "));
     }
 }

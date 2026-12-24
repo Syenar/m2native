@@ -470,11 +470,11 @@ Left [I]:
 
 Recordings (not committed): `town-single_02-30740-*`, `town-single_02-45888-*`
 (town, exit, exit2, exit3, mood, siege, combat3, quests) and
-`town-single_03-16180-*` (record_town.js, record_exit.js, record_mood.js
-with record_siege.js). The game's castle falls are spread wide: single_02
-523.2, 832.9 and 1070.9 s (mean 809 s); single_03 747.6, 813.0 and about
-736 s (16180: the process ended at 737 s with the castle at 73/1500 and
-losing 18/s). Whether peasants survive to repair decides it: 30740 had no
+`town-single_03-16180-*` and `town-single_03-39156-*` (record_town.js,
+record_exit.js, record_mood.js, record_ogre.js with record_siege.js). The game's castle falls are spread wide: single_02
+523.2, 832.9 and 1070.9 s (mean 809 s); single_03 747.6, 813.0, 735.4 (39156) and
+about 736 s (16180: the process ended at 737 s with the castle at 73/1500
+and losing 18/s). Whether peasants survive to repair decides it: 30740 had no
 castle repair after minute 5 (523 s), 45888 repaired 530-840 a minute
 (1071 s).
 
@@ -485,11 +485,16 @@ Port bugs found and fixed:
 | Peasants went into hiding only with an enemy within 12 m | GoSafetyBuilding candidates 0x512bc0 ask for no enemy (MCP ev_7d17ecc9…) [O]; [R 30740/45888: 62-80 % of the peasants' seconds inside from minute 0] | the danger test is gone; idle peasants and taxers wait inside |
 | Peasants came out to repair any hurt building and fought back (port: repair episodes median 3 s, 196 of them in 7 min; female deaths 165 by 15 min, game 16) | PeasantExit 0x4e4cf0 / RepairBuildingTestFunctor 0x51c1f0 take a building only when its brownie mood is below 100, unless the peasant is on its Home list (procedure_assembly ev_63ecade5…) [O]; exit3 trace: a castle at 1270/1500 refused 208 of 211 times [R]; RepairBuildingTask OnStart 0x51ba60 / OnStop 0x51bac0 cheer the mood and halve, then double, its factor (ev_467b2f54…, procedure_callers ev_52966ddd…) [O]; mood.js: castle mood 138 falling 0.75/s, factor 1 -> 0.5 -> 1 around each repair [R] | `Ent::mood` / `mood_factor` with the brownie quant, `ai::claim_repair`, `ai::repair_stop`; STATE_VERSION 17 |
 | A homeless peasant (house destroyed) cycled castle in / out every quant, cheering the castle's mood each time | its GoSafetyBuilding {1, 0} (0x4e48f0) has no exit condition; IsDone then asks the sensor test 0x514050 [O] | stays while an enemy is within 12 m [I] |
+| The peasants repaired every quant, twice the game's rate | the repair adds +45·dt every second game quant: 349 of 350 gaps, about 22.5 hp/s per peasant [R 16180] | `Body::Repair { skip }` |
+| A wounded castle was capped at mood 80 when no resident was alive | OnStop 0x51bac0 caps at 80 only when no peasant is on the building's Home list (+0x3c..+0x40); 0x56be80 adds to it from PeasantExit 0x4e4cf0, RepairBuilding OnStart 0x51ba60 and three others (ev_99433802…): claimers and repairers, not residents [O] | `Ent::repair_claim` |
+| Swings were timed from the next tick after a clip ended | the next blow starts when the clip ends: hit intervals serpent 2290, skeleton 2236, guard 1857 ms medians [R 16180] | `fight::strike_as` chains at `end_at` |
+| single_03's sleeping ogres woke up whenever an enemy was in sight and attacked the castle without end; the castle never dies under repair, so that AttackEntity never finished and they never slept again | HeroMonsterBehaviour (vtable 0x890ae4): StartRelaxation 0x4e5a20 is SleepTask, React 0x4e56b0 answers hits (xrefs ev_2ad811ef…, ev_deb897b6…) [O]; giant_ogre Motivator `max_tasks {work 4} {relaxation 1}`; 39156: each ogre kills four targets, then sleeps about 240 s next to the castle among guards and wakes only on a guard's hit, strikes once and sleeps again; the ogres never hit the castle [R] | the sight reaction skips a unit whose task is Sleep |
 
-Result, 12 seeds each (`siege_castle_fall`, `M2_SIEGE_RECORDINGS`):
-single_02 port 496-1102 s, mean 875 s, game mean 809 s (+8 %);
-single_03 port 528-839 s, mean 642 s, game about 766 s (-16 %; the test
-skips single_03 until a second recording with a castle death is there).
+Result, 12 seeds each (`siege_castle_fall`, `M2_SIEGE_RECORDINGS`; within
+10 % or two standard errors of the game's mean):
+single_02 port 708-1127 s, mean 979 s, game mean 809 s (+21 %, inside two
+standard errors, ±317 s, of three game runs 523-1071 s);
+single_03 port 538-1047 s, mean 809 s, game mean 774 s (+4.5 %).
 Peasant deaths by 10 min: single_02 game 25 / 36 / 31 (30740 / 32960 /
 45888), port 5-16 per seed (mean 9.3); single_03 game 15 / 14, port 5-13
 (mean 8.1). The port's peasants now die too seldom (before: far too
@@ -497,13 +502,12 @@ often); fewer die, so fewer respawn (single_03 by 9 min: game 12.5
 females spawned, port 7.4).
 
 Left [I]:
-* single_03's port castle takes about twice the game's damage in minutes
-  8-10 (port 918 and 921 a minute, game 440 and 516): the ogre on
-  `ogre_way` (aggressive waypoints) hits the castle (395 per run, game
-  0 and 149) and the guards less (94, game 240 and 348).
-* The guards' attack interval: game median 1857 ms (p10 1425), port 2000
-  ms; the serpents' 2290 ms against the port's 2400, the skeletons' 2236
-  against 2600 (16180 and 12 port seeds).
+* single_02: the port's wolves strike the castle far less in minutes 8-10
+  (seed 1: 19-127 a minute, game 340-540), being on guards, taxers and
+  peasants instead; the port keeps fewer guards alive (about 0.7 against
+  the game's 1.9 on average).
+* single_03: the port's guards do not attack the sleeping ogres (game:
+  48 guard hits on one ogre, each waking it for one strike).
 
 Not verified: the polling order, the per-quant loop limit and the `Random`
 range.

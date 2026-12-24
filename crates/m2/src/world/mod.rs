@@ -1384,6 +1384,11 @@ impl World {
                     Some(TaskClass::Hero | TaskClass::HeroMonster | TaskClass::SecurityGuardMonster)
                 ) || self.ents[&id].def.has_class("guard");
                 let busy = self.ents[&id].unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.fight.is_some() || t.kind == m2_game::behaviour::ids::TaskKind::AttackEntity);
+                // A sleeper does not look around: it wakes only when hit
+                // (HeroMonster React 0x4e56b0 from notify 0x47). single_03's
+                // ogres sleep next to the castle among guards and wake only
+                // on their hits (record_ogre.js, town-single_03-39156) [R].
+                let sleeping = self.ents[&id].unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::Sleep);
                 // Event 0x6ad121 (mana lowered) for the mana reflex.
                 let mana_ev = self.ents.get_mut(&id).is_some_and(|e| std::mem::take(&mut e.fighter.mana_dropped));
                 let mut rng = self.rng;
@@ -1420,7 +1425,7 @@ impl World {
                         }
                     }
                     if sense && !entered {
-                        if let (true, false, Some(e), false) = (fights, busy, enemy, b.current_strategy == m2_game::behaviour::ids::Strategy::Golem) {
+                        if let (true, false, Some(e), false) = (fights, busy || sleeping, enemy, b.current_strategy == m2_game::behaviour::ids::Strategy::Golem) {
                             // An enemy in sight starts a fight [I]. In the game
                             // notify 0x4a has one sender, Death's hit handler
                             // 0x43a420 (it tells an OrderFlag's protectors),
