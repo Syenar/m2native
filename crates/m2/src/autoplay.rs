@@ -1234,6 +1234,7 @@ pub fn run(vfs: Arc<Vfs>, dir: &str, o: &Opts, report: &std::cell::RefCell<Repor
     report.borrow_mut().assist = o.assist;
     report.borrow_mut().desync = o.desync.then(|| "ok".into());
     let mut bot = Bot::new();
+    let mut kbot = crate::kingdom_bot::KingdomBot::from_env();
     let end_ms = o.minutes as i64 * 60_000;
     let save_at_ms = end_ms / 2;
     let mut save_twin: Option<(World, u64)> = None;
@@ -1270,7 +1271,12 @@ pub fn run(vfs: Arc<Vfs>, dir: &str, o: &Opts, report: &std::cell::RefCell<Repor
             }
             report.borrow_mut().log.extend(log);
         }
-        let cmds = if tick % THINK_TICKS == 0 { bot.think(&mut a) } else { Vec::new() };
+        let cmds = match kbot.as_mut() {
+            // The game's own Kingdom Bot instead of the port's (M2_KINGDOM_AI).
+            Some(kb) => kb.quant(&mut a),
+            None if tick % THINK_TICKS == 0 => bot.think(&mut a),
+            None => Vec::new(),
+        };
         for c in &cmds {
             let c = Command::decode(&c.encode()).expect("command round trip");
             *report.borrow_mut().commands.entry(label(&c).into()).or_default() += 1;

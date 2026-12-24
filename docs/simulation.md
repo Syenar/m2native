@@ -513,7 +513,7 @@ then uid.Quant()
 
 ### 2.6 Curve builder, trajectories, controller (scene.dll) [O]
 
-Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, arcs, flags and stop distances match 283 recorded curves (930 segments) bit for bit (`tests/oracle_curve.rs`). Rotor radii are computed unrounded and stored as f32; the centre uses the unrounded radius. The passability check is implemented against caller-supplied blocked tests and not yet checked against the game.
+Implemented in `crates/m2-sim/src/curve.rs`; rotors (built and cleaned), lines, arcs, flags and stop distances match 283 recorded curves (930 segments) bit for bit (`tests/oracle_curve.rs`). Rotor radii are computed unrounded and stored as f32; the centre uses the unrounded radius. The passability check (0x10106030) runs on every walk's curve: each arc with a radius and each connecting line is costed by `xPather::PassageCost` over the trajectory from 0 to 1 (`m2_sim::cost::passage`, one synced draw per sample) with the terrain grid and the walker's tables, and the areas the steps meet (`xSpatial::eArea::Intersect` of the step's segment, 0x100eec10; `Nav::meets_area`). [I: the areas are the obstacle outlines before inflation, rounded corners left out, and units' areas are not kept; the walker's profile is the network's.] Not yet checked against the game.
 
 **Rotors** (`eCurveBuilder`):
 - Radius: `r = level < 0 ? 0 : rMin + level*0.2*(R - rMin)`. Interior rotors start at level 5. End rotors start at level 5 only with a direction (FootMover sets only the start direction).

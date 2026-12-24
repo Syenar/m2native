@@ -1,0 +1,408 @@
+//! The Kingdom Bot (`Game::KingdomAI`, quant 0x674a00) driving a port
+//! world through the player's commands: the game's console-only bot
+//! (`m2KingdomAI 1`), which never runs in shipped play. Its decisions and
+//! draws are m2-game's `buildings::guards::kingdom_ai` (the non-synced
+//! `xRnd::std` generator [O]); this file binds them to the world. The bot
+//! lives outside the world, as the game keeps it outside the saved state
+//! [I: the scene extender is not saved], so it changes no saved layout.
+//!
+//! Used by the headless autoplay when `M2_KINGDOM_AI` is set (its value,
+//! if a number, is `m2KingdomAIDelay`; default 2 s), to rehearse a real
+//! game run driven with `m2KingdomAI 1` (tools/oracle exec.js).
+
+use m2_game::buildings::guards::kingdom_ai::{self as kai, BuildItemKind, KingdomAi, KingdomAiSettings, KingdomAiWorld, OwnBuildingCounts, PartyStep};
+use m2_game::buildings::guards::EntityId;
+use m2_game::economy::trading::{CommodityKind, CommodityType};
+use m2_game::magic::Target;
+use m2_sim::loco::V2;
+use m2_sim::num::Lcg;
+
+use crate::world::build::Offer;
+use crate::world::{Command, Id, Kind, World};
+
+/// The bot and its generator (`xRnd::std`, own state).
+pub struct KingdomBot {
+    ai: KingdomAi,
+    rng: Lcg,
+    settings: KingdomAiSettings,
+    /// The placer callback's last fill (KingdomAI +0x18, filled by
+    /// 0x4a0af0 on the normal branch only): the building it places.
+    placer: Option<String>,
+    /// `kaifix` (tools/oracle exec.js): the special branch fills the
+    /// placer with its own pick first.
+    pub fixed_placer: bool,
+}
+
+impl KingdomBot {
+    pub fn new(delay: f32, seed: u32) -> Self {
+        KingdomBot { ai: KingdomAi::new(), rng: Lcg::new(seed), settings: KingdomAiSettings { enabled: true, delay, camera_move: false }, placer: None, fixed_placer: false }
+    }
+
+    /// From `M2_KINGDOM_AI`, when set.
+    pub fn from_env() -> Option<Self> {
+        let v = std::env::var("M2_KINGDOM_AI").ok()?;
+        let delay = v.trim().parse::<f32>().ok().filter(|d| *d > 0.0).unwrap_or(kai::KINGDOM_AI_DELAY_DEFAULT);
+        let mut b = KingdomBot::new(delay, 1);
+        b.fixed_placer = std::env::var("M2_KINGDOM_AI_PLACER").is_ok_and(|v| v == "fixed");
+        Some(b)
+    }
+
+    /// One scene quant: the commands the bot's action gave (at most one
+    /// decision per call).
+    pub fn quant(&mut self, w: &mut World) -> Vec<Command> {
+        let now = w.now();
+        // Message boxes and cut-scenes are closed as record_quests.js
+        // (CLOSE_BOXES) closes them in a real run.
+        let mut out = Vec::new();
+        if w.mission.messages_open() > 0 || !w.script.boxes.is_empty() {
+            out.push(Command::CloseMessage);
+        }
+        if w.script.cinematic.as_ref().is_some_and(|c| !c.skipping) {
+            out.push(Command::SkipCinematic);
+        }
+        let mut a = Bind { w, out, placer: &mut self.placer, fixed: self.fixed_placer };
+        self.ai.quant(now, &self.settings, &mut self.rng, &mut a);
+        a.out
+    }
+}
+
+struct Bind<'a> {
+    w: &'a mut World,
+    out: Vec<Command>,
+    placer: &'a mut Option<String>,
+    fixed: bool,
+}
+
+fn tagged(w: &World, id: Id, tag: &str) -> bool {
+    w.ents.get(&id).is_some_and(|e| e.has_class(tag) || e.def.name.to_ascii_lowercase().contains(tag))
+}
+
+impl Bind<'_> {
+    fn k(&self) -> Option<usize> {
+        self.w.player
+    }
+
+    fn counts(&self, k: usize) -> OwnBuildingCounts {
+        let mut c = OwnBuildingCounts::default();
+        for e in self.w.ents.values().filter(|e| e.alive && e.kind == Kind::Building && e.kingdom == Some(k)) {
+            let id = e.id;
+            c.markets += tagged(self.w, id, "market") as u32;
+            c.taverns += tagged(self.w, id, "tavern") as u32;
+            c.smithies += (tagged(self.w, id, "smithy") || tagged(self.w, id, "blacksmith")) as u32;
+            c.guilds += tagged(self.w, id, "guild") as u32;
+            c.towers += (tagged(self.w, id, "tower_guard") || tagged(self.w, id, "tower_magic")) as u32;
+        }
+        c
+    }
+
+    /// A free site for `raw` the kingdom sees (0x672a50 searches the map
+    /// zones whose id ends in `@<kind>` [O]; free and visible are [I]).
+    fn site_for(&self, k: usize, raw: &str) -> Option<V2> {
+        let raw = raw.to_ascii_lowercase();
+        self.w.sites().into_iter().find_map(|(n, z)| {
+            let kind = n.rsplit('@').next().unwrap_or("").to_ascii_lowercase();
+            let fits = raw == kind || raw.starts_with(&kind);
+            let seen = !self.w.fog.as_ref().is_some_and(|f| f.fogged(k, z.center.x, z.center.y));
+            let taken = self.w.ents.values().any(|e| e.kind == Kind::Building && e.alive && (e.pos.x - z.center.x).powi(2) + (e.pos.y - z.center.y).powi(2) <= z.radius * z.radius);
+            (fits && seen && !taken).then_some(z.center)
+        })
+    }
+
+    fn rand_point(&self, rng: &mut Lcg) -> V2 {
+        let c = self.w.clip_world;
+        let p = kai::random_map_position(c, rng);
+        V2::new(p[0], p[1])
+    }
+}
+
+impl KingdomAiWorld for Bind<'_> {
+    type Building = Id;
+
+    fn game_mode(&self) -> bool {
+        true
+    }
+
+    fn multiplayer_without_service(&self) -> bool {
+        false
+    }
+
+    fn bind_local_kingdom(&mut self) -> bool {
+        self.k().is_some()
+    }
+
+    /// The scene building list in order; the port's id order stands in
+    /// for it [I].
+    fn own_buildings(&self) -> Vec<Id> {
+        let Some(k) = self.k() else { return Vec::new() };
+        self.w.ents.values().filter(|e| e.alive && e.kind == Kind::Building && e.kingdom == Some(k)).map(|e| e.id).collect()
+    }
+
+    fn place_building(&mut self, b: Id, rng: &mut Lcg) -> bool {
+        let Some(k) = self.k() else { return false };
+        let Some(castle) = self.w.ents.get(&b).filter(|e| e.has_class("castle")).map(|e| (e.id, e.pos)) else { return false };
+        let Some(shop) = self.w.shops.by_entity(&self.w.ents[&b].def.name) else { return false };
+        let raws: Vec<String> = shop
+            .list(CommodityType::Buildings)
+            .iter()
+            .filter_map(|c| match &c.kind {
+                CommodityKind::Building { entity, .. } => Some(entity.clone()),
+                _ => None,
+            })
+            .collect();
+        let item = |r: &str| {
+            let r = r.to_ascii_lowercase();
+            BuildItemKind {
+                // The EntityClasses bit of 0x4c9270: temples and trade
+                // posts, the buildings of the `@` sites [I].
+                needs_special_place: r.starts_with("temple") || r.starts_with("tradepost"),
+                market: r.contains("market"),
+                tavern: r.contains("tavern"),
+                smithy: r.contains("smithy") || r.contains("blacksmith"),
+                guild: r.starts_with("guild"),
+                tower: r.contains("tower_guard") || r.contains("tower_magic"),
+            }
+        };
+        let items: Vec<BuildItemKind> = raws.iter().map(|r| item(r)).collect();
+        let counts = self.counts(k);
+        let Some(i) = kai::pick_build_item(&items, &counts, rng, |i| self.site_for(k, &raws[i]).is_some()) else { return false };
+        let raw = raws[i].clone();
+        // The build check 0x603330 == 2: the castle offers it now.
+        if self.w.build_offer(castle.0, &raw).offer != Offer::Active {
+            return false;
+        }
+        if items[i].needs_special_place {
+            // 0x673e00's special branch: 0x672a50 finds the site, then the
+            // placer callback (vt 0x88bc44 slot 1, 0x4a0b30) runs WITHOUT
+            // the 0x4a0af0 fill [O]. Its fields are the last normal pick's:
+            // that building (+0x10), its cost (+0xc) and kingdom; before
+            // any normal pick its descriptor (+8) is null and the callback
+            // reads through it [O] (the game's fault handling there [I]).
+            // It returns 1 either way.
+            let Some(p) = self.site_for(k, &raw) else { return true };
+            if self.fixed {
+                *self.placer = Some(raw.clone());
+            }
+            let Some(placed) = self.placer.clone() else { return true };
+            if self.w.build_offer(castle.0, &placed).offer != Offer::Active {
+                return true;
+            }
+            let (fx, fy) = unit(castle.1.x - p.x, castle.1.y - p.y);
+            self.out.push(Command::Build { seller: castle.0, raw: placed, x: p.x, y: p.y, fx, fy });
+            return true;
+        }
+        *self.placer = Some(raw.clone());
+        // The place finder 0x6852a0 from the castle (radius 5 [O]); its
+        // search order is not the port's rings [I].
+        for ring in [kai::BUILD_SEARCH_RADIUS + 19.0, 32.0, 40.0, 48.0, 58.0, 70.0] {
+            for a in 0..16 {
+                let ang = a as f32 * std::f32::consts::TAU / 16.0;
+                let p = V2::new(castle.1.x + ring * ang.cos(), castle.1.y + ring * ang.sin());
+                if self.w.can_place(&raw, p) {
+                    self.out.push(Command::Build { seller: castle.0, raw, x: p.x, y: p.y, fx: -ang.cos(), fy: -ang.sin() });
+                    return true;
+                }
+            }
+        }
+        true
+    }
+
+    fn research(&mut self, b: Id, rng: &mut Lcg) -> bool {
+        let Some(shop) = self.w.ents.get(&b).and_then(|e| self.w.shops.by_entity(&e.def.name)) else { return false };
+        let list: Vec<String> = shop.list(CommodityType::Inventions).iter().map(|c| c.name.clone()).collect();
+        let Some(i) = kai::pick_index(list.len(), rng) else { return false };
+        if self.w.invent_offer(b, &list[i]).offer != Offer::Active {
+            return false;
+        }
+        self.out.push(Command::Invent { building: b, invention: list[i].clone() });
+        true
+    }
+
+    /// 0x672de0 is not bound: the port's graveyards are not walked here [I].
+    fn resurrect(&mut self) -> bool {
+        false
+    }
+
+    fn recruit(&mut self, b: Id, rng: &mut Lcg) -> bool {
+        let Some(shop) = self.w.ents.get(&b).and_then(|e| self.w.shops.by_entity(&e.def.name)) else { return false };
+        let list: Vec<String> = shop
+            .list(CommodityType::Units)
+            .iter()
+            .filter_map(|c| match &c.kind {
+                CommodityKind::Unit { .. } => Some(c.name.clone()),
+                _ => None,
+            })
+            .collect();
+        let Some(i) = kai::pick_index(list.len(), rng) else { return false };
+        if self.w.hire_offer(b, &list[i]).offer != Offer::Active {
+            return false;
+        }
+        self.out.push(Command::Hire { guild: b, raw: list[i].clone() });
+        true
+    }
+
+    fn upgrade(&mut self, b: Id) -> bool {
+        if self.w.upgrade_offer(b).offer != Offer::Active {
+            return false;
+        }
+        self.out.push(Command::Upgrade { building: b });
+        true
+    }
+
+    fn flag(&mut self, rng: &mut Lcg) -> bool {
+        let Some(k) = self.k() else { return false };
+        let gold = self.w.treasury(Some(k));
+        let Some(kind) = kai::pick_flag(gold, rng) else { return false };
+        // The kingdom's reward slot is not kept by the port: start at the
+        // bot's floor of 100 [I].
+        let reward = kai::flag_reward_update(0.0, gold).unwrap_or(100.0);
+        // The per-kingdom entity registry in tree order; id order here [I].
+        let ents: Vec<Id> = self.w.ents.values().filter(|e| e.alive).map(|e| e.id).collect();
+        let target = match kind {
+            kai::FlagKind::Attack => kai::attack_flag_target(&ents, |e| if crate::world::ai::at_war(self.w, Some(k), self.w.ents[&e].kingdom) { 1 } else { 0 }, |e| !self.w.fog.as_ref().is_some_and(|f| f.fogged(k, self.w.ents[&e].pos.x, self.w.ents[&e].pos.y))),
+            kai::FlagKind::Defence => kai::defence_flag_target(&ents, |e| if self.w.ents[&e].kingdom == Some(k) { 3 } else { 0 }),
+            kai::FlagKind::Explore => None,
+        };
+        if kind != kai::FlagKind::Explore && target.is_none() {
+            return false;
+        }
+        let p = self.rand_point(rng);
+        let at = target.and_then(|t| self.w.ents.get(&t)).map_or(p, |e| e.pos);
+        self.out.push(Command::Flag { kind: kind.type_id() as u8, x: at.x, y: at.y, target, reward });
+        true
+    }
+
+    fn cast_spell(&mut self, rng: &mut Lcg) -> bool {
+        let Some(k) = self.k() else { return false };
+        let spells: Vec<(String, Target, f32)> = self.w.spells.spells.iter().filter(|s| self.w.spell_known(k, s)).map(|s| (s.name.clone(), s.target, s.area)).collect();
+        let Some(i) = kai::pick_index(spells.len(), rng) else { return false };
+        let (name, target, area) = spells[i].clone();
+        let (at, t) = if area > 0.0 {
+            (self.rand_point(rng), None)
+        } else {
+            let want_enemy = matches!(target, Target::Enemy);
+            let s = &self.w.spells.spells.iter().find(|s| s.name == name).cloned();
+            let Some(s) = s else { return false };
+            let Some(e) = self.w.ents.values().filter(|e| e.alive && e.is_unit()).find(|e| self.w.spell_target_ok(k, s, e.id) && (want_enemy != (e.kingdom == Some(k)))) else { return false };
+            (e.pos, Some(e.id))
+        };
+        self.out.push(Command::Cast { kingdom: k as u8, spell: name, x: at.x, y: at.y, target: t });
+        true
+    }
+
+    fn party_start(&mut self, b: Id) -> Option<EntityId> {
+        if !tagged(self.w, b, "tavern") {
+            return None;
+        }
+        self.out.push(Command::GatherParty { tavern: b });
+        Some(b as EntityId)
+    }
+
+    /// 0x673550 is not bound beyond sending the party off [I].
+    fn party_step(&mut self, tavern: EntityId) -> PartyStep {
+        let id = tavern as Id;
+        if !self.w.ents.get(&id).is_some_and(|e| e.alive) {
+            return PartyStep::TavernGone;
+        }
+        self.out.push(Command::RandomFillParty { tavern: id });
+        self.out.push(Command::ApproveParty { tavern: id, ok: true });
+        PartyStep::Finished
+    }
+}
+
+fn unit(x: f32, y: f32) -> (f32, f32) {
+    let l = (x * x + y * y).sqrt().max(1e-3);
+    (x / l, y / l)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// 12_tradepost with 50000 gold (exec.js `m2SetPlayerGold 50000`) and
+    /// the bot every 0.5 s and the placer fixed (`kaifix`): it buys
+    /// buildings, trade posts among them, within ten game minutes.
+    #[test]
+    fn install_kingdom_bot_builds_on_12_tradepost() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut w = World::load(Arc::new(vfs), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
+        let k = w.player.unwrap();
+        let have = w.treasury(Some(k));
+        {
+            use m2_game::economy::treasure::Keeper;
+            let _ = w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 50000.0 - have);
+        }
+        let mut bot = KingdomBot::new(0.5, 1);
+        bot.fixed_placer = true;
+        let mut built = Vec::new();
+        for _ in 0..(10 * 60 * 1000 / crate::world::TICK_MS) {
+            for c in bot.quant(&mut w) {
+                if let Command::Build { raw, .. } = &c {
+                    built.push(raw.clone());
+                }
+                w.command(&c);
+            }
+            w.quant(crate::world::TICK_MS);
+        }
+        eprintln!("kingdom bot built {built:?}");
+        assert!(built.iter().any(|r| r.starts_with("tradepost")));
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// A mid-game save after the bot built for five minutes and two of its
+    /// buildings were destroyed: the networks (with the six shadows) are
+    /// stored, and after one more destroyed in both, the restored world
+    /// draws as the one that ran on.
+    #[test]
+    fn install_kingdom_bot_save_keeps_the_network_draws() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let vfs = Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
+        let k = w.player.unwrap();
+        let have = w.treasury(Some(k));
+        {
+            use m2_game::economy::treasure::Keeper;
+            let _ = w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 50000.0 - have);
+        }
+        let mut bot = KingdomBot::new(0.5, 1);
+        bot.fixed_placer = true;
+        for _ in 0..(5 * 60 * 1000 / crate::world::TICK_MS) {
+            for c in bot.quant(&mut w) {
+                w.command(&c);
+            }
+            w.quant(crate::world::TICK_MS);
+        }
+        // Two of its buildings destroyed before the save, one after.
+        let built: Vec<Id> = w.ents.values().filter(|e| e.alive && e.kind == crate::world::Kind::Building && e.spawned && e.kingdom == Some(k) && !e.has_class("castle") && !e.obstacles.is_empty()).map(|e| e.id).collect();
+        assert!(built.len() >= 3, "the bot built {}", built.len());
+        for &b in &built[..2] {
+            w.kill(b, None);
+        }
+        for _ in 0..(10 * 1000 / crate::world::TICK_MS) {
+            w.quant(crate::world::TICK_MS);
+        }
+        assert!(w.nav.edited);
+        let bytes = w.state().unwrap();
+        let t = std::time::Instant::now();
+        let mut r = World::restore(vfs.clone(), 0.0, &bytes).unwrap();
+        let shadow = postcard::to_allocvec(&w.nav.shadow).unwrap().len();
+        eprintln!("mid-game save {} bytes ({} of them the six shadow networks), restore {:.2} s", bytes.len(), shadow, t.elapsed().as_secs_f32());
+        w.kill(built[2], None);
+        r.kill(built[2], None);
+        for _ in 0..(60 * 1000 / crate::world::TICK_MS) {
+            w.quant(crate::world::TICK_MS);
+            r.quant(crate::world::TICK_MS);
+        }
+        assert_eq!(w.rng, r.rng);
+        // A block's BSP draws only from eight segments up, so the draws
+        // alone can miss a shadow that went astray: the shadows must be
+        // the same too.
+        let sh = |x: &World| postcard::to_allocvec(&x.nav.shadow).unwrap();
+        assert!(sh(&w) == sh(&r), "the shadow networks differ");
+    }
+}

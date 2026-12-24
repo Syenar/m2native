@@ -28,6 +28,7 @@
 
 mod audio;
 mod autoplay;
+mod kingdom_bot;
 mod siege;
 mod bars;
 mod bpanels;
