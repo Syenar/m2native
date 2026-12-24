@@ -283,11 +283,9 @@ pub fn react(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run, at
     // +0x200, +0x204.
     if let Run::AttackZone { center, internal, .. } = run {
         let near = w.ents.get(&a).is_some_and(|e| dist(e.pos, *center) < *internal);
-        // Open: its AttackEntity (+0x3c, ctor 0x50bc50 with static params
-        // 0x4282b0) pursues for m2PursueTask_LimitTime only [O], but with
-        // that limit the port's single_02 castle falls at 1211 s over 12
-        // seeds (game 902 s, chase 1026 s; single_03 777 / 766 s): the
-        // zone's re-pick differs, so zone fights still chase [I].
+        // Its AttackEntity (+0x3c, ctor 0x50bc50, no static params given:
+        // 0x4282b0's +5 = 0) pursues for m2PursueTask_LimitTime only, then
+        // waits `.black_out` (ai::fight) [O].
         if near && !fight.as_ref().is_some_and(|f| ai::attack_keeps(w, id, f.target, a)) {
             *fight = Some(fight_on(w, a, true));
         }

@@ -14,9 +14,11 @@ pub enum TaskParams {
     Chosen,
     /// `AttackEntityStaticParams` from 0x4282d0(a, b, reason).
     Attack {
-        /// First flag (1 for the crazy hero).
+        /// First flag, +5: an unlimited pursuit (1 for the crazy hero, the
+        /// order executor 0x4b4e40 and AttackQuest) [O: 0x4282d0, 0x50c790].
         a: bool,
-        /// Second flag (1 for the crazy hero).
+        /// Second flag, +4: the crazy attack's ally and fellow lists
+        /// (0x50ceb0) [O].
         b: bool,
         /// Third argument: the reaction reason `b` of 0x4b5b90 (1 hit/help, 3 building SOS), 0 otherwise.
         reason: u32,
