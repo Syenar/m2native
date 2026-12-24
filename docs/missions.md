@@ -598,9 +598,9 @@ single_03, game draws by site [R rng-single_03-54328]:
 | Phase | Site | Game | Port |
 |---|---|---|---|
 | level load (one quant) | scene 0x100ffb10 (pnet BSP rebuild) | 64,768 | 0 (the port builds its nav once from a separate generator) |
-| | render 0x100134f0 / 0x10014db0 | 16,871 / 205 | 0 (render side) |
+| | render 0x100134f0 / 0x10014db0 | 16,871 / 205 | 0 (render side: the sprite animation's random phase, one draw per animated sprite in `eSprite::ApplyAnimation` with bit 0x40 and in `eSprite::MakeInstance`, which draws again for a sprite with flag 0x400 [O, REA CLI decompile]; which sprites the load makes is not known statically, tools/oracle/record_loaddraws.js counts them by caller) |
 | | 0x545980 grass margin (0x545cbc) | 14,066 | 0 |
-| | scene 0x10013300 | 636 | 0 |
+| | scene 0x10013300 | 636 | 0 (the random start of a periodic timer, 0x10013410 on its first run; called from `eZones::Quant` (0.15 s), `eSkeleton::ViewVolumeUpdate` (0.4 s), `eSimulatorRigidBody::SimulateBody`, `xHelper::eTrigger::Quant`, 0x10049cc0 and 0x1006d5a0 [O, REA CLI xrefs and decompile]; the share of each needs record_loaddraws.js) |
 | | 0x71c086 effect variants, 0x65d98a | 94, 67 | 0 |
 | play, per 221 s | 0x4b63fe + 0x4b68c5 (behaviour, 2 per unit per quant) | 31,992 | 48,910 per 240 s (draw24; scales with the quant count: port 50 ms, game about 120 ms) |
 | | scene 0x100ef890 xPather::PassageCost | 5,122 | 7,547 per 221 s (`install_play_draws_single_03`; from the curve check `eCurveBuilder::CheckPassability` 0x10106030 of every walk, as FootMover 0x4bc330 calls it) |
