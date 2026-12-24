@@ -104,7 +104,7 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 | Attack pursuit limit | partial | plain attacks stop pursuing after 10 s (`m2PursueTask_LimitTime`) [O 0x507f10, 0x5080e0, 0x50c790]; open: zone orders chase without a limit [I]; the game limits them too (AttackEntityInZone's AttackEntity, ctor 0x50bc50 with static params 0x4282b0) [O], but with that limit the port's single_02 castle falls at 1211 s over 12 seeds (game 902 s, chasing 1026 s; single_03 777 s against 766 s), so the zone's re-pick after a lost pursuit still differs (playthrough.md, round 6; missions.md §8.1.1) | S |
 | Single generator for behaviour and task draws | partial | building piece draws now made; place finder 1932 = 1932 draws; missing the level-load draws (pnet BSP, grass, render), PassageCost, animation pick, fx variants (missions.md §8.2); single_03 at ~95 s: game counter 111327, port 13182 | M |
 | Emotions and emoticons (EmotionsManager, `.emotiocons` 33 defs) | done-unverified | world/emotion.rs: state +8/+0xc/+0x10, SetEmotion 0x4edb80, set and cleared by the task starts/ends, building movements and death [O]; the icon (0x58fc20, ff_atlas frames 32..38 = mood/*.dds) over `head_fx_point` when `show_emotions` is on, pulsing with the default emotions-DB entry [O]; on-screen size and offset [I]; original-save `emotion` read and written (Store 0x4ed930, quick save of run 31532 round-trips) [O][R]; [R] all 27741 SetEmotion calls on emotion units of run 31532 match the port's rule (0 mismatches; 535 more on units without the manager are no-ops) | - |
-| Jailer and sewers (rat spawns) | done-unverified / partial | jailer: world/jailer.rs, test `install_jailer_rehomes_heroes_in_the_castle` [O; I occupant order and free slots]; sewers: the spawn place finder's count (0x53cdd0: every `Sewers` extender, graveyards included, 3-D distance with the entry's own height undifferenced) [O] (world/spawn.rs); the level chain (GotoNextUpgrade 0x53d420) is not ported, its sender is unknown [U] | S |
+| Jailer and sewers (rat spawns) | done-unverified | jailer: world/jailer.rs, test `install_jailer_rehomes_heroes_in_the_castle` [O; I occupant order]; 0x449ef0's refusal while Building +0xb0 (size of the unit set at +0xa8, [I] the visitors) is non-zero at upgrade < 1 ported; sewers: the spawn place finder's count (0x53cdd0: every `Sewers` extender, graveyards included, 3-D distance with the entry's own height undifferenced) [O] (world/spawn.rs); the level chain (GotoNextUpgrade 0x53d420) has one caller, the DDA inspector 0x53d8c0 (REA xrefs: 0x53d937), so it never runs in play and is left out [O] | S |
 | Terrain regions in the path network (water, steep slopes) | partial | water is kept out of destinations; oracle_netedit recorded 37 terrain changes the world does not make | M |
 | Commodity version and mission filters (0x4cf230); temple and market items in panels | done-unverified | version and enabled-flag filter done; temple and trade-post sites work; castle-menu temples are greyed by their prerequisites, as in the game; the table 0x484ae0 reads is the micropayment content list (0x484c60 hard-codes type 3 = `guild_ice_mage`, `guild_death_knight`; type 4 = castles and packs), a building in it shows only when its shop state is 0x1013 or 0x9b7a (0x7f56a0, filled from `resource/gameData/smp/majesty2.ks`, 0x46ff00) [O]; the states come from the install's encrypted licence store (majesty2.ks; licence-key checks 0x7f6770 / 0x7f9040), which m2 does not decode: it reads the states the player's own game computed, recorded by `tools/oracle/record_hud.js` into `micropayment.txt` (`NAME STATE SHOWN`, next to m2's config or `$M2NATIVE_MICROPAYMENT`); without the file the listed buildings stay hidden, as with nothing bought [I]; this install's record: ice mage guild 0x9b7a shown, death knight guild 0xfffe hidden [R] (world/build.rs `micropayment_shown`); prerequisite visibility 0x43e660 done (a prerequisite invention whose commodity in the same shop is hidden hides the building) [O] | – |
 | Static scene after a map building is damaged, destroyed or upgraded | done-verified / done-unverified | destroyed map buildings: static draws hidden and the ruin drawn; damaged map buildings drop their static model for pieces and lose broken ones (render/game-fx.md "Damaged map buildings"), castle pieces match 14/14 [R] (record_pieces.js); an upgraded map castle swaps its model | – |
@@ -285,7 +285,7 @@ marked [R] below).
 ## Totals
 
 There are 159 rows. A row with two statuses (such as "done-verified /
-partial") counts under both (16 rows), so the statuses add up to 175.
+partial") counts under both (15 rows), so the statuses add up to 174.
 "Not applicable" rows describe something the original does not have; they
 are counted apart.
 
@@ -293,7 +293,7 @@ are counted apart.
 |---|---|
 | done-verified | 46 |
 | done-unverified | 101 |
-| partial | 18 |
+| partial | 17 |
 | missing | 4 |
 | not applicable | 6 |
 

@@ -2323,8 +2323,9 @@ Tags: [O] observed in decompile/asm (address given),
   castle Home occupants (Home ext +0x24..+0x28) from LAST to FIRST; each hero (tag "hero", 0x572060)
   for which Unit::FindHome (0x7172c0, units area) succeeds gets notify 0x56 (leave safe building).
 - [O] 0x6ad11c "guild member deleted" (Guild::UnitsList 0x4135c0 on event 0x32e7; data = dead unit's
-  owner building): occupants FIRST to LAST, no stop; each hero the building can take (0x449ef0: hire
-  list contains its type and, when Building +0xb0 is set, >= 1 free slot) gets notify 0x56, then that
+  owner building): occupants FIRST to LAST, no stop; each hero the building can take (0x449ef0: refused while
+  Building +0xb0, the size of the unit set at +0xa8, is non-zero and the upgrade level (0x543a40) is < 1;
+  else the hire list must contain its type) gets notify 0x56, then that
   building as owner (0x716fc0). [O] 0x449ef0 has no kingdom check and every castle gets the event
   ([I] a hero in one kingdom's castle could join another kingdom's guild).
 - Port (`world/jailer.rs` over `guards::jailer`): 0x6ad110 after each completed construction,
@@ -2357,7 +2358,10 @@ Tags: [O] observed in decompile/asm (address given),
   "Can't upgrade sewers: current level is maximum"; else the owner entity is deleted and
   `levels[current+1]` spawned at the same position/direction/manager, with kingdom (creating
   entitynationality, 0x65c980), copied levels, level + 1 and the terrain flag. Spawn failure: warning
-  "model not found". [U] who sends GotoNextUpgrade to sewers. [I] the new entity's own NC_Spawn may run
+  "model not found". [O] the only caller of 0x53d420 is that DDA handler (REA xrefs
+  ev_c64c30a4ad1baa705f146ad251a11304b635976e9a7569251f7c8cd5334be599: one reference, 0x53d937 in
+  0x53d8c0), the inspector's editor button (components.md: `Editor functions: GotoNextUpgrade`), so sewers
+  never change level in play; the port leaves the chain out. [I] the new entity's own NC_Spawn may run
   before the flag is copied.
 - Data [O, install test]: 9 nodes: sewers (levels "", sewers_l1), sewers_king ("", sewers_king_l1),
   sewers_l1, sewers_king_l1, sewers_collector, mks_laystall_big, mks_laystall_small (empty),

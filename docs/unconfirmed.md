@@ -92,7 +92,7 @@ Why the items are still open, by area:
 | docs/gameplay.md:2101 | Guard point (`Game::GuardPoint`, vt 0x89b4a4, size 0x38) | I | open | - Data [O, install test]: 37 nodes in 36 defs (logovo_bear has two identical nodes; [I] both load into |
 | docs/gameplay.md:2116 | Jailer (`Game::Jailer`, eExtender at +8, vt 0x89b1dc, size 0 | I | open | ([I] a hero in one kingdom's castle could join another kingdom's guild). |
 | docs/gameplay.md:2134 | Sewers (`Game::Sewers`, vt 0x896f50, size 0x4c; a Game::Guil | I | open | +0xb4 has bit 0x100 ([I] preview entities); removed in dtor; notify 9 compacts dead links of the list |
-| docs/gameplay.md:2143 | Sewers (`Game::Sewers`, vt 0x896f50, size 0x4c; a Game::Guil | I | open | "model not found". [U] who sends GotoNextUpgrade to sewers. [I] the new entity's own NC_Spawn may run |
+| docs/gameplay.md:2143 | Sewers (`Game::Sewers`, vt 0x896f50, size 0x4c; a Game::Guil | I | open | [I] the new entity's own NC_Spawn may run before the flag is copied (the sender of GotoNextUpgrade is settled: only the DDA inspector) |
 | docs/gameplay.md:2267 | Global program DB [O] | I | open | - **Lookup.** By name, through 0x6888c0. I assume the match is exact [I]. |
 | docs/gameplay.md:2523 | Order flow after the order is accepted (production.rs) | I | open | - If the queue is full, the request is deleted but the trade order is left placed. [I] That orphan order still completes. |
 | docs/gameplay.md:2578 | Guild unit lists (residents.rs) [O] | I | open | - No compaction of guild lists was found [I]. |
