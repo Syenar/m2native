@@ -210,14 +210,14 @@ marked [R] below).
 | Script `Spawn` of building defs | done-unverified | spawned as buildings keeping their spawner (08_exp_03's `null_spawner` runs) (playthrough.md) | – |
 | Campaign flow: map, open levels, completion, briefing | done-unverified | saves.md §5; menu.rs | – |
 | Campaign medals: every won level completes with gold (result 3) | done-unverified | [O] 0x62d010 / 0x5a2d00 → CompleteLevel 0x760920; the game computes no silver or bronze | – |
-| Level's starting shop | partial | the mission's `upgrades_limitations` `max_up_level` is read only by the prerequisite check 0x486aa0 (through 0x539b50, its one reader), which hides a building or hero whose prerequisite building cannot reach the level it needs (that limit, or the shop's max upgrade +0x408) [O]: ported as `World::prereq_reachable` for buildings and heroes; not ported: the commodity's own visibility, unsold prerequisites and the recursion 0x53c6d0; the port also caps the upgrade button by the limit [I]; `hasStartingShop` is never read by the game | S |
+| Level's starting shop | done-unverified | the mission's `upgrades_limitations` `max_up_level` is read by the prerequisite check 0x486aa0 and the upgrade count 0x53bb40 (through 0x53cad0; 0x539b50's two readers) [O]: `World::prereq_reachable` ports 0x486aa0 whole for buildings and heroes — prerequisites no shop sells checked against the buildings' upgrade cap (+0x210), sold ones against the commodity showing (vt+0x38 [I: as m2's building offer]), its max upgrade (+0x408) and the limit, then the recursion into the level's upgrade prerequisites (0x53c6d0 → 0x53ac50, vtable 0x88aaf0 slot 0x1c) and the early return there [O, assembly]; the upgrade button caps by the def's `max_upgrade` when set, else by the limit − 1 (0x53bb40) [O]; `hasStartingShop` is never read by the game | S |
 | Carried heroes (lords) between campaign levels, Kingmaker included | done-unverified | LORD_TRANSFER (lords.rs; LordsTransferWindow exe@0x619c90, Open 0x61c7a0, Back 0x61d5e0), `World::commit_lords`, roster in `lords/<campaign>.json` | – |
 | Briefing window (`#<level>_name` / `_desc`, Start / Back) | done-unverified | dialogs.rs; test `install_briefing_keys_exist` (52 texts) | – |
 | Campaign movies: intro (`s_videoINTRO`), map background (`s_video`), outros (CampaignCompleteInfo/Movies), win and lose movies | done-unverified | menu.rs, moviesound.rs: movies with sound (menu, campaign, outro, message-box clips, aftermath); intermissions have no movie [O] | – |
 | Expansion campaigns: content loads under `--expansion N` (exp1 9, exp2 9, exp3 11 levels) | done-unverified | every expansion mission is won with assist (playthrough.md); no end-to-end run of an expansion campaign's flow | S (verify) |
 | Monster Kingdom playable monster faction (mks_ buildings) | done-unverified | single player data loads; the MP race choice is carried but, as in the original, never applied [O] (net.md) | – |
 | Saves: m2's own saves | done-unverified | saves.md §3; STATE_VERSION 16 (end-screen statistics saved), save/load round-trip tests | – |
-| Reading original `.sav` files | partial | origsave.rs (`original_saves_load_and_play`): script threads (nested frames too), items, actions, motivators, research, upgrades, statistics, camera yaw, unit tasks and behaviour (all 20 task kinds in the saves map to port tasks; their parameters beyond the target restart [I]), recruit, invent and rest orders, autofog, music (read and written back), game speed [O, round trip R]; duplicate spawns fixed; `skeleton_base` is bone poses m2 does not draw (not applicable [O]); open: threads with no earlier template thread (randomizer, message-box waits: node numbers need the compiler's per-action counts), outer `delay_days` counters, rest progress (saves.md §7.5) | M |
+| Reading original `.sav` files | partial | origsave.rs (`original_saves_load_and_play`): script threads (nested frames too), items, actions, motivators, research, upgrades, statistics, camera yaw, unit tasks and behaviour (all 20 task kinds in the saves map to port tasks; their parameters beyond the target restart [I]), recruit, invent and rest orders, autofog, music (read and written back), game speed [O, round trip R]; duplicate spawns fixed; `skeleton_base` is bone poses m2 does not draw (not applicable [O]); threads with no template thread at their command (randomizer, message-box waits) written from the script's atom numbers (orignodes.rs, test `orignodes_match_single_01`: every frame of the saves' mission_start, 4houses and 5houses threads [S]; randomizer and 2houses box numbers predicted [I]), outer `delay_days` counters advanced by the days since the load (DaysScriptCounter 0x707570 / 0x707420 / 0x707460 [O]), rest progress advanced by the time since the load (0x442bd0 [O / I]) (saves.md §7.6); open: the predicted numbers checked against a game save, threads inside nested blocks | M |
 | Writing original `.sav` files; `sshot.dds` thumbnails | done-verified | origwrite.rs, m2-origsave sshot.rs; behaviour, orders (rest orders of heroes gone out dropped), spawner lists, autofog, speed, music, nested threads, buildings built in play (all parts) and a rendered thumbnail written; [R] the real game loaded 2 port saves, played 2 days and re-saved them | – |
 
 ## 5. Audio and video
@@ -293,8 +293,8 @@ are counted apart.
 | Status | Rows |
 |---|---|
 | done-verified | 46 |
-| done-unverified | 105 |
-| partial | 14 |
+| done-unverified | 106 |
+| partial | 13 |
 | missing | 4 |
 | not applicable | 6 |
 

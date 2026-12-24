@@ -339,6 +339,11 @@ impl Defs {
         self.index.path(&name.to_ascii_lowercase())
     }
 
+    /// A def already loaded.
+    pub fn peek(&self, name: &str) -> Option<Rc<DefData>> {
+        self.cache.get(&name.to_ascii_lowercase()).cloned().flatten()
+    }
+
     pub fn get(&mut self, vfs: &Vfs, name: &str) -> Option<Rc<DefData>> {
         let key = name.to_ascii_lowercase();
         if let Some(d) = self.cache.get(&key) {
