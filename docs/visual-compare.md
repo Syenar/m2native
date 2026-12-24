@@ -307,8 +307,12 @@ rule) with the game clock read in the grab hook (`game N ms` in grab.log).
 * Hero card portrait: not compared; `select` in exec.js failed (the
   selection control at 0x574a50 returned null).
 * Refraction layer and the buildings' visual state effects: written from
-  REA static reads and the shaders; not compared with real frames (no game
-  turn since the rule).
+  REA static reads and the shaders. Port shots on single_01 (one turn,
+  three sequential runs): the castle's two door torches burn
+  (`fx_torch_fire` on the torch pieces' bones), at the torch holders' tops;
+  no real frame shows the castle door side, so not compared. The refraction
+  of `cheese_trap_fx` showed no visible change at 1080p, and no missile was
+  in flight in the `--fxdemo` frame, so neither was checked on screen.
 * Castle repair [R]: RepairBuildingTask's quant 0x51bb70 ran on every
   second game quant (349 of 350 gaps), each adding m2Repair_Speed (45) ×
   delta: about 22.5 health a second per peasant (castle 600 → 1339 in about
