@@ -502,6 +502,13 @@ impl Hud {
         self.menu.controls.clear();
         if let (Some(g), Some(o)) = (group, self.menu.owner) {
             for (mut c, def) in self.menus.build(&g).into_iter().zip(g.controls.iter()) {
+                // A spell button's second appearance (no userdata) once its
+                // invention is made (see CheckBuildSpellAction).
+                let mut def = def.clone();
+                if def.action.as_deref() == Some("BuildSpellAction") && !spell_research(w, o, &def.userdata) {
+                    def.userdata.clear();
+                }
+                let def = &def;
                 let st = control_state(w, o, def);
                 c.props.set("visible", Value::Bool(st.offer != Offer::Hidden));
                 c.props.set("active", Value::Bool(st.offer == Offer::Active));
@@ -538,6 +545,13 @@ impl Hud {
             Some("IncreaseFlagRewardAction") => HudAction::Command(Command::RaiseFlag { flag: owner, by: c.userdata.trim().parse().unwrap_or(0.0) }),
             Some("DeleteFlagAction") => HudAction::Command(Command::DeleteFlag { flag: owner }),
             Some("InventAction") => HudAction::Command(Command::Invent { building: owner, invention: c.userdata.trim().to_owned() }),
+            Some("UpgradeUnitAction") => HudAction::Command(Command::UpgradeUnit { hero: owner, upgrade: c.userdata.trim().to_owned() }),
+            // BuildSpellAction (vt 0x8a9b50, execute 0x627e30): with the
+            // button's userdata an InventAction, without (appearance 2, once
+            // invented) ActivateBuildSpellAction; ActivateMTowerAction runs
+            // the latter.
+            Some("BuildSpellAction") if !c.userdata.trim().is_empty() => HudAction::Command(Command::Invent { building: owner, invention: c.userdata.trim().to_owned() }),
+            Some("BuildSpellAction" | "ActivateMTowerAction") => HudAction::Command(Command::TempAction { building: owner }),
             // BuildInZoneAction (0x622200 → 0x602120): the castle builds it
             // on the site, at the zone's centre [I: 0x43cd20 gives the
             // place].
@@ -1202,7 +1216,10 @@ pub fn main_group(w: &World, id: Id) -> Option<String> {
         return Some(format!("{kind}_zone_main"));
     }
     let e = w.ents.get(&id)?;
-    (e.kind == Kind::Building && e.alive && e.kingdom.is_some() && e.kingdom == w.player).then(|| format!("{}_main", e.def.name.to_ascii_lowercase()))
+    // A hero of the player's: its class menu (`hero_warrior_main`, the
+    // class upgrades) [I: the group name is the def's, as for buildings].
+    let mine = e.alive && e.kingdom.is_some() && e.kingdom == w.player;
+    (mine && (e.kind == Kind::Building || e.has_class("hero"))).then(|| format!("{}_main", e.def.name.to_ascii_lowercase()))
 }
 
 /// A control's state from its `stateAction` (the Check*Action classes,
@@ -1219,6 +1236,14 @@ pub fn control_state(w: &World, owner: Id, c: &ControlDef) -> OfferState {
         Some("CheckRecruitAction") => w.hire_offer(owner, &c.userdata),
         Some("CheckInventionAction") => w.invent_offer(owner, c.userdata.trim()),
         Some("CheckBuildInZoneAction") => w.site_offer(owner, c.userdata.trim()),
+        Some("CheckUpgradeUnitAction") => w.unit_upgrade_offer(owner, c.userdata.trim()),
+        // CheckBuildSpellAction (vt 0x8a9b24, execute 0x627c70): with
+        // userdata it is CheckInventionAction (0x62a130 at 0xacf894), without
+        // CheckActivateBuildSpellAction (0x6296d0 at 0xacf860). The button's
+        // second appearance (no userdata) shows once the invention is made
+        // [I: the appearance switch was not traced].
+        Some("CheckBuildSpellAction") if !c.userdata.trim().is_empty() => w.invent_offer(owner, c.userdata.trim()),
+        Some("CheckBuildSpellAction" | "CheckActivateMTowerAction") => w.temp_action_offer(owner),
         Some("CheckGatherPartyAction") => {
             // 0x4f6800 → 0x4f64e0: the tavern can start a casting (the
             // party window, `bpanels`, then takes over); while it casts the
@@ -1244,6 +1269,13 @@ pub fn control_state(w: &World, owner: Id, c: &ControlDef) -> OfferState {
         }
         Some(_) => OfferState { offer: Offer::Inactive, cost: None },
     }
+}
+
+/// A BuildSpellAction button still researching its spell: it has
+/// userdata and the owner's kingdom has not invented it.
+fn spell_research(w: &World, owner: Id, userdata: &str) -> bool {
+    let u = userdata.trim();
+    !u.is_empty() && !w.ents.get(&owner).and_then(|e| e.kingdom).is_some_and(|k| w.invented(k, u))
 }
 
 /// The flag type a `CreateFlagAction` button makes, by its name.
@@ -1551,5 +1583,83 @@ mod site_tests {
         let tp = w.sites().into_iter().position(|(n, _)| n.ends_with("@tradepost")).unwrap() as Id + crate::world::build::ZONE_ID_BASE;
         hud.update(&w, Some(tp));
         assert_eq!(hud.menu.group, "tradepost_zone_main");
+    }
+}
+
+#[cfg(test)]
+mod unit_upgrade_tests {
+    use super::*;
+    use m2_game::economy::treasure::Keeper;
+
+    /// A warrior of the player's shows `hero_warrior_main`; with a
+    /// blademaster guild and the gold, UpgradeUnitAction swaps the warrior
+    /// for a blademaster after the 0.5 s delay.
+    #[test]
+    fn install_warrior_to_blademaster() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let castle = w.player_castle().unwrap();
+        let c = w.ents[&castle].pos;
+        let hero = w.spawn_unit_at("hero_warrior", m2_sim::loco::V2::new(c.x + 12.0, c.y), Some(k), None).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+        hud.update(&w, Some(hero));
+        assert_eq!(hud.menu.group, "hero_warrior_main");
+        let bm = hud.menu.controls.iter().find(|c| c.userdata == "warrior_to_blademaster").unwrap().clone();
+        assert_eq!(control_state(&w, hero, &bm).offer, Offer::Inactive, "no blademaster guild yet");
+        w.spawn_building_at("guild_blademaster", m2_sim::loco::V2::new(c.x - 20.0, c.y), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 5000.0).unwrap();
+        let st = control_state(&w, hero, &bm);
+        assert_eq!(st.offer, Offer::Active);
+        let cost = st.cost.unwrap();
+        assert!(cost > 0.0);
+        let gold = w.treasury(Some(k));
+        w.command(&Command::UpgradeUnit { hero, upgrade: "warrior_to_blademaster".into() });
+        assert_eq!(w.treasury(Some(k)), gold - cost);
+        for _ in 0..30 {
+            w.quant(crate::world::TICK_MS);
+        }
+        assert!(!w.ents.contains_key(&hero));
+        assert!(w.ents.values().any(|e| e.alive && e.kingdom == Some(k) && e.def.name == "hero_blademaster"));
+    }
+
+    /// The warrior guild's call-to-arms button researches the spell
+    /// first, then (second appearance) buys the temporary action; the
+    /// magic tower's button buys its own; neither can be bought again
+    /// while its timer runs.
+    #[test]
+    fn install_spell_and_tower_actions() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let c = w.ents[&w.player_castle().unwrap()].pos;
+        w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 5000.0).unwrap();
+        let guild = w.spawn_building_at("guild_warrior", m2_sim::loco::V2::new(c.x - 20.0, c.y), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+        hud.update(&w, Some(guild));
+        let spell = |hud: &Hud| hud.menu.controls.iter().position(|c| c.action.as_deref() == Some("BuildSpellAction")).unwrap();
+        assert_eq!(hud.menu.controls[spell(&hud)].userdata, "magic_call_to_arms");
+        w.inventions.entry(k).or_default().insert("magic_call_to_arms".into());
+        hud.menu.owner = None;
+        hud.update(&w, Some(guild));
+        let i = spell(&hud);
+        assert_eq!(hud.menu.controls[i].userdata, "");
+        let st = control_state(&w, guild, &hud.menu.controls[i]);
+        assert_eq!((st.offer, st.cost), (Offer::Active, Some(250.0)));
+        w.command(&Command::TempAction { building: guild });
+        assert_eq!(control_state(&w, guild, &hud.menu.controls[i]).offer, Offer::Inactive, "running");
+        let tower = w.spawn_building_at("tower_magic", m2_sim::loco::V2::new(c.x + 20.0, c.y), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        assert_eq!(w.temp_action_offer(tower).cost, Some(200.0));
+        // Work time 30 s: then the guild's action may be bought again.
+        for _ in 0..(31_000 / crate::world::TICK_MS) {
+            w.quant(crate::world::TICK_MS);
+        }
+        assert_eq!(w.temp_action_offer(guild).offer, Offer::Active);
     }
 }

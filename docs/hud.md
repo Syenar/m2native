@@ -273,6 +273,40 @@ the lords' descriptions page.
 * `<green>+50</green>` (0x5d7c30): a tag named after a skin colour pushes
   that colour [I: the game's tag parser 0x7da1a0 reads font/block only].
 
+## Hero, spell and tower buttons (`world/unitup.rs`)
+
+* Hero menus: a hero of the player's shows `<def>_main`
+  (`hero_warrior_main`...) [I: named as for buildings]. CheckUpgradeUnitAction
+  (vt 0x8a990c, execute 0x621810) [O]: visible when any shop has a
+  `unit_upgrade` commodity whose `Base entity` is the hero's def (0x4494b0);
+  active when a ready building of the hero's kingdom sells the button's
+  commodity (0x449990), the hero is alive and outside, and the treasury holds
+  the price: the target's recruit cost scaled by level (0x4cd430).
+  UpgradeUnitAction (command 61; UpgradeUnitActionUserAction 0x636c40) pays,
+  then after `m2UnitUpgradeDelay` (0.5 s) the hero is swapped for the target
+  def with its name, level, tags, lord id and 600 gold (0x564720) [O].
+* CheckBuildSpellAction (vt 0x8a9b24, execute 0x627c70) is
+  CheckInventionAction while the button has userdata (the warrior guild's
+  `magic_call_to_arms`) and CheckActivateBuildSpellAction (vt 0x8a9824,
+  0x621160) without; the button's second appearance has none and shows once
+  the spell is invented [I]. CheckActivateMTowerAction (0x626040) runs the
+  latter. BuildSpellAction (0x627e30) / ActivateMTowerAction buy the
+  building's first `temporary_action` (command 62): paid, then the holder's
+  `Work time` timer blocks a new purchase [O]. The ActionManager actions
+  they name are not in the shipped unit_actions.xml, so nothing else
+  happens [I]; the FX is not spawned.
+* Commodities of an expansion version above the mounted edition, or sold
+  by such a shop, are not offered (0x40afa0 through 0x58c8b0, 0x4cf230) [O].
+* Leaving a single-player game (Exit to menu / Windows) asks first:
+  `#uiIngameExitConfirmHead`, buttons Save / Don't save / Don't exit
+  (0x634a80 → 0x630930, SaveReminderDialog 0x6305d0 / 0x630650) [O]; Save
+  opens SAVE_GAME [I: whether the game then leaves was not traced].
+* The building selection marker is sized by the model's `selection_area`
+  zone, else its `build_area` (0x476800: 2 × extent over the marker mesh's
+  size, at the zone centre) [O].
+* `menu_extraz.xml` is a leftover: no string of the exe names it (REA
+  search_strings "extraz": none), so the game never opens it [O].
+
 ## Minimap (MinimapPanel, `hud.rs`)
 
 Draw 0x5e1db0 [O]: `minimap.dds` over `PANEL_minimap`, then, with the fog

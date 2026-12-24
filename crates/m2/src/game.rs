@@ -388,7 +388,9 @@ impl Game {
 
     /// Write this game as a save of the original game into `dir` (a new,
     /// empty folder; docs/saves.md §7.8). Returns what could not be written.
-    pub fn save_orig(&self, dir: &std::path::Path, name: &str, method: i64) -> Result<Vec<String>> {
+    /// A rendered frame (RGBA rows) becomes the thumbnail, as the game grabs
+    /// its screen (0x613740); without one the minimap picture is used.
+    pub fn save_orig(&self, dir: &std::path::Path, name: &str, method: i64, frame: Option<(usize, usize, &[u8])>) -> Result<Vec<String>> {
         let key = orig_key(&self.vfs)?;
         let tpl = match &self.orig_template {
             Some(t) => t.clone(),
@@ -400,7 +402,10 @@ impl Game {
             systime: crate::saves::now(),
             camera: Some([self.cam.cam.target.x, self.cam.cam.target.y, self.cam.cam.distance, self.cam.cam.yaw]),
             stats: &self.world.stats.kingdoms,
-            sshot: crate::world::origwrite::sshot_of(&self.world),
+            sshot: match frame {
+                Some((w, h, px)) => crate::world::origwrite::sshot_of_frame(w, h, px),
+                None => crate::world::origwrite::sshot_of(&self.world),
+            },
         };
         let w = self.world.to_original(&tpl, &x);
         m2_origsave::write_save(dir, &key, &w.files)?;

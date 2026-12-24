@@ -350,7 +350,7 @@ fn main() -> Result<()> {
     let after = |k: &str| argv.iter().position(|a| a == k).and_then(|i| argv.get(i + 1)).cloned();
     if let (true, Some(out)) = (o.headless, after("--orig-save")) {
         let load = after("--orig-load").map(PathBuf::from);
-        return world::origwrite::headless(vfs, o.map.as_deref(), load.as_deref(), o.ticks, o.seed, std::path::Path::new(&out));
+        return world::origwrite::headless(vfs, o.map.as_deref(), load.as_deref(), o.ticks, o.seed, std::path::Path::new(&out), o.build.as_deref());
     }
     if let (true, Some(m)) = (o.headless, &o.ap.siege) {
         let dir = game::map_dir(&vfs, m)?;
@@ -613,9 +613,20 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
     let view = tex.create_view(&Default::default());
     let mut painter = UiPainter::new(device.clone(), queue.clone());
     painter.size = (w, h);
-    if let (Some(map), None, false) = (&o.map, &o.mp, o.menu.eq_ignore_ascii_case("LOADING_SCR")) {
+    // `--orig-save DIR` (and `--orig-load DIR`): the shot's game is also
+    // written as an original save, the shot as its thumbnail.
+    let argv: Vec<String> = std::env::args().collect();
+    let after = |k: &str| argv.iter().position(|a| a == k).and_then(|i| argv.get(i + 1)).cloned();
+    let orig_load = after("--orig-load");
+    let mut orig_game: Option<Game> = None;
+    let mut scene_px: Option<Vec<u8>> = None;
+    let map_or_load = o.map.clone().or_else(|| orig_load.as_ref().map(|_| String::new()));
+    if let (Some(map), None, false) = (&map_or_load, &o.mp, o.menu.eq_ignore_ascii_case("LOADING_SCR")) {
         let t0 = std::time::Instant::now();
-        let mut game = Game::load(vfs.clone(), &gui, map, o.seed, (w, h))?;
+        let mut game = match &orig_load {
+            Some(d) => Game::load_orig(vfs.clone(), &gui, std::path::Path::new(d), o.seed, (w, h))?,
+            None => Game::load(vfs.clone(), &gui, map, o.seed, (w, h))?,
+        };
         println!("loaded {} in {:.1} s", game.scene.title, t0.elapsed().as_secs_f32());
         let settings = options::Settings::load(&vfs, &SaveStore::default_profile().profile);
         apply_texture_quality(&vfs, &settings);
@@ -875,6 +886,11 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
         }
         game.upload(&mut r);
         r.render(&view, fmt, w, h, &game.view(w, h));
+        // The thumbnail of an original save is the scene without the
+        // interface.
+        if after("--orig-save").is_some() {
+            scene_px = Some(readback(&device, &queue, &tex, w, h)?);
+        }
         if let Some((img, _)) = &game.hud.minimap {
             painter.update_image("minimap", img);
         }
@@ -908,6 +924,7 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             game.world.treasury(game.world.player),
             game.world.hash()
         );
+        orig_game = Some(game);
     } else if o.menu.eq_ignore_ascii_case("LAUNCHER") {
         // `--menu LAUNCHER [--cursor X,Y]`: the edition chooser.
         let game = o.game.clone().or_else(default_install).context("install")?;
@@ -961,6 +978,14 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
     }
     let px = readback(&device, &queue, &tex, w, h)?;
     gpu::save_png(out, w, h, &px)?;
+    if let (Some(g), Some(dir)) = (&orig_game, after("--orig-save")) {
+        let frame = scene_px.as_deref().unwrap_or(&px);
+        let notes = g.save_orig(std::path::Path::new(&dir), "m2native", 2, Some((w as usize, h as usize, frame)))?;
+        for n in notes {
+            println!("  orig save: {n}");
+        }
+        println!("wrote original save {dir}");
+    }
     for m in gui.missing.iter().take(8) {
         println!("  missing {m}");
     }
@@ -1338,8 +1363,16 @@ impl App {
                     self.relaunch(l);
                 }
             }
-            Act::MainMenu => self.leave_mission(),
-            Act::Exit => self.exit(),
+            Act::MainMenu | Act::Exit => {
+                let exit = act == Act::Exit;
+                if let Screen::Game(g, _) = &mut self.screen {
+                    if let Some(d) = g.overlay.as_mut() {
+                        d.ask_leave(&self.gui, &self.vfs, exit);
+                    }
+                }
+            }
+            Act::Leave(false) => self.leave_mission(),
+            Act::Leave(true) => self.exit(),
             Act::Options(o) => self.options_act(o),
             Act::Open(name) => {
                 if let Screen::Game(g, _) = &mut self.screen {
