@@ -342,9 +342,9 @@ reads them as bits only.
 | threads inside nested `if`/loop frames (`[0, 2, 93, 91, …]`): within one action list the number of eval frames plus leading `{data error}` entries stays the same, a later command's frame chain is a prefix of an earlier one's, the deepest frame reads `N 0 1 0 state` (`delay`: seconds waited as a float, `delay_days`: days counted, box: −1) | `Mission::resume` at that command; a `delay` resumes with `d − state` seconds left | [S: mission_start at its 1st, 3rd, 4th suspending commands (21+2, 16+7, 11+12 frames + errors), 5 of 5 threads of a later game save] |
 | `spawner_extender {sp_executor / sp_global_executor NAME CLASS {spawned_entities {smart_cont {entity_id X}…}} {first_execute b}}` (Store 0x688d40; Lair store 0x68b7a0 list and `first_execute`, City store 0x68fac0 list only; timers not saved) | `SpawnerExtender` rebuilt by name, the lists filled, so homes are not filled again after a load | [R `ev_c164ffd7…986b`; S: after 600 ticks from the day-10 save only script bears and AI-hired hunters are new] |
 | `behaviour` (Load 0x4b4550 / Store 0x4b5c20): `is_start` +0x30, `is_force` +0x31, `is_attack_mode` +0x33, `is_safety_mode` +0x34, `is_lock_safety_mode` +0x35, `use_speed_elixir` +0x36, `safety_timer` +0x40 / `updatetimer` +0x44 as seconds from now (0 none), `current_task` +0x1c (name from vt+0x14), `new_strategy` +0x60, `current_strategy` +0x64, `fighter` +0x68, `attack_target` +0x38 | unit flags, timers, strategies, target; the task resumed with its target (`target`/`buildingid`/`entityid` inside it) | [R exe decompile-all; S: names resolve] task names m2 has no task for are noted |
-| `entity_seller {orderindex} {tradeorder NAME TYPE 1 {"callback dda serializing" {"Callback name" RecruitHeroOrderCallback / InventionOrderCallback …}} {Progress} {"Payer ID"} {"Order id"} {"Commodity type"}}` (seller store 0x589600, load 0x589bc0, TradeOrder store 0x44b110); `state.sav production_manager {order SELLER {type "recruit"/"invent"} {started} {seller} {commodity_type} {commodity_id} {purse} {trade_order} {uid}}` (registered 0x8692f0) | recruit orders → the guild's hire list, inventions → `magic.labs` research, with progress | [R exe decompile-all; S] other types (`rest`, BuyRestOrderCallback) kept as template text, noted |
+| `entity_seller {orderindex} {tradeorder NAME TYPE 1 {"callback dda serializing" {"Callback name" RecruitHeroOrderCallback / InventionOrderCallback …}} {Progress} {"Payer ID"} {"Order id"} {"Commodity type"}}` (seller store 0x589600, load 0x589bc0, TradeOrder store 0x44b110); `state.sav production_manager {order SELLER {type "recruit"/"invent"} {started} {seller} {commodity_type} {commodity_id} {purse} {trade_order} {uid}}` (registered 0x8692f0) | recruit orders → the guild's hire list, inventions → `magic.labs` research, with progress; `rest` (BuyRestOrderCallback `{owner id}`) → the hero is inside the seller and heals there (CommodityRest 0x442bd0); the writer drops a rest order whose hero is no longer inside | [R exe decompile-all; S] rest progress and new rest orders [U] |
 | `autofog_zones` (store 0x5331e0, layer 4: `{not_opened …}`) | the zones still closed | [R decompile] format beyond single_01 (no zones there) [U] |
-| `musicstorer {playlist NAME {pausemin} {pausemax} {playposi} {songs "" …}}` (song names without `.mp3`) | the playlist started again (`Event::Music` / `Event::Ambient`) | [S] position in the song [U] |
+| `musicstorer {playlist NAME {pausemin} {pausemax} {playposi} {songs "" …}}` (song names without `.mp3`) | the playlist started again (`Event::Music` / `Event::Ambient`); the writer puts the music and ambience asked for last into `main_music` / `ambience` (not kept in m2's own saves) | [S] position in the song [U] |
 | items: `m2inventory {allitems}` — Weapon 0x58d380 (`w_base`, `weapon_name`), Armour 0x64ac40 (`type class grade`), HealthPotion 0x650400 / ManaPotion 0x64f620 (`bottle_base {cost}`, `effect`), Elixir 0x64dfb0 (`perk`, `type`), Enchant 0x4f8ff0 (`base_inventory`, `name`, `perk`, `type`), Artefact 0x64ce10 (`name`, `perk`) | `fighter.items` | [R instructions `ev_27b57fd2…eae7`, `ev_1b12ce88…ab6c`, bytes `ev_6cf44bc9…50e`, `ev_5251c314…082d`, `ev_d1515df6…bbe5`; S: item count per unit] |
 | `actionmanager {actions {action {name}}}` | `fighter.active` | [S] |
 | `motivator {current_motive} {source_motives}` | unit motive values | [S] |
@@ -355,11 +355,28 @@ reads them as bits only.
 
 ### 7.5 Not read (rebuilt as at a mission start, and printed on load)
 
-`skeleton_base`, production orders other than recruiting and inventing,
-task kinds m2 has no task for, threads standing in a list no template
-thread of the save stands in (`randomizer`), message-box waits no
-template thread stands before. The day timer's half-day phase restarts
-from the read state. The world gets the port's own random seed.
+Threads standing in a list no template thread of the save stands in
+(`randomizer`), and message-box waits no template thread stands before:
+the frame numbers are the compiled script's node numbers, and a command's
+node count depends on its action's parameter list, not on the properties
+written (mission_start: `Spawn` 9 with 5 or 6 properties, `Set spawn prog`
+5, `Waypoint` 5, `Go safety building` 3, `Message box` 6, `delay` /
+`delay_days` 2) [S: frame differences of the game's mission_start threads],
+because each action is turned into script text by its own generator
+(103 of them in Majesty2.exe, e.g. 0x6eb5a0 writes `{sc_delay_days N}`)
+and that text is compiled by script.dll; the node numbers are the nodes of
+that text [O]. Numbering a list m2 has no thread for needs those
+generators ported (or the generated text recorded with Frida) [U]. Outer
+`delay_days` frame counters are copied from the template [U: 0 in four
+saves, 2 in two later ones]. Rest orders keep no progress. The day timer's
+half-day phase restarts from the read state.
+
+`skeleton_base` (scene.dll `entity_skeleton_base.cpp`, load 0x100142d0):
+bone poses of skinned entities (`{state id {"bone/position" …}
+{"bone/orientation" …}}`); m2 draws no saved poses, so it is not read; the
+writer keeps the template's block, and the game only warns and skips a
+state whose entity is gone [O].
+The world gets the port's own random seed.
 
 ### 7.7 Thumbnail
 

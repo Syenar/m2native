@@ -458,9 +458,16 @@ impl Panels {
             card.set_var(k, v);
         };
         let building = e.kind == Kind::Building;
-        set(card, "card_name", Value::Str(entity_name(gui, &raw)));
-        let kingdom = e.kingdom.and_then(|k| w.kingdoms.list.get(k)).map(|k| k.name.clone()).unwrap_or_default();
-        set(card, "card_type", Value::Str(kingdom));
+        // 0x5da300: a NameExtender name is the card's name and the type
+        // name moves to `card_type` [O exe decompile-all 0x5da300].
+        if let Some(n) = w.heroes.names.get(&id).filter(|n| !n.is_empty()) {
+            set(card, "card_name", Value::Str(n.clone()));
+            set(card, "card_type", Value::Str(entity_name(gui, &raw)));
+        } else {
+            set(card, "card_name", Value::Str(entity_name(gui, &raw)));
+            let kingdom = e.kingdom.and_then(|k| w.kingdoms.list.get(k)).map(|k| k.name.clone()).unwrap_or_default();
+            set(card, "card_type", Value::Str(kingdom));
+        }
         // 0x5da300: health rounded up to whole percent.
         let hp = if e.max_hp > 0.0 { ((e.hp / e.max_hp).clamp(0.0, 1.0) * 100.0).ceil() as i32 } else { 0 };
         set(card, "card_hp_prog", Value::Int(hp));

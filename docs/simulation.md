@@ -1179,6 +1179,8 @@ ghosts; recordings `combat4a/4b-55792.jsonl`) gives [R]:
 - [O] Attacker range (4.5): a ranged action reaches `dstDe`, a melee one the mean of both `h2hDe` (0x4f7ea0); the `Da` values are where the unit walks to. Port: `World::max_reach` (guard towers have Da ≈ 0.0003 and dstDe 17).
 - [I] Where a hero's four spawn-roll draws fall among the other synced draws of a hire
   (the roll itself is recording-checked, section 4.12).
+- The NameExtender's personal-name draws (one to three per hero, one per tavern; hud.md
+  "Personal names") come on the same notify 7; the port makes them just before the roll [I].
 - [I] Heroes placed by a map (not spawned) keep a zero random block in the port; a save
   carrying `unitclassrandomization` clears the module's roll flag (0x66cc40) so a
   loaded hero keeps its saved block [O].

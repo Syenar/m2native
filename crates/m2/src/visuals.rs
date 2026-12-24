@@ -342,6 +342,9 @@ impl Visuals {
                     self.ride(fx, vfs, models, w, LEVEL_UP, *id, "");
                 }
                 Event::SpellFx { spell, at, targets } => self.spell(w, models, fx, vfs, spell, *at, targets),
+                Event::LootFx { name, at } => {
+                    self.spawn_at(fx, vfs, name, matrix(Vec3::from_array(*at)));
+                }
                 _ => {}
             }
         }

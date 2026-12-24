@@ -124,6 +124,14 @@ pub struct ScriptState {
     pub multiplayer: bool,
     /// Headless runs: the player closes every message box at once.
     pub auto_close: bool,
+    /// The mission music asked for last (`Play music` fallback: tracks,
+    /// pause min, pause max) and the ambience (`Play ambient`), for the
+    /// original save's `musicstorer`. Presentation only: not in m2's saves
+    /// (a game loaded from one writes the template's playlists).
+    #[serde(skip)]
+    pub music_now: Option<(Vec<String>, f32, f32)>,
+    #[serde(skip)]
+    pub ambient_now: Option<String>,
 }
 
 impl ScriptState {

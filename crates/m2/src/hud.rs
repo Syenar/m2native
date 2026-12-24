@@ -1813,6 +1813,10 @@ mod unit_upgrade_tests {
         assert_eq!((st.offer, st.cost), (Offer::Active, Some(250.0)));
         w.command(&Command::TempAction { building: guild });
         assert_eq!(control_state(&w, guild, &hud.menu.controls[i]).offer, Offer::Inactive, "running");
+        // Four casts of the self summon, capped at three students.
+        let students = |w: &World| w.ents.values().filter(|e| e.alive && e.def.name == "warrior_student").count();
+        assert_eq!(students(&w), 3);
+        assert_eq!(w.ents[&guild].fighter.pets.len(), 3);
         let tower = w.spawn_building_at("tower_magic", m2_sim::loco::V2::new(c.x + 20.0, c.y), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
         assert_eq!(w.temp_action_offer(tower).cost, Some(200.0));
         // Work time 30 s: then the guild's action may be bought again.
@@ -1820,5 +1824,7 @@ mod unit_upgrade_tests {
             w.quant(crate::world::TICK_MS);
         }
         assert_eq!(w.temp_action_offer(guild).offer, Offer::Active);
+        // removePets: the students go with the action.
+        assert_eq!(students(&w), 0);
     }
 }

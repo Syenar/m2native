@@ -28,6 +28,7 @@ pub mod items;
 pub mod magic;
 pub mod mp;
 pub mod mstate;
+pub mod names;
 pub mod nav;
 pub mod orders;
 pub mod origsave;
@@ -526,6 +527,10 @@ pub enum Event {
     /// LootPickup::Open (0x725f70) opened a chest: sound event 0xd
     /// (chest_opening) through 0x679e30.
     LootOpened(Id),
+    /// RandomizerLootPickUpStrategy 0x414dc0 spawns an fx entity at the
+    /// chest: `m2RandomChestItemsFX` for an item, `m2RandomChestGoldFX`
+    /// for gold.
+    LootFx { name: &'static str, at: [f32; 3] },
     /// A caravan left its trading post (CaravanBehaviour 0x4e8d70, sound
     /// event 0x11) or paid at its market or castle (the PayDuty task's
     /// finish 0x428ff0, vtable 0x883af0 slot 3, sound event 0x12). The
@@ -573,6 +578,8 @@ pub struct World {
     /// draws that level (not saved: rebuilt from the map on a restore).
     pub map_upgrade: HashMap<Id, i64>,
     pub shops: Shops,
+    /// Personal name keys and upgrade bases (`names`; not saved).
+    pub name_table: std::rc::Rc<names::NameTable>,
     pub behaviour_set: Settings,
     pub task_set: m2_game::tasks::consts::Settings,
     /// Diplomacy: `war[a][b]` (relation 1 in the mission's table).
@@ -939,6 +946,7 @@ impl World {
         let monster_factors = m2_game::targets::data::load_monster_factors(&vfs).unwrap_or_default();
         let globals = ProgramDb::load(&vfs).map_err(|e| anyhow::anyhow!("spawn programs: {e:?}"))?;
         let shops = Shops::load(&vfs).unwrap_or_default();
+        let name_table = std::rc::Rc::new(names::NameTable::load(&vfs, &shops));
         let player = kingdoms.list.iter().position(|k| k.human);
         let script = m2_game::mission::MissionScript::parse(trigger_node.as_ref(), quest_node.as_ref()).map_err(|e| anyhow::anyhow!("mission script: {e}"))?;
         let vfs_spells = vfs.clone();
@@ -968,6 +976,7 @@ impl World {
             zones,
             map_upgrade,
             shops,
+            name_table,
             behaviour_set: Settings::shipped(),
             task_set: m2_game::tasks::consts::Settings::shipped(),
             war,
@@ -1121,6 +1130,7 @@ impl World {
             repair_claim: None,
         };
         let mut e = e;
+        self.name_spawned(&e);
         roll_spawn_stats(&mut e, &mut self.rng);
         self.ents.insert(id, e);
         self.events.push(Event::Spawned(id));

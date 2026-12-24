@@ -650,6 +650,19 @@ impl World {
     fn patch_seller(&self, ed: &mut Edits, src: &[u8], x: &Span, e: &super::Ent, out: &mut Orders) {
         let Some(sel) = x.child("entity_seller") else { return };
         out.sellers.insert(e.id);
+        // Rest orders (BuyRestOrderCallback `{owner id}`) of heroes no
+        // longer inside: left out. Heroes that went in during m2's play get
+        // no order [U: the game's order text for a new rest is not built].
+        fn owner_of(s: &Span) -> Option<i64> {
+            s.children.iter().find_map(|c| if c.head == "owner" { c.int(0) } else { owner_of(c) })
+        }
+        for c in sel.children.iter().filter(|c| c.head == "tradeorder" && c.values.get(1).map(|v| v.trim_matches('"')) == Some("rest")) {
+            if let Some(o) = owner_of(c) {
+                if !self.ents.get(&(o as Id)).is_some_and(|u| u.alive && u.inside == Some(e.id)) {
+                    ed.remove(c, src);
+                }
+            }
+        }
         let text = |s: &Span| String::from_utf8_lossy(&src[s.start..=s.end]).into_owned();
         let tmpl: Vec<(&Span, String, String, Option<String>)> = sel
             .children
@@ -866,6 +879,37 @@ impl World {
         if self.script.autofog_closed != tpl.autofog || block("autofog_zones").is_none() {
             let names: String = self.script.autofog_closed.iter().map(|n| format!(" {}", q(n))).collect();
             put(&mut ed, "autofog_zones", format!("{{\"autofog_zones\"\r\n\t{{not_opened{names}}}\r\n}}"));
+        }
+        // `musicstorer`: the mission music and the ambience the scripts
+        // asked for last (songs without `.mp3`, after an empty first
+        // entry, as the game writes them); the other playlists (message,
+        // log voices) as the template has them.
+        if let Some(ms) = block("musicstorer") {
+            let strip = |t: &str| t.strip_suffix(".mp3").unwrap_or(t).to_owned();
+            let songs_of = |p: &Span| -> Vec<String> { p.child("songs").map(|s| s.values.iter().map(|v| v.trim_matches('"').to_owned()).filter(|v| !v.is_empty()).collect()).unwrap_or_default() };
+            let list = |name: &str| ms.children.iter().find(|c| c.head == "playlist" && c.values.first().map(|v| v.trim_matches('"')) == Some(name));
+            let songs_text = |songs: &[String]| songs.iter().fold(String::from("\"\""), |a, s| format!("{a} {}", q(&strip(s))));
+            let mut e2 = Edits::default();
+            let base = ms.start;
+            let rel = |s: &Span| Span { start: s.start - base, end: s.end - base, ..s.clone() };
+            let mut changed = false;
+            if let (Some((tracks, a, b)), Some(p)) = (&self.script.music_now, list("main_music")) {
+                let want: Vec<String> = tracks.iter().map(|t| strip(t)).collect();
+                if songs_of(p) != want || p.child("pausemin").and_then(|c| c.values.first()).map(String::as_str) != Some(&fmt_f(*a as f64)) || p.child("pausemax").and_then(|c| c.values.first()).map(String::as_str) != Some(&fmt_f(*b as f64)) {
+                    e2.replace(&rel(p), format!("{{playlist \"main_music\" {{pausemin {}}}\r\n\t\t{{pausemax {}}}\r\n\t\t{{playposi 1}}\r\n\t\t{{songs {}}}\r\n\t}}", fmt_f(*a as f64), fmt_f(*b as f64), songs_text(tracks)));
+                    changed = true;
+                }
+            }
+            if let (Some(amb), Some(p)) = (&self.script.ambient_now, list("ambience")) {
+                if songs_of(p) != [strip(amb)] {
+                    e2.replace(&rel(p), format!("{{playlist \"ambience\" {{playposi 1}}\r\n\t\t{{songs {}}}\r\n\t}}", songs_text(std::slice::from_ref(amb))));
+                    changed = true;
+                }
+            }
+            if changed {
+                let text = String::from_utf8_lossy(&e2.apply(&src[ms.start..=ms.end])).into_owned();
+                put(&mut ed, "musicstorer", text);
+            }
         }
         if block("fog").is_none() {
             put(&mut ed, "fog", "{\"fog\"\r\n\t1\r\n}".into());

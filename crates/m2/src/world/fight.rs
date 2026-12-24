@@ -606,17 +606,20 @@ impl World {
     /// a constant direction then), in the user's kingdom (0x65c980), and
     /// protects the user (0x4d2bf0: golem ProtectEntityTask(user, 12,
     /// 15)); it joins the user's pets (at most 10).
-    fn summon(&mut self, id: Id, target: Id, name: &str) -> bool {
+    pub(super) fn summon(&mut self, id: Id, target: Id, name: &str) -> bool {
         let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) else { return false };
         // 0x4a94e0 builds its direction from the x difference (+0x54), 0
         // and the height difference (+0x5c), not the plane's y (+0x58), and
         // normalises that [O]; so the pet lands 2 m short along x only,
-        // on the target's y. [I] With the two on one spot (dist² at most
-        // DAT_009b4bd0, the game takes the default vector at [0x87d1b4],
-        // not recorded) the user's facing.
+        // on the target's y. With the two on one spot (dist² at most
+        // DAT_009b4bd0: every self-target summon) the game takes the
+        // default vector at [0x87d1b4], (0, 0, 1) [R], so the pet stands on
+        // the user's spot (0x421ac0 may push it aside up to ~1.1 m; the
+        // port's spawn finds the nearest free spot): run 4112, 9 summons of
+        // ratmen (summon_rat), beastmasters (summon_wolf, summon_bear).
         let (dx, dh) = (t.pos.x - a.pos.x, t.z - a.z);
         let l2 = dx * dx + dh * dh;
-        let dir = if l2 <= 1e-6 { a.fwd } else { m2_sim::loco::V2::new(dx / l2.sqrt(), 0.0) };
+        let dir = if l2 <= 1e-6 { m2_sim::loco::V2::new(0.0, 0.0) } else { m2_sim::loco::V2::new(dx / l2.sqrt(), 0.0) };
         let pos = m2_sim::loco::V2::new(t.pos.x - dir.x * 2.0, t.pos.y - dir.y * 2.0);
         let kingdom = a.kingdom;
         if a.fighter.pets.len() >= MAX_PETS {

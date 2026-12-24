@@ -158,6 +158,40 @@ building to the player gives `#ui_Log_buildingjoin` and of a hero
 game's `#LordCame_Adviser_ask` line is left out [I]. The port fades by game
 time [I].
 
+## Personal names (NameExtender)
+
+Heroes and taverns with a `"Name"` extender get a name on notify 7: handler
+0x568af0 (class `hero` by 0x572060, or raw id `tavern` / `mks_tavern`) runs
+the generator 0x568240 [O REA procedure_assembly 0x568240, 0x568af0]. The
+name is three loc keys `#<BASE>P<i>`, `#<BASE>N<i>`, `#<BASE>S<i>` (BASE is
+the raw id without `hero_` / `mks_hero_`; a tavern keeps its raw id). The
+key counts are counted at start (0x745fc0 → 0x745d10) for every hero folder
+plus `tavern` and `mks_tavern` [O REA procedure_assembly 0x745fc0
+ev_e19e7f2bd918a84793419459e7ff032da33da57910c3bced00363494a6f32061]. The
+generator draws from the synced generator an index for P, N, S (each only
+when its count is above zero, `(state >> 8) % count + 1`), then fills S, P,
+N; a kind with no keys of its own takes one more draw from the hero's unit
+upgrade base (0x567ba0, from CommodityUnitUpgrade: hero_paladin takes a
+hero_warrior name, hero_marksman a hero_hunter name). 0x567a00 composes
+`"%s %s %s"`, localizes, trims and turns `" ,"` into `","`. A warrior or
+paladin makes three draws, the other shipped classes one or two, a tavern
+one. [R] the spawn stat rolls of heroes hired in one quant
+(`combat4a/4b-55792.jsonl`) are five draws apart after a warrior or paladin
+and four after the two-draw classes, as these counts plus two draws of the
+hire's own predict (test `install_name_draws`).
+
+Port: `world::names` (`NameTable`, `World::name_spawned`), called by
+`spawn_unit_at` before the stat roll and by `spawn_building_at`; the name
+is kept in `heroes.names` with the lords-window names (no saved-layout
+change). The entity card shows it as `card_name` with the type name in
+`card_type` (0x5da300 [O]); the graveyard and party rows show it too.
+[I] the order of the name draws and the stat roll inside notify 7 (the
+`Name` extender comes before `RPGModule` in the defs); [I] map-placed
+heroes and taverns get no name, as they get no stat roll. Differences:
+the original's unit upgrade copies only N (0x567b80) and recomposes with
+the new class's P and S; the port keeps the whole name. The 0x100 bit of
+owner+0xb4 that skips the generator is not modelled [U].
+
 ## Entity card (EntityCardPanel)
 
 Ctor 0x5d9d70, tabs 0x5d96f0 with the title table 0x9be050 (0

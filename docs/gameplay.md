@@ -1209,7 +1209,9 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   0xa1358c): 1 the implicit hit of `attack`/`heal` types (0x4a8de0 →
   ApplyHit 0x4d2d80); 2 `Summon {name; cap; removePets}` (0x4a94e0: the
   def spawned 2 m short of the target along x (the direction is
-  normalize(dx, 0, dheight), a quirk: the plane's y is not used), in the
+  normalize(dx, 0, dheight), a quirk: the plane's y is not used; a
+  self-target summon takes the default vector (0, 0, 1) [R: run 4112,
+  9 summons], so the pet appears on the user's spot), in the
   user's kingdom, golem ProtectEntityTask(user, 12, 15) via 0x4d2bf0, at
   most 3 a hit, into the pet list; CanUse's cap 0x4a1cc0 refuses once the
   living pets reach `cap`); 3 `theft` (0x4a8e00 → the steal 0x4d2fd0); 4
@@ -1221,8 +1223,7 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   `dmg = −|v · raw|`).
 - [I] Port choices: help and buff actions other than `heal` only carry
   their effects (no damage, no experience); the AoE lists are walked in id
-  order; the taunt guard passes; a self-target summon is placed along the
-  user's facing; missiles compute their hit when they land; the knockback
+  order; the taunt guard passes; missiles compute their hit when they land; the knockback
   flight is the fitted ballistic throw above; a perk with an
   `Imunity2Specials` block refuses a taunt (the bearman's two recorded
   refusals, run 31532 [R]); a unit

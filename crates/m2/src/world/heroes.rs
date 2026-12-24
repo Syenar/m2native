@@ -172,6 +172,15 @@ pub struct Loot {
     pub locked: u32,
 }
 
+/// `m2RandomChestGoldFX` (interface/cs/m2gameconst.con; the ctor 0x8567f0
+/// default is the same `loot_chest`): spawned at the chest when the hero
+/// gets gold (0x414dc0) [O].
+pub const CHEST_GOLD_FX: &str = "loot_chest";
+/// `m2RandomChestItemsFX` (m2gameconst.con `buy_in_blacksmith`; the ctor
+/// 0x856880 default is the misspelt `buy_in_blacsmith`, which names no
+/// def): spawned at the chest when the hero gets an item [O].
+pub const CHEST_ITEMS_FX: &str = "buy_in_blacksmith";
+
 /// `wanishtime` default (0x725e90 stores 0x40f00000).
 pub const VANISH_TIME: f32 = 7.5;
 
@@ -260,7 +269,8 @@ pub struct Heroes {
     pub casting: BTreeMap<usize, Id>,
     /// Unit +0x28 lord_id (the mission it was made a lord in).
     pub lord_ids: BTreeMap<Id, String>,
-    /// Names given in the lords window (NameExtender).
+    /// NameExtender names: generated at spawn (`names`) or given in the
+    /// lords window.
     pub names: BTreeMap<Id, String>,
     /// Party reactions to relay next quant: (sender, a, enemy).
     pub relays: Vec<(Id, bool, Id)>,
@@ -407,8 +417,12 @@ impl World {
             Share::Artefact => self.chest_artefact(hero),
             Share::Potion => self.chest_potion(hero),
         };
-        let _ = loot;
+        // The fx entity at the chest's position (eSpawn at +0x54).
+        let at = self.ents.get(&loot).map(|e| [e.pos.x, e.pos.y, e.z]);
         if given {
+            if let Some(at) = at {
+                self.events.push(Event::LootFx { name: CHEST_ITEMS_FX, at });
+            }
             return 0.0;
         }
         // GiveMoney 0x718280 (skipped by the game for one extender index
@@ -416,6 +430,9 @@ impl World {
         let gold = lt::gold(&mut self.rng, c.chest_gold);
         if let Some(h) = self.ents.get_mut(&hero) {
             h.gold = st(h.gold as f64 + gold as f64);
+        }
+        if let Some(at) = at {
+            self.events.push(Event::LootFx { name: CHEST_GOLD_FX, at });
         }
         gold
     }
