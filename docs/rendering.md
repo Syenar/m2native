@@ -130,15 +130,20 @@ presentation only; the simulation's clip timing does not change. The capture sho
 | `glow` | the glow pass's amount (default 0.5; 0 turns it off) |
 | `lights_quality` | off: no local lights, medium: 3, full: all (MostEffective, render.dll 0x10040980) [O] |
 | `texture_quality` | the `/texture/quality.set` preset (detail_low / _medium / _high): a `default` count of top mip levels dropped and path prefixes with their own count, first prefix match, case-insensitive (GM_Create 0x1000d220, lookup 0x1000d060); only 2D textures at least 4 << n texels each way, at most levels − 1 (eSurface::ApplyQuality 0x10031850) [O]. The game reloads every bitmap; the port applies it from the next map load. `memory` (the video memory a preset needs) is ignored |
-| `model_quality` | not applied: it shifts the LOD class bands (`set/lod_classes.set`) one step nearer for `low` (scene.dll 0x10048730: band index + model_quality, xLod::GetInfo 0x10049710) [O], and the port has no LOD classes yet |
-| `fx_quality` | not applied: read by ps.dll (the string is there), not traced |
-| `screen/antialiasing/mode` | not applied: no multisampling (the default `mode none` matches) |
+| `model_quality` | nothing to apply: it shifts an entity's LOD class bands (`set/lod_classes.set`: distances from the eye in metres with NoFog / NoGetShadow / NoCastShadow / off) one band nearer for `low` (scene.dll 0x10048730: band index = bands passed + model_quality − 1; the enum at 0x101a7d10 is `high` 0, `low` 1, REA ev_95a4b30d…, ev_7d882666…) [O]. The class comes from a def's `lod_class` property (registered by 0x10110c50; xLod::GetInfo 0x10049710 returns nothing without it) [O], and no shipped def, include or mission sets `lod_class` (a search of all 24141 resources finds only the file list naming lod_classes.set), so the option changes nothing in the game's own data |
+| `fx_quality` | nothing to apply yet: only ps.dll reads it (`xDda::Param("fx_quality", eFxQuality)` 0x10001870, registered by 0x100011c0 into DAT_10010178, which also sets DAT_100108e8 = 1 / max(1, fx_quality)) [O]. The one reader is ps.dll's emitter spawn (0x10007c30): each new particle draws a 24-bit random r and gets its "drawn" flag only when r < 1 / fx_quality, fx_quality is 1, or the emitter has spawned fewer than DAT_10010920 particles so far [O] (REA decompile-all of ps.dll, ev_0da5a07a…). So a lower quality thins `particle_system` emitters. pf.dll's particle flows (everything m2-fx runs) do not read it, and only three defs use `particle_system` (unit_water_splash, lich_aoe_control_attack, test_01), which the port does not run (m2-fx `View::Other`). The enum's numbers per name (high / medium / low) were not read |
+| `screen/antialiasing/mode` | `none`: one sample; `4x` (the high preset): the main and glow passes draw into 4-sample colour and depth targets resolved into the frame (`Renderer::msaa`; the water reflection stays single-sampled). The real game asks D3D for a multisampled back buffer [I: the D3D present parameters were not traced]. `--shot ... --aa 4x` for shots |
 
 ## Not done yet
 
-* Done in round 3: skeleton-shape particles (fx meshes, drawn in their bind
-  pose at the particle matrix with its alpha; their `animation` and `frame`
-  are not played), the defs' luminosity overrides (glow on fx meshes),
+* Done in round 4: fx meshes take the particle's colour (pf 0x1000e1d0
+  writes it into the skeleton's +0x98, drawn as TFACTOR [O]) and play their
+  `animation` at the particle's frame channel (the clip's frame =
+  channel × (frames − 1) [I: pf sets the frame as the animator's length
+  times the channel]); 4x antialiasing; the nation colour on simple
+  materials too.
+* Done in round 3: skeleton-shape particles (fx meshes, drawn at the
+  particle matrix with its alpha), the defs' luminosity overrides (glow on fx meshes),
   glow-target sprites (glow pass only [I]), UV animation on units and fx
   meshes, local lights, the ruin fade, falling pieces with dust, damaged map
   buildings losing pieces.

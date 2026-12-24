@@ -824,6 +824,17 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
         start(w, id, t);
     }
     let now = w.now();
+    // AttackEntityInZone Process 0x50aa30: a target that is no longer
+    // within the external radius of the zone's centre is dropped and the
+    // zone picks again (0x50a900); the attack itself pursues the target
+    // however far (AttackEntityTask's PursueTask has no sight leash).
+    if let (Some(f), Body::Scripted(super::orders::Run::AttackZone { center, external, .. })) = (&t.fight, &t.body) {
+        if !w.ents.get(&f.target).is_some_and(|e| dist(e.pos, *center) < *external) {
+            if let Some(mut wk) = t.fight.take().and_then(|f| f.walk) {
+                stop_walk(w, id, &mut wk);
+            }
+        }
+    }
     if let Some(mut f) = t.fight.take() {
         let s = fight(w, id, &mut f);
         if s == Status::Working {

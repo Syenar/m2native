@@ -146,6 +146,30 @@ fn offer(w: &World, id: Id, kind: allure::TaskKind, cands: Vec<Id>, skip: bool) 
     c.into_iter().find(|&(a, _)| !skip || a > 0.0)
 }
 
+/// AttackEntityInZone's target (0x50a900 -> the zone Evaluate 0x4271a0 on
+/// the task at +0x1f0): the enemies within `r` of the zone's centre, ranked
+/// by the unit's target manager with the AttackEntityInZoneTask allure;
+/// non-positive scores are offered too (slot 16 = 0). The game's single_02
+/// wolves and skeletons score the castle, the houses, a guard and a peasant
+/// of the town zone this way (targets-single_02-25544: 31 AttackEntityInZone
+/// allures; the best was taken, not the nearest to the centre).
+pub fn zone_target(w: &World, id: Id, center: m2_sim::loco::V2, r: f32) -> Option<Id> {
+    let me = w.ents.get(&id)?;
+    let cands: Vec<Id> = w
+        .ents
+        .values()
+        .filter(|e| e.id != id && attackable(e) && super::ai::at_war(w, me.kingdom, e.kingdom) && super::nav::dist(e.pos, center) <= r)
+        .map(|e| e.id)
+        .collect();
+    pick(w, id, allure::TaskKind::AttackEntityInZoneTask, cands, false)
+}
+
+/// AttackEntity's candidates with their allure, best first (a probe for
+/// `M2_SIEGE_PROBE`).
+pub fn attack_offers(w: &World, id: Id) -> Vec<(f32, Id)> {
+    attack_candidates(w, id, false).into_iter().filter_map(|c| offer(w, id, allure::TaskKind::AttackEntityTask, vec![c], false)).collect::<Vec<_>>()
+}
+
 /// The offer of a sensor task kind (Evaluate: allure and target), for
 /// ChooseBest; `None` for kinds this module does not gather.
 pub fn best_offer(w: &World, id: Id, kind: m2_game::behaviour::ids::TaskKind) -> Option<Option<(f32, Id)>> {
