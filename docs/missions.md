@@ -616,5 +616,12 @@ single_03, game draws by site [R rng-single_03-54328]:
 
 Counter 143,125 at 221 s in the game. Left [I]: exact stepping against a
 single-player recording is not possible (time seed, frame-driven quants);
-the load draws (pnet, grass, render), PassageCost, the animation pick and
-the effect variants are not made by the port.
+PassageCost, the animation pick, the FXAttachment start delay (0x71c086)
+and the render-side load draws are not made by the port. Since round E the
+port's load draws from the synced generator: the grass clearing
+(`build::clear_grass`, 14,037 on single_03) and the BSP of all seven
+networks of pp_profiles.set (61,192; the game builds one per network name,
+`dont_delete_modify`, `medium`, `medium_0_5`, `medium_1`, `medium_1_5`,
+`medium_destroyer_1`, `medium_destroyer_1_5`, about 8,500 draws each in
+m2oracle-pnet); 0x65d98a is the tree fall (0x65d850, ported as
+`World::fell`).

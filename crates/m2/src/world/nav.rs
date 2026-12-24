@@ -24,6 +24,16 @@ use m2_game::tasks::movement::bits;
 pub const GRID: f32 = 10.0;
 /// The DEFAULT pass-ability profile (`set/pp_profiles.set`, network "medium").
 pub const PROFILE_RADIUS: f32 = 0.8;
+/// The networks of `set/pp_profiles.set` in name order, with their radius.
+const NETWORKS: [(&str, f32); 7] = [
+    ("dont_delete_modify", 1.0),
+    ("medium", PROFILE_RADIUS),
+    ("medium_0_5", 0.5),
+    ("medium_1", 1.0),
+    ("medium_1_5", 1.5),
+    ("medium_destroyer_1", 1.0),
+    ("medium_destroyer_1_5", 1.5),
+];
 /// Cost of an impassable obstacle for the profile (`-1` in pp_profiles, as stored).
 pub const BLOCKED: f32 = 100000.0;
 /// Per-slot costs of a building obstacle (one network, impassable).
@@ -103,7 +113,26 @@ impl Outline {
 impl Nav {
     /// Build over the world clipper `world` with these obstacles. Also
     /// returns each outline's obstacle index (None when it gave none).
+    ///
+    /// The game builds one network per network name of `set/pp_profiles.set`,
+    /// in sorted order (event 0x3305, missions.md §8.2: 7 BSP builds from the
+    /// synced generator at level load, radius in the recorded inputs 1.0,
+    /// 0.8, 0.5, 1.0, 1.5, 1.0, 1.5 [R m2oracle-pnet]). The port keeps only
+    /// "medium"; the others are built for their draws and dropped [I: their
+    /// later rebuilds are not made, and the destroyers' destructable cost 1
+    /// is taken as impassable, as the outlines carry no class].
     pub fn build(world: [f32; 4], pather: [f32; 4], outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>, rng: &mut Lcg) -> (Nav, Vec<Option<u32>>) {
+        let mut kept = None;
+        for (name, r) in NETWORKS {
+            let (net, n, idx) = Self::network(world, r, outlines, terrain, rng);
+            if name == "medium" {
+                kept = Some((Nav { net: Some(net), rect: pather, obstacles: n, edited: false }, idx));
+            }
+        }
+        kept.expect("medium network")
+    }
+
+    fn network(world: [f32; 4], radius: f32, outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>, rng: &mut Lcg) -> (Network, usize, Vec<Option<u32>>) {
         let nx = ((world[2] - world[0]) / GRID).ceil().max(1.0) as usize;
         let ny = ((world[3] - world[1]) / GRID).ceil().max(1.0) as usize;
         let mut net = Network {
@@ -116,8 +145,8 @@ impl Nav {
             blocks: vec![Block::default(); nx * ny],
             nodes: Vec::new(),
             portals: Vec::new(),
-            margin: PROFILE_RADIUS,
-            inflate: PROFILE_RADIUS + 0.005,
+            margin: radius,
+            inflate: radius + 0.005,
             obstacle_free: Vec::new(),
             node_free: Vec::new(),
             portal_free: Vec::new(),
@@ -134,7 +163,7 @@ impl Nav {
             n += f.insert_regions(&mut net, &[default_profile()]);
         }
         net.build(rng);
-        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false }, idx)
+        (net, n, idx)
     }
 
     /// `xNetwork::InsertObstacle` (scene.dll 0x100fab60) for an entity

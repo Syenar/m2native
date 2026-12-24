@@ -107,6 +107,62 @@ pub fn flatten_under(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::
     (changed, r)
 }
 
+/// The grass manager's cell grid (xGrass::eManager: cell size +0x10, first
+/// cell +0x1c/+0x20, width and height +0x24/+0x28), from the map's `.grass`.
+#[derive(Debug, Clone, Copy)]
+pub struct GrassGrid {
+    pub rect: [i32; 4],
+    pub cell: f32,
+}
+
+impl GrassGrid {
+    pub fn load(vfs: &m2_vfs::Vfs, dir: &str) -> Option<GrassGrid> {
+        let g = m2_terrain::parse_grass(&vfs.read(&format!("{dir}/.grass")).ok()?).ok()?;
+        (g.param > 0.0).then_some(GrassGrid { rect: g.rect, cell: g.param })
+    }
+}
+
+/// The grass clearing under a building's `build_area` (0x545980, from the
+/// end of 0x54e8b0) as far as the synced generator sees it [O, assembly]:
+/// the zone's 2-D box (eBox3 of the obb, z 0) and that box widened on each
+/// side by m2GrassRemoveAreaScale (0.5) of its size; over the grid cells
+/// from WorldToCell(outer min) to WorldToCell(outer max) + 1, clipped to
+/// the grid (0x54bb40), a cell whose centre ((i + 0.5) * cell) lies in the
+/// box (bounds included) is cleared without a draw, one that lies only in
+/// the widened box takes one draw (cleared when falloff * ((r >> 8) % 200)
+/// is below m2GrassRemoveProb, grass is drawn by the renderer only). Only
+/// while the grass manager is active: here, when the map has a `.grass`
+/// [I]; WorldToCell is taken as floor(p / cell) [I]. Returns the draws.
+pub fn clear_grass(g: Option<&GrassGrid>, e: &super::Ent, rng: &mut m2_sim::num::Lcg) -> u32 {
+    let (Some(g), Some([cx, cy, ex, ey])) = (g, e.def.build_area) else { return 0 };
+    let l = (e.fwd.x * e.fwd.x + e.fwd.y * e.fwd.y).sqrt();
+    let f = if l > 1e-6 { V2::new(e.fwd.x / l, e.fwd.y / l) } else { V2::new(1.0, 0.0) };
+    let s = V2::new(-f.y, f.x);
+    let c = V2::new(e.pos.x + f.x * cx + s.x * cy, e.pos.y + f.y * cx + s.y * cy);
+    let hx = f.x.abs() * ex + s.x.abs() * ey;
+    let hy = f.y.abs() * ex + s.y.abs() * ey;
+    let (min, max) = ([c.x - hx, c.y - hy], [c.x + hx, c.y + hy]);
+    let k = m2_game::buildings::consts::GRASS_REMOVE_AREA_SCALE.compiled;
+    let w = [(max[0] - min[0]) * k, (max[1] - min[1]) * k];
+    let (omin, omax) = ([min[0] - w[0], min[1] - w[1]], [max[0] + w[0], max[1] + w[1]]);
+    let cell = |p: f32| (p / g.cell).floor() as i32;
+    let (x0, y0) = (cell(omin[0]).max(g.rect[0]), cell(omin[1]).max(g.rect[1]));
+    let (x1, y1) = ((cell(omax[0]) + 1).min(g.rect[2]), (cell(omax[1]) + 1).min(g.rect[3]));
+    let mut n = 0;
+    for x in x0..x1 {
+        for y in y0..y1 {
+            let (px, py) = ((x as f32 + 0.5) * g.cell, (y as f32 + 0.5) * g.cell);
+            let inner = min[0] <= px && px <= max[0] && min[1] <= py && py <= max[1];
+            let outer = omin[0] <= px && px <= omax[0] && omin[1] <= py && py <= omax[1];
+            if !inner && outer {
+                rng.next_raw();
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 impl World {
     /// The living buildings of def `raw` a kingdom owns.
     pub fn owned<'a>(&'a self, k: usize, raw: &'a str) -> impl Iterator<Item = &'a super::Ent> + 'a {
@@ -457,6 +513,7 @@ impl World {
     pub fn flatten_ground(&mut self, id: Id) {
         let Some(e) = self.ents.get(&id) else { return };
         let (changed, r) = flatten_under(&mut self.terrain, &mut self.heightmap, e);
+        clear_grass(self.grass.as_ref(), e, &mut self.rng);
         let Some(r) = r else { return };
         for (i, h) in changed {
             self.land.insert(i as u32, h);

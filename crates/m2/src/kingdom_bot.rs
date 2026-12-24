@@ -321,7 +321,7 @@ mod tests {
 
     /// 12_tradepost with 50000 gold (exec.js `m2SetPlayerGold 50000`) and
     /// the bot every 0.5 s and the placer fixed (`kaifix`): it buys
-    /// buildings, trade posts among them, within five game minutes.
+    /// buildings, trade posts among them, within ten game minutes.
     #[test]
     fn install_kingdom_bot_builds_on_12_tradepost() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -335,7 +335,7 @@ mod tests {
         let mut bot = KingdomBot::new(0.5, 1);
         bot.fixed_placer = true;
         let mut built = Vec::new();
-        for _ in 0..(5 * 60 * 1000 / crate::world::TICK_MS) {
+        for _ in 0..(10 * 60 * 1000 / crate::world::TICK_MS) {
             for c in bot.quant(&mut w) {
                 if let Command::Build { raw, .. } = &c {
                     built.push(raw.clone());

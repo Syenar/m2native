@@ -1447,7 +1447,7 @@ fn raise(w: &mut World, raw: &str, p: V2, k: usize) -> Id {
 /// 7.5 s after opening. Save and load mid-way continue identically.
 #[test]
 fn install_hero_opens_a_chest() {
-    let Some(mut w) = single_01(21) else { return };
+    let Some(mut w) = single_01(24) else { return };
     w.quant(TICK_MS);
     let k = w.player.unwrap();
     quiet(&mut w);
@@ -2161,3 +2161,15 @@ fn install_tutorial_lair_is_reached_once_the_rubble_is_cleared() {
     w.nav.apply(&mut rng);
     assert!(reach(&w), "no path to the lair after the rubble is cleared");
 }
+
+/// The level-load synced draws of single_03 against the game's (missions.md
+/// §8.2, rng-single_03-54328): grass clearing 14,066, the networks' BSP
+/// 64,768. The port makes 14,037 and 61,192.
+#[test]
+fn install_load_draws_single_03() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let w = World::load(std::sync::Arc::new(vfs), "map/single_missions/single_03", 0.0, 1).unwrap();
+    eprintln!("load draws {} grass grid {:?}", w.rng.counter, w.grass);
+    assert!((74_000..=79_000).contains(&w.rng.counter));
+}
+

@@ -553,6 +553,8 @@ pub struct World {
     pub clock: QuantControl,
     /// Synced generator of behaviours, spawners and the place finder.
     pub rng: Lcg,
+    /// The grass grid the buildings' clearing draws over (not saved: the map's).
+    pub grass: Option<build::GrassGrid>,
     /// `xRnd::std`.
     pub rng_std: Lcg,
     /// Task internals (destinations); see `ai`.
@@ -912,15 +914,21 @@ impl World {
             }
             ents.insert(id as Id, ent);
         }
-        let mut nav_rng = Lcg::new(seed ^ 0x5eed_0001);
+        // The synced generator: the level-load draws come first, from a
+        // counter of 0 (missions.md §8.2): the grass clearing of the map's
+        // buildings and the path network's BSP [O]; their order here [I].
+        let mut rng = Lcg::new(seed);
+        let grass = build::GrassGrid::load(&vfs, &dir);
         let mut terrain = nav::field(&heightmap);
         // The map's buildings flatten their ground as they are put down
         // (0x53d190 on notify 7), before the network is built.
         for e in ents.values().filter(|e| e.kind == Kind::Building) {
             build::flatten_under(&mut terrain, &mut heightmap, e);
+            build::clear_grass(grass.as_ref(), e, &mut rng);
         }
+        let grass_draws = rng.counter;
         let t0 = std::time::Instant::now();
-        let (nav, idx) = Nav::build(clip_world, clip_pather, &outlines, Some(&terrain), &mut nav_rng);
+        let (nav, idx) = Nav::build(clip_world, clip_pather, &outlines, Some(&terrain), &mut rng);
         for (owner, i) in owner_of.iter().zip(idx) {
             if let (Some(e), Some(i)) = (ents.get_mut(&(*owner as Id)), i) {
                 let e: &mut Ent = e;
@@ -930,11 +938,13 @@ impl World {
             }
         }
         eprintln!(
-            "world: {} entities ({} with gameplay), {} obstacles in the path network ({:.1} s)",
+            "world: {} entities ({} with gameplay), {} obstacles in the path network ({:.1} s); load draws: grass {}, network {}",
             all.entities.len(),
             ents.len(),
             nav.obstacles,
-            t0.elapsed().as_secs_f32()
+            t0.elapsed().as_secs_f32(),
+            grass_draws,
+            rng.counter - grass_draws
         );
         // Relations are the lower triangle row by row, (1,0), (2,0), (2,1), ...
         // (Majesty2.exe 0x557310, m2_render::fog::Diplomacy); 1 is Enemy.
@@ -987,7 +997,8 @@ impl World {
             dir,
             seed,
             clock: QuantControl::default(),
-            rng: Lcg::new(seed),
+            rng,
+            grass,
             rng_std: Lcg::new(seed.rotate_left(13) ^ 0x9e37_79b9),
             task_rng: Lcg::new(seed.rotate_left(7) ^ 0x7f4a_7c15),
             ents,
