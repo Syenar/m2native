@@ -59,6 +59,9 @@ other windows.
   * `exec.js` `control` names the current scene control; `select` and
     `selcastle` say which control is current when it is not the selection
     control; `selev castle|NAME` sends the selection event 0x6ad0e5 alone.
+    `select`/`selcastle` now call 0x6287a0 on the control's +0x108
+    sub-object (as its caller 0x6241d0 does); `okbox` presses OK on the shown
+    message box (CloseM2MsgBox, 0x5de750).
   * `record_death.js`: UnitDeath (0x553e90) phase and fade changes with the
     game ms, and when a corpse is last seen, in `m2oracle-<pid>-death.jsonl`.
   * `grab.js` writes the game ms (eQuantControl +0x40) with each grab;

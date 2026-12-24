@@ -6,9 +6,10 @@
 //! ([`miles::gain_q11`], mss32 0x21130720), a 3-D sample's channel gain is
 //! its speaker level times its volume level ([`Listener3d::levels`]), a mono
 //! sample feeds both channels, a stereo one keeps its sides (0x21128f60).
-//! Not traced (Miles' inner mix loops were not read): accumulation as
-//! `sum(s * gain) >> 11` with clipping, linear gain ramps across a block and
-//! linear interpolation when resampling (16.16 fixed-point step).
+//! Traced since: a gain change ramps over 32 frames in 16.16 steps, then
+//! the frames mix at the new gain (`out += s * gain`, kernel 0x2114c358 for
+//! a mono 16-bit source; [`Ramp`]). Not traced: the final `>> 11` with
+//! clipping and the interpolation when resampling (16.16 fixed-point step).
 
 use std::sync::Arc;
 
@@ -172,6 +173,7 @@ impl Voice {
         let g = self.gains(listener);
         let p = self.prev.unwrap_or(g);
         self.prev = Some(g);
+        let ramp = Ramp::new(p, g, n);
         let mut t = 0;
         let mut guard = 0;
         while t < n {
@@ -210,13 +212,56 @@ impl Voice {
                     (a.1 as i64 + (((b.1 - a.1) as i64 * frac) >> 16)) as i32,
                 )
             };
-            let gl = p[0] as i64 + (g[0] - p[0]) as i64 * t as i64 / n as i64;
-            let gr = p[1] as i64 + (g[1] - p[1]) as i64 * t as i64 / n as i64;
-            acc[2 * t] += (l as i64 * gl) as i32;
-            acc[2 * t + 1] += (r as i64 * gr) as i32;
+            let (gl, gr) = ramp.gain(t);
+            acc[2 * t] += (l as i64 * gl as i64) as i32;
+            acc[2 * t + 1] += (r as i64 * gr as i64) as i32;
             self.pos += self.step;
             t += 1;
         }
+    }
+}
+
+/// Frames a gain change is ramped over: DAT_21169b38, set to 0x20 by the
+/// driver's start-up (mss32 0x21101100) and only read by the bus mix
+/// 0x211301d0 [O].
+pub const RAMP_FRAMES: usize = 32;
+
+/// A gain change across the first [`RAMP_FRAMES`] frames of a block, as
+/// mss32 0x2112fe90 steps it [O]: each gain is held in 16.16, the step is
+/// `((new - old) << 16) / n` truncated (not divided when n is 1), a frame
+/// uses the gain before the step (`g >> 16`, arithmetic), and the frames
+/// after the ramp mix at the new gain exactly (the constant-gain kernels,
+/// e.g. 0x2114c358 for a mono 16-bit source: `out += s * gain`). 0x211301d0
+/// ramps from the current gain (sample +0x130) by `target (+0x108) -
+/// current` and keeps the frames left in a per-sample counter (+0x158), so a
+/// ramp cut by a short block goes on in the next; the port's blocks are
+/// always 256 frames, so it never is. The 1 to 3 extra frames 0x2112fe90
+/// adds to end its loop on a 16-byte boundary are left out.
+#[derive(Clone, Copy)]
+struct Ramp {
+    old: [i32; 2],
+    new: [i32; 2],
+    step: [i64; 2],
+    len: usize,
+}
+
+impl Ramp {
+    fn new(old: [i32; 2], new: [i32; 2], frames: usize) -> Ramp {
+        let len = if old == new { 0 } else { RAMP_FRAMES.min(frames) };
+        let step = |c: usize| {
+            let d = ((new[c] - old[c]) as i64) << 16;
+            if len > 1 { d / len as i64 } else { d }
+        };
+        Ramp { old, new, step: [step(0), step(1)], len }
+    }
+
+    /// The gains of frame `t` of the block.
+    fn gain(&self, t: usize) -> (i32, i32) {
+        if t >= self.len {
+            return (self.new[0], self.new[1]);
+        }
+        let g = |c: usize| ((((self.old[c] as i64) << 16) + self.step[c] * t as i64) >> 16) as i32;
+        (g(0), g(1))
     }
 }
 
@@ -446,6 +491,23 @@ mod tests {
     fn tone(n: usize, ch: u16) -> Arc<Sound> {
         let d: Vec<i16> = (0..n * ch as usize).map(|i| ((i * 37 % 2000) as i16) - 1000).collect();
         Arc::new(Sound::new_i16(44_100, ch, d))
+    }
+
+    #[test]
+    fn gain_ramps_like_0x2112fe90() {
+        let r = Ramp::new([0, 2048], [2048, 0], 256);
+        assert_eq!(r.gain(0), (0, 2048));
+        assert_eq!(r.gain(1), (64, 1984));
+        assert_eq!(r.gain(31), (1984, 64));
+        assert_eq!(r.gain(32), (2048, 0));
+        // 100 / 32 per frame, truncated in 16.16.
+        let r = Ramp::new([0, 0], [100, 100], 256);
+        assert_eq!((r.gain(1).0, r.gain(3).0, r.gain(31).0), (3, 9, 96));
+        // A block shorter than the ramp ramps over the block.
+        let r = Ramp::new([0, 0], [100, 100], 1);
+        assert_eq!(r.gain(0), (0, 0));
+        assert_eq!(r.gain(1), (100, 100));
+        assert_eq!(Ramp::new([5, 5], [5, 5], 256).gain(0), (5, 5));
     }
 
     #[test]

@@ -231,7 +231,7 @@ marked [R] below).
 | World sounds once left out: building doors, chest opening, caravan events, briefing voice, hero skill sounds (`snd_effect.xml`) | done-verified / done-unverified | building doors [R] 40 of 42 (record_sound.js); chest opening, caravan sounds, briefing voice and effect sounds from the trace, placement [I] (audio.md) | – |
 | Event-log voices (VoiceNotifier) | not applicable | the original does not voice the event log [O] (audio.md) | – |
 | Music driver per frame (action and fallback music) | done-unverified | audio.rs [O] | – |
-| Miles inner mix loop, ramps, resampler | partial | audio.md Gaps (approximated); [R] sample +0x72c is mss32 0x2114ec63 in every mixer call (12,025 of 12,025), a dispatcher into 96 per-format kernels (table 0x2114ea2b); the kernels (format 0x23: 0x2114c358) are not functions in REA's analysis and were not read | M |
+| Miles inner mix loop, ramps, resampler | partial | audio.md Gaps (approximated); [R] sample +0x72c is mss32 0x2114ec63 in every mixer call (12,025 of 12,025), a dispatcher into 96 per-format kernels (table 0x2114ea2b); [O] kernel 0x2114c358 (format 0x23, read through REA seeds) is a plain `acc += s * gain` per side; the gain ramp is 0x2112fe90's 32 frames in 16.16 steps, now ported (test gain_ramps_like_0x2112fe90); the final `>> 11`/clip and the resampling kernels not read | M |
 | Theora video, bit-exact on all 37 movies | done-verified | video.md Validation | – |
 | Menu movie | done-unverified | menu.rs `open_movie` | – |
 | Movie sound in the front end; video inside GUI controls (0x63a570) | done-unverified | moviesound.rs: movie sound in the menu, campaign, outros, message-box clips and aftermath | – |
