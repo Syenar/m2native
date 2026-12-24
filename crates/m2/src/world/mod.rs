@@ -570,6 +570,13 @@ pub struct World {
     pub finder_settings: FinderSettings,
     pub nav: Nav,
     pub heightmap: m2_terrain::Heightmap,
+    /// The heightfield the path network's terrain regions come from
+    /// (world::nav::field), with the buildings' flattening.
+    pub terrain: m2_sim::terrain::Field,
+    /// Samples the buildings' flattening changed: index, height (cm).
+    pub land: BTreeMap<u32, i16>,
+    /// The network's profile (world::nav::default_profile).
+    pub nav_profile: m2_sim::pather::Profile,
     pub water: f32,
     /// World clipper (min x, min y, max x, max y).
     pub clip_world: [f32; 4],
@@ -887,8 +894,9 @@ impl World {
             ents.insert(id as Id, ent);
         }
         let mut nav_rng = Lcg::new(seed ^ 0x5eed_0001);
+        let terrain = nav::field(&heightmap);
         let t0 = std::time::Instant::now();
-        let (nav, idx) = Nav::build(clip_world, clip_pather, &outlines, &mut nav_rng);
+        let (nav, idx) = Nav::build(clip_world, clip_pather, &outlines, Some(&terrain), &mut nav_rng);
         for (owner, i) in owner_of.iter().zip(idx) {
             if let (Some(e), Some(i)) = (ents.get_mut(&(*owner as Id)), i) {
                 let e: &mut Ent = e;
@@ -971,6 +979,9 @@ impl World {
             finder_settings: FinderSettings::default(),
             nav,
             heightmap,
+            terrain,
+            land: BTreeMap::new(),
+            nav_profile: nav::default_profile(),
             water,
             clip_world,
             zones,
@@ -1032,7 +1043,7 @@ impl World {
         let mut p = door;
         for k in 0..40 {
             p = V2::new(door.x + dir.x * k as f32 * 0.5, door.y + dir.y * k as f32 * 0.5);
-            if !self.nav.blocked(p) {
+            if !self.blocked(p) {
                 break;
             }
         }
@@ -1040,6 +1051,13 @@ impl World {
             p = V2::new(door.x + dir.x * min, door.y + dir.y * min);
         }
         self.ents.get_mut(&id).unwrap().approach = Some(p);
+    }
+
+    /// Inside an obstacle of the path network: an entity's, or a terrain
+    /// region of impassable cost (the sample under the point, which the
+    /// regions follow).
+    pub fn blocked(&self, p: V2) -> bool {
+        self.nav.blocked(p) || (self.nav.net.is_some() && self.terrain.impassable(p, &self.nav_profile))
     }
 
     pub fn now(&self) -> i64 {
@@ -1062,7 +1080,7 @@ impl World {
     /// Dry land inside the pather clipper and outside obstacles.
     pub fn walkable(&self, p: V2) -> bool {
         let r = self.nav.rect;
-        p.x > r[0] + 1.0 && p.y > r[1] + 1.0 && p.x < r[2] - 1.0 && p.y < r[3] - 1.0 && self.ground(p) > self.water - 0.25 && !self.nav.blocked(p)
+        p.x > r[0] + 1.0 && p.y > r[1] + 1.0 && p.x < r[2] - 1.0 && p.y < r[3] - 1.0 && self.ground(p) > self.water - 0.25 && !self.blocked(p)
     }
 
     pub fn alloc_id(&mut self) -> Id {
@@ -1077,7 +1095,7 @@ impl World {
         let d = self.defs.get(&vfs, raw)?;
         let id = self.alloc_id();
         let mut pos = pos;
-        if self.nav.blocked(pos) {
+        if self.blocked(pos) {
             if let Some(a) = home.and_then(|h| self.ents.get(&h)).and_then(|h| h.approach) {
                 pos = a;
             }

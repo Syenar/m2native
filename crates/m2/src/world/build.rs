@@ -428,6 +428,36 @@ impl World {
             .collect()
     }
 
+    /// The building-ground flattening (0x53d190, once per building, on
+    /// notify 7 of its extender 0x53d810 -> 0x54e8b0): the land under the
+    /// `build_area` box goes to the building's height, the slopes around
+    /// it are rebuilt and the path network's terrain regions there are
+    /// inserted again (`xNetwork::OnLandscapeChanged`). [I: notify 7 is
+    /// taken to come when the building is put down in play; map buildings
+    /// are not flattened, and the land's drawn mesh is not changed.]
+    pub fn flatten_ground(&mut self, id: Id) {
+        let Some(e) = self.ents.get(&id) else { return };
+        let Some([cx, cy, ex, ey]) = e.def.build_area else { return };
+        let l = (e.fwd.x * e.fwd.x + e.fwd.y * e.fwd.y).sqrt();
+        let f = if l > 1e-6 { V2::new(e.fwd.x / l, e.fwd.y / l) } else { V2::new(1.0, 0.0) };
+        let s = V2::new(-f.y, f.x);
+        let c = V2::new(e.pos.x + f.x * cx + s.x * cy, e.pos.y + f.y * cx + s.y * cy);
+        let (changed, r) = self.terrain.flatten(c, f, V2::new(ex, ey), e.z);
+        let Some(r) = r else { return };
+        for (i, h) in changed {
+            if let Some(cell) = self.heightmap.cells.get_mut(i) {
+                cell.height = h;
+            }
+            self.land.insert(i as u32, h);
+        }
+        let reach = self.terrain.normals_reach(r);
+        if let Some(net) = &mut self.nav.net {
+            let d = self.terrain.relandscape(net, std::slice::from_ref(&self.nav_profile), reach);
+            self.nav.obstacles = (self.nav.obstacles as isize + d).max(0) as usize;
+            self.nav.edited = true;
+        }
+    }
+
     /// Put a building placed during play into the path network
     /// (`eZones::OnPnetInside` scene 0x10096db0 -> `xNetwork::InsertObstacle`
     /// 0x100fab60), replacing the obstacles it had.

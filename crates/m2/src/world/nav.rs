@@ -7,10 +7,10 @@
 //! gates relaxed and shortcut), become curves with `curve::CurveBuilder` and
 //! are followed with `curve::follow_step`, as `Game::AI::FootMover` does.
 //!
-//! Not traced here: the terrain regions the game also inserts (water and
-//! steep slopes from the land quadtree, scene.dll 0x100faca0); water is kept
-//! out of destinations instead. One network (the DEFAULT profile, radius
-//! 0.8) serves every unit.
+//! After them come the terrain regions (water and steep slopes from the
+//! land quadtree, scene.dll 0x100faca0; m2_sim::terrain), as owned boxes.
+//! Not traced: their update when a building changes the land (0x100fa1c0).
+//! One network (the DEFAULT profile, radius 0.8) serves every unit.
 
 use m2_sim::curve::{self, Controller, CurveBuilder, Seg};
 use m2_sim::loco::{FootMover, V2};
@@ -103,7 +103,7 @@ impl Outline {
 impl Nav {
     /// Build over the world clipper `world` with these obstacles. Also
     /// returns each outline's obstacle index (None when it gave none).
-    pub fn build(world: [f32; 4], pather: [f32; 4], outlines: &[Outline], rng: &mut Lcg) -> (Nav, Vec<Option<u32>>) {
+    pub fn build(world: [f32; 4], pather: [f32; 4], outlines: &[Outline], terrain: Option<&m2_sim::terrain::Field>, rng: &mut Lcg) -> (Nav, Vec<Option<u32>>) {
         let nx = ((world[2] - world[0]) / GRID).ceil().max(1.0) as usize;
         let ny = ((world[3] - world[1]) / GRID).ceil().max(1.0) as usize;
         let mut net = Network {
@@ -129,6 +129,9 @@ impl Nav {
             let i = o.ccw_shape().and_then(|s| net.insert_shape(&s, &COSTS, false)).map(|i| i as u32);
             n += i.is_some() as usize;
             idx.push(i);
+        }
+        if let Some(f) = terrain {
+            n += f.insert_regions(&mut net, &[default_profile()]);
         }
         net.build(rng);
         (Nav { net: Some(net), rect: pather, obstacles: n, edited: false }, idx)
@@ -186,7 +189,9 @@ impl Nav {
         Nav { net: None, rect: pather, obstacles: 0, edited: false }
     }
 
-    /// Inside an obstacle (the obstacle the point's leaf belongs to).
+    /// Inside an entity obstacle. The terrain regions (owned boxes) are
+    /// left to [`super::World::blocked`], which reads the sample under the
+    /// point instead of the block's hundreds of boxes.
     pub fn blocked(&self, p: V2) -> bool {
         let Some(net) = &self.net else { return false };
         let bx = ((p.x - net.origin.x) / net.size).floor() as i64;
@@ -197,7 +202,7 @@ impl Nav {
         let b = &net.blocks[net.nx * by as usize + bx as usize];
         b.obstacles.iter().any(|&o| {
             let ob = &net.obstacles[o];
-            !ob.disabled() && ob.costs.first().is_some_and(|&c| c >= BLOCKED) && ob.contains(p)
+            ob.flags & 8 == 0 && !ob.disabled() && ob.costs.first().is_some_and(|&c| c >= BLOCKED) && ob.contains(p)
         })
     }
 
@@ -377,6 +382,50 @@ pub fn rotate(v: V2, a: f32) -> V2 {
     V2::new(r.x / l, r.y / l)
 }
 
+/// The heightfield the network reads (eHeightmap's grid, 0x100b6810):
+/// each sample's pass-ability type from its `MAP0` name (EnumPP; ids the
+/// map does not name are 0), then the slope levels (BuildNormals over the
+/// whole grid, as the load does).
+pub fn field(hm: &m2_terrain::Heightmap) -> m2_sim::terrain::Field {
+    let mut pp = [0u8; 256];
+    for (id, name) in &hm.passability {
+        pp[*id as usize] = m2_sim::terrain::pp_of(name);
+    }
+    let cells = hm.cells.iter().map(|c| m2_sim::pather::Cell { height_cm: c.height, bits: (pp[c.pass as usize] & 0xf) as u16 }).collect();
+    let mut f = m2_sim::terrain::Field { w: hm.width as usize, h: hm.height as usize, cell: hm.spacing(), off: hm.params, cells };
+    // eLand::UpdateHeightmap (0x100a4560) fills the working map with the
+    // zero cell (0x101b15bc) and copies the loaded one in through
+    // eHeightmap::Include (0x100b5e70), which takes only samples whose
+    // source index is below width - 1 / height - 1: the last column and
+    // row stay at height 0, type undef.
+    for y in 0..f.h {
+        for x in 0..f.w {
+            if x + 1 == f.w || y + 1 == f.h {
+                f.cells[y * f.w + x] = m2_sim::pather::Cell { height_cm: 0, bits: 0 };
+            }
+        }
+    }
+    let (w, h) = (f.w as i64, f.h as i64);
+    f.build_normals((0, 0), (w, h));
+    f
+}
+
+/// The DEFAULT profile's terrain and slope costs (`set/pp_profiles.set`:
+/// ground 0, shallow_water 1.5, water / deep_water / fly_over -1, other
+/// types -1; slope 0° 0, 25° 0, 30° 2, 31° -1), by pass-ability type.
+pub fn default_profile() -> m2_sim::pather::Profile {
+    static P: std::sync::OnceLock<m2_sim::pather::Profile> = std::sync::OnceLock::new();
+    P.get_or_init(make_default_profile).clone()
+}
+
+fn make_default_profile() -> m2_sim::pather::Profile {
+    let mut p = m2_sim::pather::Profile { name: "DEFAULT".into(), radius: PROFILE_RADIUS, priority: 1, slot: 0, ..Default::default() };
+    p.terrain[m2_sim::terrain::pp_of("ground") as usize] = 0.0;
+    p.terrain[m2_sim::terrain::pp_of("shallow_water") as usize] = 1.5;
+    p.slope = m2_sim::pather::sample_slope_curve(&[(0.0, 0.0), (25.0, 0.0), (30.0, 2.0), (31.0, -1.0)]);
+    p
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,10 +434,89 @@ mod tests {
         Outline { name: String::new(), radius: 0.0, verts: vec![V2::new(cx - h, cy - h), V2::new(cx + h, cy - h), V2::new(cx + h, cy + h), V2::new(cx - h, cy + h)] }
     }
 
+    /// The terrain regions of single_01 against the ones the game put into
+    /// its "medium_1" network (record_pnet.js fixture of m2-sim: the 5520
+    /// owned boxes after the 250 entity obstacles), bit for bit.
+    #[test]
+    fn terrain_regions_match_recorded_game() {
+        use std::io::Read;
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let hm = m2_terrain::parse_heightmap(&vfs.read("map/single_missions/single_01/.heightmap").unwrap()).unwrap();
+        let mut s = String::new();
+        flate2::read::GzDecoder::new(&include_bytes!("../../../m2-sim/tests/oracle_pnet.json.gz")[..]).read_to_string(&mut s).unwrap();
+        let inp: serde_json::Value = serde_json::from_str(s.lines().next().unwrap()).unwrap();
+        let f32b = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap() as u32);
+        let (nx, ny) = (inp["nx"].as_u64().unwrap() as usize, inp["ny"].as_u64().unwrap() as usize);
+        let mut net = Network {
+            size: f32b(&inp["S"]),
+            origin: V2::new(f32b(&inp["origin"][0]), f32b(&inp["origin"][1])),
+            nx,
+            ny,
+            slots: 1,
+            obstacles: Vec::new(),
+            blocks: vec![Block::default(); nx * ny],
+            nodes: Vec::new(),
+            portals: Vec::new(),
+            margin: f32b(&inp["r"][0]),
+            inflate: f32b(&inp["r"][1]),
+            obstacle_free: Vec::new(),
+            node_free: Vec::new(),
+            portal_free: Vec::new(),
+            pending: Vec::new(),
+        };
+        let field = field(&hm);
+        let n = field.insert_regions(&mut net, &[default_profile()]);
+        let want: Vec<&serde_json::Value> = inp["obstacles"].as_array().unwrap().iter().filter(|o| o["flags"] == 9).collect();
+        let bits = |v: &serde_json::Value| v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect::<Vec<u32>>();
+        // The recorded regions by their sample rectangle, and each sample's
+        // cost (1 where no region lies).
+        let cell = |v: f32, off: f32| ((v + off) / field.cell).round() as i64;
+        let mut by_rect = std::collections::HashMap::new();
+        let mut game = vec![1.0f32; field.w * field.h];
+        for o in &want {
+            let v: Vec<f32> = bits(&o["verts"]).into_iter().map(f32::from_bits).collect();
+            let r = [cell(v[0], field.off[0]), cell(v[1], field.off[1]), cell(v[4], field.off[0]), cell(v[5], field.off[1])];
+            for y in r[1]..r[3] {
+                for x in r[0]..r[2] {
+                    game[y as usize * field.w + x as usize] = f32::from_bits(bits(&o["costs"])[0]);
+                }
+            }
+            by_rect.insert(r, (bits(&o["verts"]), bits(&o["bbox"]), bits(&o["costs"])));
+        }
+        let mut ours = vec![1.0f32; field.w * field.h];
+        let (mut same, mut bad) = (0, 0);
+        for ((r, c), o) in field.regions(field.root(), &[default_profile()]).iter().zip(&net.obstacles) {
+            for y in r[1]..r[3] {
+                for x in r[0]..r[2] {
+                    ours[y as usize * field.w + x as usize] = c[0];
+                }
+            }
+            if let Some((v, b, k)) = by_rect.get(r) {
+                let verts: Vec<u32> = o.verts.iter().flat_map(|v| [v.x.to_bits(), v.y.to_bits()]).collect();
+                if verts != *v || o.bbox.map(f32::to_bits).to_vec() != *b {
+                    bad += 1;
+                }
+                if o.costs.iter().map(|c| c.to_bits()).collect::<Vec<_>>() != *k {
+                    eprintln!("region {r:?}: cost {:?}, game {}", o.costs, f32::from_bits(k[0]));
+                }
+                same += 1;
+            }
+        }
+        let differ = ours.iter().zip(&game).filter(|(a, b)| a != b).count();
+        eprintln!("terrain regions: {n} (game {}), {same} with the game's rectangle, {differ} samples of {} cost otherwise", want.len(), ours.len());
+        // Every region the game also has is bit for bit the same box (its
+        // cost can differ, below); 128
+        // samples (0.03 %) sit within 0.2 of a slope-level boundary and
+        // fall on the other side in the game (cause not found; docs/gaps.md 108).
+        assert_eq!(bad, 0, "boxes that differ");
+        assert!(same * 100 >= want.len() * 98 && differ <= 128, "{same} {differ}");
+
+    }
+
     #[test]
     fn paths_go_around_an_obstacle() {
         let mut rng = Lcg::new(1);
-        let (nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[square(50.0, 50.0, 10.0)], &mut rng);
+        let (nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[square(50.0, 50.0, 10.0)], None, &mut rng);
         assert_eq!(nav.obstacles, 1);
         assert!(nav.blocked(V2::new(50.0, 50.0)));
         assert!(!nav.blocked(V2::new(20.0, 20.0)));
@@ -411,7 +539,7 @@ mod tests {
     #[test]
     fn raised_and_removed_obstacles_change_paths() {
         let mut rng = Lcg::new(7);
-        let (mut nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[], &mut rng);
+        let (mut nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[], None, &mut rng);
         let (a, b) = (V2::new(30.0, 20.0), V2::new(70.0, 20.0));
         let straight = length(&nav.path(a, b, PROFILE_RADIUS).unwrap());
         assert!((straight - 40.0).abs() < 0.5, "{straight}");
@@ -443,7 +571,7 @@ mod tests {
     #[test]
     fn actor_obstacles_block_as_units() {
         let mut rng = Lcg::new(9);
-        let (mut nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[], &mut rng);
+        let (mut nav, _) = Nav::build([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], &[], None, &mut rng);
         let ids = nav.insert(&[wall(50.0)], true);
         let net = nav.net.as_ref().unwrap();
         assert_eq!(net.obstacles[ids[0] as usize].flags & 2, 2);

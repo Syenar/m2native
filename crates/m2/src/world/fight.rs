@@ -548,7 +548,7 @@ impl World {
         let Some(e) = self.ents.get(&id) else { return };
         let Some(mut f) = e.unit.as_ref().and_then(|u| u.flight.clone()) else { return };
         let next = m2_sim::loco::V2::new(e.pos.x + f.vel[0] * delta, e.pos.y + f.vel[1] * delta);
-        let blocked = self.nav.blocked(next);
+        let blocked = self.blocked(next);
         if blocked {
             // A wall stops the horizontal motion (the recorded guard) [R].
             f.vel[0] = 0.0;

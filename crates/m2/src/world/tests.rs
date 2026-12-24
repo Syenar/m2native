@@ -2019,3 +2019,27 @@ fn install_knockback_throws_and_lands() {
         assert!(!w.knockback(hero, bear, 0, 1.0));
     }
 }
+
+/// A building put down in play flattens the land under its `build_area`
+/// to its own height (0x54e8b0) and the path network's terrain regions
+/// there follow the new land; a save keeps the changed samples.
+#[test]
+fn install_a_new_building_flattens_its_ground() {
+    let Some(mut w) = single_01(5) else { return };
+    let k = w.player.unwrap();
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let before = w.nav.obstacles;
+    let id = raise(&mut w, "market", V2::new(c.x + 30.0, c.y), k);
+    let e = &w.ents[&id];
+    let [cx, cy, _, _] = e.def.build_area.expect("a build area");
+    let mid = V2::new(e.pos.x + e.fwd.x * cx - e.fwd.y * cy, e.pos.y + e.fwd.y * cx + e.fwd.x * cy);
+    assert!(!w.land.is_empty(), "samples changed");
+    assert!((w.ground(mid) - e.z).abs() < 0.02, "ground {} under a building at {}", w.ground(mid), e.z);
+    assert!(w.nav.edited && w.nav.obstacles != 0, "{before} -> {}", w.nav.obstacles);
+    let bytes = w.state().unwrap();
+    let mut r = single_01(5).unwrap();
+    r.apply_state(&bytes).unwrap();
+    assert_eq!(r.land, w.land);
+    assert_eq!(r.ground(mid), w.ground(mid));
+    assert_eq!(r.terrain.cells, w.terrain.cells);
+}
