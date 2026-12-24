@@ -90,19 +90,22 @@ impl Ping {
 pub enum HintSrc {
     Control(usize),
     Entity(Id),
+    /// A control with a hint tag (`name{..}about{..}`, `perk{..}`), by the
+    /// hash of its path.
+    Tag(u64),
 }
 
 impl HintSrc {
     fn pretime(self) -> f32 {
         match self {
-            HintSrc::Control(_) => 0.0,
+            HintSrc::Control(_) | HintSrc::Tag(_) => 0.0,
             HintSrc::Entity(_) => 0.1,
         }
     }
 
     fn holdtime(self) -> f32 {
         match self {
-            HintSrc::Control(_) => 0.1,
+            HintSrc::Control(_) | HintSrc::Tag(_) => 0.1,
             HintSrc::Entity(_) => 0.2,
         }
     }
@@ -266,7 +269,9 @@ fn layout_hint_panel(win: &mut Window, gui: &Gui) {
     let primary = text_h("panel_hint_primary_about_text");
     let secondary = text_h("panel_hint_secomdary_text");
     let footer = text_h("panel_hint_footer_text");
-    let (defence, defence_ex) = (0, 0);
+    // A filled list keeps its skin height (0x5c37b0) [O].
+    let list_h = |name: &str| panel.find(name).filter(|c| !c.children.is_empty()).map_or(0, |c| c.props.int("height").max(c.client.h));
+    let (defence, defence_ex) = (list_h("defence_LIST"), list_h("defenceEx_LIST"));
     let h = HINT_MIN_HEIGHT.max(header + primary + defence + defence_ex + secondary + footer + HINT_MARGIN_BOTTOM);
     let Some(panel) = win.root.children.iter_mut().find(|c| c.name.eq_ignore_ascii_case("PANEL_hint")) else { return };
     panel.props.set("height", Value::Int(h));
@@ -294,6 +299,64 @@ fn layout_hint_panel(win: &mut Window, gui: &Gui) {
             c.props.set("visible", Value::Bool(vis));
         }
     }
+}
+
+/// GUIPerkHint's test (0x5c5ed0): the name in a `perk{<name>}` tag.
+fn perk_of_tag(tag: &str) -> Option<&str> {
+    let t = tag.trim();
+    let rest = t.strip_prefix("perk{")?;
+    let name = rest.strip_suffix('}').unwrap_or(rest).trim();
+    (!name.is_empty()).then_some(name)
+}
+
+/// 0x63d220: a whole modifier, `<green>+N</green>` above zero, `<red>N</red>`
+/// below (the value is its own sign).
+fn signed_text(v: i32) -> String {
+    match v {
+        v if v > 0 => format!("<green>+{v}</green>"),
+        v if v < 0 => format!("<red>{v}</red>"),
+        v => format!("{v}"),
+    }
+}
+
+/// The perk hint's rows (0x5c5300): the four attributes (perks.xml has no
+/// block for them, so never), the speed factor when not 1 (`<green>* f
+/// </green>` above 1, else red), the three skills and the three
+/// resistances, each when its whole part (ftol) is not 0 [O]. The perk's
+/// modifiers are its blocks added up, the speed blocks multiplied [I: the
+/// rpg modifier 0x66c1e0 builds is not traced further].
+fn perk_rows(blocks: &[m2_game::combat::PerkBlock]) -> Vec<ListItem> {
+    use m2_game::combat::PerkBlock;
+    let (mut skill, mut res, mut speed) = ([0.0f32; 3], [0.0f32; 3], 1.0f32);
+    for b in blocks {
+        match b {
+            PerkBlock::Skill(c, v) => skill[*c as usize] += v,
+            PerkBlock::Resistance(c, v) => res[*c as usize] += v,
+            PerkBlock::Speed(v) => speed *= v,
+            _ => {}
+        }
+    }
+    let row = |icon: &str, text: String| ListItem { captions: Vec::new(), textures: Vec::new(), vars: vec![("icon".into(), Value::Str(icon.into())), ("text".into(), Value::Str(text))] };
+    let mut out = Vec::new();
+    if speed != 1.0 {
+        let (open, close) = if speed <= 1.0 { ("<red>* ", "</red>") } else { ("<green>* ", "</green>") };
+        out.push(row("IMG_TTX_speed", format!("{open}{}{close}", trim_float(speed))));
+    }
+    for (vals, icons) in [(skill, ["IMG_TTX_attack_melee", "IMG_TTX_attack_ranged", "IMG_TTX_attack_magic"]), (res, ["IMG_TTX_deffence_melee", "IMG_TTX_deffence_ranged", "IMG_TTX_deffence_magic"])] {
+        for (v, icon) in vals.iter().zip(icons) {
+            let n = *v as i32;
+            if n != 0 {
+                out.push(row(icon, signed_text(n)));
+            }
+        }
+    }
+    out
+}
+
+/// A float as 0x752a10 prints it [I: shortest form, at most 2 decimals].
+fn trim_float(v: f32) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// `hero_hunter` → `Hero hunter`.
@@ -1005,7 +1068,7 @@ impl Hud {
             self.win.set_var("select_obj_name", Value::Str(name));
         }
         self.bp.update(&mut self.win, gui, vfs, w, self.sel);
-        self.fill_hint_panel(gui, w);
+        self.fill_hint_panel(gui, vfs, w);
         layout_hint_panel(&mut self.win, gui);
         self.chat.fill(&mut self.win);
         self.waiting.fill(&mut self.win);
@@ -1052,6 +1115,41 @@ impl Hud {
         Some((i, [header, field("hotkey").unwrap_or_default(), primary, field("extra").unwrap_or_default(), footer]))
     }
 
+    /// ShowInterfaceHint (0x5c5010) for the control under the cursor: its
+    /// `tag` read as `name{} hotkey{} about{} extra{}` (0x5c4ad0), then the
+    /// hint subscribers; GUIPerkHint (0x5c5e80) takes `perk{<name>}`
+    /// (0x5c5ed0) and sets the name `#<perk>_name` (0x46eae0), the about
+    /// `#<perk>_desc` (0x5c6560) and one `defence_LIST` row per modifier
+    /// (0x5c8990 -> 0x5c5300) [O].
+    fn tag_hint(&self, gui: &Gui, w: &World) -> Option<(u64, [String; 5], Vec<ListItem>)> {
+        let (x, y) = self.panels.cursor;
+        let path = self.win.hit(x, y)?;
+        // The deepest component on the path with a tag.
+        let mut c = &self.win.root;
+        let mut tag = None;
+        for (k, &i) in path.iter().enumerate() {
+            c = c.children.get(i)?;
+            let t = c.props.str("tag");
+            if !t.trim().is_empty() && c.props.get("show_hint").map_or(true, |_| c.props.bool("show_hint")) {
+                tag = Some((t, k));
+            }
+        }
+        let (tag, depth) = tag?;
+        let key = path[..=depth].iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &i| (h ^ i as u64).wrapping_mul(0x100_0000_01b3));
+        let res = |k: &str| gui.loc.resolve(k).to_owned();
+        if let Some(perk) = perk_of_tag(&tag) {
+            let rows = perk_rows(w.defs.perks.get(perk).map(|p| p.blocks.as_slice()).unwrap_or(&[]));
+            return Some((key, [res(&format!("#{perk}_name")), String::new(), res(&format!("#{perk}_desc")), String::new(), String::new()], rows));
+        }
+        let fields = m2_ui::hint::parse_tag(&tag);
+        let field = |k: &str| m2_ui::hint::tag_field(&fields, k).map(res).unwrap_or_default();
+        let name = field("name");
+        if name.is_empty() {
+            return None;
+        }
+        Some((key, [name, field("hotkey"), field("about"), field("extra"), String::new()], Vec::new()))
+    }
+
     /// What the hint panel would show for a world entity: its name and
     /// `#<raw>_desc` [I: the times are the game's, the text the port's
     /// reading of HintPanel 0x5c4dd0].
@@ -1070,13 +1168,20 @@ impl Hud {
     /// (`pretime_interface 0`, `holdtime_interface 0.1`); a world entity's
     /// after 0.1 s on it, held 0.2 s (`pretime_entity`, `holdtime_entity`,
     /// `/set/ui_hint_panel.set`) [O].
-    fn fill_hint_panel(&mut self, gui: &Gui, w: &World) {
+    fn fill_hint_panel(&mut self, gui: &Gui, vfs: &Vfs, w: &World) {
         let now = std::time::Instant::now();
+        let mut rows = Vec::new();
         let (src, content) = match self.control_hint(gui, w) {
             Some((i, c)) => (Some(HintSrc::Control(i)), Some(c)),
-            None => match self.hovered.and_then(|id| Hud::entity_hint(gui, w, id).map(|c| (id, c))) {
-                Some((id, c)) => (Some(HintSrc::Entity(id)), Some(c)),
-                None => (None, None),
+            None => match self.tag_hint(gui, w) {
+                Some((k, c, r)) => {
+                    rows = r;
+                    (Some(HintSrc::Tag(k)), Some(c))
+                }
+                None => match self.hovered.and_then(|id| Hud::entity_hint(gui, w, id).map(|c| (id, c))) {
+                    Some((id, c)) => (Some(HintSrc::Entity(id)), Some(c)),
+                    None => (None, None),
+                },
             },
         };
         if self.hint_pending.as_ref().map(|p| p.0) != src {
@@ -1094,6 +1199,7 @@ impl Hud {
             win.set_var("hint_primary_about_text", Value::Str(primary));
             win.set_var("hint_secondary_text", Value::Str(extra));
             win.set_var("hint_footer_text", Value::Str(footer));
+            win.fill_list(gui, vfs, "defence_LIST", &rows, None, 0);
             set_panel_visible(win, "PANEL_hint", true);
             self.hint_shown = Some((s, now));
             return;
@@ -1387,6 +1493,18 @@ fn line(a: (f32, f32), b: (f32, f32), color: u32, clip: Rect) -> Vec<DrawCmd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perk_hint_rows() {
+        use m2_game::combat::PerkBlock;
+        use m2_sim::combat::Channel;
+        assert_eq!(perk_of_tag("perk{BerserkRage}"), Some("BerserkRage"));
+        assert_eq!(perk_of_tag("name{x}"), None);
+        let rows = perk_rows(&[PerkBlock::Skill(Channel::Melee, 5.7), PerkBlock::Resistance(Channel::Magic, -3.0), PerkBlock::Speed(1.5), PerkBlock::Resistance(Channel::Melee, 0.4)]);
+        let text: Vec<String> = rows.iter().map(|r| format!("{:?}", r.vars[1].1)).collect();
+        assert_eq!(rows.len(), 3);
+        assert!(text[0].contains("<green>* 1.5</green>") && text[1].contains("<green>+5</green>") && text[2].contains("<red>-3</red>"), "{text:?}");
+    }
     use m2_ui::MouseButton;
 
     /// ui_hint_panel.set: controls at once, held 0.1 s; entities after

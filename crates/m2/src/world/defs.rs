@@ -63,6 +63,12 @@ pub struct DefData {
     /// zone, else its `build_area` (`{obb2 {center x y} {extent w h}}`):
     /// centre and half extents, model space scaled by the def's scale.
     pub select_area: Option<[f32; 4]>,
+    /// The model's `build_area` zone alone (centre, half extents, scaled),
+    /// the magnet cursor's building box (0x577000).
+    pub build_area: Option<[f32; 4]>,
+    /// The model's `{"volumes" ...}` boxes the cursor picks by (`VA_SELECT`,
+    /// 0x577cd0).
+    pub sel_volumes: Vec<SelVolume>,
     /// The def has an `actor` node (`eEntity::LoadLocal` -> `SetupActor`
     /// scene 0x10003580: entity +0xb4 bit 24, `IsActor`). Obstacles an
     /// actor raises during play carry the network's unit bit.
@@ -155,6 +161,56 @@ pub struct Defs {
 
 fn floats(n: &Node) -> Vec<f32> {
     n.values().filter_map(Value::as_f64).map(|v| v as f32).collect()
+}
+
+/// One box of a model's `{"volumes"}`: `{"name" {box X Y Z} {bone "b"}
+/// {Position ..} | {matrix34 ..}}`. The box is X x Y x Z centred on the
+/// volume's frame [I: xTraceable::eBox lives in traceable.dll, not traced;
+/// full sizes fit the guard's 0.5 x 0.4 x 1.9 and the castle's towers].
+#[derive(Debug, Clone)]
+pub struct SelVolume {
+    pub bone: String,
+    /// The volume's frame in its bone's frame.
+    pub local: m2_world::Matrix34,
+    /// The volume's frame in model space in the bind pose, the def's scale
+    /// applied.
+    pub rest: m2_world::Matrix34,
+    pub half: [f32; 3],
+}
+
+impl SelVolume {
+    /// The box's eight corners through `frame` (the volume's frame).
+    pub fn corners(&self, frame: &m2_world::Matrix34) -> [[f32; 3]; 8] {
+        let h = self.half;
+        std::array::from_fn(|k| frame.transform([if k & 1 == 0 { -h[0] } else { h[0] }, if k & 2 == 0 { -h[1] } else { h[1] }, if k & 4 == 0 { -h[2] } else { h[2] }]))
+    }
+}
+
+/// The `volumes` of a model that select: a volume without an ability list
+/// has all of them (0x10093b10 sets VISIBLE, BULLET, SELECT, ...) [O, scene];
+/// one naming its abilities selects only when it names `select` [I].
+fn sel_volumes(doc: &m2_sdl::Document, sk: &Skeleton, scale: f32) -> Vec<SelVolume> {
+    let world = sk.world();
+    let k = m2_world::Matrix34 { rows: [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, scale]], pos: [0.0; 3] };
+    let mut out = Vec::new();
+    for v in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {
+        let Some(b) = v.child("box").map(floats).filter(|b| b.len() >= 3) else { continue };
+        let ables: Vec<&Node> = v.children().filter(|c| ["able", "ables", "mask"].iter().any(|a| c.name.eq_ignore_ascii_case(a))).collect();
+        if !ables.is_empty() && !ables.iter().any(|a| a.values().any(|x| x.as_str().is_some_and(|s| s.eq_ignore_ascii_case("select")))) {
+            continue;
+        }
+        let bone = v.child("bone").and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("").to_owned();
+        let mut local = m2_world::Matrix34::IDENTITY;
+        if let Some(f) = v.child("matrix34").map(floats).filter(|f| f.len() >= 12) {
+            local.rows = [[f[0], f[1], f[2]], [f[3], f[4], f[5]], [f[6], f[7], f[8]]];
+            local.pos = [f[9], f[10], f[11]];
+        } else if let Some(f) = v.children().find(|c| c.name.eq_ignore_ascii_case("position")).map(floats).filter(|f| f.len() >= 3) {
+            local.pos = [f[0], f[1], f[2]];
+        }
+        let bw = sk.find(&bone).and_then(|i| world.get(i).copied()).unwrap_or(m2_world::Matrix34::IDENTITY);
+        out.push(SelVolume { bone, local, rest: local.then(&bw).then(&k), half: [b[0] * 0.5, b[1] * 0.5, b[2] * 0.5] });
+    }
+    out
 }
 
 /// `{"zones" ... {obstacle "name" {polygon2 {radius r} {vertex x y}...} | {obb2 {center}{extent}{axis}}}}`.
@@ -263,9 +319,11 @@ impl Defs {
         let stem = path.rsplit('/').next().unwrap_or("").trim_end_matches(".def").to_owned();
         let mdl = vfs.read(&format!("{dir}/{stem}.mdl")).ok().and_then(|d| m2_sdl::parse(&d).ok());
         let scale = def.nodes.iter().filter_map(m2_render::scene::def_scale_of).last().unwrap_or(1.0);
+        let mut volumes = Vec::new();
         let (obstacles, door) = match &mdl {
             Some(doc) => {
                 let sk = Skeleton::parse(doc);
+                volumes = sel_volumes(doc, &sk, scale);
                 let door = sk.find("door_p").map(|b| sk.world()[b].pos.map(|v| v * scale));
                 let mut obstacles = zone_obstacles(doc);
                 for o in &mut obstacles {
@@ -279,6 +337,7 @@ impl Defs {
         };
         let radius = obstacles.iter().flat_map(|o| o.verts.iter()).map(|v| (v.x * v.x + v.y * v.y).sqrt()).fold(0.0f32, f32::max);
         let select_area = mdl.as_ref().and_then(|doc| zone_area(doc, "selection_area").or_else(|| zone_area(doc, "build_area"))).map(|a| a.map(|v| v * scale));
+        let build_area = mdl.as_ref().and_then(|doc| zone_area(doc, "build_area")).map(|a| a.map(|v| v * scale));
         let spawner = def.component("spawner_extender").map(|n| {
             let s = |k: &str| n.child(k).and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("").to_owned();
             (s("spawn_progs"), s("global_spawn_progs"))
@@ -358,6 +417,8 @@ impl Defs {
             generator,
             obstacles,
             select_area,
+            build_area,
+            sel_volumes: volumes,
             door,
             radius,
             scale,

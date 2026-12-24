@@ -118,6 +118,8 @@ pub struct Game {
     pub pointer: Option<m2_sim::loco::V2>,
     /// Health and mana bars over the entities.
     pub bars: crate::bars::Bars,
+    /// The magnet cursor's cvars (`cursor.con`).
+    pub magnet: crate::magnet::MagnetCvars,
     /// The player's `healthbar_mode` is `all` (else under the cursor only).
     pub bars_all: bool,
     /// Alt is held: every bar shows (ReplaceHealthBarMode 0x628570).
@@ -458,6 +460,7 @@ impl Game {
             hud.load_minimap(&vfs, &dir, [x0, y0, x0 + h.width as f32 * cell, y0 + h.height as f32 * cell]);
         }
         let bars = crate::bars::Bars::new(gui, &vfs);
+        let magnet = crate::magnet::MagnetCvars::load(&vfs);
         let fog_map = world.fog.as_ref().filter(|_| world.player.is_some()).map(|f| {
             // Visors are filtered by the world's diplomacy, so this one is empty.
             FogOfWar::new(f.rect, m2_render::fog::Diplomacy { kingdoms: Vec::new(), relations: Vec::new() }, 0)
@@ -485,6 +488,7 @@ impl Game {
             overlay: None,
             pointer: None,
             bars,
+            magnet,
             bars_all: settings.bars_mode() == crate::options::BarsMode::All,
             bars_alt: false,
             show_emotions: settings.bool("game_specific/show_emotions"),
@@ -889,35 +893,88 @@ impl Game {
         self.sel = self.pick(x, y, w, h);
     }
 
-    /// The unit, building or flag under a screen point.
+    /// The unit, building or flag under a screen point: the game's magnet
+    /// cursor (`magnet`, 0x575c80).
     pub fn pick(&self, x: f32, y: f32, w: u32, h: u32) -> Option<Id> {
+        use crate::magnet::{bounds, build_area_corners, class, point_in, rect_overlaps, Candidate};
         let v = self.view(w, h);
-        let mut best: Option<(f32, Id)> = None;
+        let b = self.magnet.pick_box(x, y);
+        let eye = self.cam.cam.eye();
+        let fwd = (self.cam.cam.target - eye).normalize_or_zero();
+        let depth = |p: Vec3| (p - eye).dot(fwd);
+        let proj = |p: [f32; 3]| Self::project(&v, Vec3::from(p), w, h);
+        let rect = |pts: &[[f32; 3]]| bounds(pts.iter().filter_map(|&p| proj(p)));
+        let mut cands = Vec::new();
         for e in self.world.ents.values() {
-            if !e.visible() || !self.world.seen(e) {
+            // Inside a building a unit is out of the scene [I].
+            if !e.visible() {
                 continue;
             }
-            let (lift, reach) = match e.kind {
-                Kind::Unit => (self.models.height(&e.def.name) * 0.5, 28.0),
-                Kind::Building => (2.0, 18.0 + e.def.radius * 6.0),
-            };
-            let Some((sx, sy)) = Self::project(&v, Vec3::new(e.pos.x, e.pos.y, e.z + lift), w, h) else { continue };
-            let d = ((sx - x).powi(2) + (sy - y).powi(2)).sqrt();
-            // Units win over the buildings behind them.
-            let score = if e.kind == Kind::Unit { d } else { d + 20.0 };
-            if d <= reach && best.is_none_or(|(b, _)| score < b) {
-                best = Some((score, e.id));
+            let pivot = [e.pos.x, e.pos.y, e.z];
+            // eCamera::InView of the pivot.
+            let Some((sx, sy)) = proj(pivot) else { continue };
+            if sx < 0.0 || sy < 0.0 || sx > w as f32 || sy > h as f32 {
+                continue;
             }
+            let f = glam::Vec2::new(e.fwd.x, e.fwd.y).normalize_or(glam::Vec2::X);
+            let s = glam::Vec2::new(-f.y, f.x);
+            let at = Vec3::from(pivot);
+            let place = |p: [f32; 3]| -> [f32; 3] { (at + Vec3::new(f.x, f.y, 0.0) * p[0] + Vec3::new(s.x, s.y, 0.0) * p[1] + Vec3::Z * p[2]).into() };
+            let mut hit = point_in(b, sx, sy);
+            // The VA_SELECT volumes (0x577cd0): a unit's as posed last frame.
+            for sv in &e.def.sel_volumes {
+                if hit {
+                    break;
+                }
+                let corners: Vec<[f32; 3]> = match self.models.posed_bone(e.id, &sv.bone) {
+                    Some((bone, rot, at)) => sv.corners(&sv.local.then(&bone)).iter().map(|&p| (rot * Vec3::from(p) + at).into()).collect(),
+                    None => sv.corners(&sv.rest).iter().map(|&p| place(p)).collect(),
+                };
+                hit = rect(&corners).is_some_and(|r| rect_overlaps(b, r));
+            }
+            // A building's `build_area` box (0x577000).
+            if let (false, Kind::Building, Some([cx, cy, ex, ey])) = (hit, e.kind, e.def.build_area) {
+                let c = place([cx, cy, 0.0]);
+                let (hx, hy) = (f.x.abs() * ex + s.x.abs() * ey, f.y.abs() * ex + s.y.abs() * ey);
+                let corners = build_area_corners(&self.magnet, [c[0] - hx, c[1] - hy, c[0] + hx, c[1] + hy], e.z);
+                hit = rect(&corners).is_some_and(|r| rect_overlaps(b, r));
+            }
+            if !hit {
+                continue;
+            }
+            // 0x43d120 / 0x43add0: a chest (class tag `chest`, 0x572560)
+            // stays under the fog; buildings and the dead under it are
+            // dropped, and the port drops living units too [I: the
+            // extender filters of 0x464000 are not traced].
+            let chest = e.def.classes.iter().any(|c| c.eq_ignore_ascii_case("chest"));
+            if !chest && !self.world.seen(e) {
+                continue;
+            }
+            let class = match e.kind {
+                _ if chest => class::CHEST,
+                Kind::Unit => class::UNIT,
+                Kind::Building => class::BUILDING,
+            };
+            cands.push(Candidate { what: e.id, class, depth: depth(at) });
         }
-        for f in &self.world.flags {
-            let Some((sx, sy)) = Self::project(&v, Vec3::new(f.pos.x, f.pos.y, self.world.ground(f.pos) + 1.5), w, h) else { continue };
-            let d = ((sx - x).powi(2) + (sy - y).powi(2)).sqrt();
-            if d <= 24.0 && best.is_none_or(|(b, _)| d < b) {
-                best = Some((d, f.id));
+        // Flags by their sprite rectangle (0x593e10), before all (class 1).
+        for fl in &self.world.flags {
+            let base = Vec3::new(fl.pos.x, fl.pos.y, self.world.ground(fl.pos));
+            let Some(r) = Self::flag_rect(&v, base, w, h) else { continue };
+            if rect_overlaps(b, r) {
+                cands.push(Candidate { what: fl.id, class: class::FLAG, depth: depth(base) });
             }
         }
         // Nothing there: a mission's building site under the cursor.
-        best.map(|b| b.1).or_else(|| self.ground_at(x, y, w, h).and_then(|p| self.world.site_at(p)))
+        crate::magnet::best(cands).or_else(|| self.ground_at(x, y, w, h).and_then(|p| self.world.site_at(p)))
+    }
+
+    /// A flag's billboard on screen, `[x0, y0, x1, y1]` (`{"flagview"
+    /// {"offset" 0 0 1.8}}` of entity/items/flags/*.def).
+    fn flag_rect(v: &View, base: Vec3, w: u32, h: u32) -> Option<[f32; 4]> {
+        let ((x0, y0), (_, y1)) = (Self::project(v, base, w, h)?, Self::project(v, base + Vec3::Z * 3.6, w, h)?);
+        let ht = (y0 - y1).clamp(12.0, 160.0);
+        Some([x0 - ht * 0.35, y0 - ht, x0 + ht * 0.35, y0])
     }
 
     /// This frame's health bars (SceneBars 0x5ab3e0, see `bars`).
@@ -1018,8 +1075,7 @@ impl Game {
         let clip = m2_ui::Rect { x: 0, y: 0, w: w as i32, h: h as i32 };
         for f in &self.world.flags {
             let base = Vec3::new(f.pos.x, f.pos.y, self.world.ground(f.pos));
-            let (Some((x0, y0)), Some((_, y1))) = (Self::project(&v, base, w, h), Self::project(&v, base + Vec3::Z * 3.6, w, h)) else { continue };
-            let ht = (y0 - y1).clamp(12.0, 160.0);
+            let Some(rect) = Self::flag_rect(&v, base, w, h) else { continue };
             let kind = match f.kind {
                 m2_game::targets::flags::FlagKind::Attack => "attack",
                 m2_game::targets::flags::FlagKind::Protect => "protect",
@@ -1027,7 +1083,7 @@ impl Game {
                 m2_game::targets::flags::FlagKind::Explore => "explore",
             };
             let color = if self.sel == Some(f.id) { 0xffff_ffff } else { 0xffe0_e0e0 };
-            gui.draw_image_file(&self.vfs, &format!("texture/fx/billboards/factionflags/flag_{kind}_bl.dds"), [x0 - ht * 0.35, y0 - ht, x0 + ht * 0.35, y0], color, clip, &mut under);
+            gui.draw_image_file(&self.vfs, &format!("texture/fx/billboards/factionflags/flag_{kind}_bl.dds"), rect, color, clip, &mut under);
         }
         if self.show_emotions {
             self.draw_emoticons(gui, &v, w, h, clip, &mut under);

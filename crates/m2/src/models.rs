@@ -493,6 +493,15 @@ impl Models {
         Some([r(b.rows[0]), y.into(), r(b.rows[2]), (p.rot * Vec3::from(b.pos) + p.at).into()])
     }
 
+    /// Unit `id`'s bone `bone` as drawn last frame, in model space, with the
+    /// placement (`rot` carries the def's scale) taking model space to the
+    /// world: `rot * p + at`.
+    pub fn posed_bone(&self, id: Id, bone: &str) -> Option<(m2_world::Matrix34, Mat3, Vec3)> {
+        let p = self.posed.get(&id)?;
+        let skin = self.cache.get(&p.def)?.as_ref()?.scene.skin.as_ref()?;
+        Some((*p.bones.get(skin.bone_index(bone)?)?, p.rot, p.at))
+    }
+
     /// The def's `{xform scale S}` (1 without one): eEntity::LoadIt
     /// (scene.dll 0x10002730) keeps it at entity+0x60 and the entity's world
     /// matrix carries it, so the model, the bones linked items hang on and the

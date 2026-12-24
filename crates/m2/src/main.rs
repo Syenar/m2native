@@ -34,6 +34,7 @@ mod bpanels;
 mod chat;
 mod cursor;
 mod loadscr;
+mod magnet;
 mod cinema;
 mod dialogs;
 mod game;
