@@ -903,7 +903,8 @@ impl Game {
                 best = Some((d, f.id));
             }
         }
-        best.map(|b| b.1)
+        // Nothing there: a mission's building site under the cursor.
+        best.map(|b| b.1).or_else(|| self.ground_at(x, y, w, h).and_then(|p| self.world.site_at(p)))
     }
 
     /// This frame's health bars (SceneBars 0x5ab3e0, see `bars`).

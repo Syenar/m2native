@@ -486,10 +486,17 @@ impl Hud {
         if owner != self.menu.owner {
             self.menu.owner = owner;
             self.menu.group = owner.and_then(|o| main_group(w, o)).unwrap_or_default();
+            if let Some(kind) = owner.and_then(|o| w.site_kind(o)) {
+                let castle = w.player_castle().and_then(|c| w.ents.get(&c)).map(|c| c.def.name.to_ascii_lowercase());
+                if let Some(g) = castle.map(|c| format!("{kind}_zone_{c}_main")).filter(|g| self.menus.group(g).is_some()) {
+                    self.menu.group = g;
+                }
+            }
             if self.placing.as_ref().is_some_and(|p| Some(p.0) != owner) {
                 self.placing = None;
             }
         }
+        self.menu.site = self.menu.owner.and_then(|o| w.site(o)).map(|(_, z)| (z.center.x, z.center.y)).zip(w.player_castle());
         let group = self.menu.owner.and_then(|_| self.menus.group(&self.menu.group)).cloned();
         let mut children = Vec::new();
         self.menu.controls.clear();
@@ -531,6 +538,13 @@ impl Hud {
             Some("IncreaseFlagRewardAction") => HudAction::Command(Command::RaiseFlag { flag: owner, by: c.userdata.trim().parse().unwrap_or(0.0) }),
             Some("DeleteFlagAction") => HudAction::Command(Command::DeleteFlag { flag: owner }),
             Some("InventAction") => HudAction::Command(Command::Invent { building: owner, invention: c.userdata.trim().to_owned() }),
+            // BuildInZoneAction (0x622200 → 0x602120): the castle builds it
+            // on the site, at the zone's centre [I: 0x43cd20 gives the
+            // place].
+            Some("BuildInZoneAction") => match self.menu.site {
+                Some(((x, y), castle)) => HudAction::Command(Command::Build { seller: castle, raw: c.userdata.trim().to_owned(), x, y, fx: 0.0, fy: -1.0 }),
+                None => HudAction::None,
+            },
             Some(a @ ("GatherPartyAction" | "GraveyardResurrectAction" | "HallOfLordsOpenLordListAction")) => HudAction::Building { action: a.to_owned(), owner },
             _ => HudAction::None,
         };
@@ -1166,12 +1180,19 @@ pub struct ActionMenu {
     pub group: String,
     /// Its controls, in the order of `place_but_action`'s children.
     pub controls: Vec<ControlDef>,
+    /// A building site's centre and the castle that builds on it.
+    pub site: Option<((f32, f32), Id)>,
 }
 
 /// The `<raw>_main` group of a selection (0x622a10), `flag_main` for a flag.
 pub fn main_group(w: &World, id: Id) -> Option<String> {
     if w.flags.iter().any(|f| f.id == id && Some(f.kingdom) == w.player) {
         return Some("flag_main".into());
+    }
+    // A building site (0x622b10): `<kind>_zone_main` (the game first tries
+    // `<kind>_zone_<castle>_main`, see `Hud::update_menu`).
+    if let Some(kind) = w.site_kind(id) {
+        return Some(format!("{kind}_zone_main"));
     }
     let e = w.ents.get(&id)?;
     (e.kind == Kind::Building && e.alive && e.kingdom.is_some() && e.kingdom == w.player).then(|| format!("{}_main", e.def.name.to_ascii_lowercase()))
@@ -1184,9 +1205,13 @@ pub fn control_state(w: &World, owner: Id, c: &ControlDef) -> OfferState {
     match c.state_action.as_deref() {
         None => OfferState { offer: Offer::Active, cost: None },
         Some("CheckBuildAvailableAction") => w.build_offer(owner, &c.userdata),
-        Some("CheckBuildUpgradebleAction") => w.upgrade_offer(owner),
+        // The smithy's variant (vt 0x8a9a4c, execute 0x622300) runs the same
+        // 0x6026c0 and then, at level 2, looks at the `*_4` inventions
+        // [I: what that changes was not read].
+        Some("CheckBuildUpgradebleAction" | "CheckBuildUpgradebleActionSmithy") => w.upgrade_offer(owner),
         Some("CheckRecruitAction") => w.hire_offer(owner, &c.userdata),
         Some("CheckInventionAction") => w.invent_offer(owner, c.userdata.trim()),
+        Some("CheckBuildInZoneAction") => w.site_offer(owner, c.userdata.trim()),
         Some("CheckGatherPartyAction") => {
             // 0x4f6800 → 0x4f64e0: the tavern can start a casting (the
             // party window, `bpanels`, then takes over); while it casts the
@@ -1488,3 +1513,36 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod site_tests {
+    use super::*;
+
+    /// A mission's temple site (`N@temple`, single_05): selecting it shows
+    /// `temple_zone_main` with the temples the castle sells; once the castle
+    /// may build one, BuildInZoneAction builds it on the site.
+    #[test]
+    fn install_temple_site_menu() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_05", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let (name, z) = w.sites().into_iter().find(|(n, _)| n.ends_with("@temple")).map(|(n, z)| (n.clone(), z.clone())).unwrap();
+        let site = crate::world::build::ZONE_ID_BASE + w.sites().iter().position(|(n, _)| **n == name).unwrap() as Id;
+        let k = w.player.unwrap();
+        if let Some(f) = w.fog.as_mut() {
+            f.explore(k, z.center.x, z.center.y, 20.0);
+        }
+        assert_eq!(w.site_at(z.center), Some(site));
+        let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+        hud.update(&w, Some(site));
+        assert_eq!(hud.menu.group, "temple_zone_main");
+        let priest = hud.menu.controls.iter().position(|c| c.userdata == "guild_priest").unwrap();
+        let p = hud.win.root.find("place_but_action").unwrap();
+        assert!(p.children[priest].visible() && !p.children[priest].active(), "needs castle level 3 and a cleric guild");
+        assert_eq!(control_state(&w, site, &hud.menu.controls[priest]).cost, Some(3000.0));
+        let tp = w.sites().into_iter().position(|(n, _)| n.ends_with("@tradepost")).unwrap() as Id + crate::world::build::ZONE_ID_BASE;
+        hud.update(&w, Some(tp));
+        assert_eq!(hud.menu.group, "tradepost_zone_main");
+    }
+}
