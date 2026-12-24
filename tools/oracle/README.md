@@ -206,7 +206,14 @@ other windows.
     eDesktop::ProcessInterface: type 2 with flags 0x10 move, 1 down, 2 up;
     type 3 the wheel; the pointer position the desktop reports through its
     vfunc +0xc4 is overridden to (X, Y) of a 1280x720 frame). Unload and
-    load `exec.js` again to run a new commands file.
+    load `exec.js` again to run a new commands file. `holdkey CODE N`
+    holds a DirectInput key for N camera updates by writing 0x80 into the
+    keyboard state the camera control 0x4cb950 reads (+0xc, by DIK code);
+    `dikeydown` does not move the camera. `topwin` logs the window on top
+    of the window stack: the interface (0x625060) only acts on events,
+    such as the card's 0x6ad0e2, while that is GAME_WINDOW. The options
+    window closes with `event 0x6ad02b` (0x60ff70 → 0x60db30: pops the
+    window, then sends evBack 0x6c5693); evBack alone leaves the window up.
     `click`/`key` (posted messages) and `callv` stay for reference; they do
     not work. `select` still faults (selection control 0x574a50).
   * `closebox.js` marks the script's message box atom closed (0x6ea810);

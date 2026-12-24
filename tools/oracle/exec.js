@@ -103,6 +103,11 @@ function hookMousePos() {
   const d = deskGet(); const fn = d.readPointer().add(0xc4).readPointer();
   Interceptor.attach(fn, { onEnter(a) { this.out = a[0]; }, onLeave() { if (mousePos) { this.out.writeS32(mousePos[0]); this.out.add(4).writeS32(mousePos[1]); } } });
 }
+const holdKeys = new Map(); let camHooked = false;
+function hookCamKeys() {
+  if (camHooked) return; camHooked = true;
+  Interceptor.attach(ptr(0x4cb950), { onEnter(a) { if (!holdKeys.size || a[0].isNull()) return; for (const [k, n] of holdKeys) { a[0].add(0xc + k).writeU8(0x80); if (n <= 1) holdKeys.delete(k); else holdKeys.set(k, n - 1); } } });
+}
 function uiKey(code, flags) { const e = Memory.alloc(0x40); inCtor(e, 1); e.writeU16(flags); e.add(4).writeU32(code); inProc(e); }
 function special(cmd) {
   let m;
@@ -185,6 +190,21 @@ function special(cmd) {
   // `call0 0xADDR`: call a cdecl function with no arguments.
   if ((m = /^call0\s+(0x[0-9a-f]+)$/i.exec(cmd))) { new NativeFunction(ptr(m[1]), 'void', [], 'mscdecl', { exceptions: 'propagate' })(); return 'called ' + m[1]; }
   // `card`: open the card of the current selection (event 0x6ad0e2).
+  // `topwin`: the window on top of the window stack (*(*(DAT_00b43ce8+0x1c)+0x44),
+  // read by 0x787b10). The interface handler 0x625060 drops every event
+  // unless that is its own window, MainGameWindow "GAME_WINDOW" (vfunc +0x34
+  // = 0x61f9e0) [O: r9].
+  if (cmd === 'topwin') {
+    const top = ptr(0xb43ce8).add(0x1c).readPointer().add(0x44).readPointer();
+    let cls = null; try { cls = top.readPointer().sub(4).readPointer().add(12).readPointer().add(8).readCString(); } catch (e) {}
+    return 'topwin ' + top + ' ' + cls + ' ' + stdString(top.add(8));
+  }
+  // `holdkey CODE FRAMES`: hold a DirectInput key for the camera. The
+  // camera control 0x4cb950 reads the xHid::eKeyboard device it is given
+  // (0x434a70), its 256-byte state at +0xc indexed by DIK code (+0xd4 Up,
+  // +0x1d W, +0xdc Down, +0x2b S, +0xd7 Left) [R]; arrows count when
+  // DAT_00abf6a4 is set, WASD when DAT_00abf674 and 0x61f7f0() are.
+  if ((m = /^holdkey\s+(0x[0-9a-f]+|\d+)\s+(\d+)$/i.exec(cmd))) { holdKeys.set(parseInt(m[1]), parseInt(m[2], 10)); hookCamKeys(); return 'holdkey ' + m[1] + ' for ' + m[2] + ' camera updates; arrows ' + ptr(0xabf6a4).readU8() + ' wasd ' + ptr(0xabf674).readU8(); }
   if (cmd === 'card') { const ctl = selCtl(); return ctl.isNull() ? 'card: current control is ' + currentControl() : openCard(ctl); }
   // `okbox`: press OK on the shown message box (0x5de200).
   if (cmd === 'okbox') { closeBox(); return 'okbox'; }
