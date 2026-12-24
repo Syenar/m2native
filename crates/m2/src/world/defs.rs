@@ -96,6 +96,8 @@ pub struct DefData {
     /// without one) and the Upgrades slots' values (+0x1c), for the city
     /// value (0x543a90).
     pub building_value: f32,
+    /// The `guard_point` extender of a guard post (`GuardPoint::load`).
+    pub guard_point: Option<m2_game::tasks::misc::GuardPoint>,
     pub slot_values: Vec<f32>,
     /// A `zones` node with `body {permit body}`: buildings may stand on
     /// it (place_tradepost, place_temple).
@@ -349,6 +351,12 @@ impl Defs {
             parts_builder: def.component("parts_builder").is_some(),
             grave: def.component("grave_extender").is_some(),
             corpse_ms,
+            guard_point: def.component("guard_point").map(|n| {
+                let f = |k: &str| n.child(k).and_then(|c| c.value(0)).and_then(Value::as_f64).map(|v| v as f32);
+                let mut gp = m2_game::tasks::misc::GuardPoint::default();
+                gp.load(f("deltaangle"), f("startangle"), f("zoneradius"), f("guardradius"));
+                gp
+            }),
             building_value: def.component("building").and_then(|n| n.child("building_value")).and_then(|c| c.value(0)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
             slot_values,
             permit_body: m2_game::defs::zones(&def).iter().any(|z| z.permit.iter().any(|p| p.eq_ignore_ascii_case("body"))),

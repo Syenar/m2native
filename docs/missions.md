@@ -489,18 +489,18 @@ Port bugs found and fixed:
 | A wounded castle was capped at mood 80 when no resident was alive | OnStop 0x51bac0 caps at 80 only when no peasant is on the building's Home list (+0x3c..+0x40); 0x56be80 adds to it from PeasantExit 0x4e4cf0, RepairBuilding OnStart 0x51ba60 and three others (ev_99433802…): claimers and repairers, not residents [O] | `Ent::repair_claim` |
 | Swings were timed from the next tick after a clip ended | the next blow starts when the clip ends: hit intervals serpent 2290, skeleton 2236, guard 1857 ms medians [R 16180] | `fight::strike_as` chains at `end_at` |
 | single_03's sleeping ogres woke up whenever an enemy was in sight and attacked the castle without end; the castle never dies under repair, so that AttackEntity never finished and they never slept again | HeroMonsterBehaviour (vtable 0x890ae4): StartRelaxation 0x4e5a20 is SleepTask, React 0x4e56b0 answers hits (xrefs ev_2ad811ef…, ev_deb897b6…) [O]; giant_ogre Motivator `max_tasks {work 4} {relaxation 1}`; 39156: each ogre kills four targets, then sleeps about 240 s next to the castle among guards and wakes only on a guard's hit, strikes once and sleeps again; the ogres never hit the castle [R] | the sight reaction skips a unit whose task is Sleep |
-| Guards saw every enemy in sight and chased it with a bare AttackEntity (single_02: 46 guards dead by 1000 s, game 24) | PatrolTask (ctor 0x526a90, vtable 0x8954f4: GuardTask at +0x3c, AttackEntityInZone at +0x104; ev_404e7d9f…, ev_ec80c979…) Process 0x527120: while GuardTask runs and the guard is within the post's guard radius (GuardPoint +0x24, 10) it tries a zone round its own position, zone radius +0x20 (5) and guard radius as the external one (0x526d00 → 0x427fc0); when the zone ends GuardTask starts over. Guard React 0x4e8280 (vtable 0x890e94 slot +0x58) starts AttackEntity only on a hitter. 36960: the guards ran PatrolTask/GuardTask or PatrolTask/AttackEntityInZoneTask only, never a bare AttackEntity; every guard AttackEntity Process ran under the zone's [R] | `Body::Patrol { post, zone }`; guards left the sight reaction; STATE_VERSION 21 |
+| Guards saw every enemy in sight and chased it with a bare AttackEntity (single_02: 46 guards dead by 1000 s, game 24) | PatrolTask (ctor 0x526a90, vtable 0x8954f4: GuardTask at +0x3c, AttackEntityInZone at +0x104; ev_404e7d9f…, ev_ec80c979…) Process 0x527120: while GuardTask runs and the guard is within the post's guard radius (GuardPoint +0x24) of the post's position (0x527690) it tries a zone round its own position, zone radius +0x20 and guard radius as the external one (0x526d00 → 0x427fc0); when the zone ends GuardTask starts over. The radii come from the post's def: the GuardPoint loader (GuardPoint.cpp, decomp all.c 342420) reads `zoneradius` (>= 1) and `guardradius` (>= zone + 5); shipped castles 15 / 20, guard towers 12 / 18, lairs and guilds 20 / 25 (the port had the ctor's 5 / 10 for every post). Guard React 0x4e8280 (vtable 0x890e94 slot +0x58) starts AttackEntity only on a hitter. 36960: the guards ran PatrolTask/GuardTask or PatrolTask/AttackEntityInZoneTask only, never a bare AttackEntity; every guard AttackEntity Process ran under the zone's [R] | `Body::Patrol { post, zone }`, `DefData::guard_point`; guards left the sight reaction; STATE_VERSION 21 |
 
 Result, 12 seeds each (`siege_castle_fall`, `M2_SIEGE_RECORDINGS`; within
 10 % or two standard errors of the game's mean):
-single_02 port 890-1172 s, mean 1098 s, game mean 902 s (+22 %, inside two
-standard errors, ±291 s, of four game runs 523-1179 s; 1072 s before the
-guards' patrol zone, 979 s before the pursuit limit below);
-single_03 port 490-955 s, mean 748 s, game mean 774 s (-3.4 %).
+single_02 port 611-1139 s, mean 1032 s, game mean 902 s (+14.5 %, inside
+two standard errors, ±291 s, of four game runs 523-1179 s; 1072 s before
+the guards' patrol zone, 979 s before the pursuit limit below);
+single_03 port 661-1044 s, mean 802 s, game mean 774 s (+3.6 %).
 
 single_02's wolves, traced in the game (`tools/oracle/record_zone.js`,
 36960, castle down at 1179 s) and in the port (seed 1, castle down at
-1120 s) [R]: by allure the zone picks peasants, taxers and guards (game
+1120 s, with the patrol zone but before the def radii) [R]: by allure the zone picks peasants, taxers and guards (game
 403 / 238 / 208 picks of females / taxers / guards, port 429 / 231 / 203);
 those mostly end with the target's death, 3-4 s (guards 6-7 s). When a
 victim dies at the castle's door, the pack re-picks the castle all at
@@ -533,8 +533,8 @@ often); fewer die, so fewer respawn (single_03 by 9 min: game 12.5
 females spawned, port 7.4).
 
 Left [I]:
-* single_02 (open): the port's mean fall is 22 % later than the game's
-  four runs; its twelve seeds spread 890-1172 s, the game's 523-1179 s.
+* single_02 (open): the port's mean fall is 14.5 % later than the game's
+  four runs; its twelve seeds spread 611-1139 s, the game's 523-1179 s.
   The guards out match (game 0.85 on average, port 0.94; the game's
   town recordings also list one guard_veteran entity at (0, 0) that never
   acts, so the earlier 1.9 counted it).

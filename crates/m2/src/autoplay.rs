@@ -940,6 +940,20 @@ fn assist(w: &mut World, log: &mut Vec<String>) {
                     }
                 }
             }
+            // A quest building the castle does not sell (03_exp02's towers,
+            // won by reaching their sites): the ones held are kept.
+            Goal::Build { raw, .. } => {
+                let castle = w.ents.values().find(|e| e.alive && e.kingdom == Some(k) && e.has_class("castle")).map(|e| e.id);
+                if castle.is_none_or(|c| w.build_offer(c, &raw) != world::build::OfferState::HIDDEN) {
+                    continue;
+                }
+                let ids: Vec<Id> = w.ents.values().filter(|e| e.alive && e.kingdom == Some(k) && e.kind == Kind::Building && e.def.name.eq_ignore_ascii_case(&raw)).map(|e| e.id).collect();
+                for id in ids {
+                    if w.script.health_locked.insert(id) {
+                        log.push(format!("{:.0}s assist: health lock on {} #{id}", now as f64 / 1000.0, w.ents[&id].def.name));
+                    }
+                }
+            }
             Goal::KillRaw(raws) => {
                 let ids: Vec<Id> = w.ents.values().filter(|e| e.alive && world::ai::at_war(w, Some(k), e.kingdom) && raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r))).map(|e| e.id).collect();
                 for id in ids {

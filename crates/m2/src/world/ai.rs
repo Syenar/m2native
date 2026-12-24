@@ -490,13 +490,22 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
         }
         K::Patrol => {
             let post = home.unwrap_or(pos);
+            // The post's GuardPoint radii (its def's `guard_point`); the
+            // phase stays with the unit [I].
+            if let Some(gp) = w.ents[&id].home.and_then(|h| w.ents.get(&h)).and_then(|h| h.def.guard_point) {
+                let u = w.ents.get_mut(&id).unwrap().unit.as_mut().unwrap();
+                u.guard_point.zone_radius = gp.zone_radius;
+                u.guard_point.guard_radius = gp.guard_radius;
+            }
             let mut rng = w.task_rng;
             let route = {
                 let u = w.ents.get_mut(&id).unwrap().unit.as_mut().unwrap();
                 guard_route(&mut u.guard_point, p2(post), &mut rng)
             };
             w.task_rng = rng;
-            t.body = Body::Patrol { route, i: 0, walk: None, until: 0, post: Some(p2(post)), zone: None };
+            // The radius test reads the post's own position (0x527690).
+            let at = w.ents[&id].home.and_then(|h| w.ents.get(&h)).map_or(post, |h| h.pos);
+            t.body = Body::Patrol { route, i: 0, walk: None, until: 0, post: Some(p2(at)), zone: None };
         }
         K::Sleep => {
             let secs = w.task_set.sleep_stand_time + w.task_set.sleep_sleep_time;
@@ -1022,7 +1031,8 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                 }
                 *zone = None;
                 let mut rng = w.task_rng;
-                let p = post.unwrap_or(p2(w.ents[&id].pos));
+                let me = &w.ents[&id];
+                let p = p2(me.home.and_then(|h| w.ents.get(&h)).map(|h| h.approach.unwrap_or(h.pos)).unwrap_or(me.pos));
                 *route = guard_route(&mut w.ents.get_mut(&id).unwrap().unit.as_mut().unwrap().guard_point, p, &mut rng);
                 w.task_rng = rng;
                 *i = 0;

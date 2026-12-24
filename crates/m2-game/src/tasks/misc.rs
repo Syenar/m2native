@@ -8,8 +8,9 @@ pub const DEG2RAD: f32 = 0.017_453_292;
 
 /// `Game::GuardPoint` extender (ctor 0x56e0f0, getter 0x528290) of a guard
 /// post (the guard's home building). +0x18 step 144, +0x1c phase 0, +0x20
-/// zone radius 5, +0x24 guard radius 10. No shipped `.def` sets them
-/// (DDA fields "zone radius", "guard radius", "guards/count").
+/// zone radius 5, +0x24 guard radius 10 by default; the def's
+/// `guard_point` node sets them (`load`). Shipped: castles 15 / 20,
+/// guard towers 12 / 18, lairs and guilds 20 / 25.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct GuardPoint {
     pub step: f32,
@@ -25,6 +26,24 @@ impl Default for GuardPoint {
 }
 
 impl GuardPoint {
+    /// The SDL loader (GuardPoint.cpp, decomp all.c 342420): `deltaangle`
+    /// → step, `startangle` → phase, `zoneradius` taken when >= 1,
+    /// `guardradius` when >= zone radius + 5 (else a warning, unchanged).
+    pub fn load(&mut self, delta: Option<f32>, start: Option<f32>, zone: Option<f32>, guard: Option<f32>) {
+        if let Some(v) = delta {
+            self.step = v;
+        }
+        if let Some(v) = start {
+            self.phase = v;
+        }
+        if let Some(v) = zone.filter(|v| *v >= 1.0) {
+            self.zone_radius = v;
+        }
+        if let Some(v) = guard.filter(|v| *v >= self.zone_radius + 5.0) {
+            self.guard_radius = v;
+        }
+    }
+
     /// 0x56e280: three patrol points around the post.
     /// * `n = trunc(guard − zone)`; if `n != 0` one synced draw,
     ///   `k = (raw >> 8) % n` (unsigned), else `k = 0`.
