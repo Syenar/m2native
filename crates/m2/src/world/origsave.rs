@@ -74,6 +74,8 @@ pub struct Template {
     pub at_load: std::collections::BTreeMap<Id, AtLoad>,
     /// Autofog zones not opened when loaded.
     pub autofog: Vec<String>,
+    /// Game ms when the save was loaded (0 for a map's start).
+    pub loaded_ms: i64,
 }
 
 /// An entity's state as loaded from the template.
@@ -299,7 +301,7 @@ impl World {
         }
         tracked.retain(|id| w.ents.contains_key(id));
         w.update_fog();
-        let template = Template { info: save.info.clone(), texts: save.texts.clone(), tracked, threads, at_load: Template::snapshot(&w), autofog: w.script.autofog_closed.clone() };
+        let template = Template { info: save.info.clone(), texts: save.texts.clone(), tracked, threads, at_load: Template::snapshot(&w), autofog: w.script.autofog_closed.clone(), loaded_ms: w.now() };
         Ok(Loaded { world: w, notes, camera, yaw, stats, template })
     }
 }
@@ -622,7 +624,8 @@ fn read_production(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> u
                 // A hero resting inside the seller (BuyRestOrderCallback
                 // `{owner id}`): m2 heals a unit while it is inside
                 // (CommodityRest 0x442bd0), so the order is the unit's
-                // `inside`; its progress is not kept [U].
+                // `inside`; m2's stay ends when the hero is healed, so the
+                // order's progress is only carried on by the writer.
                 "rest" => {
                     let owner = find_id(o, &["owner"]).map(|v| v as Id);
                     match owner.and_then(|u| w.ents.get_mut(&u)).filter(|u| u.alive) {
@@ -764,10 +767,11 @@ pub(super) fn suspends(c: &m2_game::mission::Cmd) -> bool {
 
 /// The running script threads (`trigger.script_threads`, eStack load
 /// script.dll 0x100166a0 via eInstance::Load 0x10017a50, scene
-/// 0x100d64e0). The game compiles an action list so that every command
-/// that suspends (a delay, a message box) wraps the commands before it:
-/// a thread waiting on the i-th suspending command of a list with S of
-/// them has S - i suspending frames, the deepest the command itself
+/// 0x100d64e0). The list pushes a frame for each command after the
+/// current one (last first), and the frames of `delay` / `delay_days`
+/// carry a fifth value even unstarted, as does the current command's
+/// frame (orignodes.rs) [O]: so a thread waiting on the i-th suspending
+/// command of a list with S of them has S - i five-valued frames
 /// [S: three saves, mission_start at its message box and at its second
 /// `delay_days`, 4houses and 5houses at their message boxes]. The owner is
 /// the list whose command there matches the data stack (a box's title and
