@@ -1213,7 +1213,7 @@ impl App {
             Launch::Save(e) if e.orig => Game::load_orig(self.vfs.clone(), &self.gui, &e.dir, self.opts.seed, (w, h)),
             Launch::Save(e) => self.store.read_state(e).and_then(|st| Game::load_save(self.vfs.clone(), &self.gui, &st, &e.info, (w, h))),
             Launch::Multiplayer { setup, seed, slot } => match self.mp_net.take() {
-                Some(net) => Game::load_mp(self.vfs.clone(), &self.gui, setup, *seed, *slot, (w, h)).map(|mut g| {
+                Some(mut net) => crate::mpnet::MpNet::polling_while(&mut [&mut net], || Game::load_mp(self.vfs.clone(), &self.gui, setup, *seed, *slot, (w, h))).map(|mut g| {
                     g.start_mp(&self.gui, net);
                     g
                 }),

@@ -1000,8 +1000,11 @@ mod tests {
         let mut na = a.take_net().unwrap();
         let mut nb = b.take_net().unwrap();
         let water = crate::mprun::water(&vfs, &sa.map).unwrap();
-        let mut wa = crate::mprun::load_world(vfs.clone(), &sa, seed, s0, water).unwrap();
-        let mut wb = crate::mprun::load_world(vfs.clone(), &sb, seed, s1, water).unwrap();
+        // The network is polled while the missions load (on a busy machine a
+        // load outlasts the peers' timeouts).
+        let (mut wa, mut wb) = MpNet::polling_while(&mut [&mut na, &mut nb], || {
+            (crate::mprun::load_world(vfs.clone(), &sa, seed, s0, water).unwrap(), crate::mprun::load_world(vfs.clone(), &sb, seed, s1, water).unwrap())
+        });
         assert_ne!(wa.player, wb.player);
         na.loaded();
         nb.loaded();
@@ -1023,7 +1026,7 @@ mod tests {
             }
             crate::mprun::step(&mut na, &mut wa, &mut la, Some(300));
             crate::mprun::step(&mut nb, &mut wb, &mut lb, Some(300));
-            assert!(t.elapsed().as_secs() < 120, "ticks {la:?} {lb:?}");
+            assert!(t.elapsed().as_secs() < 120, "ticks {la:?} {lb:?} {:?} {:?} {:?} {:?}", na.phase, nb.phase, na.notes, nb.notes);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(wa.state_hash(), wb.state_hash());
