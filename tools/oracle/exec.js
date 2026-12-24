@@ -89,6 +89,7 @@ const u32m = Process.getModuleByName('user32.dll');
 const postMsg = new NativeFunction(u32m.getExportByName('PostMessageW'), 'int', ['pointer', 'uint', 'uint', 'uint'], 'stdcall');
 const findWin = new NativeFunction(u32m.getExportByName('FindWindowW'), 'pointer', ['pointer', 'pointer'], 'stdcall');
 const clientRect = new NativeFunction(u32m.getExportByName('GetClientRect'), 'int', ['pointer', 'pointer'], 'stdcall');
+const toScreen = new NativeFunction(u32m.getExportByName('ClientToScreen'), 'int', ['pointer', 'pointer'], 'stdcall');
 const evBase = Process.getModuleByName('base.dll');
 const evCtor = new NativeFunction(evBase.getExportByName('??0eEvent@@IAE@KPBVeEventData@@@Z'), 'pointer', ['pointer', 'uint32', 'pointer'], 'thiscall');
 const evSend = new NativeFunction(evBase.getExportByName('?Send@eEvent@@QAEXXZ'), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' });
@@ -111,6 +112,19 @@ function special(cmd) {
     const lp = ((y & 0xffff) << 16) | (x & 0xffff);
     postMsg(hw, 0x200, 0, lp); setTimeout(() => postMsg(hw, 0x200, 0, lp), 150); setTimeout(() => postMsg(hw, 0x201, 1, lp), 350); setTimeout(() => postMsg(hw, 0x202, 0, lp), 500);
     return 'click ' + x + ',' + y;
+  }
+  // `wheel X Y N`: the pointer to (X, Y) of a 1280x720 frame, then N wheel
+  // notches (WM_MOUSEWHEEL, 120 each; negative scrolls down; screen
+  // coordinates in lParam).
+  if ((m = /^wheel\s+(\d+)\s+(\d+)\s+(-?\d+)$/.exec(cmd))) {
+    const hw = findWin(Memory.allocUtf16String('GEM_MainWindow'), ptr(0)); const r = Memory.alloc(16); clientRect(hw, r);
+    const x = Math.round(r.add(8).readS32() * parseInt(m[1], 10) / 1280), y = Math.round(r.add(12).readS32() * parseInt(m[2], 10) / 720);
+    const pt = Memory.alloc(8); pt.writeS32(x); pt.add(4).writeS32(y); toScreen(hw, pt);
+    const lp = ((y & 0xffff) << 16) | (x & 0xffff), slp = ((pt.add(4).readS32() & 0xffff) << 16) | (pt.readS32() & 0xffff);
+    const n = parseInt(m[3], 10), wp = (((n < 0 ? -120 : 120) & 0xffff) << 16) >>> 0;
+    postMsg(hw, 0x200, 0, lp);
+    for (let i = 0; i < Math.abs(n); i++) setTimeout(() => postMsg(hw, 0x20a, wp, slp), 200 + i * 150);
+    return 'wheel ' + n + ' at ' + x + ',' + y;
   }
   if ((m = /^key\s+(\d+)$/.exec(cmd))) {
     const hw = findWin(Memory.allocUtf16String('GEM_MainWindow'), ptr(0)); const vk = parseInt(m[1], 10);

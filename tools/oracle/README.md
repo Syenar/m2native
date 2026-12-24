@@ -68,6 +68,9 @@ other windows.
     and `selcastle` send event 0x6ad0e2 with {ctl+0x138, ctl+0x104} as a
     left click does (0x576220 -> 0x576690); the interface handler 0x625060
     opens the card on it (0x623b10). `card` sends it alone.
+    `wheel X Y N` moves the pointer to (X, Y) of a 1280x720 frame and posts
+    N WM_MOUSEWHEEL notches there (negative: down), e.g. over a card's
+    description.
   * `record_scroll.js`: the UI transition writer 0x7b8e10 (component,
     step argument, reverse flag +0x1815) and the rect properties it sets
     through 0x77e610 (property id named by its DAT_00a0d5xx slot, int and
