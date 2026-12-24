@@ -173,7 +173,7 @@ impl OptionsWin {
         // The hot keys: the game's text, then the port's bindings.
         let mut text: Vec<String> = HOTKEYS.split_whitespace().map(|k| gui.loc.resolve(k).to_owned()).collect();
         text.push("<br>".into());
-        for (name, key) in s.keys.list() {
+        for (name, key) in s.keys.list().into_iter().filter(|(_, k)| !k.is_empty()) {
             text.push(format!("<br>{name}: {key}"));
         }
         if let Some(c) = win.root.find_mut("Hotkeys_SCROLLTEXT") {

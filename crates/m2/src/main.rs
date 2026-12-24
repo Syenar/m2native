@@ -448,7 +448,7 @@ fn main() -> Result<()> {
         cursors: Default::default(),
         drag: None,
         last: None,
-        keys: [false; 4],
+        keys: [false; 8],
         modifiers: ModifiersState::empty(),
         frame_at: std::time::Instant::now(),
         store,
@@ -1113,7 +1113,8 @@ struct App {
     cursor: (f64, f64),
     drag: Option<MouseButton>,
     last: Option<(f64, f64)>,
-    keys: [bool; 4],
+    /// Up, Down, Left, Right, then W, S, A, D.
+    keys: [bool; 8],
     modifiers: ModifiersState,
     frame_at: std::time::Instant,
     store: SaveStore,
@@ -1426,11 +1427,15 @@ impl App {
                         let s = (g.world.clock.speed * 0.5).max(0.25);
                         g.command(Command::Speed(s));
                     }
+                    // 0x626b30: F and B both run SelectMyCastleAction
+                        // (0x6241d0); only F then sends the camera event
+                        // 0x6ad0f0 (0x435460) [O].
                     B::FocusPalace | B::BuildMenu => {
                         let c = g.castle();
                         g.sel = c;
-                        g.focus(c);
-                        if bind == B::BuildMenu {
+                        if bind == B::FocusPalace {
+                            g.focus(c);
+                        } else {
                             g.hud.update(&g.world, g.sel);
                             g.hud.menu.group = "castle_build_guild".into();
                         }
@@ -1470,6 +1475,22 @@ impl App {
                     B::Recruit => {
                         if let Some(cmd) = g.recruit() {
                             g.command(cmd);
+                        }
+                    }
+                    B::Lords => {
+                        // L (0x6233f0): close the lords' list if open, else
+                        // open it at the player's first Hall of Lords that
+                        // can offer a lord (0x5c0050), selecting the hall [O].
+                        if g.hud.bp.lords.is_some() {
+                            g.hud.bp.lords = None;
+                        } else {
+                            let w = &g.world;
+                            let can = w.player.is_some_and(|k| w.lords_present(k) < m2_game::lords::MAX_PRESENT && !w.lord_offers(k).is_empty());
+                            let hall = w.ents.values().filter(|e| e.alive && !e.in_build && e.kingdom.is_some() && e.kingdom == w.player && e.def.name.eq_ignore_ascii_case("hall_of_lords")).map(|e| e.id).min();
+                            if let (true, Some(h)) = (can, hall) {
+                                g.sel = Some(h);
+                                g.hud.bp.open_lords(h);
+                            }
                         }
                     }
                     B::Graveyard => {
@@ -2247,14 +2268,24 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::ArrowDown) => Some(1),
                     Key::Named(NamedKey::ArrowLeft) => Some(2),
                     Key::Named(NamedKey::ArrowRight) => Some(3),
-                    Key::Character(c) => ["w", "s", "a", "d"].iter().position(|k| c.eq_ignore_ascii_case(k)),
+                    Key::Character(c) => ["w", "s", "a", "d"].iter().position(|k| c.eq_ignore_ascii_case(k)).map(|i| i + 4),
                     _ => None,
                 };
                 if let Some(k) = key {
                     self.keys[k] = down;
-                    let [up, dn, lf, rt] = self.keys.map(i32::from);
                     if let Screen::Game(g, _) = &mut self.screen {
-                        g.cam.cam.set_scroll_keys(up - dn, rt - lf);
+                        // 0x4cb950: the arrows with `cam_enableArrows`; WASD
+                        // with `cam_enableWASD` and only while GAME_WINDOW is
+                        // the top window (0x61f7f0) [O] — here no overlay
+                        // and the chat not being typed in [I]. Up wins over
+                        // Down and Left over Right (if / else if).
+                        let c = &g.cam.cam.cfg;
+                        let arrows = c.enable_arrows;
+                        let wasd = c.enable_wasd && g.overlay.is_none() && g.hud.chat.mode != 2;
+                        let held = |i: usize| (arrows && self.keys[i]) || (wasd && self.keys[i + 4]);
+                        let fwd = if held(0) { 1 } else if held(1) { -1 } else { 0 };
+                        let right = if held(2) { -1 } else if held(3) { 1 } else { 0 };
+                        g.cam.cam.set_scroll_keys(fwd, right);
                     }
                 }
                 if !down {

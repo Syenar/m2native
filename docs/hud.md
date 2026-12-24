@@ -718,12 +718,53 @@ startup videos, emotions, auto pause, update check.
 ### Hot keys
 
 The game has no rebinding: KeyBinder (0x40d8e0) holds debug Alt+Shift
-bindings only, and the hot-key page is fixed text (`#uiHKeys…`, 0x60dd90)
-[R]. Its keys are hard-coded: WASD/arrows, F5 quick save, F9 quick load,
+bindings only (0x4577a0), and the hot-key page is fixed text (`#uiHKeys…`,
+0x60dd90) [R]. The page lists WASD/arrows, F5 quick save, F9 quick load,
 Space pause, +/− speed, F castle and build, ~ focus the selection, J quest
 log, B build, Enter/Y and Esc/N, I info, V visitors, G graveyard, 1–4 the
-flags, E/Q flag reward +100/+500 [R]. The port keeps these as defaults in
-`options::KeyMap` and reads `{key_bindings {quest_log "J"} …}` from
-`m2_options.set`, so they can be changed in the file; the hot-key page shows
-the game's text and then the bindings in use. There is no in-window
-rebinding.
+flags, E/Q flag reward +100/+500 [R].
+
+The keys themselves are tested in GAME_WINDOW's key handler 0x626b30 (DIK
+codes in static key objects, `0x7c48a0`; button bindings through
+`0x409b00` and `0x63d970`) [O]:
+
+| Key | Action (0x626b30) | Port |
+|---|---|---|
+| Esc | `but_ingamemenu`; closes an open message box (with Enter, Space) | same |
+| Space | `BUT_pause_big` | pause (not in multiplayer) |
+| I | `BUT_hero_info` | info card |
+| G | graveyard window: close if open, else open at the player's first graveyard (0x621000) | same |
+| L | Hall of Lords list: close if open, else open at the player's first hall that can offer a lord, selecting it (0x6233f0, check 0x5c0050) | same |
+| numpad + / − | COUNTER_game_speed up / down (0x7b3f50 / 0x7b4270) | + (or =) / − |
+| F | SelectMyCastleAction (0x6241d0), then the camera event 0x6ad0f0 (0x435460) | select and focus the castle |
+| B | SelectMyCastleAction only, no camera move | select the castle, build group shown [I] |
+| J | `but_qlog` | quest log |
+| 1–4 | `but_create_flag`, `_protect`, `_explore`, `_fear` | flag placing |
+| E / Q | flag reward +100 / +500 (0x620000, if the gold suffices) | same |
+| F5 / F9 | quick save 0x4ac480 / quick load 0x4abfb0 | same (not in multiplayer) |
+| T | multiplayer only: the chat (0x61f760) | chat |
+| Alt, right Alt | ReplaceHealthBarMode (0x63da90): every health bar while held | same (0x628570) |
+| Delete | 0x624300, only in the debug mode (+200 == 1) | – |
+| F1–F12 | 0x4589e0(1..12), only when +0xc4 == 3 (debug) | – |
+
+No key object or `0x409b00` binding tests V (DIK 0x2f), ~ (0x29) or R
+(0x13, `but_replay` only) in the exe [O]: V and ~ are in the help text
+only, so the port keeps them as defaults [I]; R (recruit at the selected
+guild) is the port's own and unbound unless the file binds it. The port
+keeps these as defaults in `options::KeyMap` and reads
+`{key_bindings {quest_log "J"} …}` from `m2_options.set`, so they can be
+changed in the file; the hot-key page shows the game's text and then the
+bound keys. There is no in-window rebinding.
+
+Key scroll (M2CameraControl 0x4cb950) [O]: the arrows (DIK 0xc8/0xd0/
+0xcb/0xcd) scroll when `cam_enableArrows` is set, WASD (0x11/0x1f/0x1e/
+0x20) when `cam_enableWASD` is set and GAME_WINDOW is the top window
+(0x61f7f0); forward wins over back and left over right (if / else if).
+Each frame moves the target by `speed × dt` along the view's ground axes;
+the speed starts at 0, waits `cam_keybScrollDelay`, then grows by
+`cam_keybScrollAcceleration × dt` up to `cam_keybScrollMaxSpeed`, and
+drops to 0 when no key is held (camera.con: 0.5, 0.04, 1.0). The port
+does the same (m2-render `GameCamera::scroll_keys`); [I] "top window" is
+no overlay open and the chat not being typed in. WASDCameraControl
+(0x4340d0, constant speed +0x5c = 8.0, `m2SetCameraSpeed`) is the other
+camera type and is not used by `cam_type "m2"`.

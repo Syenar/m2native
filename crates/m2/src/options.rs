@@ -294,10 +294,11 @@ pub enum Bind {
     Reward100,
     Reward500,
     Recruit,
+    Lords,
 }
 
 /// (bind, name in the file, default key).
-pub const BINDS: [(Bind, &str, &str); 19] = [
+pub const BINDS: [(Bind, &str, &str); 20] = [
     (Bind::QuickSave, "quick_save", "F5"),
     (Bind::QuickLoad, "quick_load", "F9"),
     (Bind::Pause, "pause", "Space"),
@@ -316,7 +317,11 @@ pub const BINDS: [(Bind, &str, &str); 19] = [
     (Bind::FlagFear, "flag_fear", "4"),
     (Bind::Reward100, "reward_100", "E"),
     (Bind::Reward500, "reward_500", "Q"),
-    (Bind::Recruit, "recruit", "R"),
+    // Not a key of the game's (0x626b30 has none, nor the help text):
+    // unbound unless the file binds it.
+    (Bind::Recruit, "recruit", ""),
+    // 0x626b30: L toggles the Hall of Lords' list (0x6233f0) [O].
+    (Bind::Lords, "lords", "L"),
 ];
 
 impl Default for KeyMap {
@@ -348,6 +353,9 @@ impl KeyMap {
     /// `=` also counts as `+` (the same key unshifted).
     pub fn bind_of(&self, key: &str) -> Option<Bind> {
         let k = if key == "=" { "+" } else { key };
+        if k.is_empty() {
+            return None;
+        }
         self.binds.iter().find(|(_, n)| n.eq_ignore_ascii_case(k)).map(|(b, _)| *b)
     }
 }
