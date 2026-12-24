@@ -551,9 +551,10 @@ impl Models {
     /// (0x544420).
     fn building(&mut self, vfs: &Vfs, r: &mut Renderer, e: &Ent, d: &mut Dynamic) {
         let pct = if e.max_hp > 0.0 { e.hp / e.max_hp * 100.0 } else { 100.0 };
-        // A map building (upgraded, see `World::upgraded_map_building`)
-        // was never a site: drawn as one finished from 100 %.
-        let from = e.site.or((!e.spawned).then_some(100.0));
+        // A building that was never a site (an upgraded map building, see
+        // `World::upgraded_map_building`, or one a spawner or script put
+        // down) is drawn as one finished from 100 %.
+        let from = e.site.or(Some(100.0));
         self.site_at(vfs, r, &e.def.name, &e.def.dir, e.upgrade.unwrap_or(0) as i32, from.map(|from| (from, pct, e.in_build)), e.pos, e.z, e.fwd, d);
     }
 
