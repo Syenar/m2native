@@ -716,12 +716,54 @@ impl Gui {
             };
             self.draw_text(vfs, &shown, &font, color, tr, &opts, tclip, list);
         }
+        if kind == "EDIT" {
+            self.draw_edit_marks(vfs, c, &text, &font, clip, list);
+        }
         let inner = if c.props.bool("clip") { clip.intersect(&c.client) } else { clip };
         for (i, child) in c.children.iter().enumerate() {
             path.push(i);
             self.draw_component(vfs, win, child, path, inner, list);
             path.pop();
         }
+    }
+
+    /// An `Edit`'s selection and caret (0x7cd2f0) [O]: both stand on the
+    /// client's bottom and are the font's tallest glyph high (Font+0x28).
+    /// With all selected (+0x190c) a `selection_color` fill at alpha 0x80
+    /// covers the text; otherwise the caret, a fill a quarter as wide as
+    /// the font's widest capital `A`..`Y` (0x7e1aa0), stands after the
+    /// text up to the cursor (+0x18ec, 0x7ce270) and blinks every
+    /// `inputCursorBlinkTime` (0.6 s, settings.xml `Mouse`, read by
+    /// 0x78dd50) while the box has the focus. The port's owner sets
+    /// `caret` (-1 for none) and `select_all` (`edit::EditLine::show`).
+    /// [I] the caret's colour is `font_color`; the blink runs on the
+    /// interface clock from 0 and is steady without it (shots).
+    fn draw_edit_marks(&mut self, vfs: &Vfs, c: &Component, text: &str, font: &str, clip: Rect, list: &mut DrawList) {
+        let caret = c.props.get("caret").map_or(-1, Value::as_int);
+        let select = c.props.bool("select_all");
+        if caret < 0 && !select {
+            return;
+        }
+        let Some(f) = self.font(vfs, font) else { return };
+        let kerning = c.props.int("kerning");
+        let r = c.client;
+        let bottom = (r.y + r.h) as f32;
+        let top = bottom - f.max_height();
+        let width = |s: &str| s.chars().map(|ch| f.advance(ch, kerning)).sum::<f32>();
+        if select && !text.is_empty() {
+            let color = (self.color(&c.props.str("selection_color")) & 0x00FF_FFFF) | 0x8000_0000;
+            list.cmds.push(DrawCmd::Fill { dst: [r.x as f32, top, r.x as f32 + width(text), bottom], color, clip });
+            return;
+        }
+        let on = !self.timed || (self.clock / 600.0) as i64 % 2 == 0;
+        if caret < 0 || !on {
+            return;
+        }
+        let before: String = text.chars().take(caret as usize).collect();
+        let x = r.x as f32 + width(&before);
+        let widest = ('A'..'Z').map(|ch| f.glyph_width(ch)).max().unwrap_or(0);
+        let color = self.color(&c.props.str("font_color"));
+        list.cmds.push(DrawCmd::Fill { dst: [x, top, x + (widest / 4) as f32, bottom], color, clip });
     }
 
     /// A `ProgressBar`'s bar and frame over its background (GUI::ProgressBar,

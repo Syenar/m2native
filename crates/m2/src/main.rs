@@ -804,7 +804,7 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                 d.missions = missions::single_missions(&vfs, &gui.loc);
                 d.saves = store.list_all(false);
                 if d.kind == Kind::Save {
-                    d.edit = saves::default_name(&missions::title(&vfs, &gui.loc, &game.world.dir), saves::now());
+                    d.edit = m2_ui::edit::EditLine::new(saves::default_name(&missions::title(&vfs, &gui.loc, &game.world.dir), saves::now()));
                 } else {
                     d.sel = (!d.saves.is_empty()).then_some(0);
                 }
@@ -1293,7 +1293,7 @@ impl App {
                         if kind == Kind::Save {
                             // 0x613850: the default name is the mission and the time.
                             let title = missions::title(&self.vfs, &self.gui.loc, &g.world.dir);
-                            d.edit = saves::default_name(&title, saves::now());
+                            d.edit = m2_ui::edit::EditLine::new(saves::default_name(&title, saves::now()));
                         } else {
                             d.sel = (!d.saves.is_empty()).then_some(0);
                         }
@@ -2267,6 +2267,12 @@ impl ApplicationHandler for App {
                 let typed = match &event.logical_key {
                     Key::Named(NamedKey::Backspace) => Some("\u{8}".to_owned()),
                     Key::Named(NamedKey::Enter) => Some("\r".to_owned()),
+                    // The edit boxes' cursor keys (0x7cf0f0).
+                    Key::Named(NamedKey::ArrowLeft) => Some(m2_ui::edit::KEY_LEFT.to_string()),
+                    Key::Named(NamedKey::ArrowRight) => Some(m2_ui::edit::KEY_RIGHT.to_string()),
+                    Key::Named(NamedKey::Home) => Some(m2_ui::edit::KEY_HOME.to_string()),
+                    Key::Named(NamedKey::End) => Some(m2_ui::edit::KEY_END.to_string()),
+                    Key::Named(NamedKey::Delete) => Some(m2_ui::edit::KEY_DELETE.to_string()),
                     _ => event.text.as_ref().map(|t| t.to_string()),
                 };
                 // The loading screen over the loaded game: Enter or Space

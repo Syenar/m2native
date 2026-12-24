@@ -301,12 +301,17 @@ list (+0x1c) and the focused index (+0x28, −1 for none). The list is every
 `wants_focus` component in tree order (0x7c0dd0: the component, then its
 children). A left press on a `wants_focus` component focuses it
 (0x7942d0 → 0x793cc0); a press elsewhere leaves the focus. Tab
-(DirectInput 0x0f, unless the manager's flag +0x84 is set) moves it to the
+(DirectInput 0x0f, unless the manager's flag +0x84 is set; also on key
+repeat, 0x7947a0) moves it to the
 next component in the list that is itself `visible` and `active`, wrapping
 after the last (0x793e10); `tabOrder` plays no part. Changing the focus
 calls the old component's vt+0x44 and sends it 0x35, then the new one's
 vt+0x40 and 0x34 (0x793a40, 0x7ba440, 0x7ba420); an Edit gives the focus
-up on Enter or Escape. Port: `Window::focus_next`, used for Tab in the
+up on Enter or Escape. The only writer of +0x84 found is the shop login window (0x5fdc00, with
+`wait_text` / `progress_wait`), which sets it while a request of the
+singleton 0x471be0 is pending (its +0x28 or +0x2c non-zero), so Tab does
+nothing while the shop waits [O; that *(window+4) is the GUI manager is
+inferred]. The port has no shop window. Port: `Window::focus_next`, used for Tab in the
 in-game windows; the multiplayer popup's Tab between the name and password
 boxes is the same rule.
 
@@ -464,9 +469,26 @@ name `new_save_name` 64, `new_load_name` 32, the multiplayer game's name
 `server_name_text` and password `server_pwd_text2` 16. Port:
 `m2_ui::edit` (`EditLine`, `type_at_end`, `max_text_length`, `shown`);
 the chat, save and multiplayer boxes take their limits from the layout.
-[gap] the port's boxes type at the end only (no cursor keys, no caret),
-the select-all state +0x19c (cleared by a cursor key, replaced by the
-next typed key) is not done, nor what a password box shows.
+Focus (vt+0x40 = 0x7cdcc0) selects all of a non-empty text (+0x190c);
+then Left acts as Home and Right as End and drop the selection, while
+Backspace, Delete or a typed character first empties the box; losing the
+focus (0x7ccad0) drops it. Drawing (0x7cd2f0): the text from the client's
+left, standing on its bottom; with all selected a `selection_color` fill
+at alpha 0x80 over the text, the font's tallest glyph high (Font+0x28);
+otherwise, while focused, a caret a quarter as wide as the font's widest
+capital `A`..`Y` (0x7e1aa0) after the text up to the cursor (+0x18ec),
+blinking every `inputCursorBlinkTime` = 0.6 s (settings.xml `Mouse`,
+read by 0x78dd50); a key shows it at once (+0x190d). Port:
+`EditLine` (cursor, select-all, `focus`, `blur`, `show`) in the chat
+(focused on open, as 0x5c1320 does through 0x793d00), the save name and
+the multiplayer boxes (Tab between the popup's two selects the next);
+Left, Right, Home, End and Delete reach them; `Gui` draws the selection
+and caret of an `Edit` from the port's `caret` / `select_all` props.
+[I] the caret's colour (`font_color`); the blink runs on the interface
+clock and is steady in shots, and a key does not restart it. [gap] no
+horizontal scroll of a long text (+0x18e4, 0x7ccae0), no clipboard, and
+what a password box shows (the port shows stars); the save window's box
+is typed into without a click (no 0x793d00 call names it).
 
 ## Dragging
 
@@ -550,7 +572,6 @@ tallest glyph, which the Font constructor 0x7e1c00 keeps as the largest
   without a cursor (above). No layout has a separate scroll-bar control.
 - Effects (`effect_type`, fade timing): not drawn; no starter found (above).
 - `adjust_bounds` is read but not applied.
-- Keyboard input reaches only the boxes and keys listed above; the GUI
-  manager's key flag +0x84 that blocks Tab is not traced.
+- Keyboard input reaches only the boxes and keys listed above.
 - The exact meaning of the borders on the right and bottom, and the
   justification flag (see above), are inferred, not traced.

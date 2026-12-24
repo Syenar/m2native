@@ -31,7 +31,7 @@ pub struct Chat {
     pub history: String,
     pub last: String,
     /// The edit box.
-    pub edit: String,
+    pub edit: m2_ui::edit::EditLine,
     /// A line typed and sent, for the network.
     pub outbox: Vec<String>,
     /// Shown at least once (the panel stays hidden in a single game).
@@ -82,6 +82,9 @@ impl Chat {
             self.set_mode(0);
         } else {
             self.set_mode(2);
+            // 0x5c1320 focuses the edit box (0x793d00), which selects
+            // its text (0x7cdcc0).
+            self.edit.focus();
         }
     }
 
@@ -91,7 +94,7 @@ impl Chat {
 
     /// IngameChat_SendMessage (0x5c10c0).
     pub fn send(&mut self) {
-        let text = std::mem::take(&mut self.edit);
+        let text = std::mem::take(&mut self.edit).text;
         if !text.trim().is_empty() {
             self.outbox.push(text);
         }
@@ -107,11 +110,8 @@ impl Chat {
         for c in t.chars() {
             match c {
                 '\r' | '\n' => self.send(),
-                '\u{8}' => {
-                    self.edit.pop();
-                }
                 c => {
-                    m2_ui::edit::type_at_end(&mut self.edit, c, self.max.unwrap_or(32000));
+                    self.edit.key(m2_ui::edit::EditKey::from_char(c), self.max.unwrap_or(32000));
                 }
             }
         }
@@ -156,8 +156,7 @@ impl Chat {
             }
         }
         if let Some(e) = win.root.find_mut("new_message_text") {
-            e.props.set("text", Value::Str(self.edit.clone()));
-            e.props.set("caption", Value::Str(self.edit.clone()));
+            self.edit.show(e, self.mode == 2);
         }
     }
 }

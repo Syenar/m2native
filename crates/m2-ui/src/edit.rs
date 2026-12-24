@@ -11,7 +11,7 @@
 //! is written to the `text` property after each key. `UPPER_CASE` and
 //! `lower_case` change only the shown text (0x7ce270), not `text`.
 
-use crate::widget::Component;
+use crate::widget::{Component, Value};
 
 /// `max_text_length` (0x7ccb90 default 32000).
 pub fn max_text_length(c: &Component) -> usize {
@@ -48,26 +48,84 @@ pub enum EditKey {
     End,
 }
 
-/// An edit box's text and cursor (in characters).
+/// The cursor keys as characters, so a typed string can carry them
+/// (private-use code points; Backspace is `\u{8}`).
+pub const KEY_LEFT: char = '\u{F702}';
+pub const KEY_RIGHT: char = '\u{F703}';
+pub const KEY_HOME: char = '\u{F729}';
+pub const KEY_END: char = '\u{F72B}';
+pub const KEY_DELETE: char = '\u{F728}';
+
+impl EditKey {
+    pub fn from_char(c: char) -> EditKey {
+        match c {
+            '\u{8}' => EditKey::Backspace,
+            KEY_LEFT => EditKey::Left,
+            KEY_RIGHT => EditKey::Right,
+            KEY_HOME => EditKey::Home,
+            KEY_END => EditKey::End,
+            KEY_DELETE => EditKey::Delete,
+            c => EditKey::Char(c),
+        }
+    }
+}
+
+/// An edit box's text, cursor (in characters, +0x18e8) and select-all
+/// state (+0x190c).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EditLine {
     pub text: String,
     pub cursor: usize,
+    pub select_all: bool,
 }
 
 impl EditLine {
     pub fn new(text: impl Into<String>) -> EditLine {
         let text = text.into();
         let cursor = text.chars().count();
-        EditLine { text, cursor }
+        EditLine { text, cursor, select_all: false }
+    }
+
+    /// The box gets the focus (vt+0x40 = 0x7cdcc0): all of a non-empty
+    /// text is selected.
+    pub fn focus(&mut self) {
+        self.select_all = !self.text.is_empty();
+    }
+
+    /// The box loses the focus (vt+0x44 = 0x7ccad0).
+    pub fn blur(&mut self) {
+        self.select_all = false;
+    }
+
+    pub fn clear(&mut self) {
+        *self = EditLine::default();
     }
 
     fn byte(&self, i: usize) -> usize {
         self.text.char_indices().nth(i).map_or(self.text.len(), |(b, _)| b)
     }
 
-    /// One key (0x7cf0f0). True when the text changed.
-    pub fn key(&mut self, k: EditKey, max: usize) -> bool {
+    /// One key (0x7cf0f0). True when the text changed. With all selected,
+    /// a cursor key drops the selection (Left as Home, Right as End) and
+    /// Backspace, Delete or a typed character first empties the text.
+    pub fn key(&mut self, mut k: EditKey, max: usize) -> bool {
+        let mut changed = false;
+        if self.select_all {
+            match k {
+                EditKey::Home | EditKey::End => self.select_all = false,
+                EditKey::Left => (self.select_all, k) = (false, EditKey::Home),
+                EditKey::Right => (self.select_all, k) = (false, EditKey::End),
+                EditKey::Backspace | EditKey::Delete => {
+                    self.clear();
+                    return true;
+                }
+                EditKey::Char(c) if !c.is_control() => {
+                    self.clear();
+                    changed = true;
+                }
+                EditKey::Char(_) => {}
+            }
+        }
         let len = self.text.chars().count();
         self.cursor = self.cursor.min(len);
         match k {
@@ -94,25 +152,32 @@ impl EditLine {
             }
             _ => {}
         }
-        false
+        changed
     }
-}
 
-/// Typed text at the end of `text`, as the box takes it: backspace (`\u{8}`)
-/// deletes the last character, other control characters are not the box's,
-/// and a character goes in only while the text is under `max`.
-pub fn type_at_end(text: &mut String, typed: char, max: usize) -> bool {
-    let mut e = EditLine::new(std::mem::take(text));
-    let k = if typed == '\u{8}' { EditKey::Backspace } else { EditKey::Char(typed) };
-    let changed = e.key(k, max);
-    *text = e.text;
-    changed
+    /// A typed string: [`EditKey::from_char`] for each character.
+    pub fn type_str(&mut self, s: &str, max: usize) -> bool {
+        let mut changed = false;
+        for c in s.chars() {
+            changed |= self.key(EditKey::from_char(c), max);
+        }
+        changed
+    }
+
+    /// Put the text and, when `focused`, the cursor and selection on the
+    /// box for drawing (`text`, `caption`, and the port's own `caret`
+    /// (-1: none) and `select_all`).
+    pub fn show(&self, c: &mut Component, focused: bool) {
+        c.props.set("text", Value::Str(self.text.clone()));
+        c.props.set("caption", Value::Str(shown(c, &self.text)));
+        c.props.set("caret", Value::Int(if focused { self.cursor as i32 } else { -1 }));
+        c.props.set("select_all", Value::Bool(focused && self.select_all));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::widget::Value;
 
     #[test]
     fn keys_follow_0x7cf0f0() {
@@ -139,6 +204,24 @@ mod tests {
     }
 
     #[test]
+    fn focus_selects_all_until_a_key() {
+        let mut e = EditLine::new("abc");
+        e.focus();
+        assert!(e.select_all);
+        e.key(EditKey::Left, 9);
+        assert_eq!((e.select_all, e.cursor), (false, 0), "Left goes Home");
+        e.focus();
+        assert!(e.key(EditKey::Char('x'), 9));
+        assert_eq!((e.text.as_str(), e.cursor), ("x", 1), "a key replaces it all");
+        e.focus();
+        assert!(e.key(EditKey::Delete, 9));
+        assert_eq!(e.text, "");
+        e.focus();
+        assert!(!e.select_all, "nothing to select");
+        assert_eq!(EditKey::from_char(KEY_END), EditKey::End);
+    }
+
+    #[test]
     fn limits_and_case_come_from_the_layout() {
         let mut c = Component::new("Edit");
         assert_eq!(max_text_length(&c), 32000);
@@ -148,10 +231,10 @@ mod tests {
         assert_eq!(shown(&c, "Abc"), "ABC");
         c.props.set("password_mode", Value::Bool(true));
         assert_eq!(shown(&c, "Abc"), "Abc");
-        let mut t = String::from("ab");
-        assert!(type_at_end(&mut t, 'c', 3));
-        assert!(!type_at_end(&mut t, 'd', 3));
-        assert!(type_at_end(&mut t, '\u{8}', 3));
-        assert_eq!(t, "ab");
+        let mut e = EditLine::new("ab");
+        assert!(e.type_str("c", 3));
+        assert!(!e.type_str("d", 3));
+        assert!(e.type_str("\u{8}", 3));
+        assert_eq!(e.text, "ab");
     }
 }
