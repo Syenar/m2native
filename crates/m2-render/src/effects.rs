@@ -6,7 +6,7 @@
 //! vertex colour, boundary haze and the fog of war, unlit, no culling, in
 //! the quad's layer (docs/render/effects.md). Glow-target quads go to the
 //! glow pass only, skeleton shapes draw their fx mesh, lights become the
-//! renderer's local lights; refraction-target quads are not drawn yet.
+//! renderer's local lights; refraction-target quads draw into the refraction layer (gpu.rs, `post::Refraction`).
 
 use crate::gpu::{Dynamic, Renderer};
 use crate::material::Blend;
@@ -179,7 +179,7 @@ impl Effects {
             i.draw(&view, &mut out);
         }
         let mut quads: Vec<(Layer, &Quad)> =
-            out.quads.iter().filter(|q| matches!(q.target, Target::Scene | Target::Glow)).filter_map(|q| layer(q).map(|l| (l, q))).collect();
+            out.quads.iter().filter_map(|q| layer(q).map(|l| (l, q))).collect();
         // Layers in order; sorted layers back to front by camera depth,
         // the others grouped by texture.
         quads.sort_by(|a, b| {
@@ -205,6 +205,12 @@ impl Effects {
             if q.target == Target::Glow {
                 m.glow = true;
                 m.glow_only = true;
+            }
+            // `{target refraction}`: the same sprite in the refraction
+            // layer (pf 0x1000cc90 keeps it at +0x70 with the operation
+            // "refraction"), drawn there only (gpu.rs).
+            if q.target == Target::Refraction {
+                m.refraction_only = true;
             }
             let same = run.as_ref().is_some_and(|(l, rm, ..)| *l == layer && *rm == m);
             if !same {

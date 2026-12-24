@@ -55,6 +55,17 @@ struct Posed {
     bones: Vec<m2_world::Matrix34>,
 }
 
+/// One `{effect}` desc of a VisialStateManager: the states it shows in
+/// (upper case), the effect def and its bone in model space.
+#[derive(Clone, Debug)]
+pub struct StateFx {
+    pub enable: Vec<String>,
+    pub fx: String,
+    pub bone: m2_world::Matrix34,
+}
+
+pub type StateFxs = Vec<StateFx>;
+
 #[derive(Default)]
 pub struct Models {
     sites: HashMap<String, Option<Site>>,
@@ -68,6 +79,8 @@ pub struct Models {
     variant_count: HashMap<String, u32>,
     /// Fire bones of each building model.
     fires: HashMap<String, Option<FireBones>>,
+    /// Visual state effects of each building def.
+    state_fx: HashMap<String, Option<StateFxs>>,
     /// `{xform scale S}` of each def, by lower-case name.
     scales: HashMap<String, f32>,
     /// For each draw the last `site_at` added: whether it is of a
@@ -520,6 +533,70 @@ impl Models {
             walk(n, false, &mut out);
         }
         out
+    }
+
+    /// The `{effect}` descs of building `e`'s VisialStateManager
+    /// (`"visialstatemanager"`, loader 0x42e090) with their bones in model
+    /// space, with its rotation and spot; None for a def without any. The
+    /// bone is found as eBone::Find from the entity's root finds it (0x535a30
+    /// mode 1): the model's own bones first, then those of the pieces its
+    /// `structure` places (the castle's `fx_torch_fire` is in
+    /// `torch_base_castle`), as `sound::bone_at` for the door sounds.
+    pub fn state_fx(&mut self, vfs: &Vfs, e: &Ent) -> Option<(StateFxs, Mat3, Vec3)> {
+        let key = e.def.name.to_ascii_lowercase();
+        if !self.state_fx.contains_key(&key) {
+            let v = self.load_state_fx(vfs, &key, &e.def.dir);
+            self.state_fx.insert(key.clone(), v);
+        }
+        let fxs = self.state_fx.get(&key)?.clone()?;
+        let f = Vec3::new(e.fwd.x, e.fwd.y, 0.0).normalize_or(Vec3::X);
+        let rot = Mat3::from_cols(f, Vec3::new(-f.y, f.x, 0.0), Vec3::Z) * self.def_scale(vfs, &e.def.name);
+        Some((fxs, rot, Vec3::new(e.pos.x, e.pos.y, e.z)))
+    }
+
+    fn load_state_fx(&mut self, vfs: &Vfs, key: &str, dir: &str) -> Option<StateFxs> {
+        let index = self.index.get_or_insert_with(|| m2_render::scene::DefIndex::new(vfs));
+        let path = index.path(key).map(str::to_owned)?;
+        let doc = m2_sdl::parse(&vfs.read(&path).ok()?).ok()?;
+        let mut descs = Vec::new();
+        fn walk(n: &m2_sdl::Node, out: &mut Vec<(Vec<String>, String, String)>) {
+            if n.name.eq_ignore_ascii_case("visialstatemanager") {
+                for d in n.children().filter(|c| c.name.eq_ignore_ascii_case("desc") && c.child("effect").is_some()) {
+                    let s = |k: &str| d.child(k).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_str).map(str::to_owned);
+                    let enable: Vec<String> = d.child("enable").map(|c| c.values().filter_map(m2_sdl::Value::as_str).map(|v| v.to_ascii_uppercase()).collect()).unwrap_or_default();
+                    if let (Some(bone), Some(fx)) = (s("ref"), s("name")) {
+                        if !fx.is_empty() {
+                            out.push((enable, bone, fx));
+                        }
+                    }
+                }
+                return;
+            }
+            for c in n.children() {
+                walk(c, out);
+            }
+        }
+        for n in doc.nodes() {
+            walk(n, &mut descs);
+        }
+        if descs.is_empty() {
+            return None;
+        }
+        let model = m2_render::scene::Model::load(vfs, dir)?;
+        let world = model.skeleton.world();
+        let mut bones: HashMap<String, m2_world::Matrix34> = model.skeleton.bones.iter().zip(&world).map(|(b, w)| (b.name.to_ascii_lowercase(), *w)).collect();
+        let info = m2_render::scene::DefInfo::load(vfs, Some(&path));
+        for (place, piece) in info.building.map(|b| b.places).unwrap_or_default() {
+            let Some(b) = model.skeleton.find(&place) else { continue };
+            let Some(ppath) = index.path(&piece.to_ascii_lowercase()).map(str::to_owned) else { continue };
+            let pdir = ppath.rsplit_once('/').map_or("", |p| p.0);
+            let Some(pm) = m2_render::scene::Model::load(vfs, pdir) else { continue };
+            for (pb, pw) in pm.skeleton.bones.iter().zip(pm.skeleton.world()) {
+                bones.entry(pb.name.to_ascii_lowercase()).or_insert_with(|| pw.then(&world[b]));
+            }
+        }
+        let out: StateFxs = descs.into_iter().filter_map(|(enable, bone, fx)| bones.get(&bone.to_ascii_lowercase()).map(|m| StateFx { enable, fx, bone: *m })).collect();
+        (!out.is_empty()).then_some(out)
     }
 
     /// The `fire_*` bones of building `e`'s model, with its rotation and

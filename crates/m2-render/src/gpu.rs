@@ -190,6 +190,9 @@ struct PipeKey {
     format: wgpu::TextureFormat,
     /// Samples per pixel of the target (screen/antialiasing/mode).
     samples: u32,
+    /// Writes alpha too (the refraction layer's normals, whose alpha is the
+    /// coverage the composite tests).
+    alpha: bool,
 }
 
 /// Texture sampling of the video options, as xRender::SetFiltering
@@ -331,6 +334,10 @@ pub struct Renderer {
     glow: Option<crate::post::Glow>,
     /// The video option `glow` (0 turns the pass off).
     pub glow_amount: f32,
+    /// The video option `refraction`: the refraction layer
+    /// (`post::Refraction`); it needs the off-screen frame of the bloom.
+    pub refraction: bool,
+    refr: Option<crate::post::Refraction>,
     /// This frame's local lights, most effective first; at most
     /// `max_local_lights` are used (`lights_quality`: off 0, medium 3,
     /// full all, MostEffective 0x10040980).
@@ -420,6 +427,22 @@ fn blend_state(b: Blend) -> Option<wgpu::BlendState> {
         _ => return None,
     };
     Some(wgpu::BlendState { color, alpha: C { src_factor: F::Zero, dst_factor: F::One, operation: O::Add } })
+}
+
+/// SetupBlend's states with the alpha channel blended by the same factors
+/// (D3D9 without separate alpha blending): for the refraction target,
+/// where the written alpha marks the bent pixels.
+fn blend_state_alpha(b: Blend) -> Option<wgpu::BlendState> {
+    use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as O};
+    let state = blend_state(b)?;
+    let alpha = match b {
+        Blend::Blend => C { src_factor: F::SrcAlpha, dst_factor: F::OneMinusSrcAlpha, operation: O::Add },
+        Blend::Add => C { src_factor: F::One, dst_factor: F::OneMinusSrcAlpha, operation: O::Add },
+        Blend::Sub => C { src_factor: F::One, dst_factor: F::One, operation: O::ReverseSubtract },
+        Blend::Mod2x => C { src_factor: F::DstAlpha, dst_factor: F::SrcAlpha, operation: O::Add },
+        _ => return None,
+    };
+    Some(wgpu::BlendState { alpha, ..state })
 }
 
 fn entry(binding: u32, visibility: wgpu::ShaderStages, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
@@ -715,6 +738,8 @@ impl Renderer {
             shadow_settings,
             depth: None,
             bloom: None,
+            refraction: true,
+            refr: None,
             bloom_amount: crate::post::BLOOM_AMOUNT,
             glow: None,
             glow_amount: crate::post::GLOW_AMOUNT,
@@ -918,7 +943,11 @@ impl Renderer {
                 module: &self.shader,
                 entry_point: Some(fs),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: key.format, blend: blend_state(key.blend), write_mask: wgpu::ColorWrites::COLOR })],
+                targets: &[Some(if key.alpha {
+                    wgpu::ColorTargetState { format: key.format, blend: blend_state_alpha(key.blend), write_mask: wgpu::ColorWrites::ALL }
+                } else {
+                    wgpu::ColorTargetState { format: key.format, blend: blend_state(key.blend), write_mask: wgpu::ColorWrites::COLOR }
+                })],
             }),
             multiview_mask: None,
             cache: None,
@@ -931,7 +960,7 @@ impl Renderer {
             Blend::Invalid | Blend::Test | Blend::TestEqual => Blend::None,
             b => b,
         };
-        PipeKey { blend, z: d.layer.z_mode(), cull: d.cull, mirrored, sky: false, format, samples: 1 }
+        PipeKey { blend, z: d.layer.z_mode(), cull: d.cull, mirrored, sky: false, format, samples: 1, alpha: d.material.refraction_only }
     }
 
     /// The pipeline key of a draw in this frame's passes: the main and glow
@@ -1244,7 +1273,7 @@ impl Renderer {
             }
         }
         // The dome is an ePolyMesh culled like the rest; its inner faces are front faces.
-        let sky_key = |mirrored, format| PipeKey { blend: Blend::Blend, z: 0, cull: Cull::Back, mirrored, sky: true, format, samples: if mirrored { 1 } else { ms } };
+        let sky_key = |mirrored, format| PipeKey { blend: Blend::Blend, z: 0, cull: Cull::Back, mirrored, sky: true, format, samples: if mirrored { 1 } else { ms }, alpha: false };
         if self.sky.is_some() {
             self.pipeline(sky_key(false, format));
         }
@@ -1343,7 +1372,7 @@ impl Renderer {
                 }
                 let g = if dynamic { &self.dynamic } else { &self.stat };
                 let gd = &g.draws[i];
-                if gd.draw.material.glow_only {
+                if gd.draw.material.glow_only || gd.draw.material.refraction_only {
                     continue;
                 }
                 if bound != Some(dynamic) {
@@ -1406,6 +1435,62 @@ impl Renderer {
                 }
             }
             glow.encode(&mut enc, bloom.map_or(target_view, |b| b.frame()));
+        }
+        // Refraction (after glow, before pp_bloom in the layer list): the
+        // frame copied out, the layer's sprites as normals with the scene's
+        // depth, the bent copy written back where their alpha is above 0.
+        let refrs: Vec<(bool, usize)> = order
+            .iter()
+            .filter(|o| {
+                let g = if o.2 { &self.dynamic } else { &self.stat };
+                g.draws[o.3].draw.material.refraction_only
+            })
+            .map(|o| (o.2, o.3))
+            .collect();
+        if let (true, Some(b), false) = (self.refraction, bloom, refrs.is_empty()) {
+            let samples = self.depth.as_ref().map_or(1, |d| d.3);
+            if self.refr.as_ref().is_none_or(|r| r.width != w || r.height != h || r.format != format || r.samples != samples) {
+                self.refr = Some(crate::post::Refraction::new(&self.device, w, h, format, samples));
+            }
+            let refr = self.refr.as_ref().unwrap();
+            refr.copy_frame(&self.device, &mut enc, b.frame());
+            {
+                let (view, resolve) = refr.target();
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("refraction draws"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: resolve,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(crate::post::REFRACTION_CLEAR), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth.as_ref().unwrap().0,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &self.bind_main, &[]);
+                let mut bound: Option<bool> = None;
+                for &(dynamic, i) in &refrs {
+                    let g = if dynamic { &self.dynamic } else { &self.stat };
+                    let gd = &g.draws[i];
+                    if bound != Some(dynamic) {
+                        pass.set_vertex_buffer(0, g.vbuf.slice(..));
+                        pass.set_index_buffer(g.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        bound = Some(dynamic);
+                    }
+                    let slot = if dynamic { ns + i } else { i } as u64;
+                    pass.set_pipeline(&self.pipelines[&self.key_ms(&gd.draw, false, format)]);
+                    pass.set_bind_group(1, &self.materials[&gd.bind], &[]);
+                    pass.set_bind_group(2, &self.draw_bind, &[(slot * DRAW_STRIDE) as u32]);
+                    pass.draw_indexed(gd.draw.first_index..gd.draw.first_index + gd.draw.index_count, 0, 0..1);
+                }
+            }
+            refr.encode(&self.device, &mut enc, b.frame());
         }
         if let Some(b) = bloom {
             b.encode(&mut enc, target_view);

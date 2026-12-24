@@ -221,6 +221,12 @@ transpose(camera +0x184), Z usage desc +0x20, bias desc +0x1c), 0x1004ba30.c (VS
   zeroed at 0x1003f9c0, LT_PARALLEL = 0). Passes 1..N each add one group of same-type
   local lights: up to 3 on SM3, 2 on SM2, 1 for bump on SM2 (`GetPassCount` 0x10059c90).
   `MostEffective` (0x10040980) keeps lights by `lights_quality`: off 0, medium 3, full all.
+* Local lights are never shadowed [O]: `eMaterial::OnShaderSetup` (render 0x1001ae80) sets
+  the pass bit DAT_100a3abc for every pass above 0, and `OnShaderInit` (0x1001a6f0) adds the
+  `SHADOW` / `CROSS_SHADOW` defines only when that bit is clear, so only pass 0 (the sun)
+  multiplies by the shadow term (simple_ps.hlsl `k *= shadowTerm` inside `#if SHADOW`). The
+  port's `local_lights` is added after the shadowed sun term, the same (REA decompile
+  ev_e5a29735…, ev_cfdd8287…).
 * Local intensity = global × local × own; `global_intensity` scales the sun diffuse (.w)
   and the ambient on the CPU, not the specular.
 * Highlight descriptions (render 0x1003f920, run by the sun setters such as `xLight::Ambient`
@@ -369,7 +375,11 @@ monsters (boss_lich, undead_ghost's view "ghost_skin", ...) and
 `tower_magic_uv.inc`. The port (`UvAnim` in scene.rs) adds the offsets to the texture
 transform's translation of the draws of the named view (every view when the def
 names none) on map entities, unit models (load_unit) and fx meshes; the random start
-comes from a hash of the placement [I], and `autostart`'s default is taken as on [I].
+comes from a hash of the placement [I], and `autostart`'s default is taken as on [I]. In the
+real game the lava ribbons of pp01 (lava_01, no `autostart`) scroll on their own [R]:
+frames of the explored lava 1.84 s apart move about 26 px at 4K, linearly (52 px over
+3.66 s), against about 28 to 32 px for the port's (`m2view map/pp01 --no-fog`, nearly
+the same framing) over the same time; this backs the default [R, rough].
 
 Def overrides of the material (0x1001b060): `materials/luminosity/color C` sets the
 luminosity and `materials/luminosity/glow` the glow bit on the def's views [O]. The

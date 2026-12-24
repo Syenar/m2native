@@ -50,10 +50,30 @@ carry `FXAttachment {defaults bone fx}` (a fire trail on `firestorm`,
 `startpt`, `targetpt`, `velocity` (default 10, +0x1740) and a ballistic `k`
 (default 0, +0x30) [O exe-decomp 0x723de0, 0x723fd0; bytes-8bfb74].
 
-The port draws each `World::missiles` entry as its action's model, moving in
-a straight line from the shooter's `p_missile` to the target's
-`chest_fx_point`, timed to arrive when the world lands the hit [I: straight
-because `k` is 0; the end point]. The model's x axis points along the flight
+Flight (Missile quant 0x7234d0, REA assembly ev_a31ad114…) [O]: each quant
+the missile steps `velocity · delta` toward the aim across the ground; in
+mode 1 (+0x1754, set by the constructor 0x723de0 and never changed by the
+reader) its height is the arc of 0x723420 at the new ground distance `s`
+from the start: `z = z0 + slope · s − k · s²` with `d2` the squared ground
+distance start → aim, `k = 0.01 · d2^0.04` (+0x34) and
+`slope = (k · d2 + Δz) / √d2` (+0x30). The step goes along the chord to that
+arc point, normalised to `velocity · delta`, and 0x7244a0 turns the entity
+onto it. The aim is the target's `chest_fx_point` (0x52b9d0), taken again
+every quant. The missile is deleted in the quant where `velocity · delta`
+reaches the remaining ground distance, so it ends one step short of the
+chest, 0.1 to 0.8 m [R].
+
+Recorded (tools/oracle/record_missiles.js on single_01, 23 flights:
+hunters' arrows and the guard tower's): velocity 13, mode 1 in all; flights of
+3 to 12 quants; the heights follow the chord-stepped arc to about 1 cm
+(test `missile_arc_matches_recording`) [R].
+
+The port draws each `World::missiles` entry as its action's model, moving
+across the ground from the shooter's `p_missile` to the target's
+`chest_fx_point`, timed to arrive when the world lands the hit, at the
+height of the same arc and pointing along its tangent (`visuals::arc_point`)
+[O][R]. It ends at the chest rather than one step short [deviation, < 1 m].
+Round 4 and earlier drew a straight line. The model's x axis points along the flight
 (the arrow mesh lies along +z of a bone whose orientation maps it to model
 +x [O human_arrow.mdl]). Its `FXAttachment` fx and the action's `Arrow` fx
 follow the missile (at the model origin, not on their bones [I]) and stop
@@ -80,6 +100,26 @@ The Level extender, on notify 0x35 with its flag set (0x56af00), calls
 the `level_up` tag on the owner [O exe-decomp 0x56af00, 0x56ab20, 0x8656d0,
 0x86f130]. The port plays `hero_levelup` at the unit on `Event::LevelUp` and
 keeps it on the unit while it runs [I: the follow].
+
+## Visual state effects
+
+A building's `"visialstatemanager"` lists descs `{enable STATES} {ref BONE}
+{name FX} {effect} [{single}] [{detachoff}] [{looped}]` (loader 0x42e090).
+0x535a30 mode 1 spawns the effect at the bone, found from the entity's root
+so the pieces' bones count (audio.md "Doors") [O]. The lasting ones:
+`fx_torch_fire` on the castle's torches (IDLE, BUILDING), `tavern_light` on
+the tavern, statue and hunters' guild, `light_market` on the market,
+`dragon_lair_light`, chimney smoke `smoke_radial_start` while PEOPLE_INSIDE
+[O data].
+
+Port (`Visuals::building_states`, `Models::state_fx`): each seen, standing
+building runs the fx of every effect desc whose states hold, at the bone in
+the model or a `structure` piece, through the def scale, facing and spot;
+an fx that ends starts again. States [I: the manager's switching was not
+traced]: IDLE once built or BUILDING while under construction, plus
+PEOPLE_INSIDE while a unit is inside, else NO_PEOPLE_INSIDE; BROKING is
+never raised (each shipped desc naming it names IDLE too); the door states
+stay with the sound. Not compared with real frames yet.
 
 ## Burning buildings
 
@@ -138,7 +178,13 @@ on that layer and drops their CAST flag under 0x33 / 255. Users:
   ± delta a second towards shown or hidden, a one second fade;
 * corpses: UnitDeath (quant 0x553e90, phases 0x553090) after the death clip
   (notify 0x37) takes off delta / `unit_putrefaction` (1.5 s, death.inc
-  long_phases) [O]; the port fades from the end of the death clip;
+  long_phases) [O]; the port fades from the end of the death clip.
+  Recorded (tools/oracle/record_death.js, single_01, game clock per quant)
+  [R]: 6 rats went from phase 0 (dying) to phase 2 after 1175 to 1182 ms (the
+  death clip), with the phase's deadline +0x40 1500 ms later; each was
+  deleted in the first quant after that deadline (1546 to 1548 ms into
+  phase 2), so death clip, then a 1.5 s fade, then gone, as the port does.
+  A skeleton with a grave went on to phases 6, 4 and 5 (the grave);
 * building pieces (above);
 * the ruin: SoftDeleter (0x744ca0, 0x745080) sets the opacity to the time
   left over the total, at least 0.01; a destroyed non-structure building
@@ -213,7 +259,9 @@ oracle tools have no frame grab (D3D9 back-buffer read-back) [?].
 
 ## Not done yet
 
-* Frame comparison with the original game.
+* Frame comparison of missiles, the refraction layer and the visual state
+  effects with the original game (missile flights were compared as
+  recorded positions, not frames).
 * The exact consumers of the action effect blocks, the splash and the spell
   gfx (when and on which bone the game starts them).
 * Effects on the bones named in `FXAttachment` of missiles (played at the

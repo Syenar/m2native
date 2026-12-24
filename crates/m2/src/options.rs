@@ -200,6 +200,12 @@ impl Settings {
         enum_index(&self.word("video/shadow_quality"), &SHADOW).unwrap_or(3)
     }
 
+    /// The refraction layer (render.dll's `refraction` cvar, 0x1004dc00;
+    /// the low and medium presets turn it off).
+    pub fn refraction(&self) -> bool {
+        self.bool("video/refraction")
+    }
+
     pub fn grass(&self) -> bool {
         self.bool("video/grass")
     }

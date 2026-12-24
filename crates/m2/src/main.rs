@@ -969,6 +969,8 @@ fn apply_shadows(r: &mut Renderer, s: &options::Settings) {
     r.set_filtering(m2_render::gpu::Filtering { trilinear: s.word("video/texture_filtering") == "trilinear", anisotropy: aniso });
     // The glow pass's amount (video/glow, 0 turns it off).
     r.glow_amount = s.float("video/glow", m2_render::post::GLOW_AMOUNT).max(0.0);
+    // video/refraction: the refraction layer (render.dll 0x1004dac0).
+    r.refraction = s.refraction();
     // lights_quality (MostEffective, render.dll 0x10040980): off no local
     // lights, medium 3, full all.
     r.max_local_lights = match options::enum_index(&s.word("video/lights_quality"), &options::LIGHTS) {

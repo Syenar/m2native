@@ -48,6 +48,17 @@ other windows.
      profile: copy them out, then delete the new `save<N>` folders and put
      the profile file back.
    * `record_movement.js`: records every FootMover tick and combat hits.
+  * `record_missiles.js`: each Missile quant (0x7234d0): game ms, position
+    before and after, start, aim, velocity, mode, slope and k, as JSON lines
+    in `<tmp>/m2oracle-<pid>-missiles.jsonl` (render/game-fx.md "Missiles").
+  * `record_death.js`: UnitDeath (0x553e90) phase and fade changes with the
+    game ms, and when a corpse is last seen, in `m2oracle-<pid>-death.jsonl`.
+  * `grab.js` writes the game ms (eQuantControl +0x40) with each grab;
+    `exec.js` also takes `explore X Y R` (M2Fogmap::Explore 0x4d14a0 for
+    every kingdom), `fogrestore` (0x59bec0: rebuilds the shown fog map, so
+    an explore shows on screen) and `clock` (game ms and castle health).
+    Its log is appended to, so reloading it with new commands keeps the old
+    lines.
   * `record_avoid.js`: records avoidance calls (offset before/after, the
     neighbours seen, pushes); spawn a crowd with `exec.js` first.
   * `record_curve.js`: records path curves (waypoints, rotors after each

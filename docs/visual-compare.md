@@ -286,3 +286,36 @@ scenes compared. 3 differences fixed (nation colour on simple materials,
 fx mesh colour, fx meshes through the fog of war); 1 matched without
 change (14 broken castle pieces); 2 not comparable (corpse timing, lava
 under fog).
+
+## Round 5: missiles, corpses, lava, refraction
+
+Recorded on single_01 and pp01 (hidden copies, before the one-instance
+rule) with the game clock read in the grab hook (`game N ms` in grab.log).
+
+* Missiles [R]: 23 flights (hunters, mages, the guard tower) logged per quant
+  by record_missiles.js. Velocity 13, ballistic mode in all; they end one
+  step short of the target's chest. The port drew a straight line and now
+  flies the same arc (render/game-fx.md "Missiles"); test
+  `missile_arc_matches_recording`. Not compared as frames.
+* Corpses [R]: 6 rats, death clip 1175 to 1182 ms, then the 1.5 s
+  putrefaction fade, deleted 1546 to 1548 ms later. Matches the port's model;
+  no change.
+* Lava [R, rough]: explored with `explore` + `fogrestore` on pp01; 4 frames
+  at game ms 475771, 477613, 479432 and 482824. The ribbons scroll without
+  `autostart` at about the port's rate (render/materials.md).
+* Hero card portrait: not compared; `select` in exec.js failed (the
+  selection control at 0x574a50 returned null).
+* Refraction layer and the buildings' visual state effects: written from
+  REA static reads and the shaders; not compared with real frames (no game
+  turn since the rule).
+* Castle repair [R]: RepairBuildingTask's quant 0x51bb70 ran on every
+  second game quant (349 of 350 gaps), each adding m2Repair_Speed (45) ×
+  delta: about 22.5 health a second per peasant (castle 600 → 1339 in about
+  36 s). The port adds every tick, twice as fast (world/ai.rs, gameplay;
+  reported, not changed).
+
+Counts this round: 30 frames grabbed (fights, arrows, corpses, lava; the
+3 card frames show no card), 23 flights, 6 deaths,
+350 repair quants recorded; 1 difference fixed (missile arc), 2 matched
+(corpse timing, lava scroll), 1 reported (repair speed), 3 not compared
+(hero card, refraction, state effects).

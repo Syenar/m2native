@@ -123,7 +123,8 @@ presentation only; the simulation's clip timing does not change. The capture sho
 | Option | Port |
 |---|---|
 | `shadow_quality` | shadow type and map size (render/shadows.md) |
-| `grass`, `refraction` (real reflection) | read when a mission loads |
+| `grass`, `water/reflection` (real reflection) | read when a mission loads |
+| `refraction` | the refraction layer on or off (render.dll's `refraction` cvar DAT_100a6630, registered at 0x1004dc00; 1 in the running game with the high options [R: Frida ev_145af512…]; that the option sets the cvar is [I] from the shared name). See render/effects.md "Refraction layer" |
 | `gamma` | the display ramp of render.dll (0x1005b3a0, `m2_render::gamma`): `video/gamma` = 1 + 0.1 × the slider, brightness and contrast 1; applied to the finished window frame (scene and interface) by a copy and a table lookup per channel. `--shot` frames stay without it, like grabs of the real game (GetRenderTargetData does not see a device gamma ramp) |
 | `screen/vertical_sync` | full screen only (the options window enables the box only there, exe 0x60f3c0): Fifo when on, else Immediate or Mailbox; a window always presents with Fifo [I] |
 | `texture_filtering`, `anisotropy` | xRender::SetFiltering (render.dll 0x10059bd0, values set by 0x1005b170) [O]: magnification linear; minification anisotropic when `anisotropy` is on, else linear; the mip filter linear only for `trilinear` (`none` and `bilinear` both give point mips); max anisotropy max(1, value). wgpu takes anisotropy only with a linear mip filter, so bilinear with anisotropy samples mips linearly [deviation]. Applied when a mission loads and when the options are accepted (`Renderer::set_filtering` remakes every material bind group) |
@@ -147,8 +148,12 @@ presentation only; the simulation's clip timing does not change. The capture sho
   glow-target sprites (glow pass only [I]), UV animation on units and fx
   meshes, local lights, the ruin fade, falling pieces with dust, damaged map
   buildings losing pieces.
-* Lights of buildings' own light views outside the fx system, shadows from
-  local lights, the refraction target.
+* Done in round 5: the refraction layer (render/effects.md); missiles fly
+  the Missile extender's ballistic arc (render/game-fx.md); the buildings'
+  VisialStateManager effects (torch fires, lantern and market lights,
+  chimney smoke while people are inside). Local-light shadows need nothing:
+  the original never shadows local lights [O] (render/materials.md
+  "Lighting").
 * Broken building pieces as rigid bodies (a scripted fall stands in);
   upgrades in progress.
 * Distance culling bands of shadows, grass removal under buildings. Entities fade
