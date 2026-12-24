@@ -11,6 +11,8 @@
 //! * [`stun`], [`relay`]: public addresses, hole punching, the relay and its protocol.
 //! * [`lobby`]: the server browser (lobby notes, rooms, hosted games).
 //! * [`reliable`], [`frame`], [`endpoint`]: links between players.
+//! * [`secure`], [`limit`]: encrypted, authenticated links (Noise + Ed25519 ids), and
+//!   rate and abuse limits on what arrives.
 //! * [`lockstep`], [`hash`], [`mem`]: lockstep sessions, state hashes, and an
 //!   in-memory network for tests.
 //!
@@ -21,6 +23,7 @@ pub mod board;
 pub mod endpoint;
 pub mod frame;
 pub mod hash;
+pub mod limit;
 pub mod lobby;
 pub mod lockstep;
 pub mod mem;
@@ -28,6 +31,7 @@ pub mod mqtt;
 pub mod relay;
 pub mod reliable;
 pub mod room;
+pub mod secure;
 pub mod stun;
 pub mod util;
 

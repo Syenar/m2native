@@ -92,6 +92,7 @@ pub struct Room {
     ns: Namespace,
     topic: String,
     secret: u32,
+    link_key: [u8; 32],
     cipher: ChaCha20Poly1305,
 }
 
@@ -111,6 +112,7 @@ impl Room {
         Room {
             topic: format!("{p}/v1/{}", hex(&t[..16])),
             secret: u32::from_be_bytes([s[0], s[1], s[2], s[3]]),
+            link_key: sha(&[format!("{p}-link:").as_bytes(), code.as_bytes()]),
             cipher: ChaCha20Poly1305::new(Key::from_slice(&k)),
             code,
             ns,
@@ -134,6 +136,12 @@ impl Room {
     /// (serverless mode; a relay hands out its own).
     pub fn secret(&self) -> u32 {
         self.secret
+    }
+
+    /// The pre-shared key of every link handshake in this room
+    /// (`sha256("<prefix>-link:" + CODE)`, see [`crate::secure`]).
+    pub fn link_key(&self) -> &[u8; 32] {
+        &self.link_key
     }
 
     /// Encrypt a note: 12-byte random nonce, then ChaCha20-Poly1305 ciphertext and tag.

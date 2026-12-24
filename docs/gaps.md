@@ -266,7 +266,7 @@ marked [R] below).
 | Original LAN and GameSpy states | missing (deliberate: replaced by m2-net) | exe@0x456360, @0x456ad0 | – |
 | Sync-restore dialog after a desync | done-unverified | syncdlg.rs; mp_local.rs `a_desync_is_mended_by_a_sync_restore`, `a_refused_sync_restore_ends_the_game`; restored in place, not by a level reload [I]; a leaving host ends the game with `#uiServerDisconnect` as in the original | – |
 | Hot-join, reconnect, host migration | not applicable | not in the original [O] (net.md) | – |
-| Encrypted traffic, rate limits | missing | net.md | M |
+| Encrypted traffic, rate limits | done-unverified | net.md "Security": Noise NNpsk0 per link (snow) + Ed25519 ids, ChaCha20-Poly1305 with a replay window, signed announces and lobby notes, rate/flood/size limits in endpoint, relay and lockstep host (limit.rs); m2-net loopback tests (meddling relay, impersonation and flood by a room member, sync restore over encrypted links); mp_local.rs not rerun; not tried over the internet | – |
 
 ## 8. Platform, installer, options
 

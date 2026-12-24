@@ -282,6 +282,49 @@ fn lobby_chat_kick_and_disconnect() {
 }
 
 #[test]
+fn the_host_removes_players_who_send_too_much() {
+    let (mut net, mut sessions, mut now) = lobby(3, cfg());
+    all_events(&mut sessions);
+    // Player 1 floods the lobby chat: past its budget it is removed.
+    for _ in 0..100 {
+        sessions[1].send_custom(&[7; 60_000]);
+    }
+    sessions[2].send_custom(b"just chatting");
+    net.run(&mut sessions, now);
+    assert_eq!(sessions[1].state(), &State::Ended("sent too much".into()));
+    let ev = all_events(&mut sessions);
+    assert!(ev[3].contains(&SessionEvent::Custom { from: 2, data: b"just chatting".to_vec() }));
+    let relayed = ev[3].iter().filter(|e| matches!(e, SessionEvent::Custom { from: 1, .. })).count();
+    assert!(relayed < 100, "not everything was relayed ({relayed})");
+    assert_eq!(sessions[0].roster().iter().map(|p| p.slot).collect::<Vec<_>>(), [0, 2, 3]);
+
+    // In the game, a player who sends more than MAX_INPUT_BYTES of commands for
+    // one tick leaves at the same tick on every machine.
+    sessions[0].start(3, Vec::new(), now);
+    let mut sims: Vec<Toy> = (0..4).map(|_| Toy::new(&[0, 2, 3])).collect();
+    let mut events = vec![Vec::new(); 4];
+    let mut rng = Rng(5);
+    let mid = now + Duration::from_secs(1);
+    play(&mut net, &mut sessions, &mut sims, &mut now, mid, &mut rng, &[1], &mut events);
+    let mut big = vec![0x06];
+    big.extend_from_slice(&(sims[0].ticks + 4).to_be_bytes());
+    big.extend_from_slice(&2u16.to_be_bytes());
+    for _ in 0..2 {
+        big.extend_from_slice(&40_000u16.to_be_bytes());
+        big.extend_from_slice(&[1; 40_000]);
+    }
+    assert!(big.len() > m2_net::lockstep::MAX_INPUT_BYTES);
+    sessions[0].on_message(PeerId(103), &big);
+    let end = now + Duration::from_secs(1);
+    play(&mut net, &mut sessions, &mut sims, &mut now, end, &mut rng, &[1], &mut events);
+    assert_eq!(sims[0].removed.len(), 1);
+    assert_eq!(sims[0].removed[0].1, 3);
+    assert_eq!(sims[0].removed, sims[2].removed, "same tick on every machine");
+    assert_eq!(sims[0].state, sims[2].state);
+    assert!(sims[0].ticks > 30);
+}
+
+#[test]
 fn when_the_host_leaves_the_game_ends() {
     let (mut net, mut sessions, now) = lobby(2, cfg());
     sessions[0].start(1, Vec::new(), now);

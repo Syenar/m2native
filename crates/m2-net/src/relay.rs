@@ -23,12 +23,19 @@
 //!
 //! [`Relay`] is the server as a state machine (port of relay.ts, plus answers to STUN
 //! Binding requests); [`serve`] runs it on a socket (the `m2relay` program).
+//!
+//! The relay only ever sees m2native's payloads sealed ([`crate::secure`]): it
+//! forwards ciphertext it cannot read or forge. Its own limits
+//! ([`RelayLimits`]): datagrams over [`crate::limit::MAX_DATAGRAM`] are dropped, each
+//! sender address has a packet budget and a smaller one for JOINs, and the relay
+//! keeps at most [`RelayLimits::max_clients`] players in all.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::limit::{Buckets, Verdict, MAX_DATAGRAM};
 use crate::stun;
 use crate::util::{put_addr, put_str8, random_u32, Logger, Rd};
 
@@ -241,6 +248,25 @@ struct RoomState {
     members: BTreeMap<u8, SocketAddrV4>,
 }
 
+/// What one sender may cost the relay.
+#[derive(Clone, Copy, Debug)]
+pub struct RelayLimits {
+    /// Packets a second per sender address, and the burst.
+    pub packets: f64,
+    pub packet_burst: f64,
+    /// JOINs a second per sender address (each one may answer with a room list).
+    pub joins: f64,
+    pub join_burst: f64,
+    /// Players in all rooms together.
+    pub max_clients: usize,
+}
+
+impl Default for RelayLimits {
+    fn default() -> Self {
+        RelayLimits { packets: 8000.0, packet_burst: 16000.0, joins: 5.0, join_burst: 10.0, max_clients: 4096 }
+    }
+}
+
 /// The relay as a state machine: feed it datagrams, send what it returns.
 pub struct Relay {
     rooms: HashMap<String, RoomState>,
@@ -249,6 +275,11 @@ pub struct Relay {
     last_sweep: Option<Instant>,
     /// Bytes forwarded, for the log.
     pub forwarded: u64,
+    /// Packets dropped by the limits.
+    pub dropped: u64,
+    limits: RelayLimits,
+    packets: Option<Buckets<SocketAddrV4>>,
+    joins: Option<Buckets<SocketAddrV4>>,
     log: Logger,
 }
 
@@ -256,7 +287,22 @@ pub type Out = Vec<(Vec<u8>, SocketAddrV4)>;
 
 impl Relay {
     pub fn new(log: Logger) -> Relay {
-        Relay { rooms: HashMap::new(), clients: HashMap::new(), by_token: HashMap::new(), last_sweep: None, forwarded: 0, log }
+        Relay::with_limits(log, RelayLimits::default())
+    }
+
+    pub fn with_limits(log: Logger, limits: RelayLimits) -> Relay {
+        Relay {
+            rooms: HashMap::new(),
+            clients: HashMap::new(),
+            by_token: HashMap::new(),
+            last_sweep: None,
+            forwarded: 0,
+            dropped: 0,
+            limits,
+            packets: None,
+            joins: None,
+            log,
+        }
     }
 
     /// Players currently known.
@@ -325,6 +371,10 @@ impl Relay {
             out.push((enc_error("room full"), from));
             return;
         }
+        if self.clients.len() >= self.limits.max_clients {
+            out.push((enc_error("relay full"), from));
+            return;
+        }
         let r = self.rooms.entry(room.clone()).or_insert_with(|| RoomState { secret: random_u32(), members: BTreeMap::new() });
         let vip = (1..=250u8).find(|v| !r.members.contains_key(v)).unwrap_or(250);
         r.members.insert(vip, from);
@@ -365,6 +415,10 @@ impl Relay {
         if p.is_empty() {
             return out;
         }
+        if p.len() > MAX_DATAGRAM || !self.admit(p[0], from, now) {
+            self.dropped += 1;
+            return out;
+        }
         if let Some(r) = stun::response(p, from) {
             out.push((r, from));
             return out;
@@ -403,6 +457,20 @@ impl Relay {
             _ => {}
         }
         out
+    }
+
+    /// Whether a packet of `kind` from `from` is within the sender's budgets.
+    fn admit(&mut self, kind: u8, from: SocketAddrV4, now: Instant) -> bool {
+        let l = self.limits;
+        let packets = self.packets.get_or_insert_with(|| Buckets::new(l.packets, l.packet_burst, now));
+        if packets.check(from, now) != Verdict::Pass {
+            return false;
+        }
+        if kind == JOIN {
+            let joins = self.joins.get_or_insert_with(|| Buckets::new(l.joins, l.join_burst, now));
+            return joins.check(from, now) == Verdict::Pass;
+        }
+        true
     }
 
     /// Forget clients that went quiet (relay.ts checks every 5 s).
@@ -589,6 +657,30 @@ mod tests {
         assert_eq!(join(&mut r, "FULL", "new", "3.3.3.3:3", t + Duration::from_secs(25)).vip, 2);
         r.sweep_now(t + Duration::from_secs(100));
         assert_eq!((r.clients(), r.rooms()), (0, 0));
+    }
+
+    #[test]
+    fn relay_limits_senders() {
+        let t = Instant::now();
+        let limits = RelayLimits { packets: 100.0, packet_burst: 100.0, joins: 2.0, join_burst: 3.0, max_clients: 3 };
+        let mut r = Relay::with_limits(no_log(), limits);
+        let w1 = join(&mut r, "ROOM", "Ann", "1.1.1.1:1", t);
+        join(&mut r, "ROOM", "Bob", "2.2.2.2:2", t);
+        // A flood from Ann: only the budget is forwarded, Bob still gets through.
+        let sent = (0..1000).filter(|_| !r.handle(&enc_data(w1.token, 2, APP_PORT, APP_PORT, b"x"), a("1.1.1.1:1"), t).is_empty()).count();
+        assert_eq!(sent, 99, "the JOIN took one");
+        assert!(r.dropped >= 900);
+        let w2 = join(&mut r, "ROOM", "Bob", "2.2.2.2:2", t);
+        assert_eq!(r.handle(&enc_data(w2.token, 1, APP_PORT, APP_PORT, b"y"), a("2.2.2.2:2"), t).len(), 1);
+        // Oversized datagrams are dropped.
+        let big = enc_data(w2.token, 1, APP_PORT, APP_PORT, &[0; 2000]);
+        assert!(r.handle(&big, a("2.2.2.2:2"), t).is_empty());
+        // JOINs have a smaller budget.
+        let answered = (0..10).filter(|_| !r.handle(&enc_join("X", "c", a("0.0.0.0:0")), a("3.3.3.3:3"), t).is_empty()).count();
+        assert_eq!(answered, 3);
+        // At most max_clients players in all.
+        let out = r.handle(&enc_join("Y", "d", a("0.0.0.0:0")), a("4.4.4.4:4"), t);
+        assert_eq!(out, vec![(enc_error("relay full"), a("4.4.4.4:4"))]);
     }
 
     #[test]

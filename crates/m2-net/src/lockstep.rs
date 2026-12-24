@@ -78,6 +78,15 @@ pub const MAX_COMMAND: usize = u16::MAX as usize;
 pub const MAX_COMMANDS_PER_TICK: usize = 1024;
 /// Hashes are kept for this many ticks.
 const HASH_HISTORY: u32 = 1024;
+/// Most bytes of commands one player can give in one tick; a player who sends
+/// more is removed from the game (at a sealed tick, the same on every machine).
+pub const MAX_INPUT_BYTES: usize = 64 * 1024;
+/// What a player may send through the host to everyone (CUSTOM: lobby chat and
+/// settings), in bytes a second and the burst; each message counts at least
+/// [`CUSTOM_MIN_COST`] bytes. A player over it is removed.
+pub const CUSTOM_RATE: f64 = 256.0 * 1024.0;
+pub const CUSTOM_BURST: f64 = 4.0 * 1024.0 * 1024.0;
+pub const CUSTOM_MIN_COST: usize = 256;
 
 /// A player's place in the game; the host is slot 0.
 pub type Slot = u8;
@@ -191,6 +200,8 @@ struct HostState {
     /// A restore in progress: its tick, whether the state went out, and who
     /// has loaded it.
     restore: Option<HostRestore>,
+    /// What each player may still relay to everyone ([`CUSTOM_RATE`]).
+    custom_budget: HashMap<Slot, crate::limit::Bucket>,
 }
 
 struct HostRestore {
@@ -224,6 +235,8 @@ pub struct Session {
     events: Vec<SessionEvent>,
     seed: u64,
     settings: Vec<u8>,
+    /// The time of the last [`Session::poll`].
+    clock: Option<Instant>,
 }
 
 // ---------------------------------------------------------------- encoding
@@ -354,6 +367,7 @@ impl Session {
             events: Vec::new(),
             seed: 0,
             settings: Vec::new(),
+            clock: None,
         }
     }
 
@@ -484,6 +498,12 @@ impl Session {
             HELLO => self.on_hello(from, &mut r),
             INPUT => {
                 let (Some(tick), Some(cmds)) = (r.u32(), read_cmds(&mut r)) else { return };
+                if cmds.iter().map(Vec::len).sum::<usize>() > MAX_INPUT_BYTES {
+                    if let Some(slot) = self.slot_of(from) {
+                        self.kick(slot, "sent too many commands");
+                    }
+                    return;
+                }
                 let delay = self.cfg.input_delay;
                 let Role::Host(h) = &mut self.role else { return };
                 let Some(&slot) = h.by_peer.get(&from) else { return };
@@ -496,6 +516,10 @@ impl Session {
                 let (Some(tick), Some(hash)) = (r.u32(), r.u64()) else { return };
                 let Role::Host(h) = &mut self.role else { return };
                 let Some(&slot) = h.by_peer.get(&from) else { return };
+                // Only for ticks that were sealed and are still remembered.
+                if tick >= h.next_seal || tick + HASH_HISTORY < h.next_seal {
+                    return;
+                }
                 h.client_hashes.entry(tick).or_default().insert(slot, hash);
                 self.check_hashes(tick);
             }
@@ -517,10 +541,24 @@ impl Session {
                 let (Some(_), Some(data)) = (r.u8(), r.bytes32(1 << 20)) else { return };
                 let Role::Host(h) = &self.role else { return };
                 let Some(&slot) = h.by_peer.get(&from) else { return };
+                let now = self.clock.unwrap_or_else(Instant::now);
+                let Role::Host(h) = &mut self.role else { return };
+                let budget = h.custom_budget.entry(slot).or_insert_with(|| crate::limit::Bucket::new(CUSTOM_RATE, CUSTOM_BURST, now));
+                if !budget.take(data.len().max(CUSTOM_MIN_COST) as f64, now) {
+                    self.kick(slot, "sent too much");
+                    return;
+                }
                 let data = data.to_vec();
                 self.relay_custom(slot, data);
             }
             _ => {}
+        }
+    }
+
+    fn slot_of(&self, peer: PeerId) -> Option<Slot> {
+        match &self.role {
+            Role::Host(h) => h.by_peer.get(&peer).copied(),
+            Role::Client(_) => None,
         }
     }
 
@@ -1083,6 +1121,7 @@ impl Session {
 
     /// Timers (sealing ticks on the host) and sending.
     pub fn poll(&mut self, now: Instant, link: &mut dyn Link) {
+        self.clock = Some(now);
         if self.is_host() {
             self.seal(now);
         }
