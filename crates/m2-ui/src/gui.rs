@@ -47,6 +47,15 @@ impl Font {
     pub fn line_height(&self) -> f32 {
         self.tuv.rects.first().map_or(0.0, |g| g[3] - g[1])
     }
+
+    /// The font's tallest glyph, Font+0x28 (the Font constructor 0x7e1c00
+    /// keeps the largest `round((v1 - v0) * base)` of its glyphs) [O]. A
+    /// plain (not `formatted_mode`) text control steps from one line to
+    /// the next by this plus `spacing` (0x7c6b80: `y += spacing +
+    /// font+0x28`) [O]; `minion_paragraph` has 17 px cells but a 23 px `|`.
+    pub fn max_height(&self) -> f32 {
+        self.tuv.rects.iter().map(|g| (g[3] - g[1]).round()).fold(0.0, f32::max)
+    }
 }
 
 /// One window built from its layout.
@@ -92,6 +101,15 @@ pub struct InputState {
     pub hover: Option<Vec<usize>>,
     pub pressed: Option<Vec<usize>>,
     pub focus: Option<Vec<usize>>,
+    /// The component the left button went down on (the GUI manager's +0x38,
+    /// set on a left press and cleared on a left release, 0x7942d0) [O].
+    pub left_down: Option<Vec<usize>>,
+    /// The component being dragged (+0x34) and the last mouse position the
+    /// drag moved from (0xb5ac04/0xb5ac08) [O].
+    pub drag: Option<(Vec<usize>, (i32, i32))>,
+    /// The screen size of the last [`Window::layout`], to lay out again after
+    /// a drag moved a panel.
+    pub size: (i32, i32),
 }
 
 /// Visual state of a button.
@@ -106,6 +124,7 @@ pub enum ButtonState {
 impl Window {
     /// Lay the window out for a screen size.
     pub fn layout(&mut self, width: i32, height: i32) {
+        self.input.size = (width, height);
         self.root.layout((0, 0), (width, height), false);
     }
 
@@ -209,6 +228,65 @@ impl Window {
         }
     }
 
+    /// The GUI manager's drag (0x7942d0) [O]. A mouse move while the left
+    /// button is held on a component that was under the mouse and has
+    /// `can_drag` begins a drag (0x7bb810: MT_BEGINDRAG, the mouse position
+    /// kept). Every move then shifts the nearest component up from the
+    /// dragged one whose `drag_std_process` is set (the dragged one itself
+    /// included) by the mouse's travel, sets its `left` and `top` and sends
+    /// MT_DRAG (0x7c04e0); the layout keeps a panel without `can_be_outside`
+    /// inside its parent (0x7bd220). Releasing the left button ends it
+    /// (0x7bb850: MT_ENDDRAG; the drop hook 0x7ba540 does nothing). While
+    /// dragging nothing is under the mouse: the hover is left and no click
+    /// follows the release. The game's own handler, PanelDragAction
+    /// (vftable 0x8a0220, execute 0x5b3890), is empty. Returns whether the
+    /// input was a drag's.
+    fn drag_input(&mut self, input: Input, x: i32, y: i32, out: &mut Vec<UiEvent>) -> bool {
+        if self.input.drag.is_none() {
+            let Input::Move { .. } = input else { return false };
+            let Some(c) = self.input.left_down.clone() else { return false };
+            if self.input.hover.as_ref() != Some(&c) || !self.component(&c).is_some_and(|k| k.props.bool("can_drag")) {
+                return false;
+            }
+            self.message(&c, "MT_BEGINDRAG", out);
+            self.input.drag = Some((c, (x, y)));
+        }
+        let Some((c, last)) = self.input.drag.clone() else { return false };
+        if let Some(old) = self.input.hover.take() {
+            self.message(&old, "MT_MOUSEEXIT", out);
+        }
+        match input {
+            Input::Up { button: MouseButton::Left, .. } => {
+                self.message(&c, "MT_ENDDRAG", out);
+                self.input.drag = None;
+                self.input.left_down = None;
+                self.input.pressed = None;
+            }
+            Input::Move { .. } => {
+                let mut p = c.clone();
+                loop {
+                    if self.component(&p).is_some_and(|k| k.props.bool("drag_std_process")) {
+                        if let Some(k) = self.component_mut(&p) {
+                            let (l, t) = (k.props.int("left"), k.props.int("top"));
+                            k.props.set("left", Value::Int(l - last.0 + x));
+                            k.props.set("top", Value::Int(t - last.1 + y));
+                        }
+                        self.input.drag = Some((c.clone(), (x, y)));
+                        let (w, h) = self.input.size;
+                        self.root.layout((0, 0), (w, h), false);
+                        break;
+                    }
+                    if p.pop().is_none() {
+                        break;
+                    }
+                }
+                self.message(&c, "MT_DRAG", out);
+            }
+            _ => {}
+        }
+        true
+    }
+
     /// Route one input event: hover enter/exit, press, release and click
     /// messages with the component's handlers, and the button sounds.
     pub fn handle(&mut self, input: Input) -> Vec<UiEvent> {
@@ -216,6 +294,9 @@ impl Window {
         let (x, y) = match input {
             Input::Move { x, y } | Input::Down { x, y, .. } | Input::Up { x, y, .. } => (x, y),
         };
+        if self.drag_input(input, x, y, &mut out) {
+            return out;
+        }
         let hit = self.hit(x, y);
         if hit != self.input.hover {
             if let Some(old) = self.input.hover.clone() {
@@ -248,10 +329,16 @@ impl Window {
                             self.message(&h, "MT_SET_FOCUS", &mut out);
                         }
                     }
+                    if button == MouseButton::Left {
+                        self.input.left_down = Some(h.clone());
+                    }
                     self.input.pressed = Some(h);
                 }
             }
             Input::Up { button, .. } => {
+                if button == MouseButton::Left {
+                    self.input.left_down = None;
+                }
                 let pressed = self.input.pressed.take();
                 if let Some(h) = &hit {
                     let (up, click) = match button {
@@ -776,7 +863,9 @@ impl Gui {
                 .map(|(run, f)| if formatted { run.text.chars().filter_map(|ch| f.glyph(ch)).map(|g| g[3] - g[1]).fold(f.line_height(), f32::max) } else { f.line_height() })
                 .fold(0.0f32, f32::max)
         };
-        lines.iter().map(|l| line_h(l) + o.spacing as f32 + l.after).sum::<f32>().ceil() as i32
+        let step = |l: &text::Line| if formatted { line_h(l) } else { plain_step(l, &fonts) };
+        let n = lines.len();
+        lines.iter().enumerate().map(|(i, l)| if i + 1 < n { step(l) } else { line_h(l) } + o.spacing as f32 + l.after).sum::<f32>().ceil() as i32
     }
 
     /// Draw text with a bitmap font inside a rectangle.
@@ -806,7 +895,12 @@ impl Gui {
                 })
                 .fold(0.0f32, f32::max)
         };
-        let total: f32 = lines.iter().map(|l| line_h(l) + o.spacing as f32 + l.after).sum();
+        // A plain text steps by the font's tallest glyph (0x7c6b80) [O]; the
+        // last line counts its own height for the alignment, so one line
+        // sits as before [I].
+        let step = |l: &text::Line| if formatted { line_h(l) } else { plain_step(l, &fonts) };
+        let n = lines.len();
+        let total: f32 = lines.iter().enumerate().map(|(i, l)| if i + 1 < n { step(l) } else { line_h(l) } + o.spacing as f32 + l.after).sum();
         let mut y = r.y as f32 + o.dy as f32;
         if o.align.vcenter() {
             y = r.y as f32 + ((r.h as f32 - total) / 2.0).floor() + o.dy as f32;
@@ -853,9 +947,15 @@ impl Gui {
                     list.cmds.push(DrawCmd::Fill { dst: [start, uy, x, uy + 1.0], color: run.color, clip });
                 }
             }
-            y += lh + o.spacing as f32 + l.after;
+            y += step(l) + o.spacing as f32 + l.after;
         }
     }
+}
+
+/// The step from a plain text's line to the next: the tallest glyph of
+/// its fonts (Font+0x28, 0x7c6b80) [O].
+fn plain_step(l: &text::Line, fonts: &HashMap<String, Font>) -> f32 {
+    l.runs.iter().filter_map(|run| fonts.get(&run.font.to_ascii_uppercase())).map(Font::max_height).fold(0.0f32, f32::max)
 }
 
 /// The filled part of a laid-out `ProgressBar` (0x7ea150 [R]: the inner
@@ -910,6 +1010,53 @@ mod tests {
         assert_eq!(f.glyph_width('A'), 3);
         assert_eq!(f.glyph_width('B'), 2);
         assert_eq!(f.advance('B', 1), 3.0);
+    }
+
+    fn comp(name: &str, geom: [i32; 4], flags: &[&str]) -> Component {
+        let mut c = Component::new("Panel");
+        c.name = name.into();
+        for (k, v) in ["left", "top", "width", "height"].iter().zip(geom) {
+            c.props.set(k, Value::Int(v));
+        }
+        for f in flags {
+            c.props.set(f, Value::Bool(true));
+        }
+        c
+    }
+
+    #[test]
+    fn a_title_bar_drags_its_window_inside_the_screen() {
+        // As GRAVEYARD: the window has drag_std_process and stays inside its
+        // parent; its title bar has can_drag only.
+        let mut panel = comp("GRAVEYARD", [181, 93, 300, 200], &["drag_std_process"]);
+        panel.props.set("can_be_outside", Value::Bool(false));
+        let mut bar = comp("title", [0, 0, 300, 20], &["can_drag"]);
+        bar.events.push(("MT_DRAG".into(), "PanelDragAction".into()));
+        panel.children.push(bar);
+        let mut root = comp("GAME_WINDOW", [0, 0, 1024, 768], &[]);
+        root.children.push(panel);
+        let mut w = Window { name: "T".into(), path: String::new(), root, report: Default::default(), input: Default::default() };
+        w.layout(1024, 768);
+        let msgs = |ev: &[UiEvent]| ev.iter().filter_map(|e| match e { UiEvent::Message { message, .. } => Some(message.clone()), _ => None }).collect::<Vec<_>>();
+        w.handle(Input::Move { x: 200, y: 100 });
+        w.handle(Input::Down { x: 200, y: 100, button: MouseButton::Left });
+        let ev = w.handle(Input::Move { x: 210, y: 105 });
+        assert_eq!(msgs(&ev), ["MT_BEGINDRAG", "MT_MOUSEEXIT", "MT_DRAG"]);
+        let g = w.root.find("GRAVEYARD").unwrap();
+        assert_eq!((g.props.int("left"), g.props.int("top")), (191, 98));
+        assert_eq!(g.client.x, 191);
+        // Past the right edge: kept inside (0x7bd220).
+        w.handle(Input::Move { x: 2000, y: 105 });
+        assert_eq!(w.root.find("GRAVEYARD").unwrap().props.int("left"), 1024 - 300);
+        let ev = w.handle(Input::Up { x: 2000, y: 105, button: MouseButton::Left });
+        assert_eq!(msgs(&ev), ["MT_ENDDRAG"]);
+        assert!(w.input.drag.is_none());
+        // A component without can_drag does not move.
+        w.handle(Input::Move { x: 1000, y: 200 });
+        w.handle(Input::Down { x: 1000, y: 200, button: MouseButton::Left });
+        w.handle(Input::Move { x: 900, y: 200 });
+        assert_eq!(w.root.find("GRAVEYARD").unwrap().props.int("top"), 98);
+        assert!(w.input.drag.is_none());
     }
 }
 

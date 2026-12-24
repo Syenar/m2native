@@ -726,7 +726,9 @@ impl Hud {
             return (a.handle(input), true);
         }
         self.panels.cursor = (x, y);
-        let over = self.win.hit(x, y).is_some_and(|p| !p.is_empty());
+        // A panel drag keeps the mouse to itself until the release (the GUI
+        // manager answers it handled, 0x7942d0) [O].
+        let over = self.win.input.drag.is_some() || self.win.hit(x, y).is_some_and(|p| !p.is_empty());
         let mut ev = self.win.handle(input);
         // Hero list, event log and card lists: rows by position.
         if let Input::Down { x, y, button } = input {

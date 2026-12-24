@@ -106,7 +106,7 @@ inside those tasks [O, gameplay.md]; Rotate and Walk are movement sub-tasks.
 | Emotions and emoticons (EmotionsManager, `.emotiocons` 33 defs) | done-unverified | world/emotion.rs: state +8/+0xc/+0x10, SetEmotion 0x4edb80, set and cleared by the task starts/ends, building movements and death [O]; the icon (0x58fc20, ff_atlas frames 32..38 = mood/*.dds) over `head_fx_point` when `show_emotions` is on, pulsing with the default emotions-DB entry [O]; on-screen size and offset [I]; original-save `emotion` read, not written | - |
 | Jailer and sewers (rat spawns) | done-unverified / partial | jailer: world/jailer.rs, test `install_jailer_rehomes_heroes_in_the_castle` [O; I occupant order and free slots]; sewers: the world only counts them for spawns (world/spawn.rs) | S |
 | Terrain regions in the path network (water, steep slopes) | partial | water is kept out of destinations; oracle_netedit recorded 37 terrain changes the world does not make | M |
-| Commodity version and mission filters (0x4cf230); temple and market items in panels | partial | version and enabled-flag filter done; temple and trade-post sites work; castle-menu temples are greyed by their prerequisites, as in the game; open: the mission filter table (0x484ae0) and recursive prerequisite visibility (0x43e660) | S |
+| Commodity version and mission filters (0x4cf230); temple and market items in panels | partial | version and enabled-flag filter done; temple and trade-post sites work; castle-menu temples are greyed by their prerequisites, as in the game; open: the table 0x484ae0 reads is the micropayment content list (0x484c60 hard-codes type 3 = `guild_ice_mage`, `guild_death_knight`; type 4 = castles and packs), a building in it shows only when its shop state is 0x1013 or 0x9b7a (0x7f56a0, filled from `resource/gameData/smp/majesty2.ks`, 0x46ff00) [O], which needs that state read in the running game; recursive prerequisite visibility (0x43e660) | S |
 | Static scene after a map building is damaged, destroyed or upgraded | done-verified / done-unverified | destroyed map buildings: static draws hidden and the ruin drawn; damaged map buildings drop their static model for pieces and lose broken ones (render/game-fx.md "Damaged map buildings"), castle pieces match 14/14 [R] (record_pieces.js); an upgraded map castle swaps its model | – |
 | Hall of Lords and lords: summon a lord | done-unverified | m2_game::lords (roster of 28, prices), World `commit_lords`/`set_lords`/`summon_lord` (Command 48); Lord_selection window (§3) | – |
 | Kingdom bot (`m2KingdomAI`, console only) | partial | m2-game guards/kingdom_ai.rs not wired; never runs in shipped play (gameplay.md §6.16) | S |
@@ -161,13 +161,13 @@ marked [R] below).
 | Hint panel timing and slide, entity, perk and zone hints | partial | timing and entity hints done; the panel sizes to its text (0x5c37b0/0x5c32e0); reveal is off in the shipped skin and holdtime is for messages only [O]; perk and zone hints open | S |
 | Hero list panel (all heroes) | done-unverified | panels.rs (EntityListPanel exe@0x5d19b0) | – |
 | Hero list: parties, in-building and goods filters, slide animation | done-unverified | filter, parties, slide and party-member clicks done (hud.md "Hero list"); the in-building and goods filters are no-ops in the original too [O] | – |
-| Quest log (`quest_log`, QuestlogWindow, J) | done-verified / partial | [R] frame, lists, title, status and counter labels, tagged-text width and 22 px description lines; two-line quest titles use 17 px lines in the port, 22 in the game [R] | S |
+| Quest log (`quest_log`, QuestlogWindow, J) | done-verified / partial | [R] frame, lists, title, status and counter labels, tagged-text width and 22 px description lines; two-line quest titles now step by the font's tallest glyph, 23 px (Font+0x28, 0x7c6b80, 0x7e1c00) [O]; the frame read 22 [R], to recheck | S |
 | Quest log counters (remaining tags/days/raws), focus button | done-unverified | questlog.rs (`quest_counter_remain`: tags, days, raws); the focus button has no handler in the game either [O] | – |
 | Event log (deaths, builds, upgrades, heroes, research, quests; click to focus) | done-unverified | panels.rs (EventLogPanel exe@0x5cf630) | – |
 | Event log: gold income, castle attacked, low treasury, lords, building and hero joins | done-unverified | hud.md "Event log" [O] | – |
 | Flag list panel | done-unverified | bpanels.rs `FLAG_LIST` (FlagListPanel 0x728330, fill 0x728440) | – |
 | Production queue display and cancel | done-unverified | bpanels.rs `LIST_production` (DeleteProductionRequestUserAction 0x636060), Command 60 CancelProduction; refund at the current price [I] | – |
-| Graveyard, party, lord list and Hall of Lords panels | done-unverified | bpanels.rs: `GRAVEYARD` (0x5c9320), `panel_party_manager` (0x5b5ad0), `Lord_selection` (0x5bfc10); party drag-and-drop not done | S |
+| Graveyard, party, lord list and Hall of Lords panels | done-unverified | bpanels.rs: `GRAVEYARD` (0x5c9320), `panel_party_manager` (0x5b5ad0), `Lord_selection` (0x5bfc10); the game has no party drag and drop (only item clicks and the no-op PanelDragAction) [O] | – |
 | Options window (pages, sliders, counters, presets, Accept/Cancel/Default; volumes, window mode, bar mode, shadow type applied) | done-verified / partial | [R] frame, tabs, sliders, check boxes, buttons; V-sync box greyed; slider track done [R]; no grey backdrop | S |
 | Options the renderer does not use | done-unverified | applied: gamma, vsync, texture filtering, anisotropy, glow, lights quality, texture quality, antialiasing (4× MSAA), refraction; model quality has nothing to act on (no shipped def uses `lod_class`) [O]; FX quality acts only on ps.dll particle_system emitters, which the port does not run [O] (hud.md "Options") | – |
 | Profiles window (create, delete, select) | partial | layout opened; not wired in the game's menu either (`but_profiles` hidden, window only in the game's first-run flow) [O]; the port has no first-run profile flow (hud.md) | S |
@@ -180,9 +180,9 @@ marked [R] below).
 | Scene dimmed under the quest log, menus and message boxes | done-verified | [R] under a message box the port dims to 0.498, the game to 0.50 (visual-compare.md); menus dim through their own layouts | – |
 | Lists, scroll bars, edit boxes, progress bars, counters; 3-D portrait | partial | ui.md "Not done"; progress bar tint is `color` AND `bar_color` [O] | M |
 | Keyboard focus, tab order, hot keys, WASD camera | partial | hot keys as the game's fixed set (hud.md "Hot keys"); MENU_INGAME's first button focused as in the game [R]; no general focus or tab order | S |
-| Panel dragging, UI effects and fades | missing | ui.md; PanelDragAction | S |
+| Panel dragging, UI effects and fades | partial | dragging done as the GUI manager's (0x7942d0, 0x7c04e0; PanelDragAction's execute 0x5b3890 is empty) [O] (ui.md "Dragging"); screen fades are cinema.rs's ScreenFader; GUI component effects (StartEffect vt+0x60) have no caller found by REA [O] | S |
 | Runtime texts (counters, names, hint text), localized unit names (LocalizeUnitName) | partial | ui.md; `<green>`/`<red>` dropped as the game's text engine does (0x7da1a0) [O, by reading] | S |
-| Cursors (GUICursor, programmable cursor, magnet cursor) | partial | the game's bitmap cursor done; magnet cursor (console `m2MagnetCursor*`) open | S |
+| Cursors (GUICursor, programmable cursor, magnet cursor) | partial | the game's bitmap cursor done; magnet cursor (console `m2MagnetCursor*`) open: it is the game's hover pick (0x575a60, 0x43b000, 0x43add0, 0x43ad00) [O] (hud.md) | M |
 | Game-speed switcher and pause widgets | done-unverified | +/− and Space (GameSpeedSwitcher exe@0x6247e0) | – |
 | In-game chat | done-unverified | chat.rs (IngameChatPanel exe@0x5c0b80); hud.md "Multiplayer in the game" | – |
 | Micropayment shop (`shop_*` layouts): the 1C online shop, a dead service | missing (deliberate) | exe@0x5fa0b0 | – |
@@ -328,12 +328,13 @@ not applicable (old → new: 45 → 46, 86 → 86, 31 → 31, 8 → 8, 4 → 4).
    flight is missing (AoE actions, summons, taunt and theft are ported;
    ShooterAbility is dead code in the exe). **Plan:** diff a whole siege run unit by unit for the deaths;
    finish the level-load draws (missions.md §8.2). **Effort:** L.
-2. **No panel dragging, UI fades or magnet cursor.** Dimming and the game
-   cursor are done; panels cannot be dragged, UI fades are missing and the
-   magnet cursor is open. **Effort:** S–M.
+2. **Magnet cursor.** Dimming, the game cursor and panel dragging are
+   done; the hover pick is still the port's own, not the game's magnet
+   selection (0x575a60). **Effort:** M.
 3. **Commodity filters.** The version and enabled-flag filter (0x4cf230)
-   works; the mission filter table (0x484ae0) and recursive prerequisite
-   visibility (0x43e660) are open. **Effort:** S.
+   works; the table 0x484ae0 is the micropayment content list (ice mage and
+   death knight guilds) whose bought state must be read in the running
+   game; recursive prerequisite visibility (0x43e660) is open. **Effort:** S.
 4. **Rendering leftovers.** Missiles end at the chest, the game's one step
    short; the hero card is not compared with the game; the refraction layer
    and building state effects are not compared with frames; FX quality has
@@ -341,9 +342,8 @@ not applicable (old → new: 45 → 46, 86 → 86, 31 → 31, 8 → 8, 4 → 4).
 5. **Trade posts.** A destroyed trade post can be rebuilt, but the game's
    respawn (0x670430: 10 s delay, 5 s fade [I]) and markers moved to `@`
    zones (0x430b90) are not done. **Effort:** S.
-6. **HUD leftovers.** Perk and zone hints, the options grey backdrop, party
-   drag-and-drop, the six stray slots, and the effect of a bought building
-   action. **Effort:** M in total.
+6. **HUD leftovers.** Perk and zone hints, the options grey backdrop,
+   the six stray slots, and the effect of a bought building action. **Effort:** M in total.
 7. **Loading original saves.** Other order types, task kinds without a port
    task, threads with no earlier template thread, outer `delay_days` and
    `skeleton_base` are not read; music is not written back. **Effort:** M.

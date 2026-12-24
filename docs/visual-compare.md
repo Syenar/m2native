@@ -90,6 +90,9 @@ were; 12 differences remain (below).
 * A row of six small slots above the selection panel in the port; none in
   the real game [R].
 * Quest list rows: real two-line titles use 22 px lines, the port 17 [R].
+  A plain text steps by Font+0x28, the font's tallest glyph (0x7c6b80,
+  0x7e1c00) [O]: 23 px for `minion_paragraph`, which the port now uses;
+  the 22 read from the frame is to be measured again.
 * The mage guild of single_01 belongs to a kingdom whose colour is
   0xffdd9bff in the map; the real roof looks player blue [R] (kingdom or
   ownership not traced).

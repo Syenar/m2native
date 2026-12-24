@@ -251,8 +251,13 @@ ev_e756e26005e970df39a90bce4b6289fc3f1f3c00597f97649d90f2acf20fefc1].
   game refunds the stored price; the port keeps no price per order so the
   save layout stays at STATE_VERSION 13].
 
-Not done: the party window's drag and drop, the graveyard's 3-D portrait,
-the lords' descriptions page.
+The party window has no drag and drop in the game: its layout binds only
+item clicks (PartyPanel_ListItemClick) and the title bar's
+PanelDragAction, whose execute is empty (0x5b3890); the game code names
+no MT_DROP handler [O]. The window itself is dragged by its title bar as
+every draggable panel (docs/ui.md "Dragging").
+
+Not done: the graveyard's 3-D portrait, the lords' descriptions page.
 
 ## Cursor, dimming, card marks
 
@@ -262,7 +267,11 @@ the lords' descriptions page.
   while placing a flag, `cursor_magic` while a spell waits for a target,
   `pick` over a selectable thing, else `default` [O names 0x88865c,
   0x8aeb2c; I which when]. The magnet cursor (`cursor.con`
-  m2MagnetCursor*) is not done.
+  m2MagnetCursor*) is not done: it is the game's hover pick (0x575a60:
+  mouse position, candidates in a cube of side 2 × `m2MagnetCursorArea`
+  0x43b000, filter 0x43add0, depth order 0x43ad00, screen rectangle test
+  0x43ac00), where the port projects entities and takes the nearest within
+  a pixel radius (game.rs `pick`).
 * Dimming under message boxes is GAME_MSG's own root (BG_WHITE in
   TRANS50DARK 0x80000000): background luminance 0.498 of the undimmed
   frame, the real game 0.50 [R visual-compare round 3]. Menus dim by their

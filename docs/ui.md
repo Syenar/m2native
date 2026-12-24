@@ -435,13 +435,50 @@ then `texture_frame` (0x7e90a0, 0x7ea150). `OptionsSlider` and `Counter`
 are drawn and stepped by `controls.rs`. `hint.rs` finds the tool tip under
 the cursor and places it as HintWindow 0x7edbe0 does. See docs/hud.md.
 
+## Dragging
+
+The GUI manager drags in its mouse handler (0x7942d0) [O]. A left press
+keeps the component under the mouse (+0x38); a mouse move while it is
+still under the mouse and has `can_drag` begins the drag (+0x34; 0x7bb810
+keeps the mouse position at 0xb5ac04/08 and sends MT_BEGINDRAG). Each
+move then walks from the dragged component up its parents to the first
+with `drag_std_process` set, adds the mouse's travel to its `left` and
+`top` and sends MT_DRAG (0x7c04e0); the next layout keeps a component
+without `can_be_outside` inside its parent (0x7bd220). The left release
+sends MT_ENDDRAG (0x7bb850); the drop hook 0x7ba540 returns 0 and no
+layout has MT_DROP. While a drag runs nothing is hovered, so the release
+clicks nothing. In the shipped layouts the title bars and frames of
+`GRAVEYARD`, `ENTITY_CARD`, `FLAG_LIST`, `panel_party_manager` and
+`Lord_selection` have `can_drag`; the windows themselves have
+`drag_std_process` and `can_be_outside` false, so they move inside the
+screen. The handler those layouts name, PanelDragAction (vftable
+0x8a0220), has an empty execute (0x5b3890) [O,
+`ev_5811b595…`, `ev_7a6047df…`]. `m2_ui::Window::handle` does the same.
+
+**Effects.** `effect_enabled`, `effect_time` and `effect_type` (`FADE`,
+`SCROLL_LEFT`, …) are read; StartEffect (0x7b9500 / 0x7bc590, vftable
+slot +0x60) fades a component's alpha by elapsed / `effect_time` (0x7bc8c0,
+0x7c6360) and recurses into children with the property at 0xa0cd80 set.
+Only list-row templates (`TMP_EVENT_LOG`, `TMP_LIST_INDEX`, the campaign
+mission info, statistics rows) enable it. REA found no caller of slot +0x60
+besides its own recursion (xrefs `ev_7a1e3e69…`, `ev_ba146fbf…`: only
+vftables), so no effect is started in the shipped game as far as static
+analysis shows [O; a live hook would settle it]. The screen fades
+(`m2FadeIn` / `m2FadeOut`) are the ScreenFader in cinema.rs.
+
+**Line step.** A plain text control (not `formatted_mode`) steps from one
+line to the next by `spacing` plus Font+0x28 (0x7c6b80), the font's
+tallest glyph, which the Font constructor 0x7e1c00 keeps as the largest
+`round((v1 - v0) * base)` [O]. `minion_paragraph`'s cells are 17 px but its
+`|` is 23, so wrapped quest titles step 23 px.
+
 ## Not done
 
 - Component types beyond panels, buttons, labels, text, progress bars,
   sliders and counters are drawn only through their textures and captions.
   Scroll bars, edit boxes, the minimap and the 3-D portrait have no
   behaviour of their own yet.
-- Effects (`effect_type`, fade timing) and dragging.
+- Effects (`effect_type`, fade timing): not drawn; no starter found (above).
 - `adjust_bounds` is read but not applied.
 - Keyboard input and tab order.
 - The exact meaning of the borders on the right and bottom, and the
