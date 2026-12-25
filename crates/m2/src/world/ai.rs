@@ -350,10 +350,13 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
                 // observer [O]: relation 3 (own), alive, not 0x544290 / 0x544380
                 // (health below 5 %), a machine (+0x7c) that takes the hero's
                 // personal card (0x431990), and a rest commodity (shop category
-                // 8, 0x58a880 / 0x58bfe0) priced below the hero's money. Heroes
-                // with a lord (0x5133e0: hall_lords or tag 0xacb7c4 instead)
-                // are not modelled. [I: the price test's operand order; the
-                // pick among candidates is the nearest, the scorer's term is
+                // 8, 0x58a880 / 0x58bfe0) whose price is at most the money on
+                // the hero's card: 0x4b1120 on card +0x20 first, then on the
+                // price from vt+0x18; `FCOMP` + `TEST AH,0x41` + `JNP` accept
+                // price < money or price == money (REA instructions 0x5221d0..
+                // 0x522207) [O]. Heroes with a lord (0x5133e0: hall_lords or
+                // tag 0xacb7c4 instead) are not modelled. [I: the pick among
+                // candidates is the nearest, the scorer's term is
                 // not read.] Game run tt-2604 [R]: 292 GoSafetyBuilding starts
                 // from heroes in 1121 s and no RandomWalk; the port had offered
                 // none, so every relaxation ended in RandomWalk.
@@ -363,7 +366,7 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
                         && b.hp >= 0.05 * b.max_hp
                         && b.def.accepts_personal.iter().any(|c| me.def.card_classes.contains(c))
                         && w.shops.by_entity(&b.def.name).is_some_and(|sh| {
-                            sh.list(m2_game::economy::trading::CommodityType::Rest).iter().any(|c| c.enabled && c.cost.as_ref().map_or(0.0, |t| t.value[0]) < gold)
+                            sh.list(m2_game::economy::trading::CommodityType::Rest).iter().any(|c| c.enabled && c.cost.as_ref().map_or(0.0, |t| t.value[0]) <= gold)
                         })
                 })
                 .map(Some);
@@ -623,7 +626,8 @@ fn start(w: &mut World, id: Id, t: &mut Task) {
             t.body = match t.target {
                 Some(tavern) => {
                     super::heroes::casting_start(w, id, tavern);
-                    Body::Casting { tavern, walk: None }
+                    let walk = super::heroes::casting_point(w, tavern);
+                    Body::Casting { tavern, walk }
                 }
                 None => Body::Idle,
             };

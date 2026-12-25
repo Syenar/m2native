@@ -875,7 +875,7 @@ Group 0 = strategy "golem" (orders/scripts), group 1 = "everyday". AddTask
 | SearchAdventure OnStart 0x51dbd0 | 2 + 1 | ring point, then elixir roll `u <= 0.5` (unconditional) |
 | ExploreQuest OnStart 0x504ab0 | 1 | elixir roll `u <= 0.75` |
 | ProtectEntity 0x5176e0 / 0x518190 | 1 / 1 | side bit `(raw>>8)&1`; start angle `(raw>>8)%360` degrees. [O] Activate / OnStart: ProtectEntityTask vt 0x89442c has 0x5176e0 in slot 9 (Activate) and 0x518190 in slot 22 (OnStart), slot 11 = Process 0x518300 (MCP search_bytes ev_ef161f5fd2d23f1a4a98aed0cfc9f4545aeb5447d600324d6b0457f0aec13234, read_bytes ev_a5de6f3721fcce434acf0a1dca517aef3c3883bf98f90fbb05cdd9bdb4f577c2) |
-| ProtectEntity next point 0x5177d0 (called by 0x517910, 0x5179c0) | 1 + 0 or 1 | angle step from `raw>>8`, signed by the side bit; then `(raw>>8) % n` when n is non-zero. Not ported; [U] maths details |
+| ProtectEntity next point 0x5177d0 (called by 0x517910, 0x5179c0) | 1 + 0 or 1 | angle += `(24 + (raw>>8) % 12)°`, signed by the side bit; distance `0.5·inner + (raw>>8) % n`, `n = round(0.45·inner)` (no draw when n = 0), from the protected entity's position +0x54. [O] Ported for CastingTask (m2-game `ProtectRing`); ProtectQuest and orders still use their own ring |
 | GuardPoint 0x56e280 | 0 or 1 | `(raw>>8) % trunc(guard−zone)` when that is non-zero |
 | Guard OnStart 0x527d50 | +1 | reverse the 3 points when `raw & 0x100` |
 | AttackEntity Process 0x50c7e9 | 1 on first poll | Periodic 2.0 s at +0x184, polled every update while the target exists and +0x17c is clear; zeroed only by the ctor (stale-deadline catch-up after restarts) |
@@ -1061,8 +1061,11 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   below 5 %); with a lord id (0x5133e0 +0x28 non-empty) the building must be
   `hall_lords` (0x5724c0) or tag 0xacb7c4 (0x572340), else its machine (+0x7c)
   must take the card (0x431990); then it must sell rest (category 8,
-  0x58a880) and one rest commodity's price is compared with the money
-  (0x4b1120 twice) [I: accepted when the price is below the hero's money].
+  0x58a880) and one rest commodity's price (vt+0x18 for the unit) must be at
+  most the money on the hero's card: 0x4b1120 on card +0x20 is stored, then
+  `FCOMP` with the price, `TEST AH,0x41`, `JNP` accept price < money and price
+  == money (REA instructions 0x5221d0..0x522207) [O]. The shipped rest
+  commodities cost 0 (`"count money" 0`), so the money never excludes.
   **Port**: heroes without a lord, the nearest such building [I: the scorer's
   term is not read]. The port had offered heroes nothing, so their relaxation
   always ended in RandomWalk; the game run tt-2604 had 292 hero
@@ -1100,6 +1103,15 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   `m2ProtectFlag_GuardRadius` (shipped 18), ×1.5 for a building; params
   0x429710(0.85·R, R, −1). CastingTask: 0x429710(0.9f·r, r, −1), r =
   0x4e3080(building+0x24); candidates over the building observer.
+  ProtectEntity's params land at +0x58 time, +0x5c inner, +0x60 outer
+  (Activate 0x5176e0). For a building target (0x572040) 0x5179c0 fixes one
+  offset point with 0x5177d0 when the unit is 5 m or more
+  (`m2ProtectEntityTask_DeltaDistance`) from it, walks there, then waits 5 s
+  (0x517120) and walks back only when displaced; Reset 0x517780 clears the
+  offset. So a casting hero waits `[0.5, 0.95)·0.9 r` from the tavern's
+  entity position, the same centre RandomFill (0x5b4da0) measures
+  m2PartyGatherRadius from (0x5b73e0 with +0x54/+0x58/+0x5c, squared
+  radius). [O]
 - [O] TheftTask (rogues): candidates from Sensor lists ally, enemy, fellow,
   neutral (in that order); MakeOffer needs a path (0x4f8890) within the Thief
   ext steal distance (+0x100→+0x4c); walk → rotate → steal 0x4d2fd0 → done;
@@ -1377,8 +1389,8 @@ REA evidence (4.4): the full settings check in the Conventions section covers ev
   PartyMember (0x4bf3e0, 0x4bf720, 0x4c0260, timer 0x4c00e0): only the
   settings are listed.
 - [U] `Vec2::I` value; CollectLoot facing maths; GoSafety +0x14 mode.
-- [U] ProtectEntity next-point maths 0x5177d0 (two draws, not ported) and
-  where `m2ProtectEntityTask_UpdateTime` is read.
+- [U] ProtectQuest / protect orders still use the port's own ring, not 0x5177d0
+  (ported for CastingTask only); `m2ProtectEntityTask_UpdateTime` is never read.
 - CollectDuty / PayDuty / Purchase buying: §7.
 
 REA evidence (4.5, 4.6): no new addresses in 4.5 (install data only). The open items in 4.6 were not checked further; their addresses exist as function entries in exe-decomp (0x50c4d0, 0x50bd70, 0x518300, 0x525400, 0x50ef50, 0x4f8b40, 0x4bf3e0, 0x4bf720, 0x4c0260, 0x4c00e0) [unconfirmed] beyond that.

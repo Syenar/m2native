@@ -107,6 +107,45 @@ pub fn casting_params(r: f32) -> ProtectParams {
     ProtectParams { inner: m2_sim::num::st(0.9f32 as f64 * r as f64), outer: r, time: -1.0 }
 }
 
+/// ProtectEntityTask's ring state (+0x3c side, +0x40 angle in radians).
+/// Activate 0x5176e0 draws the side `(raw>>8) & 1`; OnStart 0x518190 the
+/// start angle `(raw>>8) % 360` degrees (DAT_009b7b58 = π/180). Reset
+/// 0x517780 zeroes the angle and the walk offset at the end, so every
+/// start draws a fresh point. [O]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProtectRing {
+    pub side: bool,
+    pub angle: f32,
+}
+
+const DEG: f64 = 0.017453292384743690; // f32 π/180 as stored at 0x9b7b58
+
+impl ProtectRing {
+    /// Activate 0x5176e0 then OnStart 0x518190: two draws.
+    pub fn start(rng: &mut Lcg) -> Self {
+        let side = (rng.next_raw() >> 8) & 1 == 1;
+        let angle = m2_sim::num::st(((rng.next_raw() >> 8) % 360) as f64 * DEG);
+        ProtectRing { side, angle }
+    }
+
+    /// 0x5177d0: the next point around `centre` (the protected entity's
+    /// position +0x54, not its door): the angle steps `24 + (raw>>8) % 12`
+    /// degrees, signed by the side; the distance is `0.5·inner + k`,
+    /// `k = (raw>>8) % n`, `n = round(0.45·inner)` (no draw when n = 0).
+    /// So the point lies in `[0.5 inner, 0.95 inner)` from the centre. [O]
+    pub fn next_point(&mut self, rng: &mut Lcg, centre: (f32, f32), inner: f32) -> (f32, f32) {
+        let sign = if self.side { 1.0 } else { -1.0 };
+        let step = ((rng.next_raw() >> 8) % 12 + 24) as f64;
+        self.angle = m2_sim::num::st(step * DEG * sign + self.angle as f64);
+        let n = (inner as f64 * 0.45).round_ties_even() as i64 as u32;
+        let k = if n == 0 { 0 } else { (rng.next_raw() >> 8) % n };
+        let d = m2_sim::num::st(k as f64 + inner as f64 * 0.5);
+        let (s, c) = (self.angle as f64).sin_cos();
+        let (dx, dy) = (m2_sim::num::st(c) * d, m2_sim::num::st(s) * d);
+        (centre.0 + dx, dy + centre.1)
+    }
+}
+
 /// Sensor list order of TheftTask CollectCandidates 0x520b90: ally (L0),
 /// enemy (L1), fellow (L3), neutral (L2). (Lists: Sensor +0x54/+0x6c/+0x84/
 /// +0x9c, see `crate::targets`.)
@@ -192,6 +231,34 @@ mod tests {
         assert_eq!((p.inner, p.outer, p.time), ((18.0f64 * 0.85f32 as f64) as f32, 18.0, -1.0));
         assert_eq!(protect_quest_params(18.0, true).outer, 27.0);
         assert_eq!(casting_params(10.0).inner, (0.9f32 as f64 * 10.0) as f32);
+    }
+
+    #[test]
+    fn protect_ring_point() {
+        // Draws by hand: side, start angle, step, radius.
+        let mut rng = Lcg::new(77);
+        let mut probe = rng;
+        let side = (probe.next_raw() >> 8) & 1 == 1;
+        let a0 = ((probe.next_raw() >> 8) % 360) as f64;
+        let step = ((probe.next_raw() >> 8) % 12 + 24) as f64;
+        let inner = casting_params(17.0).inner; // 15.3: n = round(6.885) = 7
+        let k = (probe.next_raw() >> 8) % 7;
+        let mut ring = ProtectRing::start(&mut rng);
+        assert_eq!(ring.side, side);
+        let p = ring.next_point(&mut rng, (100.0, -50.0), inner);
+        assert_eq!(rng, probe);
+        let a = (a0 + if side { step } else { -step }).to_radians();
+        let d = k as f64 + inner as f64 * 0.5;
+        assert!((p.0 as f64 - (100.0 + a.cos() * d)).abs() < 1e-3);
+        assert!((p.1 as f64 - (-50.0 + a.sin() * d)).abs() < 1e-3);
+        // Always inside [0.5 inner, 0.95 inner).
+        for seed in 0..200 {
+            let mut r = Lcg::new(seed);
+            let mut ring = ProtectRing::start(&mut r);
+            let p = ring.next_point(&mut r, (0.0, 0.0), inner);
+            let d = (p.0 * p.0 + p.1 * p.1).sqrt();
+            assert!(d >= 0.5 * inner - 1e-3 && d < 0.95 * inner, "{d}");
+        }
     }
 
     #[test]

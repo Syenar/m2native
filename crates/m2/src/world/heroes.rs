@@ -51,8 +51,7 @@
 //!   `f32(((level - 1) * k2 + 1) * k1 * hire)`, at most 3 lords present.
 //!
 //! [I] marks what the port simplifies: the facing test before a pickup,
-//! the fog test of the loot candidates, the ring of
-//! the casting wait.
+//! the fog test of the loot candidates, the casting wait's enemy checks.
 
 use std::collections::BTreeMap;
 
@@ -1162,32 +1161,59 @@ pub fn casting_stop(w: &mut World, hero: Id, tavern: Id) {
     }
 }
 
-/// CastingTask Process: wait in the ring around the tavern (0.9 r .. r,
-/// r = m2Radius_PresentPrize) until notify 0x5a ends it; done when the
-/// tavern stops casting or is gone.
+/// CastingTask's ProtectEntity sub-task (params 0.9 r, r, −1; r =
+/// m2Radius_PresentPrize via 0x4e3080) at its start: Activate 0x5176e0 and
+/// OnStart 0x518190 draw the side and the start angle, then (the tavern is a
+/// building, 0x572040) 0x5179c0 finds the hero 5 m or more from the
+/// tavern's position and fixes the walk offset with 0x5177d0. The point is
+/// `[0.5, 0.95) · 0.9 r` from the tavern's entity position +0x54 (not the
+/// door), inside the RandomFill radius around the same point. [O] Kept in
+/// the walk's params; the walk starts on the first Process.
+pub fn casting_point(w: &mut World, tavern: Id) -> Option<WalkTask> {
+    let centre = w.ents.get(&tavern)?.pos;
+    let inner = m2_game::tasks::quests::casting_params(w.heroes.c.present_prize).inner;
+    let mut ring = m2_game::tasks::quests::ProtectRing::start(&mut w.task_rng);
+    let point = ring.next_point(&mut w.task_rng, (centre.x, centre.y), inner);
+    Some(WalkTask::new(WalkParams { point, distance: -1.0, stop_at_end: true }))
+}
+
+/// CastingTask Process: ProtectEntity Process 0x518300 for a building
+/// target: while the walk runs, wait; when it has ended, walk again to the
+/// same offset point when 5 m (`m2ProtectEntityTask_DeltaDistance`) or more
+/// away (0x5179c0), else wait (0x517120, 5 s waits). Ends via notify 0x5a or
+/// when the tavern stops casting or is gone. [I: the enemy checks of
+/// 0x5175d0/0x517280/0x5171e0 are not ported; the port re-checks the
+/// distance every update instead of after each 5 s wait; a failed walk
+/// fails the task, where the game walks again.]
 pub fn casting_process(w: &mut World, id: Id, tavern: Id, walk: &mut Option<WalkTask>) -> Status {
+    use m2_game::tasks::movement::{HANDLE_NONE, HANDLE_RELEASED};
     let casting = w.heroes.builders.get(&tavern).is_some_and(|b| b.casting) && w.ents.get(&tavern).is_some_and(|t| t.alive);
     if !casting {
         stop(w, id, walk);
         return Status::Done;
     }
-    let r = w.heroes.c.present_prize;
-    let (Some(me), Some(t)) = (w.ents.get(&id), w.ents.get(&tavern)) else { return Status::Failed };
-    let at = t.approach.or(t.door).unwrap_or(t.pos);
-    let d = dist(me.pos, at);
-    if walk.is_none() && d > r {
-        let mut wk = WalkTask::new(WalkParams { point: (at.x, at.y), distance: m2_game::tasks::quests::casting_params(r).inner, stop_at_end: true });
-        ai::with_mover(w, id, |mv, _| wk.on_start(mv));
-        *walk = Some(wk);
+    if walk.is_none() {
+        *walk = casting_point(w, tavern);
     }
-    if let Some(wk) = walk.as_ref() {
-        match ai::walk_status(w, id, wk) {
-            Status::Working => {}
-            Status::Failed => {
-                *walk = None;
-                return Status::Failed;
-            }
-            _ => stop(w, id, walk),
+    let Some(wk) = walk.as_mut() else { return Status::Failed };
+    let Some(me) = w.ents.get(&id) else { return Status::Failed };
+    let running = wk.handle != HANDLE_NONE && wk.handle != HANDLE_RELEASED;
+    if !running {
+        let p = wk.params.point;
+        if dist(me.pos, V2::new(p.0, p.1)) >= m2_game::tasks::consts::PROTECT_ENTITY_DELTA_DISTANCE.stock() {
+            ai::with_mover(w, id, |mv, _| wk.on_start(mv));
+        }
+        return Status::Working;
+    }
+    match ai::walk_status(w, id, wk) {
+        Status::Working => {}
+        Status::Failed => {
+            stop(w, id, walk);
+            return Status::Failed;
+        }
+        _ => {
+            ai::stop_walk(w, id, wk);
+            wk.handle = HANDLE_RELEASED;
         }
     }
     Status::Working

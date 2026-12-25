@@ -1681,6 +1681,16 @@ fn install_tavern_party() {
                 break;
             }
         }
+        // CastingTask's ProtectEntity point: [0.5, 0.95) of 0.9 r from the
+        // tavern's position (0x5177d0), inside the gather radius.
+        let tp = w.ents[&tavern].pos;
+        let inner = 0.9 * w.heroes.c.present_prize;
+        for h in &heroes {
+            let t = w.ents[h].unit.as_ref().unwrap().task.as_ref().unwrap();
+            let ai::Body::Casting { walk: Some(wk), .. } = &t.body else { panic!("{:?}", t.body) };
+            let d = nav::dist(tp, V2::new(wk.params.point.0, wk.params.point.1));
+            assert!(d >= 0.5 * inner - 0.01 && d < 0.95 * inner && d < w.heroes.c.party_radius, "{d}");
+        }
         Some((w, tavern, heroes))
     };
     let Some((mut w, tavern, heroes)) = run(9) else { return };
@@ -2739,6 +2749,13 @@ fn install_hero_go_safety_needs_card_and_rest() {
     let wr = w.spawn_unit_at("hero_warrior", near_spot(&w, spot, 6.0), Some(k), None).unwrap();
     w.ents.get_mut(&wr).unwrap().gold = 1000.0;
     assert_ne!(super::ai::evaluate(&w, wr, TaskKind::GoSafetyBuilding, &p).flatten(), Some(g));
+    // Price <= money (0x5221f2, equality accepted): the shipped rest
+    // commodities cost 0 ("count money" 0), so a hero with no gold still
+    // gets the guild.
+    let price = |w: &World| {
+        w.shops.by_entity("guild_hunter").unwrap().list(m2_game::economy::trading::CommodityType::Rest).iter().filter(|c| c.enabled).map(|c| c.cost.as_ref().map_or(0.0, |t| t.value[0])).fold(f32::INFINITY, f32::min)
+    };
+    assert_eq!(price(&w), 0.0);
     w.ents.get_mut(&h).unwrap().gold = 0.0;
-    assert_eq!(super::ai::evaluate(&w, h, TaskKind::GoSafetyBuilding, &p).flatten(), None, "broke: no rest to buy");
+    assert_eq!(super::ai::evaluate(&w, h, TaskKind::GoSafetyBuilding, &p).flatten(), Some(b), "money == price");
 }
