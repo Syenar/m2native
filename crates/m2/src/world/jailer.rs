@@ -89,18 +89,22 @@ impl JailerWorld for Castle<'_> {
             None => false,
         }
     }
-    /// 0x449ef0 [O]: refused while the Building's part set +0xa8 (size
+    /// 0x449ef0 [O]: refused while the Building's piece set +0xa8 (size
     /// +0xb0) is non-empty at upgrade index (0x543a40) <= 0; else its hire
-    /// list must sell the hero's type. The set is not the visitors: the part
-    /// refresh 0x546400 fills it with the building's linked part entities of
-    /// its current level whose part flag +0x3b is clear (+0x9c all of them,
-    /// +0xb4 those of later levels, +0x84 / +0x90 by flags +0x39 / +0x3a)
-    /// [O]. [R] run 31792: 71 `objectNNN_l1_dust_` / `l1_base_` parts on a
-    /// warrior guild just upgraded to index 1; run 27872: an empty set on a
-    /// guild at index 0. The world does not track the part entities, so like
-    /// the spawner's gate (0x68a740, `spawner_blocked`) the set counts as
-    /// empty here [I].
+    /// list must sell the hero's type. The part refresh 0x546400 fills
+    /// +0xa8 with the building's linked `Game::BuildingPiece` entities of
+    /// its current level whose `built` flag (+0x3b) is clear [O] (the
+    /// piece's def reader 0x540880 names +0x39 `breakable`, +0x3a `broken`,
+    /// +0x3b `built`). [R] run 31792: 71 `objectNNN_l1_dust_` / `l1_base_`
+    /// pieces on a warrior guild just upgraded to index 1; run 27872: an
+    /// empty set on a finished guild at index 0. The world does not track
+    /// the pieces: unbuilt pieces at index 0 are taken to mean the first
+    /// construction is unfinished (`in_build`) [I].
     fn can_join(&self, b: Id, u: Id) -> bool {
+        let Some(bd) = self.w.ents.get(&b) else { return false };
+        if bd.in_build && bd.upgrade.unwrap_or(0) <= 0 {
+            return false;
+        }
         self.w.ents.get(&u).is_some_and(|e| self.w.sells_unit(b, &e.def.name))
     }
     fn notify_leave(&mut self, u: Id) {
