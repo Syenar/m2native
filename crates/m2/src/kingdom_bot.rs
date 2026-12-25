@@ -321,7 +321,9 @@ mod tests {
 
     /// 12_tradepost with 50000 gold (exec.js `m2SetPlayerGold 50000`) and
     /// the bot every 0.5 s and the placer fixed (`kaifix`): it buys
-    /// buildings, trade posts among them, within ten game minutes.
+    /// buildings but no trade post in ten game minutes, as the mission's
+    /// own tradepost commodity waits for quest supportcaravan (`quest_helper`,
+    /// 0x43d420); once that is won, trade posts within ten more.
     #[test]
     fn install_kingdom_bot_builds_on_12_tradepost() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -335,16 +337,25 @@ mod tests {
         let mut bot = KingdomBot::new(0.5, 1);
         bot.fixed_placer = true;
         let mut built = Vec::new();
-        for _ in 0..(10 * 60 * 1000 / crate::world::TICK_MS) {
-            for c in bot.quant(&mut w) {
-                if let Command::Build { raw, .. } = &c {
-                    built.push(raw.clone());
+        let mut run = |w: &mut World, built: &mut Vec<String>| {
+            for _ in 0..(10 * 60 * 1000 / crate::world::TICK_MS) {
+                for c in bot.quant(w) {
+                    if let Command::Build { raw, .. } = &c {
+                        built.push(raw.clone());
+                    }
+                    w.command(&c);
                 }
-                w.command(&c);
+                w.quant(crate::world::TICK_MS);
             }
-            w.quant(crate::world::TICK_MS);
-        }
+        };
+        run(&mut w, &mut built);
         eprintln!("kingdom bot built {built:?}");
+        assert!(!built.is_empty() && !built.iter().any(|r| r.starts_with("tradepost")));
+        let q = w.mission.script.quest("supportcaravan").unwrap();
+        w.mission.quests[q].state = m2_game::mission::QuestState::Victory;
+        built.clear();
+        run(&mut w, &mut built);
+        eprintln!("after supportcaravan: {built:?}");
         assert!(built.iter().any(|r| r.starts_with("tradepost")));
     }
 }

@@ -36,7 +36,7 @@ use super::defs::{DefData, Defs};
 use super::{fight, fog, Ent, Id, World};
 
 /// Version of the state layout; a save of another version is refused.
-pub const STATE_VERSION: u32 = 27;
+pub const STATE_VERSION: u32 = 28;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -103,6 +103,7 @@ struct StateOut<'a> {
     /// The heightfield samples the buildings' flattening changed.
     land: &'a BTreeMap<u32, i16>,
     felled: &'a BTreeMap<i64, super::Fall>,
+    markers: &'a Vec<super::markers::Marker>,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +142,7 @@ struct StateIn {
     stats: crate::stats::Stats,
     land: BTreeMap<u32, i16>,
     felled: BTreeMap<i64, super::Fall>,
+    markers: Vec<super::markers::Marker>,
 }
 
 /// The map folder and seed a state was saved with, without loading it.
@@ -196,6 +198,7 @@ impl World {
             stats: &self.stats,
             land: &self.land,
             felled: &self.felled,
+            markers: &self.markers,
         };
         postcard::to_allocvec(&out).map_err(|e| anyhow!("save state: {e}"))
     }
@@ -231,6 +234,7 @@ impl World {
         self.task_rng = s.task_rng;
         self.ents = s.ents;
         self.felled = s.felled;
+        self.markers = s.markers;
         self.next_id = s.next_id;
         self.kingdoms = s.kingdoms;
         self.player = s.player;
