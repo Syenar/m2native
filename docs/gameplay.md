@@ -3993,7 +3993,11 @@ call on Majesty2.exe (sha256 76655838…).
   caller is outside the decompiled ranges (0x4e02c0-0x51ffb0, 0x5a4000-0x690000), and neither
   hero_hunter.def's `m2inventory` nor any .mi or .set names them. They still count: the
   hit reflex asks for help and 0x4e66a0 starts UndergoTreatmentTask only when the hero has no
-  HealthPotion. The port gives none [I]; next: a Frida backtrace on 0x650bb0 at a hire.
+  HealthPotion. The port gives none [I]. Run kai-tp-3824 (12_trade_posts, Kingdom Bot, 677 game s,
+  record_potions.js) [R]: none of the 33 heroes the bot hired carried a potion (each inventory held two
+  items, vtables 0x89ddc4 and 0x8ad40c, in list 1), and neither 0x650bb0 nor the clone 0x650330 ran,
+  so a hire gives no potions there and the port agrees; the 2 potions on a console-spawned hunter
+  (m2SpawnCrowd, single_01) and the earlier effect-0 potions are not explained [I].
 
 #### 7.5.5 Upgrade bonuses
 - Built 0x53b720 [O ev_41b237b9f37cd8b96897bcf62375b901fd7f27a8e01aa9d5d046be1894896e33]
