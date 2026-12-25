@@ -13,8 +13,8 @@
 //! `SLIDER_Gamma1` 0..10 = 1 + 0.1·s; `SLIDER_ShadowmapQuality` off ..
 //! highest; `SLIDER_TexturesQuality`, `SLIDER_TextureFiltering`,
 //! `SLIDER_FX_quality`, `SLIDER_LightsQuality`, `SLIDER_ModelQuality`;
-//! `COUNTER_Anisotropy`; `COUNTER_Antialiasing` (Off + the supported
-//! modes, 0x610050); `Refraction`, `ToggleGlow` (glow 0.5 / 0),
+//! `COUNTER_Anisotropy`; `COUNTER_Antialiasing` (Off + the device's
+//! sample counts, 0x660550 / 0x610050); `Refraction`, `ToggleGlow` (glow 0.5 / 0),
 //! `ToggleVsinc`, `GrassRender`; the sound sliders 0..10 = s·0.1 of
 //! `m2_audio/master`, `music`, `sfx`, `voice`, `interface`, `environment`;
 //! `COUNTER_HBarMode` (`#uiAllUnits`, `#uiUnitsMouseover`) =
@@ -96,25 +96,30 @@ const CHECKS: [(&str, &str, bool); 10] = [
 /// The preset buttons, low to high (0x9c0520 [O], order I).
 const PRESET_BUTTONS: [&str; 3] = ["but_detail_low", "but_detail_medium", "but_detail_high"];
 
-/// The antialiasing modes the counter offers after "Off". The game lists
-/// every D3DMULTISAMPLE_TYPE from 2x the device supports (0x610050 builds
-/// `counter_values` from the options' list); the port's renderer has 4×
-/// only, which wgpu guarantees [I].
-const AA_MODES: [&str; 1] = ["4x"];
+/// The antialiasing modes the counter offers after "Off": like the game,
+/// each multisample count from 2x the device supports (0x660550 builds the
+/// list at start-up with `MultiSampleSupported`, 0x610050 puts it in
+/// `counter_values`); here the counts of the wgpu device
+/// ([`m2_render::gpu::sample_counts`]), or 4x, which WebGPU guarantees,
+/// before a device exists.
+fn aa_modes() -> Vec<String> {
+    let counts = m2_render::gpu::sample_counts();
+    if counts.is_empty() { vec!["4x".to_owned()] } else { counts.iter().map(|n| format!("{n}x")).collect() }
+}
 
 /// The counter's value for `screen/antialiasing/mode` (0x60e9f0: none and
-/// nonmaskable show Off).
-fn aa_value(mode: &str) -> String {
+/// nonmaskable show Off; a mode the device lacks shows Off too [I]).
+fn aa_value(mode: &str, modes: &[String]) -> String {
     let m = mode.trim().trim_matches('"');
-    AA_MODES.iter().find(|a| a.eq_ignore_ascii_case(m)).map_or_else(|| "#uiOptValueOff".to_owned(), |a| (*a).to_owned())
+    modes.iter().find(|a| a.eq_ignore_ascii_case(m)).cloned().unwrap_or_else(|| "#uiOptValueOff".to_owned())
 }
 
 /// The mode for the counter's value. The game stores the shown entry's
 /// index + 2 as the D3D type (0x60f500), which names the right mode only
 /// while the device's list has no gaps; the port stores the entry's own
 /// name [I].
-fn aa_mode(value: &str) -> &'static str {
-    AA_MODES.iter().find(|a| a.eq_ignore_ascii_case(value.trim())).copied().unwrap_or("none")
+fn aa_mode(value: &str, modes: &[String]) -> String {
+    modes.iter().find(|a| a.eq_ignore_ascii_case(value.trim())).cloned().unwrap_or_else(|| "none".to_owned())
 }
 
 /// The resolution rows (0x60f3b0, texts made by 0x660550): modes at least
@@ -202,9 +207,10 @@ impl OptionsWin {
             c.props.set("value", Value::Str(if an == 0 { "#uiOptValueOff".into() } else { options::ANISOTROPY[an].into() }));
         }
         if let Some(c) = win.root.find_mut("COUNTER_Antialiasing") {
-            let vals: Vec<&str> = std::iter::once("#uiOptValueOff").chain(AA_MODES).collect();
+            let modes = aa_modes();
+            let vals: Vec<&str> = std::iter::once("#uiOptValueOff").chain(modes.iter().map(|m| m.as_str())).collect();
             c.props.set("counter_values", Value::Str(vals.join(",")));
-            c.props.set("value", Value::Str(aa_value(&s.word("video/screen/antialiasing/mode"))));
+            c.props.set("value", Value::Str(aa_value(&s.word("video/screen/antialiasing/mode"), &modes)));
         }
         let hb = if s.bars_mode() == options::BarsMode::All { "#uiAllUnits" } else { "#uiUnitsMouseover" };
         set(win, "COUNTER_HBarMode", "value", Value::Str(hb.into()));
@@ -261,7 +267,7 @@ impl OptionsWin {
                 true
             }
             "COUNTER_Antialiasing" => {
-                s.set("video/screen/antialiasing/mode", aa_mode(&c.props.str("value")));
+                s.set("video/screen/antialiasing/mode", aa_mode(&c.props.str("value"), &aa_modes()));
                 true
             }
             "COUNTER_Anisotropy" => {
@@ -376,11 +382,17 @@ mod tests {
 
     #[test]
     fn antialiasing_counter_values() {
-        assert_eq!(aa_value("none"), "#uiOptValueOff");
-        assert_eq!(aa_value("nonmaskable"), "#uiOptValueOff");
-        assert_eq!(aa_value("\"4x\""), "4x");
-        assert_eq!(aa_mode("#uiOptValueOff"), "none");
-        assert_eq!(aa_mode("4x"), "4x");
+        let m: Vec<String> = ["2x", "4x", "8x"].map(String::from).to_vec();
+        assert_eq!(aa_value("none", &m), "#uiOptValueOff");
+        assert_eq!(aa_value("nonmaskable", &m), "#uiOptValueOff");
+        assert_eq!(aa_value("\"8x\"", &m), "8x");
+        assert_eq!(aa_value("16x", &m), "#uiOptValueOff");
+        assert_eq!(aa_mode("#uiOptValueOff", &m), "none");
+        assert_eq!(aa_mode("2x", &m), "2x");
+        // No device yet: 4x, which WebGPU guarantees.
+        if m2_render::gpu::sample_counts().is_empty() {
+            assert_eq!(aa_modes(), ["4x"]);
+        }
     }
 
     #[test]
@@ -435,7 +447,7 @@ mod tests {
         assert_eq!(o.cur.word("video/video_preset"), "low");
         let down: Vec<bool> = PRESET_BUTTONS.iter().map(|b| win.root.find(b).unwrap().props.bool("checked")).collect();
         assert_eq!(down, [true, false, false]);
-        assert_eq!(win.root.find("COUNTER_Antialiasing").unwrap().props.str("counter_values"), "#uiOptValueOff,4x");
+        assert_eq!(win.root.find("COUNTER_Antialiasing").unwrap().props.str("counter_values"), format!("#uiOptValueOff,{}", aa_modes().join(",")));
         // Cancel gives back what the window opened with.
         let r = win.root.find("but_cancel").unwrap().client;
         let a = click(&mut o, &mut win, r.x + 5, r.y + 5);

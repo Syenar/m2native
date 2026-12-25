@@ -722,9 +722,10 @@ with 0) [O]. The Low/Medium/High buttons are checkbox-mode buttons, and
 0x60ff20 leaves down only the chosen preset's button. Moving a slider does
 not change the preset; only those buttons and opening do. The antialiasing
 counter is filled when the window opens: "Off" plus each multisample type the
-device supports from 2x (0x610050, the list built at start-up with
-`MultiSampleSupported`). The port offers Off and 4x, the one count its
-renderer uses [I]. The game stores the shown entry's index + 2 as the D3D
+device supports from 2x (0x610050, the list built at start-up by 0x660550
+with `MultiSampleSupported` for 2x to 16x) [O]. The port lists the wgpu
+device's counts in the same way, out of 2x, 4x, 8x and 16x (see rendering.md),
+and the renderer draws at the chosen count. The game stores the shown entry's index + 2 as the D3D
 type (0x60f500), which is the right type only while the list has no gaps;
 the port stores the entry's name. `ToggleShopAutorisation_CHECKBOX`
 (`skip_shop_autorisation`) is filled like the other boxes (0x60f290) but

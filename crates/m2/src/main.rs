@@ -114,7 +114,7 @@ struct Opts {
     /// `--fxdemo`: a shot of the game's effects (heroes with gear, a fight
     /// with missiles, a damaged castle).
     fxdemo: bool,
-    /// `--aa MODE`: the shot's antialiasing ("none", "4x") over the profile's.
+    /// `--aa MODE`: the shot's antialiasing ("none", "2x" .. "16x") over the profile's.
     aa: Option<String>,
     /// `--fx NAME`: start that fx entity at the camera's target before the
     /// ticks run (repeatable).
@@ -1042,17 +1042,15 @@ fn apply_shadows(r: &mut Renderer, s: &options::Settings) {
         Some(1) => 3,
         _ => m2_render::gpu::MAX_LOCAL_LIGHTS,
     };
-    // screen/antialiasing/mode: "none", or "4x" (the high preset) as a
-    // 4-sample back buffer; wgpu guarantees 4 samples on every target format.
+    // screen/antialiasing/mode: "none", or "Nx" as an N-sample back buffer;
+    // the renderer draws the nearest count the device has at or below it.
     r.msaa = antialiasing_samples(&s.word("video/screen/antialiasing/mode"));
 }
 
-/// Samples per pixel for an antialiasing mode word ("none", "4x", ...).
+/// Samples per pixel for an antialiasing mode word ("none", "4x", ...;
+/// D3DMULTISAMPLE_TYPE names, 2x to 16x).
 fn antialiasing_samples(mode: &str) -> u32 {
-    match mode.trim().trim_matches('"').trim_end_matches(['x', 'X']).parse::<u32>() {
-        Ok(n) if n >= 4 => 4,
-        _ => 1,
-    }
+    mode.trim().trim_matches('"').trim_end_matches(['x', 'X']).parse::<u32>().ok().filter(|n| (2..=16).contains(n)).unwrap_or(1)
 }
 
 /// A key's name as the profile's `key_bindings` write it.
@@ -2493,7 +2491,13 @@ mod aa_tests {
         assert_eq!(super::antialiasing_samples("none"), 1);
         assert_eq!(super::antialiasing_samples("\"4x\""), 4);
         assert_eq!(super::antialiasing_samples("4x"), 4);
-        assert_eq!(super::antialiasing_samples("8x"), 4);
+        assert_eq!(super::antialiasing_samples("8x"), 8);
+        assert_eq!(super::antialiasing_samples("nonmaskable"), 1);
+        assert_eq!(super::antialiasing_samples("32x"), 1);
+        // The renderer draws the largest supported count at or below.
+        assert_eq!(m2_render::gpu::supported_samples(8, &[2, 4]), 4);
+        assert_eq!(m2_render::gpu::supported_samples(3, &[4]), 1);
+        assert_eq!(m2_render::gpu::supported_samples(16, &[2, 4, 8, 16]), 16);
         assert_eq!(super::antialiasing_samples(""), 1);
     }
 }
