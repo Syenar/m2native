@@ -175,6 +175,7 @@ other windows.
     | `record_abilities.js` | guard tower gathers (0x51fd90) and targets, HealEntity / BuffEntity hand-overs (0x52bf90 in OnStart) with the fellow list, UnitAction::Execute with the caster's mana, the steal 0x4d2fd0 with its GiveMoney, Theft MakeOffer | `oracle_abilities` in m2-game (`M2_ABILITIES_RECORDING`, `;`) |
     | `record_items.js` | caravan income 0x4e8d70 (caravan position, the market / castle tests that passed, the GiveMoney amount), elixir drinks (Use 0x64e0e0: type, perk, owner, caller and a fuzzy backtrace), artefact and enchant activation (0x64d380 / 0x4f95d0) with the perks PerkExt::Add 0x66dfc0 added inside them, weapon perks appended to a hit (0x4a2010) | `oracle_perk_use` in m2-game (`M2_ITEMS_RECORDING`, `;`) |
     | `record_heroes.js` | loot chests: RandomizerLootPickUpStrategy draws with the item function called and the gold given, LootPickup Open/PickUp times; resurrections, party casting ends, party shuffles, party speed factor changes | `oracle_heroes` in m2-game (`M2_HEROES_RECORDING`, `;`) |
+    | `record_potions.js` | HealthPotion default ctor 0x650bb0 (effect 0) and clone 0x650330 with effect and a backtrace; every 5 s each hero's inventory: HealthPotion effects and other item count | none yet (free-potion source, gameplay.md §7.5.4) |
 
     `record_spells.js` casts one line every 40 frames: `<spell> <unit name
     substring|self>` (the target nearest the first hero), `!<console
