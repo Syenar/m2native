@@ -2492,8 +2492,10 @@ Tags: [O] observed in decompile/asm (address given),
 - [O] Build pick 0x673700: counts own markets, taverns, smithies, guilds, towers (tower_guard or
   tower_magic); up to 10 std draws over the castle's build list; normal items: no market -> market only;
   < 2 guilds -> guild only; no 2nd tavern/smithy; tower only while towers < guilds. Special-place items
-  (class bit 0xabf2e0) need a free special zone (0x672a50). After 10 refusals the last draw is used.
-  Then check 0x603330 == 2, place finder 0x6852a0 around the castle, radius 5.0.
+  (entity flag mask +0x28 bit of the eTag 0xabf2e0, `need_special_zone`, registered by 0x85e610; the defs'
+  `{Flags "need_special_zone"}`) need a free special zone (0x672a50). After 10 refusals the last draw is used.
+  Then check 0x603330 == 2 (before the flag test of 0x673e00), place finder 0x6852a0 around the castle, radius 5.0,
+  or for a `need_special_zone` building the zone search 0x672a50 and the placer callback without its fill.
 - [O] Research/hire: one draw over the list (kinds 3/0 of 0x58bfe0) per building tried. Upgrade: no draw.
   Resurrect: graveyards from the sewers list, dead heroes in order, price < gold (strict) and an own
   building still takes the type (0x5a51f0); no draw.

@@ -97,11 +97,14 @@ impl Bind<'_> {
 
     /// A free site for `raw` the kingdom sees (0x672a50 searches the map
     /// zones whose id ends in `@<kind>` [O]; free and visible are [I]).
-    fn site_for(&self, k: usize, raw: &str) -> Option<V2> {
+    /// A free visible `@` site for the building: the name after `@` is the
+    /// building's name (or its prefix, `tradepost`) or one of its classes
+    /// (`temple` for the temple guilds) [I: 0x672a50's match not read].
+    fn site_for(&self, k: usize, raw: &str, classes: &[String]) -> Option<V2> {
         let raw = raw.to_ascii_lowercase();
         self.w.sites().into_iter().find_map(|(n, z)| {
             let kind = n.rsplit('@').next().unwrap_or("").to_ascii_lowercase();
-            let fits = raw == kind || raw.starts_with(&kind);
+            let fits = raw == kind || raw.starts_with(&kind) || classes.iter().any(|c| c.eq_ignore_ascii_case(&kind));
             let seen = !self.w.fog.as_ref().is_some_and(|f| f.fogged(k, z.center.x, z.center.y));
             let taken = self.w.ents.values().any(|e| e.kind == Kind::Building && e.alive && (e.pos.x - z.center.x).powi(2) + (e.pos.y - z.center.y).powi(2) <= z.radius * z.radius);
             (fits && seen && !taken).then_some(z.center)
@@ -149,12 +152,19 @@ impl KingdomAiWorld for Bind<'_> {
                 _ => None,
             })
             .collect();
-        let item = |r: &str| {
+        let vfs = self.w.vfs.clone();
+        // 0x673e00 tests the building entity's flag mask (+0x28) for the
+        // eTag 0xabf2e0 (0x4c9270), registered as `need_special_zone`
+        // by the static initialiser at 0x85e610 [O]; the defs carry it
+        // as `{Flags "need_special_zone"}` (the temple guilds, trade
+        // posts, temple_arch_hero, unique_fatherfrost_temple) [O].
+        let defs: Vec<_> = raws.iter().map(|r| self.w.defs.get(&vfs, r)).collect();
+        let specials: Vec<bool> = defs.iter().map(|d| d.as_ref().is_some_and(|d| d.has_flag("need_special_zone"))).collect();
+        let classes: Vec<Vec<String>> = defs.iter().map(|d| d.as_ref().map(|d| d.classes.clone()).unwrap_or_default()).collect();
+        let item = |r: &str, special: bool| {
             let r = r.to_ascii_lowercase();
             BuildItemKind {
-                // The EntityClasses bit of 0x4c9270: temples and trade
-                // posts, the buildings of the `@` sites [I].
-                needs_special_place: r.starts_with("temple") || r.starts_with("tradepost"),
+                needs_special_place: special,
                 market: r.contains("market"),
                 tavern: r.contains("tavern"),
                 smithy: r.contains("smithy") || r.contains("blacksmith"),
@@ -162,9 +172,9 @@ impl KingdomAiWorld for Bind<'_> {
                 tower: r.contains("tower_guard") || r.contains("tower_magic"),
             }
         };
-        let items: Vec<BuildItemKind> = raws.iter().map(|r| item(r)).collect();
+        let items: Vec<BuildItemKind> = raws.iter().zip(&specials).map(|(r, &sp)| item(r, sp)).collect();
         let counts = self.counts(k);
-        let Some(i) = kai::pick_build_item(&items, &counts, rng, |i| self.site_for(k, &raws[i]).is_some()) else { return false };
+        let Some(i) = kai::pick_build_item(&items, &counts, rng, |i| self.site_for(k, &raws[i], &classes[i]).is_some()) else { return false };
         let raw = raws[i].clone();
         // The build check 0x603330 == 2: the castle offers it now.
         if self.w.build_offer(castle.0, &raw).offer != Offer::Active {
@@ -178,7 +188,7 @@ impl KingdomAiWorld for Bind<'_> {
             // any normal pick its descriptor (+8) is null and the callback
             // reads through it [O] (the game's fault handling there [I]).
             // It returns 1 either way.
-            let Some(p) = self.site_for(k, &raw) else { return true };
+            let Some(p) = self.site_for(k, &raw, &classes[i]) else { return true };
             if self.fixed {
                 *self.placer = Some(raw.clone());
             }
