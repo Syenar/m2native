@@ -503,7 +503,11 @@ fn install_attack_flag_pays_the_heroes_present() {
     let k = w.player.unwrap();
     w.kingdoms.list[k].add(Treasure::Money, 1000.0).unwrap();
     let gold = w.treasury(Some(k));
-    let enemy = w.ents.values().find(|e| e.alive && e.is_unit() && ai::at_war(&w, Some(k), e.kingdom)).map(|e| e.id).expect("an enemy");
+    // single_01's monsters come from its randomizer spawner, which waits
+    // on the Randomization term (off without the menu box): spawn one.
+    let foe = enemy_kingdom(&w, k);
+    let cpos = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).expect("castle");
+    let enemy = w.spawn_unit_at("beast_rat", near_spot(&w, cpos, 30.0), Some(foe), None).expect("an enemy");
     let pos = w.ents[&enemy].pos;
     w.run_tick(&frame(1, &[Command::Flag { kind: 0, x: pos.x, y: pos.y, target: Some(enemy), reward: 150.7 }]));
     assert_eq!(w.flags.len(), 1);
@@ -1172,9 +1176,11 @@ fn built(w: &mut World, raw: &str, p: V2, k: usize) -> Id {
     id
 }
 
-/// An enemy kingdom of `k` (one that has units).
+/// An enemy kingdom of `k`. Not taken from the map's units: single_01's
+/// monsters come from its randomizer spawner, which waits on the
+/// Randomization term (off without the mission menu's box, 0a8f750).
 fn enemy_kingdom(w: &World, k: usize) -> usize {
-    w.ents.values().filter(|e| e.is_unit()).filter_map(|e| e.kingdom).find(|&o| ai::at_war(w, Some(k), Some(o))).expect("an enemy kingdom")
+    (0..w.kingdoms.list.len()).find(|&o| o != k && ai::at_war(w, Some(k), Some(o))).expect("an enemy kingdom")
 }
 
 /// Guard towers (StationaryAttack): a finished tower shoots the first
