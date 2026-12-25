@@ -639,14 +639,25 @@ impl Panels {
     }
 
     /// The backpack page (`backpack_LIST`, 0x5da300 → 0x46e260 per
-    /// inventory item): the worn weapon and armour and the bottles, with
-    /// the shop's `IMG_SELL_*` icons [I: the icon names are matched by the
-    /// port: the weapon's group and level, the armour's class and grade,
-    /// `IMG_SELL_POTION_*`]. Bottles of a kind are one row with a count.
+    /// inventory item): the worn weapon and armour and the bottles. A
+    /// weapon's or armour set's icon is its unit_decour `gui_name`
+    /// (`img_bow0`, `img_leather0` for the hunter's starting kit) [O: data;
+    /// I: that the row uses it], else the shop's `IMG_SELL_*` by group and
+    /// level, `IMG_SELL_POTION_*` for bottles. Bottles of a kind are one row with a count.
     pub fn backpack_rows(gui: &Gui, w: &World, id: Id) -> Vec<ListItem> {
+        let [items, bottles, arts] = Panels::inventory_lists(gui, w, id);
+        items.into_iter().chain(arts).chain(bottles).collect()
+    }
+
+    /// The selection panel's three inventory lists (0x5d7350 → 0x46e260,
+    /// 0x46f2b0): `LIST_items` (the worn weapon and armour), `LIST_bottles`
+    /// (bottles, one row per kind with its count) and `LIST_artefacts`
+    /// (artefacts, elixirs, enchants), rows as on the backpack page.
+    pub fn inventory_lists(gui: &Gui, w: &World, id: Id) -> [Vec<ListItem>; 3] {
         use m2_game::items::{BottleKind, Item};
-        let Some(e) = w.ents.get(&id) else { return Vec::new() };
+        let Some(e) = w.ents.get(&id) else { return Default::default() };
         let mut rows = Vec::new();
+        let mut arts = Vec::new();
         let mut bottles: Vec<(String, usize)> = Vec::new();
         for it in &e.fighter.items {
             match it {
@@ -655,13 +666,15 @@ impl Panels {
                     let lvl: String = n.chars().rev().take_while(|c| c.is_ascii_digit()).collect::<Vec<_>>().into_iter().rev().collect();
                     let lvl = lvl.parse::<u32>().unwrap_or(1).clamp(1, 4);
                     let one = group.trim_end_matches('S');
-                    let icon = Panels::first_texture(gui, &[format!("IMG_SELL_{one}S_{lvl}"), format!("IMG_SELL_{one}_{lvl}"), format!("BUT_{one}0")]).unwrap_or_else(|| "BUT_SWORD0".into());
+                    let gn = w.defs.decour.weapon(n).map(|d| d.gui_name.clone()).unwrap_or_default();
+                    let icon = Panels::first_texture(gui, &[gn, format!("IMG_SELL_{one}S_{lvl}"), format!("IMG_SELL_{one}_{lvl}"), format!("BUT_{one}0")]).unwrap_or_else(|| "BUT_SWORD0".into());
                     rows.push(Panels::icon_row(icon, String::new(), format!("name{{#{n}_name}}")));
                 }
                 Item::Armour { class, grade } => {
                     let g = (*grade).clamp(1, 4);
                     let c = class.to_ascii_uppercase();
-                    let icon = Panels::first_texture(gui, &[format!("IMG_SELL_{c}_{g}"), format!("BUT_{c}0"), "BUT_ARMOR0".into()]).unwrap_or_default();
+                    let gn = w.defs.decour.armour(class, *grade).map(|d| d.gui_name.clone()).unwrap_or_default();
+                    let icon = Panels::first_texture(gui, &[gn, format!("IMG_SELL_{c}_{g}"), format!("BUT_{c}0"), "BUT_ARMOR0".into()]).unwrap_or_default();
                     rows.push(Panels::icon_row(icon, String::new(), format!("name{{#{class}_name}}")));
                 }
                 // Artefacts, elixirs and enchants: the shop's icon by
@@ -669,7 +682,7 @@ impl Panels {
                 Item::Artefact { name, .. } | Item::Elixir { name, .. } | Item::Enchant { name, .. } => {
                     let up = name.to_ascii_uppercase();
                     if let Some(icon) = Panels::first_texture(gui, &[format!("IMG_SELL_{up}"), format!("IMG_PERK_{up}")]) {
-                        rows.push(Panels::icon_row(icon, String::new(), format!("name{{#{name}_name}}")));
+                        arts.push(Panels::icon_row(icon, String::new(), format!("name{{#{name}_name}}")));
                     }
                 }
                 Item::Bottle { kind, .. } => {
@@ -681,10 +694,8 @@ impl Panels {
                 }
             }
         }
-        for (icon, n) in bottles {
-            rows.push(Panels::icon_row(icon, n.to_string(), String::new()));
-        }
-        rows
+        let bottles = bottles.into_iter().map(|(icon, n)| Panels::icon_row(icon, n.to_string(), String::new())).collect();
+        [rows, bottles, arts]
     }
 
     /// The actions page (`action_LIST`): the unit's actions in its
