@@ -360,6 +360,30 @@ mod tests {
         assert_eq!(compute_heal(&h), -16.0);
     }
 
+    /// Heal amounts recorded from the game: run 43508 (three hero_cleric,
+    /// cleric_heal, skill 6, base magic dps 5, base int 13) and run 44092
+    /// (two hero_priest at the logged levels 27 and 21, priest_mass_heal,
+    /// skill 6.5, base magic dps 20). The random int rolls (-3, +3, +1, +5)
+    /// were not recorded; each recorded value fits one roll in -5..=5.
+    #[test]
+    fn heals_match_recorded_casters() {
+        let caster = |dps: f32, rnd_int: f32, level: u32| {
+            let mut b = Stats::ZERO_ADD;
+            b.stat = [7.0, 9.0, 13.0, 11.0];
+            b.dps = [0.0, 0.0, dps];
+            let mut r = Rpg::new(b, true, level);
+            r.rnd.stat[2] = rnd_int;
+            r
+        };
+        let heal = |r: &Rpg, skill: f32| compute_heal(&compute_hit(r, r, Channel::Magic, skill, 1.0, 0.0, 1.0));
+        let near = |a: f32, b: f32| (a - b).abs() < 0.005;
+        assert!(near(heal(&caster(5.0, -3.0, 1), 6.0), -37.8));
+        assert!(near(heal(&caster(5.0, 3.0, 1), 6.0), -52.92));
+        assert!(near(heal(&caster(5.0, 3.0, 2), 6.0), -61.74));
+        assert!(near(heal(&caster(20.0, 1.0, 27), 6.5), -495.04));
+        assert!(near(heal(&caster(20.0, 5.0, 21), 6.5), -449.54));
+    }
+
     #[test]
     fn hero_growth() {
         let mut b = Stats::ZERO_ADD;

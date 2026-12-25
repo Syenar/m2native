@@ -26,6 +26,7 @@ pub mod heroes;
 pub mod jailer;
 pub mod items;
 pub mod magic;
+pub mod markers;
 pub mod mp;
 pub mod mstate;
 pub mod names;
@@ -665,6 +666,9 @@ pub struct World {
     /// Trees a building's WoodCutter spawn effect felled (0x42f8f0, see
     /// m2_game::buildings::spawn::effects), by map id (saved).
     pub felled: BTreeMap<i64, Fall>,
+    /// Trade-post markers (`place_tradepost`): taken by a building put on
+    /// one (0x430b90), put back when a trade post dies (0x670430) (saved).
+    pub markers: Vec<markers::Marker>,
 }
 
 /// A felled map tree (0x65d850): when, and the spin its body got.
@@ -843,6 +847,7 @@ impl World {
         let mut max_id = 0i64;
         let mut permits = Vec::new();
         let mut trees = Vec::new();
+        let mut tp_markers = Vec::new();
         for e in &all.entities {
             max_id = max_id.max(e.id.unwrap_or(0));
             let (Some(id), Some([x, y])) = (e.id, e.xy) else { continue };
@@ -867,6 +872,9 @@ impl World {
             }
             if d.permit_body && !d.obstacles.is_empty() {
                 permits.push((V2::new(x, y), d.radius * e.scale.max(1e-3)));
+            }
+            if markers::is_marker(&e.def) {
+                tp_markers.push(markers::Marker { map_id: Some(id), pos: V2::new(x, y), gone_ms: None, due_ms: None });
             }
             if d.classes.iter().any(|c| c.eq_ignore_ascii_case("tree")) {
                 trees.push((id, V2::new(x, y)));
@@ -1007,7 +1015,11 @@ impl World {
         let hero_factors = m2_game::targets::data::load_hero_factors(&vfs).unwrap_or_default();
         let monster_factors = m2_game::targets::data::load_monster_factors(&vfs).unwrap_or_default();
         let globals = ProgramDb::load(&vfs).map_err(|e| anyhow::anyhow!("spawn programs: {e:?}"))?;
-        let shops = Shops::load(&vfs).unwrap_or_default();
+        let mut shops = Shops::load(&vfs).unwrap_or_default();
+        // The mission's own trading settings over shops.set (0x44c410).
+        for n in docs.iter().flat_map(|d| d.nodes()).filter(|n| n.name.eq_ignore_ascii_case("shops")) {
+            shops.apply_mission(n);
+        }
         let name_table = std::rc::Rc::new(names::NameTable::load(&vfs, &shops));
         let player = kingdoms.list.iter().position(|k| k.human);
         let script = m2_game::mission::MissionScript::parse(trigger_node.as_ref(), quest_node.as_ref()).map_err(|e| anyhow::anyhow!("mission script: {e}"))?;
@@ -1075,6 +1087,7 @@ impl World {
             permits,
             trees,
             felled: Default::default(),
+            markers: tp_markers,
         };
         // Each map building ran WoodCutter as it entered the world (notify 7).
         let ids: Vec<Id> = w.ents.keys().copied().collect();
@@ -1657,6 +1670,9 @@ impl World {
         ai::repair_death(self, id);
         // UnitDeath notify (slot 12, 0x553dc0) clears the emotion.
         self.set_emotion(id, None);
+        // TradepostsObserver (0x670430): a marker goes back at a dead trade
+        // post (only trade posts; see world::markers).
+        self.put_back_marker(id);
         let Some(e) = self.ents.get_mut(&id) else { return };
         e.alive = false;
         e.hp = 0.0;
@@ -1670,6 +1686,7 @@ impl World {
         if building {
             e.ruined = Some(now);
         }
+
         let obs = std::mem::take(&mut e.obstacles);
         self.events.push(Event::Died(id));
         self.events.push(Event::Killed { victim: id, killer });

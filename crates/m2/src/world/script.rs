@@ -268,27 +268,43 @@ impl Adapter<'_> {
         }
     }
 
+    /// SC_SetSpawnProg / SC_SetRndSpawnProg (0x6b9aa0 script subject,
+    /// 0x6b9b70 tag, 0x6ba6a0 raw) [O]: the targets, only those inside `Zone`
+    /// when it names a zone. Each gets a `spawner_extender` if it has none
+    /// (0x6b9a50). Then both lists are set (0x689dd0 local, 0x68a340
+    /// global), even to an empty name when the property is missing; each set
+    /// drops the old executors (timers, spawned units, first wave). The random
+    /// variant (0x6bbc40) draws per entity, `(r >> 8) % n` on the synced
+    /// randomizer, local first, and leaves a side with an empty list as it was.
     fn set_spawn_prog(&mut self, p: &Props, subject: Option<u32>, random: bool) {
-        let mut pick = |s: String| -> String {
-            let v: Vec<&str> = s.split_whitespace().collect();
-            if !random || v.is_empty() {
-                return s;
-            }
-            v[draw(&mut self.w.rng, v.len())].to_owned()
-        };
-        let local = p.str("spawn_prog").map(&mut pick);
-        let global = p.str("global_prog").map(&mut pick);
-        for id in self.targets(p, subject) {
+        let local = p.str("spawn_prog").unwrap_or_default();
+        let global = p.str("global_prog").unwrap_or_default();
+        let zone = self.zone(p, "zone");
+        let mut ids = self.targets(p, subject);
+        if let Some(z) = zone {
+            ids.retain(|id| self.w.ents.get(id).is_some_and(|e| in_zone(e.pos, z)));
+        }
+        for id in ids {
+            let mut pick = |s: &str| -> Option<String> {
+                if !random {
+                    return Some(s.to_owned());
+                }
+                let v: Vec<&str> = s.split_whitespace().collect();
+                if v.is_empty() {
+                    return None;
+                }
+                let r = (self.w.rng.next_raw() >> 8) as usize % v.len();
+                Some(v[r].to_owned())
+            };
+            let (l, g) = (pick(&local), pick(&global));
             if let Some(e) = self.w.ents.get_mut(&id) {
-                // Buildings without a spawner extender in their def get one ([I]:
-                // the mission sets programs on them and expects units to appear).
                 let sp = e.spawner.get_or_insert_with(|| m2_game::buildings::spawn::exec::SpawnerExtender::new("", ""));
-                if let Some(l) = &local {
-                    sp.local_names = l.clone();
+                if let Some(l) = l {
+                    sp.local_names = l;
                     sp.locals.clear();
                 }
-                if let Some(g) = &global {
-                    sp.global_names = g.clone();
+                if let Some(g) = g {
+                    sp.global_names = g;
                     sp.globals.clear();
                 }
             }
@@ -884,6 +900,15 @@ impl MissionWorld for Adapter<'_> {
         (self.w.now() as f64 / (LONG_DAY as f64 * 1000.0)) as i64
     }
 
+    /// The days counter's deadline (0x677a90 sends 0x6ad085 there), or a
+    /// day from now while it restarts.
+    fn next_day_ms(&self, now: i64) -> i64 {
+        match self.w.days.deadline {
+            0 => now + (LONG_DAY as f64 * 1000.0) as i64,
+            d => d.max(now),
+        }
+    }
+
     /// `entity/css/NAME.def`: `{css <commands>}`; its camera keys go to the
     /// screen and the cut-scene mode lasts as long as they do.
     fn css_commands(&mut self, name: &str) -> Option<Vec<m2_game::mission::Cmd>> {
@@ -1037,6 +1062,40 @@ mod tests {
         let e = w.ents.values().max_by_key(|e| e.id).unwrap();
         assert_eq!((e.def.name.as_str(), e.kind), ("logovo_wolf", crate::world::Kind::Building));
         assert!(e.spawner.is_some());
+    }
+
+    /// Set spawn prog (0x6b9b70 / 0x6ba6a0, 0x689dd0, 0x68a340): only the
+    /// targets inside `Zone`, both lists set (a missing one emptied), old
+    /// executors dropped; the random variant keeps a side with no list.
+    #[test]
+    fn install_set_spawn_prog_sets_both_lists_in_the_zone() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut w = crate::world::World::load(std::sync::Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+        let s = |k: &str, v: &str| (k.to_owned(), Some(m2_sdl::Value::Str(v.to_owned())));
+        let mut lairs = Vec::new();
+        for (name, x) in [("za", 40.0), ("zb", 60.0)] {
+            w.zones.insert(name.into(), crate::world::Zone { center: m2_sim::loco::V2::new(x, 40.0), radius: 3.0 });
+            let props = m2_game::mission::Props(vec![s("spawn type", "zone spawn"), s("zone", name), s("entities", "logovo_wolf")]);
+            assert!(super::Adapter { w: &mut w }.spawn(&props));
+            let id = w.ents.values().max_by_key(|e| e.id).unwrap().id;
+            let sp = w.ents.get_mut(&id).unwrap().spawner.as_mut().unwrap();
+            sp.local_names = "old_local".into();
+            sp.global_names = "old_global".into();
+            lairs.push(id);
+        }
+        let names = |w: &crate::world::World, id| {
+            let sp = w.ents[&id].spawner.as_ref().unwrap();
+            (sp.local_names.clone(), sp.global_names.clone())
+        };
+        let set = m2_game::mission::Props(vec![s("type", "raw"), s("raw", "logovo_wolf"), s("zone", "za"), s("spawn_prog", "wolves")]);
+        super::Adapter { w: &mut w }.set_spawn_prog(&set, None, false);
+        assert_eq!(names(&w, lairs[0]), ("wolves".into(), String::new()));
+        assert_eq!(names(&w, lairs[1]), ("old_local".into(), "old_global".into()));
+        let rnd = m2_game::mission::Props(vec![s("type", "raw"), s("raw", "logovo_wolf"), s("zone", "zb"), s("global_prog", "a b c")]);
+        super::Adapter { w: &mut w }.set_spawn_prog(&rnd, None, true);
+        let (l, g) = names(&w, lairs[1]);
+        assert_eq!(l, "old_local");
+        assert!(["a", "b", "c"].contains(&g.as_str()), "{g}");
     }
 
     #[test]

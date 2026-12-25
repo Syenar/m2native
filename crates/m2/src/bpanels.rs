@@ -23,6 +23,9 @@ use m2_vfs::Vfs;
 
 use crate::panels::{entity_name, image_of, Panels};
 use crate::world::{Command, Id, Kind, World};
+use m2_game::buildings::spawn::data::SpawnType;
+use m2_game::buildings::spawn::exec::Executor;
+use m2_game::economy::trading::{CommodityKind, CommodityType};
 
 /// GraveyardPanel +0xc0: 0 by raw id (EntityListSortByRawId), 1 by price
 /// (0x5cace0); the ctor sets 1 (`in_ECX[0x30] = 1`) [R].
@@ -85,6 +88,8 @@ pub struct BuildingPanels {
     pub production: Option<(Id, Vec<(String, bool, f32)>)>,
     /// What each list was last filled with.
     shown: BTreeMap<&'static str, Vec<ListItem>>,
+    /// `/interface/dynamic/ui_modes.xml`, read on first use.
+    modes: Option<UiModes>,
 }
 
 /// The two-state `%d` colour of the money column (0x46d330, 0x46cf60):
@@ -401,12 +406,15 @@ impl BuildingPanels {
     }
 
     /// `LIST_sitizens` and its container (0x5d6520): one row per
-    /// `citizen_info` of the building's `.citizen_options`, its icon, the
+    /// `citizen_info` of the building's `.citizen_options` (then the
+    /// visitors row, see `citizen_rows`), its icon, the
     /// hint `name{<localize>}` and the count of the kingdom's living units
     /// of its types (0x711330 over the kingdom statistic); an enemy
     /// building shows no counts, and skips the `hide_for_enemies` rows.
     fn fill_citizens(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, w: &World, sel: Option<Id>) {
-        let e = sel.and_then(|id| w.ents.get(&id)).filter(|e| e.alive && !e.def.citizens.is_empty());
+        // 0x5d7c30 runs it for every building: the container shows, the
+        // rows are what `citizen_rows` finds.
+        let e = sel.and_then(|id| w.ents.get(&id)).filter(|e| e.alive && e.kind == Kind::Building);
         if let Some(c) = win.root.find_mut("inventory_sitizens_container") {
             c.props.set("visible", Value::Bool(e.is_some()));
         }
@@ -415,12 +423,12 @@ impl BuildingPanels {
             (Some(a), Some(b)) => a != b,
             _ => true,
         };
-        let items = citizen_rows(w, e.id, enemy)
+        let modes = self.modes.get_or_insert_with(|| UiModes::load(vfs));
+        let items = citizen_rows(w, e.id, enemy, modes.of(&e.def.name))
             .into_iter()
-            .map(|(icon, loc, n)| {
-                let mut vars = vec![("obj_icon".to_owned(), Value::Str(icon)), ("tag".to_owned(), Value::Str(format!("name{{{loc}}}")))];
-                vars.push(("obj_text".into(), Value::Str(n.map(|n| n.to_string()).unwrap_or_default())));
-                vars.push(("hint".into(), Value::Str(gui.loc.resolve(loc.split_whitespace().next().unwrap_or("")).to_owned())));
+            .map(|r| {
+                let hint = gui.loc.resolve(&r.hint).to_owned();
+                let vars = vec![("obj_icon".to_owned(), Value::Str(r.icon)), ("tag".to_owned(), Value::Str(r.tag)), ("obj_text".into(), Value::Str(r.text)), ("hint".into(), Value::Str(hint))];
                 ListItem { captions: Vec::new(), textures: Vec::new(), vars }
             })
             .collect();
@@ -552,19 +560,145 @@ impl BuildingPanels {
     }
 }
 
-/// The citizen rows of building `id`: (icon, localize, count or none).
-pub fn citizen_rows(w: &World, id: Id, enemy: bool) -> Vec<(String, String, Option<usize>)> {
+/// The per-raw interface flags of `/interface/dynamic/ui_modes.xml`
+/// (reader 0x40d4a0, record 0x40c410: `seller` +0, `ttxhint` +1, `level`
+/// +2, `merchandise` +5, `tenants` +6, `visitors` +7; defaults at
+/// 0x9afabc: seller 0, the others 1) [O]. Only the two 0x5d6520 reads are
+/// kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiMode {
+    pub seller: bool,
+    pub visitors: bool,
+}
+
+impl Default for UiMode {
+    fn default() -> Self {
+        UiMode { seller: false, visitors: true }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UiModes(BTreeMap<String, UiMode>);
+
+impl UiModes {
+    pub fn load(vfs: &Vfs) -> UiModes {
+        let mut out = BTreeMap::new();
+        let Ok(root) = vfs.read("interface/dynamic/ui_modes.xml").map_err(|_| ()).and_then(|d| m2_txml::parse_any(&d).map_err(|_| ())) else { return UiModes(out) };
+        for n in &root.children {
+            let flag = |k: &str, d: bool| match n.value(k) {
+                Some(m2_txml::Value::Bool(b)) => *b,
+                Some(m2_txml::Value::Int(i)) => *i != 0,
+                _ => d,
+            };
+            let d = UiMode::default();
+            out.insert(n.name.to_ascii_lowercase(), UiMode { seller: flag("seller", d.seller), visitors: flag("visitors", d.visitors) });
+        }
+        UiModes(out)
+    }
+
+    pub fn of(&self, raw: &str) -> UiMode {
+        self.0.get(&raw.to_ascii_lowercase()).copied().unwrap_or_default()
+    }
+}
+
+/// One `LIST_sitizens` row (0x46bcb0: icon, tag, text).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CitizenRow {
+    pub icon: String,
+    pub tag: String,
+    pub text: String,
+    /// The localization key the port's hint shows.
+    pub hint: String,
+}
+
+impl CitizenRow {
+    /// A row of a raw type: `IMG_<raw>` (0x4f9b00) and
+    /// `name{#<raw>_name}about{#<raw>_desc}` (0x63ca90).
+    fn of_raw(raw: &str, text: String) -> CitizenRow {
+        CitizenRow { icon: format!("IMG_{raw}"), tag: format!("name{{#{raw}_name}}about{{#{raw}_desc}}"), text, hint: format!("#{raw}_name") }
+    }
+}
+
+/// The `LIST_sitizens` rows of building `id` (0x5d6520), in its order:
+/// 1. one per `citizen_info` of `.citizen_options`: the icon,
+///    `name{<localize>}`, the count of the kingdom's living units of its
+///    types (0x711330); an enemy building shows no counts and skips the
+///    `hide_for_enemies` rows;
+/// 2. a seller (`ui_modes.xml` `b_seller`: the expansion's guilds, its
+///    hall of lords, the father frost temple): one
+///    row per unit its shop sells, with the number of the building's own
+///    units of that raw (0x710cf0 over its units list), then `/<Max
+///    count>` when the commodity has one (the parameter of type 6
+///    [I: read as Max count]); no text for an enemy;
+/// 3. a hall of lords (0x5724c0, class `hall_lords`): its first three
+///    lords (no text), then `img_tenants`, `name{#uiCardTenants}` and
+///    `n/3`, n counted to at most 4 (the loop breaks past 3); no text for
+///    an enemy [I: the lords are the kingdom's, the hall's list was not
+///    identified; the lords' row indices are read as following on];
+/// 4. only when none of the above gave a row: a spawner's local
+///    executors (0x68a0c0 over the list at +0x54): `IMG_<raw>`,
+///    `name{#<raw>_name} about{#<raw>_desc}` and `spawned/max count`
+///    (0x46eae0, 0x5c6560, "%d/%d") [I: unit programs only, live units
+///    counted];
+/// 5. for a building of the player's with a Home extender (index
+///    0x429310) and `b_visitors`: `IMG_VISITORS`, `name{#uiCardVisitors}`
+///    and the number of units inside. The real castle's fourth slot [R].
+pub fn citizen_rows(w: &World, id: Id, enemy: bool, mode: UiMode) -> Vec<CitizenRow> {
     let Some(e) = w.ents.get(&id) else { return Vec::new() };
     let k = e.kingdom;
-    e.def
+    let mut rows: Vec<CitizenRow> = e
+        .def
         .citizens
         .iter()
         .filter(|c| !(enemy && c.hide_for_enemies))
         .map(|c| {
             let n = (!enemy).then(|| w.ents.values().filter(|u| u.alive && u.kind == Kind::Unit && u.kingdom == k && c.entities.iter().any(|r| r.eq_ignore_ascii_case(&u.def.name))).count());
-            (c.icon.clone(), c.localize.clone(), n)
+            CitizenRow { icon: c.icon.clone(), tag: format!("name{{{}}}", c.localize), text: n.map(|n| n.to_string()).unwrap_or_default(), hint: c.localize.split_whitespace().next().unwrap_or("").to_owned() }
         })
-        .collect()
+        .collect();
+    if mode.seller {
+        if let Some(shop) = w.shops.by_entity(&e.def.name).filter(|sh| w.version_ok(sh.version)) {
+            for c in shop.list(CommodityType::Units).iter().filter(|c| w.version_ok(c.version)) {
+                let CommodityKind::Unit { entity, max_count, .. } = &c.kind else { continue };
+                let text = if enemy {
+                    String::new()
+                } else {
+                    let n = w.ents.values().filter(|u| u.alive && u.home == Some(id) && u.def.name.eq_ignore_ascii_case(entity)).count();
+                    match max_count {
+                        Some(m) if *m > 0 => format!("{n}/{m}"),
+                        _ => n.to_string(),
+                    }
+                };
+                rows.push(CitizenRow::of_raw(entity, text));
+            }
+        }
+    }
+    if e.has_class("hall_lords") {
+        let mut lords: Vec<&crate::world::Ent> = w.ents.values().filter(|u| u.alive && u.kingdom.is_some() && u.kingdom == k && w.lord_id(u.id).is_some()).collect();
+        lords.sort_by_key(|u| u.id);
+        for u in lords.iter().take(3) {
+            rows.push(CitizenRow::of_raw(&u.def.name, String::new()));
+        }
+        let text = if enemy { String::new() } else { format!("{}/3", lords.len().min(4)) };
+        rows.push(CitizenRow { icon: "img_tenants".into(), tag: "name{#uiCardTenants}".into(), text, hint: "#uiCardTenants".into() });
+    }
+    if rows.is_empty() {
+        if let Some(sp) = &e.spawner {
+            for ex in sp.locals.iter().flatten() {
+                let Executor::Lair(l) = ex else { continue };
+                let Some(p) = w.locals.find(&l.program) else { continue };
+                let SpawnType::Unit(u) = &p.ty else { continue };
+                let n = l.spawned.iter().filter(|s| w.ents.get(s).is_some_and(|x| x.alive)).count();
+                let raw = &u.raw;
+                rows.push(CitizenRow { icon: format!("IMG_{raw}"), tag: format!("name{{#{raw}_name}} about{{#{raw}_desc}}"), text: format!("{n}/{}", p.max_count), hint: format!("#{raw}_name") });
+            }
+        }
+    }
+    if !enemy && mode.visitors && e.def.home {
+        let n = w.ents.values().filter(|u| u.alive && u.inside == Some(id)).count();
+        rows.push(CitizenRow { icon: "IMG_VISITORS".into(), tag: "name{#uiCardVisitors}".into(), text: n.to_string(), hint: "#uiCardVisitors".into() });
+    }
+    rows
 }
 
 /// A production entry's icon (the request's texture, +0x1c): the hero's
@@ -600,17 +734,19 @@ mod tests {
     fn install_castle_lists_its_citizens() {
         let Some((gui, vfs, w)) = world() else { return };
         let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == w.player).unwrap().id;
-        let rows = citizen_rows(&w, castle, false);
-        assert_eq!(rows.len(), 3, "{rows:?}");
-        assert_eq!(rows[0].0, "IMG_peasant_male");
-        assert!(rows.iter().all(|r| r.2.is_some()));
+        let rows = citizen_rows(&w, castle, false, UiModes::load(&vfs).of("castle"));
+        assert_eq!(rows.len(), 4, "{rows:?}");
+        assert_eq!(rows[0].icon, "IMG_peasant_male");
+        assert_eq!(rows[3].icon, "IMG_VISITORS");
+        assert!(crate::panels::has_texture(&gui, "IMG_VISITORS"));
+        assert!(rows.iter().all(|r| !r.text.is_empty()));
         // Filled into the layout's list.
         let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
         win.layout(1024, 768);
         let mut p = BuildingPanels::default();
         p.update(&mut win, &gui, &vfs, &w, Some(castle));
         let list = win.root.find("LIST_sitizens").unwrap();
-        assert_eq!(list.children.iter().filter(|c| c.name.strip_prefix("item").is_some_and(|n| n.parse::<usize>().is_ok())).count(), 3);
+        assert_eq!(list.children.iter().filter(|c| c.name.strip_prefix("item").is_some_and(|n| n.parse::<usize>().is_ok())).count(), 4);
     }
 
     #[test]
@@ -648,6 +784,51 @@ mod tests {
         assert_eq!(p.click(&w, "GraveyardResurrectHero", "BUT_holy_res", None, false), PanelAction::Command(Command::Resurrect { graveyard: gy, hero: a, kingdom: k as u8 }));
         p.click(&w, "GraveyardClose", "graveyard_close", None, false);
         assert!(p.graveyard.is_none());
+    }
+
+    /// ui_modes.xml (0x40d4a0): the installed edition's file (the
+    /// expansion's guilds sell, some buildings show no visitors).
+    #[test]
+    fn install_ui_modes() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let m = UiModes::load(&vfs);
+        assert!(m.of("mks_guild_lich").seller && m.of("mks_hall_of_lords").seller, "{m:?}");
+        assert!(!m.of("mks_mill").visitors && !m.of("mks_tradepost").visitors);
+        assert_eq!(m.of("castle"), UiMode::default());
+    }
+
+    /// The seller, hall of lords and lair rows of 0x5d6520.
+    #[test]
+    fn install_seller_hall_and_lair_rows() {
+        let Some((_gui, vfs, mut w)) = world() else { return };
+        let modes = UiModes::load(&vfs);
+        let k = w.player.unwrap();
+        let c = w.ents[&castle_id(&w)].pos;
+        let dk = w.spawn_building_at("mks_guild_lich", m2_sim::loco::V2::new(c.x - 25.0, c.y), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        let rows = citizen_rows(&w, dk, false, modes.of("mks_guild_lich"));
+        let sold: Vec<&CitizenRow> = rows.iter().filter(|r| r.icon != "IMG_VISITORS").collect();
+        assert!(!sold.is_empty(), "{rows:?}");
+        assert!(sold.iter().all(|r| r.icon.starts_with("IMG_") && r.tag.starts_with("name{#") && r.tag.contains("_name}about{#") && r.text.starts_with('0')), "{rows:?}");
+        let enemy = citizen_rows(&w, dk, true, modes.of("mks_guild_lich"));
+        assert!(enemy.iter().all(|r| r.text.is_empty()) && !enemy.iter().any(|r| r.icon == "IMG_VISITORS"), "{enemy:?}");
+        let hall = w.spawn_building_at("hall_of_lords", m2_sim::loco::V2::new(c.x + 25.0, c.y), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).expect("hall of lords");
+        {
+            let rows = citizen_rows(&w, hall, false, modes.of("hall_of_lords"));
+            let t = rows.iter().find(|r| r.icon == "img_tenants").expect("tenants row");
+            assert_eq!((t.tag.as_str(), t.text.as_str()), ("name{#uiCardTenants}", "0/3"));
+        }
+        // A lair with a map program (single_01's lairs have none: one is
+        // given the database's ogre program as a local one).
+        let lair = w.ents.values().find(|e| e.def.name == "logovo_ogre").unwrap().id;
+        assert!(citizen_rows(&w, lair, true, modes.of("logovo_ogre")).is_empty());
+        let prog = w.globals.programs.iter().find(|p| matches!(&p.ty, SpawnType::Unit(_))).unwrap().clone();
+        let (name, max) = (prog.name.clone(), prog.max_count);
+        let SpawnType::Unit(u) = &prog.ty else { unreachable!() };
+        let raw = u.raw.clone();
+        w.locals.programs.push(prog);
+        w.ents.get_mut(&lair).unwrap().spawner.as_mut().unwrap().locals.push(Some(Executor::Lair(m2_game::buildings::spawn::exec::LairExecutor::new(&name))));
+        let rows = citizen_rows(&w, lair, true, modes.of("logovo_ogre"));
+        assert_eq!(rows, [CitizenRow { icon: format!("IMG_{raw}"), tag: format!("name{{#{raw}_name}} about{{#{raw}_desc}}"), text: format!("0/{max}"), hint: format!("#{raw}_name") }]);
     }
 
     fn castle_id(w: &World) -> Id {

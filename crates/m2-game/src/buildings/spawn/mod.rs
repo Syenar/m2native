@@ -121,7 +121,8 @@ pub trait SpawnWorld: PlaceWorld {
     fn building_level(&self, e: EntityId) -> Option<i64>;
     /// 0x68a740 gate: the Building list at +0xa8 is not empty (size +0xb0) and
     /// the upgrade level (0x543a40) is <= 0 (the list: the building's
-    /// current-level part entities with flag +0x3b clear, 0x546400 [O]).
+    /// current-level `BuildingPiece`s whose `built` flag +0x3b is clear,
+    /// 0x546400 [O]).
     fn spawner_blocked(&self, e: EntityId) -> bool;
     /// BuildingObserver entity list, registration order (retry pick, 0x68feca).
     fn observed_buildings(&self) -> Vec<EntityId>;

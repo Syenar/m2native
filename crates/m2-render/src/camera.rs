@@ -1268,6 +1268,38 @@ mod tests {
         assert_eq!(cam.key_speed, 0.0);
     }
 
+    /// The real game's ramp held on the Right arrow (r10 recording, the
+    /// hook on 0x4cb950's exit, yaw 0.3109): each update moves by the speed
+    /// before it times dt along the right axis, then the speed grows by
+    /// 0.04 dt to 1 [R].
+    #[test]
+    fn key_scroll_matches_the_recorded_ramp() {
+        let mut cam = started();
+        cam.yaw = 0.3109;
+        cam.update(1.0, &flat, None);
+        cam.set_scroll_keys(0, 1);
+        // (dt, speed after, (dx, dy) of the move) as recorded; past the
+        // map's edge the game snaps x back to 124.961 before each move, so
+        // dx is taken from there.
+        let rec: [(f32, f32, Option<(f32, f32)>); 6] = [
+            (6.0, 0.0, None),
+            (6.6967, 0.267868, Some((0.0, 0.0))),
+            (6.626570, 0.532931, Some((1.68993, -0.54306))),
+            (6.359340, 0.787304, Some((128.18758 - 124.96100, 164.30157 - 165.33844))),
+            (5.307980, 0.999624, None),
+            (6.648080, 1.0, Some((131.28792 - 124.96100, 160.98988 - 163.02304))),
+        ];
+        for (dt, speed, mv) in rec {
+            let before = cam.target;
+            cam.update(dt, &flat, None);
+            assert!((cam.key_speed - speed).abs() < 1e-4, "speed {} vs {speed}", cam.key_speed);
+            if let Some((dx, dy)) = mv {
+                let d = cam.target - before;
+                assert!((d.x - dx).abs() < 2e-3 && (d.y - dy).abs() < 2e-3, "move ({}, {}) vs ({dx}, {dy})", d.x, d.y);
+            }
+        }
+    }
+
     #[test]
     fn con_lines() {
         let mut cfg = CameraConfig::engine_defaults();

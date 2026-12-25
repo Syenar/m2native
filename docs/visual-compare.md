@@ -434,3 +434,154 @@ A hidden copy (pid 6248) ran the main menu and single_01. Its shots are in
 * **Felled trees** [O]: no house came up over a tree in this run. A new
   house rose northwest of the castle between 183 and 370 s on open ground.
   The big tree east of the castle still stood at 520 s.
+
+## Round 9: menu, keys, options, card gate (single_01)
+
+A hidden copy (pid 25504) ran this round. Its recordings were moved to
+`target/oracle-recordings/av2-25504`; none are committed.
+
+* **MENU_SINGLE** [O]: `event 0x6ad02f` (evBackToMainMenu) closes it, and
+  the state went back to MainMenu. Cropped bursts at about 4 grabs a
+  second showed no slide either way: the panel is in place in the first
+  frame after the menu scene loads. On close, the main menu's panel
+  replaces it from one frame to the next. Neither 0x7b9500 (transition
+  start) nor 0x7b8e10 ran. This panel shows and hides without a SCROLL
+  transition.
+* **Start camera** [R]: the real game reads pitch 0.7600, yaw 0.3109, fov
+  1.1345, distance 43.6, target (13.0827, 32.0303, 6.2352), eye (22.7514,
+  62.1178, 36.2722). The port's own start camera is the same: target z
+  6.2659, eye z 36.3028. Round 3's pitch 0.6 was a moved camera, not the
+  start one. Shots at 183 s from both frame the same view.
+* **Camera keys** [O]: W, Right, and W with Left held for 40 frames as
+  ui.dll key events (`dikeydown`/`dikeyup`) did not move the camera, and
+  `cam` was unchanged. The game's scrolling does not read those events,
+  so the ramp still needs another input path. B and L sent the same way
+  changed nothing on screen either.
+* **Options** [O]: `event 0x6ad028` in a level opens GameStateOptions on
+  the Video tab. LIST_Resolution shows 5 rows. Unselected rows have dark,
+  rounded row backgrounds; the selected row (1024x768 (4:3)) has a blue
+  glow bar. The scroll bar is at the right, with up and down buttons and a
+  thumb. `event 0x6c5693` put the state back to GameStateLevel, but the
+  options window stayed on screen over a dark scene. Only the real close
+  path closes it.
+* **Card gate** [O]: 0x625060 does receive 0x6ad0e2 (event id at +0 of the
+  eEvent). Its gate at 0x62522e, vfunc +0x34 = 0x61f9e0 (`mgr+0x44 ==
+  this` on the StackWindow at *(DAT_00b43ce8+0x1c)), returned 0, so none of
+  the later gates ran. The stack's current window was still OptionsWindow
+  (see above). The interface only acts on the event while MainGameWindow
+  ("GAME_WINDOW") is the current window. Calling 0x7897b0 with that name
+  faulted, so the current window is not set from a script yet.
+* **Script** [O]: with `--okbox-at 47` the port's single_01 closed D1 at
+  47 s. By 183 s it showed no D2 box and no ogre at the north-east tower,
+  where the real game had both (first_ogre's arrival in `ogre_appear`).
+  That is a gameplay difference, for the gameplay side.
+
+## Round 10: card opened, camera keys, options close
+
+A hidden copy (pid 49916) ran this round. Its recordings were moved to
+`target/oracle-recordings/av2-49916`; none are committed.
+
+* **Top window** [O]: GAME_MSG before `okbox`, GAME_WINDOW after it, after
+  `select` and after the options window closed. A later script box puts
+  GAME_MSG back on top.
+* **Card gate** [O]: with GAME_WINDOW on top, 0x5747b0 still dropped
+  0x6ad0e2 because GameWorkspace (DAT_00acfc34) +0xd1 was 1. That flag is
+  written only by 0x63aa00 (vfunc +0xc4): either its argument, or 0x63b1c0
+  (`0x7cfe80() && !0x61f7f0()`). It stayed 1 after the boxes closed
+  through 0x5de200. With it cleared by hand (exec `wsclear`), the gates
+  passed and 0x623b10 ran: castle item {kind 3, type 4, ok 1}, hunter item
+  {kind 1, type 2, ok 1}. Both cards then showed. How the real OK click
+  clears +0xd1 is still to find.
+* **Royal Palace card** [R] (real at 3840x2160 against the port's
+  `--select castle --card`; the times differ, so the gold and unit counts
+  differ):
+  * the real title ribbon is blue; the port's is dark grey;
+  * the port draws the portrait, the icons and the frame darker;
+  * the real card has a fourth unit slot (a chest with 5) in the second
+    row, which the port leaves empty;
+  * the layout, the health bar and the gold line match.
+* **Hero card** [O]: hunter "Diameth Huntswell - Ranger", "is protecting
+  lands", a Level 1 bar, 72/72 health, gold 0, and bow and armour slots.
+* **Camera keys** [O]: `holdkey` (0x80 into the camera's keyboard state at
+  +0xc) moves the camera. Per camera update (0x4cb950, dt ≈ 5.3–6.9 cs),
+  the speed factor at control +0x7c went 0.533, 0.787, 1.0 and then stayed
+  at 1.0. At 1.0 the target moved about 2.0 m per update at distance
+  43.6. One release step later, the target snapped back inside the map
+  bounds (x 124.96). Held for 40 updates, W and Right ran the camera to
+  the map edge.
+* **Options** [O]: `event 0x6ad02b` closes the window and puts the state
+  back to GameStateLevel, with GAME_WINDOW on top again.
+
+### Round 10 follow-up (static)
+
+* **The +0xd1 card gate** [O exe decompile-all]: the OK click does not
+  clear it. Only the workspace's own input handlers call 0x63aa00: OnMouse
+  0x63ae80, OnScroll 0x63ad50 and the gamepad case of HandleEvent 0x63abc0.
+  Each first offers the event to the windows (0x787b20) and then calls
+  0x63aa00(taken), so the first mouse event on the world after GAME_MSG is
+  popped sets +0xd1 to 0. Frida's `okbox` makes no mouse event, so the flag
+  stayed 1. exec `wsinput` makes the same 0x63aa00(0) call.
+* **Darker panel** [R]: the port's shot still had a box open (the
+  plan-of-attack message after the one closed at 38 s). GAME_MSG's root is
+  a full-screen `BG_WHITE` tinted `TRANS50DARK`, so every pixel outside the
+  box was at half (none above 127 in the shot). The ratios port/real for
+  the portrait, the frame, the icons and the health bar are all 0.50. The
+  next port shot must close both boxes.
+* **Ribbon** [R]: 0x5d8690 sets `PANEL_banner_color` (the
+  `M2_INFOPANEL_STRIPE` strip) to the selection's kingdom colour, written
+  `0x%x` (0x63cb50 → 0x63cb00, the format at 0x8ac654, the kingdom's
+  +0xf4), or WHITE without a kingdom. The player's 0xff6cabff turns the
+  port's undimmed grey (58, 58, 58) into (24, 39, 58), the real blue. The
+  port now sets it.
+* **Fourth slot** [O]: after the `.citizen_options` rows, 0x5d6520 adds
+  rows by `ui_modes.xml` flags (defaults at 0x9afabc: seller 0, the others
+  1). For the castle that is the visitors row: `IMG_VISITORS`,
+  `name{#uiCardVisitors}`, and the number of units in the Home extender
+  (index 0x429310). That is the chest with 5. The port now adds it for any
+  building of the player's with a Home. It also shows the citizens
+  container for every building, as 0x5d7c30 calls 0x5d6520 for all of
+  them. Still missing: the seller's hired-unit rows, the hall of lords'
+  `img_tenants` row and a lair's `SpawnedEntitiesInfoList` rows.
+* **Camera keys** [R]: the recorded ramp (Right held, yaw 0.3109) is
+  matched by the port's `scroll_keys`. Each update moves by the old speed
+  × dt along the unit right axis, and the speed then grows by 0.04 dt up
+  to 1. The "2 m per update" was the y part of a Right move (right =
+  (0.952, −0.306)), and x went back to 124.961 before every move. That is
+  0x4cbfb0's order: keys (0x4cb950), then eCameraControl::Update clamps.
+  The port does the same in `update`. Test
+  `key_scroll_matches_the_recorded_ramp` replays five recorded updates to
+  within 2 mm.
+
+## Round 11: the card gate without a hand clear; castle panel matched
+
+One hidden copy ran (pid 40508). Its recordings were moved to
+`target/oracle-recordings/av2-40508`; none are committed.
+
+* **Card gate** [O]: `okbox` popped GAME_MSG (GAME_WINDOW on top), and
+  +0xd1 was still 1. `wsinput`, the workspace's 0x63aa00(0) that an
+  untaken mouse event makes, set it to 0. The castle's and a hunter's
+  0x6ad0e2 then passed 0x5747b0 and ran 0x623b10, and both cards opened.
+  No `wsclear` was used. No second script box came up within 60 s.
+* **Royal Palace panel** [R]: the real panel against the port's
+  `--select castle --close-boxes --ticks 480` at 3840x2160. Mean colours of
+  the portrait, panel background, ribbon (24, 39, 58), frame, first icon and
+  health bar agree within 1 per channel. The fourth slot is the visitors
+  chest in both. Only the counts differ, because the times differ
+  (gold 5050/5000, peasants 8/6, guards 3/3, visitors 2/4).
+
+### Round 11 follow-up (static): the other `LIST_sitizens` rows
+
+0x5d6520 then adds these rows [O exe decompile-all]. `ui_modes.xml` (reader
+0x40d4a0) in the installed edition marks the expansion's guilds, its hall of
+lords and the father frost temple as sellers. It turns visitors off for the
+mill, statue, lich tower, trade post and obelisks.
+* a seller lists the units its shop sells: `IMG_<raw>` (0x4f9b00),
+  `name{#<raw>_name}about{#<raw>_desc}` (0x63ca90), the number of its own
+  units of that raw, and `/max` from the commodity's type-6 parameter
+  [I: read as Max count];
+* a hall of lords (0x5724c0) lists up to three lords, then `img_tenants`,
+  `name{#uiCardTenants}` and `n/3`;
+* only when there is no row yet, a spawner lists its local executors
+  (0x68a0c0): `name{%s} about{%s}` and `%d/%d`. single_01's lairs have none,
+  so they show nothing.
+None of these rows has been compared with the real game yet.

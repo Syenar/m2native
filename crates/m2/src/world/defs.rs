@@ -147,6 +147,9 @@ pub struct DefData {
     /// `.citizen_options` (reader 0x63ff30): the castle and market panels'
     /// citizen rows (`LIST_sitizens`, 0x5d6520).
     pub citizens: Vec<m2_game::behaviour::data::CitizenInfo>,
+    /// A `Home` component (extender index 0x429310): the units inside
+    /// show as the panel's visitors row (0x5d6520).
+    pub home: bool,
     /// The hit splash: fx name (empty = none) and bone.
     pub splash: (String, String),
     /// `entityspawner` (the trading post's caravans).
@@ -537,6 +540,7 @@ impl Defs {
             slot_values,
             permit_body: m2_game::defs::zones(&def).iter().any(|z| z.permit.iter().any(|p| p.eq_ignore_ascii_case("body"))),
             citizens: find_node(&def.nodes, ".citizen_options").map(|n| m2_game::behaviour::data::CitizenOptionsDef::parse(n).infos).unwrap_or_default(),
+            home: def.component("home").is_some(),
             crowd: def.component("entityspawner").and_then(super::caravan::Crowd::from_node),
             splash: {
                 // SplashHitProperty (`splash_hit`, ctor 0x566530, reader

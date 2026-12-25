@@ -12,7 +12,10 @@ ever read, never started.
 ## What m2launch does
 
 ```
-m2launch                                 menu (status when not run in a terminal)
+m2launch                                 the launcher window when started from
+                                         Explorer, Finder or the .app; else the menu
+                                         (status when not run in a terminal)
+m2launch gui                             the launcher window
 m2launch find                            list the Majesty 2 installs found
 m2launch setup [--game DIR] [--expansion N]
                                          choose the install (default: the best found)
@@ -31,8 +34,26 @@ m2launch --version
 * `setup` writes `game` (and `expansion`) to the settings. A folder without
   `Majesty2.exe`, or an expansion that isn't installed, is refused and the
   settings are left as they were.
-* The menu (double-clicking `m2launch`) starts the background updater, then
+* The menu (`m2launch` in a terminal) starts the background updater, then
   offers: choose the install, update now, quit.
+* **The launcher window** (`m2launch gui`). It also opens when `m2launch` is
+  double-clicked on Windows (the console Explorer opens is released) or
+  started as the `.app` on macOS. It shows the Majesty 2 folder in use, its
+  check (as `find`) and any problems. You can choose another folder from the
+  installs found, by typing one ("Use"), with the system's folder picker
+  ("Browse...": the native dialog on Windows and macOS, zenity or kdialog on
+  Linux), or by searching again. The edition can be the base game or an
+  installed expansion. Each choice is saved to `m2native.ini` at once, and a
+  folder without `Majesty2.exe` is refused, as in `setup`.
+  The update check runs when the window opens if `update=1`, and again on
+  "Check for updates". A newer release is installed only when you press
+  "Install", and only in a release install. Otherwise the window names the
+  archive to download. "Play" starts `m2` from beside m2launch and closes the
+  window; it waits while an update is being installed. The window is egui in
+  a winit window, painted on the CPU (`m2_launch::raster`) into a softbuffer
+  surface, so it needs no GPU. Its state and actions are
+  `m2_launch::panel::Panel`, tested without a window. Built with the default
+  feature `gui`.
 * Every start first tidies up after an earlier update (below).
 
 Other crates use the library directly:
@@ -218,6 +239,32 @@ hand it keeps them as workflow artifacts; with the `draft` input, or on a
 pushed `v*` tag, it also uploads them to a **draft** pre-release `v<version>`.
 It never publishes: m2launch ignores drafts, and a maintainer publishes the
 draft (which creates the tag when there was none).
+
+**The macOS app** (`packaging/macos/bundle.sh`, run by `release.yml` on both
+macOS targets). Each macOS target also gets `m2native-<target>-app.zip`
+holding `m2native.app`:
+
+* `Contents/Info.plist`: from `packaging/macos/Info.plist`, with the version
+  filled in. The executable is `m2launch` and the identifier
+  `io.github.syenar.m2native`.
+* `Contents/MacOS`: the six programs.
+* `Contents/Resources`: `README.md`, `LICENSE`, and `m2native.icns`. The icon
+  is a crown drawn by `packaging/macos/make_icon.py` (no game art), scaled
+  with `sips` and packed with `iconutil`.
+
+Opening the app opens the launcher window. The app is signed ad hoc only
+(`codesign --sign -`, helpers first, then the bundle, then
+`codesign --verify --deep --strict`). It uses no certificate and is not
+notarized, so Gatekeeper asks on the first open (right-click, Open). The
+smoke test unpacks the zip, verifies the signature and runs the bundled
+`m2launch --version`.
+
+The tar.gz stays the archive release installs update from. The updater
+matches `m2native-<target>.tar.gz` exactly, and the bundle has no manifest,
+so the updater never touches the `.app`; a newer one is downloaded instead.
+Not done yet: `m2native://` links through the bundle (macOS hands them over
+as an Apple Event, which winit does not expose), and signing with a
+Developer ID.
 
 ### What an install does
 

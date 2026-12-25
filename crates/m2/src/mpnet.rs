@@ -423,6 +423,28 @@ impl MpNet {
         true
     }
 
+    /// Run `f` (loading the mission) while a thread keeps polling `nets`.
+    /// A load takes many seconds on a busy machine; unpolled, the others'
+    /// silence outlasts the member and link timeouts and each side drops
+    /// the other before the session starts.
+    pub fn polling_while<R>(nets: &mut [&mut MpNet], f: impl FnOnce() -> R) -> R {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::Acquire) {
+                    for n in nets.iter_mut() {
+                        n.poll(Instant::now());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            });
+            let r = f();
+            done.store(true, Ordering::Release);
+            r
+        })
+    }
+
     /// The mission is loaded here (ClientReadyToStartGame).
     pub fn loaded(&mut self) {
         if !matches!(self.phase, Phase::Load(_)) {

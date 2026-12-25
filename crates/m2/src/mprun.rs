@@ -231,7 +231,7 @@ pub fn headless(vfs: Arc<Vfs>, mut net: MpNet, o: &HeadlessMp) -> Result<()> {
     let me = net.my_slot();
     log(&format!("slot {:?} place {:?}; loading {} seed {seed}; seats {:?}", me, net.my_seat().and_then(|s| s.place), setup.map, setup.assignment()));
     let water = water(&vfs, &setup.map)?;
-    let mut w = load_world(vfs.clone(), &setup, seed, me, water)?;
+    let mut w = MpNet::polling_while(&mut [&mut net], || load_world(vfs.clone(), &setup, seed, me, water))?;
     w.script.auto_close = true;
     log(&format!("loaded; my kingdom {:?}", w.player.map(|k| w.kingdoms.list[k].name.clone())));
     // Keep the network going while the others load.

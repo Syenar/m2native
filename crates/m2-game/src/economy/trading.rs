@@ -143,6 +143,11 @@ pub struct Prerequisites {
     pub buildings: Vec<String>,
     /// `{invention X}`: inventions that must be researched.
     pub inventions: Vec<String>,
+    /// The mission's `quest_helper {quest_id {value Q}}` (never in
+    /// shops.set): CommodityQuestHelper::IsAllowed (0x43d420, one of the
+    /// checks of 0x4ce5c0) passes only when quest Q's state (+0xc) is 1,
+    /// Victory; a quest it cannot find fails too; empty or " " passes [O].
+    pub quest: Option<String>,
 }
 
 impl Prerequisites {
@@ -250,6 +255,11 @@ pub struct Commodity {
     /// `{"Production time" t}` (Commodity +0xa4, getter slot 5 0x58c610).
     pub production_time: Option<f32>,
     pub kind: CommodityKind,
+    /// `is_enabled` (Commodity +0xe0, the bool at +0x104): 0x58c8b0, the
+    /// commodity's own visibility test, needs it with the commodity's and
+    /// the shop's versions [O]. shops.set never sets it (true); a mission
+    /// file can ([`Shops::apply_mission`]).
+    pub enabled: bool,
 }
 
 impl Commodity {
@@ -397,7 +407,7 @@ fn load_commodity(t: CommodityType, n: &Node, shop: &str) -> Result<Commodity, S
         CommodityType::Lord => CommodityKind::Lord { raw: n.clone() },
         CommodityType::Experience => CommodityKind::Experience { raw: n.clone() },
     };
-    Ok(Commodity { name: n.name.clone(), marked_name, version, cost, production_time, kind })
+    Ok(Commodity { name: n.name.clone(), marked_name, version, cost, production_time, kind, enabled: true })
 }
 
 impl Shops {
@@ -423,6 +433,88 @@ impl Shops {
     /// Load `set/trading/shops.set` from the mounted install.
     pub fn load(vfs: &m2_vfs::Vfs) -> Result<Shops, ShopsError> {
         Self::parse(&vfs.read(SHOPS_PATH)?)
+    }
+
+    /// The mission file's `shops` section (`{type "Mission"}`, "mission
+    /// trading settings"): the Shop reader 0x44c410 sends each
+    /// `{price_list "TYPE" ...}` to 0x44bf30, which finds every
+    /// `{commodity "NAME" ...}` by its tag in that list of the shop and lets
+    /// the commodity read the block over its shops.set values (vt+0x4c;
+    /// unknown names are only warned about) [O, REA decompile-all]. Each
+    /// field holds its value only when written with one; a bare field
+    /// (`{is_enabled}`, `{max_upgrade}`, `{quest_id}`, `{buildings}`) keeps
+    /// what shops.set gave [I: the writer 0x58cac0 writes these holders
+    /// through their own vtables]. Read here:
+    ///
+    /// * `is_enabled {value}` / `{value 0}` → [`Commodity::enabled`]
+    ///   (0x58cc60 at +0xe0). A bare `{value}` is true: 12_trade_posts
+    ///   marks tavern and guild_rogue so and guild_mage `{value 0}`, and the
+    ///   real castle's building list there held the first two and not the
+    ///   mage guild [R, round G Frida walk of the list].
+    /// * `max_upgrade {value N}` (building reader 0x4cfb20, +0x3e4) → the
+    ///   building's `max_upgrade`, as shops.set's `Max upgrade`.
+    /// * `upgrade_prerequsity I {building_prerequsity {buildings "..."}}`
+    ///   (0x4cfb20, a StackArray<3> at +0x414): entry I is the upgrade to
+    ///   level I + 1 (shops.set's key `"I+1"`; the market's 0 and 1 are
+    ///   castle_2 and castle_3 in both files); a written string, empty or
+    ///   not, replaces that level's buildings.
+    /// * `quest_helper {quest_id {value Q}}` (0x43d5d0) →
+    ///   [`Prerequisites::quest`].
+    ///
+    /// The other helpers (money, heroes, invention) and the base fields
+    /// (cost, production time, max count, id) carry no value in any
+    /// shipped mission except one `{count {value 0}}` and are not read.
+    pub fn apply_mission(&mut self, section: &Node) {
+        // The value a holder was written with: `{field {value v...}}` (also
+        // the plain `{buildings "..."}` form). `None` for a bare field.
+        fn held(n: &Node) -> Option<&Node> {
+            match sdl::child(n, "value") {
+                Some(v) => Some(v),
+                None if n.values().count() > 0 => Some(n),
+                None => None,
+            }
+        }
+        fn find<'a>(n: &'a Node, name: &str) -> Option<&'a Node> {
+            n.children().find_map(|c| if c.name.eq_ignore_ascii_case(name) { Some(c) } else { find(c, name) })
+        }
+        for sh in sdl::children(section, "shop") {
+            let Some(shop_name) = sdl::str_at(sh, 0) else { continue };
+            let Some(shop) = self.shops.iter_mut().find(|s| s.name.eq_ignore_ascii_case(&shop_name)) else { continue };
+            for pl in sdl::children(sh, "price_list") {
+                let Some(t) = sdl::str_at(pl, 0).and_then(|s| CommodityType::from_name(&s.to_ascii_lowercase())) else { continue };
+                for cn in sdl::children(pl, "commodity") {
+                    let Some(name) = sdl::str_at(cn, 0) else { continue };
+                    let Some(c) = shop.lists[t as usize].iter_mut().find(|c| c.name.eq_ignore_ascii_case(&name)) else { continue };
+                    if let Some(v) = find(cn, "is_enabled").and_then(|e| sdl::child(e, "value")) {
+                        c.enabled = sdl::i64_at(v, 0).is_none_or(|b| b != 0);
+                    }
+                    let quest = find(cn, "quest_helper").and_then(|q| sdl::child(q, "quest_id")).and_then(held).and_then(|v| sdl::str_at(v, 0));
+                    let max = sdl::child(cn, "max_upgrade").and_then(held).and_then(|v| sdl::i64_at(v, 0));
+                    let ups: Vec<(i64, Vec<String>)> = sdl::children(cn, "upgrade_prerequsity")
+                        .filter_map(|u| {
+                            let i = sdl::i64_at(u, 0)?;
+                            let b = find(u, "buildings").and_then(held)?;
+                            Some((i, sdl::strings(b).iter().flat_map(|s| s.split_whitespace().map(str::to_string)).collect()))
+                        })
+                        .collect();
+                    if let CommodityKind::Building { max_upgrade, prerequisites, upgrade_prerequisites, .. } = &mut c.kind {
+                        if quest.is_some() {
+                            prerequisites.quest = quest;
+                        }
+                        if max.is_some() {
+                            *max_upgrade = max;
+                        }
+                        for (i, b) in ups {
+                            let level = i + 1;
+                            match upgrade_prerequisites.iter_mut().find(|(l, _)| *l == level) {
+                                Some((_, p)) => p.buildings = b,
+                                None => upgrade_prerequisites.push((level, Prerequisites { buildings: b, ..Default::default() })),
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The shop whose `entity_id` is this building entity (first match).
@@ -489,6 +581,62 @@ mod tests {
     {inventions {"swords_1" {version original} {invention swords_1} {prerequsity {"Buildings count" {count 1}}}}}
 }
 "#;
+
+    /// The mission's trading settings (as 12_tradepost.mi writes them)
+    /// change only the fields written with a value.
+    #[test]
+    fn mission_settings_override_written_fields() {
+        let mut s = Shops::parse(SAMPLE).unwrap();
+        let mi = &sdl::parse(
+            br#"{"shops" {type "Mission"}
+    {shop "castle"
+        {price_list "buildings"
+            {commodity "tavern"
+                {building_base {entity_base {cost} {is_enabled {value 0}} {version "original"}}}
+                {building_helper {buildings}}
+                {quest_helper {quest_id {value supportcaravan}}}
+                {max_upgrade {value 2}}
+                {upgrade_prerequsity 0 {building_prerequsity {buildings ""}}}
+                {upgrade_prerequsity 1 {building_prerequsity {buildings "castle_3"}}}
+            }
+            {commodity "guild_paladin"
+                {building_base {entity_base {is_enabled {value}}}}
+                {quest_helper {quest_id}}
+                {max_upgrade}
+                {upgrade_prerequsity 0 {building_prerequsity {buildings}}}
+            }
+            {commodity "nothing_here"}
+        }
+    }
+}"#,
+        )
+        .unwrap()[0];
+        s.apply_mission(mi);
+        let c = &s.shops[0];
+        let t = c.find(CommodityType::Buildings, "tavern").unwrap();
+        assert!(!t.enabled);
+        assert_eq!(t.money(), 250.0);
+        match &t.kind {
+            CommodityKind::Building { max_upgrade, prerequisites, upgrade_prerequisites, .. } => {
+                assert_eq!(*max_upgrade, Some(2));
+                assert_eq!(prerequisites.quest.as_deref(), Some("supportcaravan"));
+                assert_eq!(upgrade_prerequisites.iter().find(|(l, _)| *l == 1).unwrap().1.buildings, Vec::<String>::new());
+                assert_eq!(upgrade_prerequisites.iter().find(|(l, _)| *l == 2).unwrap().1.buildings, vec!["castle_3"]);
+            }
+            _ => panic!(),
+        }
+        let p = c.find(CommodityType::Buildings, "guild_paladin").unwrap();
+        assert!(p.enabled);
+        match &p.kind {
+            CommodityKind::Building { max_upgrade, prerequisites, upgrade_prerequisites, .. } => {
+                assert_eq!(*max_upgrade, Some(1));
+                assert_eq!(prerequisites.quest, None);
+                assert_eq!(prerequisites.buildings, vec!["castle_3", "guild_warrior_1"]);
+                assert!(upgrade_prerequisites.is_empty());
+            }
+            _ => panic!(),
+        }
+    }
 
     #[test]
     fn parses_sample() {

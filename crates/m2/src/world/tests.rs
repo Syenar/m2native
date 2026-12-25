@@ -368,6 +368,70 @@ fn free_spot(w: &mut World, raw: &str, p: V2) -> Option<V2> {
 /// Buying a building at the castle: the button states follow the
 /// treasury, the price leaves it, the building stands at a tenth of its
 /// health under construction and the castle's peasants build it up.
+/// 12_tradepost's own trading settings over shops.set: its castle sells
+/// no mage guild (`is_enabled {value 0}`), does sell the tavern and the
+/// rogue guild (`{value}`), as the real castle's list held them [R, round
+/// G], and offers the trade post only once quest supportcaravan is won
+/// (`quest_helper`, 0x43d420); the warrior guild stops at level 2
+/// (`max_upgrade {value 2}`).
+#[test]
+fn install_12_tradepost_mission_shop() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/12_trade_posts", 0.0, 1).expect("12_trade_posts loads");
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    w.kingdoms.list[k].add(Treasure::Money, 50000.0).unwrap();
+    assert_eq!(w.build_offer(castle, "guild_mage").offer, build::Offer::Hidden);
+    assert_eq!(w.build_offer(castle, "tavern").offer, build::Offer::Active);
+    assert_eq!(w.build_offer(castle, "guild_rogue").offer, build::Offer::Active);
+    let cpos = w.ents[&castle].pos;
+    let at = free_spot(&mut w, "market", cpos).expect("room for a market");
+    w.run_tick(&frame(1, &[Command::Build { seller: castle, raw: "market".into(), x: at.x, y: at.y, fx: 1.0, fy: 0.0 }]));
+    let m = w.owned(k, "market").next().expect("the market stands").id;
+    let e = w.ents.get_mut(&m).unwrap();
+    e.in_build = false;
+    e.site = None;
+    // The market (`market_1`) is there; the quest is not won.
+    assert_eq!(w.build_offer(castle, "tradepost").offer, build::Offer::Inactive);
+    let q = w.mission.script.quest("supportcaravan").expect("quest supportcaravan");
+    w.mission.quests[q].state = m2_game::mission::QuestState::Victory;
+    assert_eq!(w.build_offer(castle, "tradepost").offer, build::Offer::Active);
+    let CommodityKind::Building { max_upgrade, .. } = &w.shops.by_name("castle").unwrap().find(CommodityType::Buildings, "guild_warrior").unwrap().kind else { panic!() };
+    assert_eq!(*max_upgrade, Some(2));
+    // Round H (roundH-tp-24896) [R]: the trade post built at the marker
+    // (41.76, -68.91) takes it (SoftDeleter 2 s, 0x430b90); killed, a
+    // marker goes back at the post's position with SmartSpawn 5 s / 10 s.
+    let mk = w.markers.iter().position(|m| (m.pos.x - 41.76).abs() < 0.1 && (m.pos.y + 68.91).abs() < 0.1).expect("the marker at (41.76, -68.91)");
+    let id0 = w.markers[mk].map_id.unwrap();
+    let n0 = w.markers.len();
+    // The site is not explored at the start: no fog for this check.
+    w.fog = None;
+    w.run_tick(&frame(2, &[Command::Build { seller: castle, raw: "tradepost".into(), x: 41.8, y: -68.9, fx: 1.0, fy: 0.0 }]));
+    let tp = w.owned(k, "tradepost").next().expect("the trade post stands").id;
+    let t0 = w.markers[mk].gone_ms.expect("the marker is taken");
+    let others = w.markers.iter().filter(|m| m.gone_ms.is_some()).count();
+    assert_eq!(others, 1, "only the marker under the post goes");
+    while w.now() < t0 + markers::MARKER_FADE_MS {
+        w.quant(TICK_MS);
+    }
+    assert!(w.marker_draws().contains(&(id0, 0.0)));
+    let pos = w.ents[&tp].pos;
+    let died = w.now();
+    w.kill(tp, None);
+    assert_eq!(w.markers.len(), n0 + 1);
+    let back = w.markers.last().unwrap().clone();
+    assert_eq!((back.map_id, back.pos, back.due_ms), (None, pos, Some(died + 10_000)));
+    while w.now() < died + 10_000 + markers::MARKER_SPAWN_MS {
+        w.quant(TICK_MS);
+    }
+    assert!(w.marker_draws().contains(&(id0, 1.0)), "{:?}", w.marker_draws());
+    // A save keeps them.
+    let bytes = w.state().unwrap();
+    let w2 = World::restore(w.vfs.clone(), 0.0, &bytes).expect("load");
+    assert_eq!(w2.markers, w.markers);
+}
+
 #[test]
 fn install_buy_and_build_a_market() {
     let Some(mut w) = single_01(3) else { return };
@@ -2270,4 +2334,37 @@ fn randomize_all_moves_and_copies() {
     assert!(copies.len() <= 5 * supers, "{} copies of {supers}", copies.len());
     assert_eq!(w.ents.len(), n0 + copies.len());
     eprintln!("randomize: {} moved, {} copies of {supers}", before.iter().filter(|b| b.1 & 1 != 0).count(), copies.len());
+}
+
+/// single_01 with the opening box closed late. mission_start waits on the
+/// box, then `delay_days 1` and `delay_days 2` before the ogre's
+/// Waypoint. SC_DaysDelay (0x6eb5f0) starts its own days counter when it is
+/// reached (vt+0x10 = 0x7074a0: on, current 0) and the counter adds one on
+/// each new-day event 0x6ad085 (0x707460), so a delay counts day
+/// boundaries, not 45 s spans [O, REA Frida disassembly]. A box closed
+/// before the first boundary (45 s) gives the order at day 3 (135 s), as in
+/// the rendering run, whose OK went in about 38 s (exec.js `okbox` 150
+/// frames of ~65 ms before its 47.7 s clock) [R]; closed at 47 s it comes
+/// a day later.
+#[test]
+fn install_single_01_ogre_order_after_a_late_box() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    for (close_at, from, to) in [(38_000, 134_000, 137_000), (47_000, 179_000, 182_500)] {
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        let mut ordered = None;
+        for _ in 0..(200 * 1000 / TICK_MS) {
+            w.quant(TICK_MS);
+            if w.now() >= close_at {
+                while w.mission.close_message() {}
+            }
+            let ogre = w.ents.values().find(|e| e.alive && e.tags.iter().any(|t| t.eq_ignore_ascii_case("first_ogre")));
+            if ordered.is_none() && ogre.is_some_and(|o| o.unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::WaypointBold)) {
+                ordered = Some(w.now());
+                break;
+            }
+        }
+        eprintln!("box closed at {close_at} ms: ogre ordered at {ordered:?} ms");
+        assert!(ordered.is_some_and(|t| (from..=to).contains(&t)), "box at {close_at}: order at {ordered:?}");
+    }
 }
