@@ -112,7 +112,7 @@ pub fn casting_params(r: f32) -> ProtectParams {
 /// start angle `(raw>>8) % 360` degrees (DAT_009b7b58 = π/180). Reset
 /// 0x517780 zeroes the angle and the walk offset at the end, so every
 /// start draws a fresh point. [O]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct ProtectRing {
     pub side: bool,
     pub angle: f32,

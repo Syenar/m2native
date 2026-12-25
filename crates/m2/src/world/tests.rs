@@ -1687,8 +1687,9 @@ fn install_tavern_party() {
         let inner = 0.9 * w.heroes.c.present_prize;
         for h in &heroes {
             let t = w.ents[h].unit.as_ref().unwrap().task.as_ref().unwrap();
-            let ai::Body::Casting { walk: Some(wk), .. } = &t.body else { panic!("{:?}", t.body) };
-            let d = nav::dist(tp, V2::new(wk.params.point.0, wk.params.point.1));
+            let ai::Body::Casting { pe, .. } = &t.body else { panic!("{:?}", t.body) };
+            let off = pe.offset.expect("the offset point is fixed");
+            let d = (off.0 * off.0 + off.1 * off.1).sqrt();
             assert!(d >= 0.5 * inner - 0.01 && d < 0.95 * inner && d < w.heroes.c.party_radius, "{d}");
         }
         Some((w, tavern, heroes))
@@ -2758,4 +2759,58 @@ fn install_hero_go_safety_needs_card_and_rest() {
     assert_eq!(price(&w), 0.0);
     w.ents.get_mut(&h).unwrap().gold = 0.0;
     assert_eq!(super::ai::evaluate(&w, h, TaskKind::GoSafetyBuilding, &p).flatten(), Some(b), "money == price");
+}
+
+/// ProtectEntityTask from an order (0x518300): around a unit the protector
+/// walks to 0x5177d0 ring points ([0.5, 0.95) of the radius from the
+/// target), waits 5 s after each walk, and the angle steps on; the task's
+/// ring state survives a save (STATE_VERSION 30).
+#[test]
+fn install_protect_order_circles_and_saves() {
+    let Some(mut w) = single_01(4) else { return };
+    let vfs = w.vfs.clone();
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let t = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 25.0), Some(k), None).unwrap();
+    let p = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 30.0), Some(k), None).unwrap();
+    assert!(orders::give(&mut w, p, orders::Order::Protect { target: t, radius: 10.0 }));
+    let state = |w: &World| -> Option<(orders::ProtectState, Option<(f32, f32)>)> {
+        let task = w.ents[&p].unit.as_ref()?.task.as_ref()?;
+        match &task.body {
+            ai::Body::Scripted(orders::Run::Protect { pe, walk, .. }) => Some((pe.clone(), walk.as_ref().map(|wk| wk.params.point))),
+            _ => None,
+        }
+    };
+    let (mut angles, mut waits, mut points) = (Vec::new(), 0, 0);
+    let mut last_point = None;
+    for _ in 0..(60_000 / TICK_MS) {
+        w.quant(TICK_MS);
+        let Some((pe, point)) = state(&w) else { continue };
+        if let Some(r) = pe.ring {
+            if angles.last() != Some(&r.angle) {
+                angles.push(r.angle);
+            }
+        }
+        if pe.wait_until > 0 {
+            waits += 1;
+        }
+        if point.is_some() && point != last_point {
+            let q = point.unwrap();
+            let d = nav::dist(w.ents[&t].pos, V2::new(q.0, q.1));
+            assert!(d >= 5.0 - 0.5 && d < 9.5 + 0.5, "ring point {d} from the target");
+            points += 1;
+        }
+        last_point = point;
+    }
+    assert!(points >= 2 && angles.len() >= 3, "circles: {points} points, {} angles", angles.len());
+    assert!(waits > 0, "waits after a walk");
+    let before = state(&w).unwrap().0;
+    let bytes = w.state().unwrap();
+    let r = World::restore(vfs, 0.0, &bytes).unwrap();
+    let task = r.ents[&p].unit.as_ref().unwrap().task.as_ref().unwrap();
+    let ai::Body::Scripted(orders::Run::Protect { pe, .. }) = &task.body else { panic!("{:?}", task.body) };
+    assert_eq!((pe.ring, pe.offset, pe.wait_until), (before.ring, before.offset, before.wait_until));
+    assert_eq!(r.state().unwrap(), bytes, "the saved state reads back byte for byte");
 }

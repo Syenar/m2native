@@ -875,7 +875,7 @@ Group 0 = strategy "golem" (orders/scripts), group 1 = "everyday". AddTask
 | SearchAdventure OnStart 0x51dbd0 | 2 + 1 | ring point, then elixir roll `u <= 0.5` (unconditional) |
 | ExploreQuest OnStart 0x504ab0 | 1 | elixir roll `u <= 0.75` |
 | ProtectEntity 0x5176e0 / 0x518190 | 1 / 1 | side bit `(raw>>8)&1`; start angle `(raw>>8)%360` degrees. [O] Activate / OnStart: ProtectEntityTask vt 0x89442c has 0x5176e0 in slot 9 (Activate) and 0x518190 in slot 22 (OnStart), slot 11 = Process 0x518300 (MCP search_bytes ev_ef161f5fd2d23f1a4a98aed0cfc9f4545aeb5447d600324d6b0457f0aec13234, read_bytes ev_a5de6f3721fcce434acf0a1dca517aef3c3883bf98f90fbb05cdd9bdb4f577c2) |
-| ProtectEntity next point 0x5177d0 (called by 0x517910, 0x5179c0) | 1 + 0 or 1 | angle += `(24 + (raw>>8) % 12)°`, signed by the side bit; distance `0.5·inner + (raw>>8) % n`, `n = round(0.45·inner)` (no draw when n = 0), from the protected entity's position +0x54. [O] Ported for CastingTask (m2-game `ProtectRing`); ProtectQuest and orders still use their own ring |
+| ProtectEntity next point 0x5177d0 (called by 0x517910, 0x5179c0) | 1 + 0 or 1 | angle += `(24 + (raw>>8) % 12)°`, signed by the side bit; distance `0.5·inner + (raw>>8) % n`, `n = round(0.45·inner)` (no draw when n = 0), from the protected entity's position +0x54. [O] Ported (m2-game `ProtectRing`, used by `orders::protect_step`) |
 | GuardPoint 0x56e280 | 0 or 1 | `(raw>>8) % trunc(guard−zone)` when that is non-zero |
 | Guard OnStart 0x527d50 | +1 | reverse the 3 points when `raw & 0x100` |
 | AttackEntity Process 0x50c7e9 | 1 on first poll | Periodic 2.0 s at +0x184, polled every update while the target exists and +0x17c is clear; zeroed only by the ctor (stale-deadline catch-up after restarts) |
@@ -1304,9 +1304,23 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   around the waypoint with `m2WaypointBoldTask_Internal/ExternalRadius`
   (15/20), deadline +0x3c re-armed with `UpdateTime` (1); WaypointTimid just
   follows the chain (0x5263e0).
-- [O] ProtectEntityTask: draws listed in 4.1.6; Process 0x518300 [U] (helpers
-  0x517280, 0x5171e0, 0x5175d0, 0x5179c0, 0x517910, 0x517120, 0x518270,
-  0x5171a0 not read); settings `m2ProtectEntityTask_UpdateTime` 0.6 (no
+- [O] ProtectEntityTask (ctor 0x517ae0; sub-tasks +0x6c Walk, +0xd8
+  Waiting, +0x120 Pursue, +0x1fc Theft, +0x328 BuffEntity, +0x4d0
+  HealEntity, AttackEntity, +0x80c AttackEntityInZone): draws listed in
+  4.1.6. Process 0x518300: target gone or dead → 2; a Walk/Waiting past
+  the time limit +0x4c → 2. While the sub-task runs: unless it is Heal or
+  Buff, try the HealEntity (0x517280) and BuffEntity (0x5171e0) offers,
+  then, unless it is AttackEntityInZone, its offer (0x5175d0:
+  AttackEntityInZone(target +0x54, internal +0x5c, external +0x60,
+  aggressive 0)); a building target that is Waiting re-runs 0x5179c0. When
+  it ended: 0x518270 (false → 3), then the offers Theft (0x5171a0), Heal,
+  Buff, AttackEntityInZone; then a building target walks to its offset
+  point when 5 m or more away (0x5179c0) else waits 5 s (0x517120); another
+  target walks to the next ring point (0x517910 → 0x5177d0) unless the
+  ended sub-task was that walk, then it waits 5 s. Port:
+  `orders::protect_step` for protect orders, ProtectQuest and CastingTask
+  [I: Theft, Heal and Buff offers, 0x518270 and the time limit not ported;
+  the fight is not dropped at the external radius]. Settings `m2ProtectEntityTask_UpdateTime` 0.6 (no
   reader of 0xac838c: [O] the setting is never read; the only reference is the initialiser's `FSTP [0xac838c]` at 0x861c45, MCP xrefs ev_c3d5d3aee4124495fb93eab8c6e11596941295c81a6aa6365ad3f9927f0146eb, inspect_native_instruction ev_26f0cf5df8ebece6f8da6ea5e04c394791072be7cef996272c2eb9387fe25b24),
   `DeltaDistance` 5 (read by 0x5179c0).
 - [O] RepairBuildingTask (peasants; +0x2cc building, +0x44 repairing, +0x48
@@ -1389,8 +1403,8 @@ REA evidence (4.4): the full settings check in the Conventions section covers ev
   PartyMember (0x4bf3e0, 0x4bf720, 0x4c0260, timer 0x4c00e0): only the
   settings are listed.
 - [U] `Vec2::I` value; CollectLoot facing maths; GoSafety +0x14 mode.
-- [U] ProtectQuest / protect orders still use the port's own ring, not 0x5177d0
-  (ported for CastingTask only); `m2ProtectEntityTask_UpdateTime` is never read.
+- [U] ProtectEntity's 0x518270 check; `m2ProtectEntityTask_UpdateTime` is
+  never read.
 - CollectDuty / PayDuty / Purchase buying: §7.
 
 REA evidence (4.5, 4.6): no new addresses in 4.5 (install data only). The open items in 4.6 were not checked further; their addresses exist as function entries in exe-decomp (0x50c4d0, 0x50bd70, 0x518300, 0x525400, 0x50ef50, 0x4f8b40, 0x4bf3e0, 0x4bf720, 0x4c0260, 0x4c00e0) [unconfirmed] beyond that.
@@ -1674,7 +1688,7 @@ Labels: **[O]** observed with REA static analysis (live REA call, Evidence id gi
 - OnStart (0x5066d0 / 0x5031c0 / 0x504ab0) finds the hero kingdom's order and calls Order::AddHero 0x450900, which does nothing when the hero is already listed and fires 0x6ad15d; OnStop (0x5067e0 / 0x503220 / 0x504c00) calls RemoveHero 0x4507c0 [O]. So `Order::heroes` are the heroes running that quest right now; it feeds the `heroes + 1` divisor above. Recorded [R]: 33 AddHero and 23 RemoveHero calls; one AddHero for a hero already on the order (the early return), and no RemoveHero for a hero not on it. The port also drops a dead hero from every order [I].
 - ExploreQuest OnStart draws once (`u <= 0.75` uses a speed elixir) [O]; the port draws from the task generator [I: the game uses the synced one]. AttackQuest OnStart draws nothing [O].
 - AttackQuest Process 0x506610 [O]: done when the target is gone or inside a building, or the kingdom's attack order on it is gone; otherwise attack it (AttackEntity crazy 0, infinity 1: the port's quest fight never gives up on distance or time [I]). The heal and buff sub-tasks between attacks (0x505730, 0x505690) need spells and are skipped [I].
-- ProtectQuest Process 0x502b90 [O]: done when the target is gone or the protect order is gone; ProtectEntity 0x518300 keeps the hero in the ring `[0.85 r, r]` (`m2ProtectFlag_GuardRadius`, ×1.5 for a building) and attacks enemies near the target. The ring point's draws (0x429710) and the in-zone attack are approximated [I].
+- ProtectQuest Process 0x502b90 [O]: done when the target is gone or the protect order is gone; ProtectEntity 0x518300 with params `[0.85 r, r]` (`m2ProtectFlag_GuardRadius`, ×1.5 for a building): ring points from 0x5177d0 and AttackEntityInZone within 0.85 r of the target (see the ProtectEntityTask entry) [O].
 - ExploreQuest Process 0x504520 [O]: pursue to `m2ExploreFlag_ActivationRadius`; at the end, 3-D distance <= 2·ActivationRadius completes (0x59a670), else a failure is counted (never reset; kept with the unit) and the task ends with the pursuit's status; after more than two failures the flag is completed anyway.
 
 **How a flag ends and pays** (5.4.3 for the formulas, [O]; payouts [R] in 8.0):

@@ -41,10 +41,9 @@
 //!   the zone's circle with internal r and external 1.25 r (0x4c7d10). [O]
 //! * `Protect entity` (0x681d..., 0x4c7f20): each protector protects the
 //!   nearest (3-D) entity with the protected tag, with radius r and
-//!   1.25 r (0x4c7940) [O]. ProtectEntityTask keeps near the protected
-//!   entity and attacks enemies within r of it [I: the ring rules of
-//!   0x517ae0 are not read; `m2ProtectEntityTask_DeltaDistance` 5 is used as
-//!   the leash].
+//!   1.25 r (0x4c7940) [O]. ProtectEntityTask circles the protected
+//!   entity on 0x5177d0's ring points and attacks enemies within r of it
+//!   ([`protect_step`]).
 //! * `Attack entity` by raw or tag (0x682ae0): the targets are matched to
 //!   the attackers in turn (attacker i takes target i mod n) [O]; by zone,
 //!   AttackEntityInZone on the zone (0x6d…, 0x4c7d10/0x4c7e30) [O].
@@ -57,7 +56,7 @@ use m2_game::tasks::movement::{WalkParams, WalkTask};
 use m2_sdl::{Node, Value};
 use m2_sim::loco::V2;
 
-use super::ai::{self, at_war, attackable, Body, Fight, Task};
+use super::ai::{self, attackable, Body, Fight, Task};
 use super::nav::dist;
 use super::{Id, World};
 
@@ -168,7 +167,7 @@ pub enum Run {
         /// The first waypoint: pick the closer of it and the next.
         first: bool,
     },
-    Protect { target: Id, radius: f32, walk: Option<WalkTask>, next_check: i64 },
+    Protect { target: Id, radius: f32, walk: Option<WalkTask>, pe: ProtectState },
     Attack { target: Id },
     AttackZone { center: V2, internal: f32, external: f32 },
     /// GoSafetyBuildingTask from an order: `stay` is the static param b5
@@ -242,7 +241,7 @@ pub fn execute(w: &mut World, id: Id) {
             };
             Run::Waypoint { mode: *mode, cur, walk: None, next_check: 0, zone_fight: false, first: true }
         }
-        Order::Protect { target, radius } => Run::Protect { target: *target, radius: *radius, walk: None, next_check: 0 },
+        Order::Protect { target, radius } => Run::Protect { target: *target, radius: *radius, walk: None, pe: ProtectState::default() },
         Order::Attack { target } => Run::Attack { target: *target },
         Order::AttackZone { center, internal, external } => Run::AttackZone { center: *center, internal: *internal, external: *external },
         Order::GoSafety { building } => Run::GoSafety { building: *building, walk: None, inside: false, stay: true },
@@ -250,20 +249,98 @@ pub fn execute(w: &mut World, id: Id) {
     ai::replace_task(w, id, Task::scripted(order.kind(), Body::Scripted(run)));
 }
 
+/// ProtectEntityTask's own state (ctor 0x517ae0): the ring (+0x3c side,
+/// +0x40 angle; `None` until OnStart), the building offset +0x44/+0x48
+/// (fixed once by 0x5179c0) and the WaitingTask's end (5 s, 0x517120).
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+pub struct ProtectState {
+    pub ring: Option<m2_game::tasks::quests::ProtectRing>,
+    pub offset: Option<(f32, f32)>,
+    /// > 0 while waiting: the WaitingTask's end.
+    pub wait_until: i64,
+}
+
+/// One ProtectEntityTask step (Activate 0x5176e0, OnStart 0x518190, Process
+/// 0x518300) around `target` with ring radius `inner` (+0x5c) [O]:
+/// * the sub-task offers, tried while walking or waiting and when the
+///   sub-task ended: Theft (0x5171a0, only after it ended), HealEntity
+///   (0x517280), BuffEntity (0x5171e0), then AttackEntityInZone (0x5175d0:
+///   centre the target's position, internal `inner`, external `outer`,
+///   aggressive 0);
+/// * a building target (0x572040): 0x5179c0 walks to the target's position
+///   plus one offset point (0x5177d0, fixed once) when 5 m
+///   (`m2ProtectEntityTask_DeltaDistance`) or more from it, else waits 5 s;
+/// * any other target: after a walk wait 5 s (0x517120), after anything else
+///   walk to the next ring point (0x517910 → 0x5177d0; the angle steps
+///   24..35 degrees each time), so the protector circles the target.
+///
+/// [I: Theft, HealEntity and BuffEntity offers and 0x518270's check are not
+/// ported; the fight keeps its target past the external radius.]
+pub(super) fn protect_step(w: &mut World, id: Id, target: Id, inner: f32, pe: &mut ProtectState, walk: &mut Option<WalkTask>, fight: &mut Option<Fight>) -> Status {
+    let Some(te) = w.ents.get(&target).filter(|e| e.alive) else { return Status::Done };
+    let (tp, building) = (te.pos, te.kind == super::Kind::Building);
+    let now = w.now();
+    if pe.ring.is_none() {
+        pe.ring = Some(m2_game::tasks::quests::ProtectRing::start(&mut w.task_rng));
+    }
+    // 0x5175d0: AttackEntityInZone's offer.
+    if let Some(e) = super::ability::zone_target(w, id, tp, inner) {
+        if let Some(mut wk) = walk.take() {
+            ai::stop_walk(w, id, &mut wk);
+        }
+        pe.wait_until = 0;
+        *fight = Some(fight_on(w, e, false));
+        return Status::Working;
+    }
+    let walked = match walk {
+        Some(wk) => {
+            if ai::walk_status(w, id, wk) == Status::Working {
+                return Status::Working;
+            }
+            ai::stop_walk(w, id, wk);
+            *walk = None;
+            true
+        }
+        None => false,
+    };
+    let waiting = pe.wait_until > 0 && now < pe.wait_until;
+    if building {
+        // 0x5179c0, also while waiting.
+        let off = pe.offset.unwrap_or((0.0, 0.0));
+        let me = w.ents.get(&id).map_or(tp, |e| e.pos);
+        let delta = m2_game::tasks::consts::PROTECT_ENTITY_DELTA_DISTANCE.stock();
+        if dist(me, V2::new(tp.x + off.0, tp.y + off.1)) >= delta {
+            let off = *pe.offset.get_or_insert_with(|| {
+                let p = pe.ring.as_mut().unwrap().next_point(&mut w.task_rng, (tp.x, tp.y), inner);
+                (p.0 - tp.x, p.1 - tp.y)
+            });
+            pe.wait_until = 0;
+            *walk = walk_to(w, id, V2::new(tp.x + off.0, tp.y + off.1), -1.0);
+            return Status::Working;
+        }
+        if !waiting {
+            pe.wait_until = now + 5_000;
+        }
+        return Status::Working;
+    }
+    if waiting {
+        return Status::Working;
+    }
+    if walked {
+        pe.wait_until = now + 5_000;
+    } else {
+        // 0x517910: the next ring point.
+        let p = pe.ring.as_mut().unwrap().next_point(&mut w.task_rng, (tp.x, tp.y), inner);
+        pe.wait_until = 0;
+        *walk = walk_to(w, id, V2::new(p.0, p.1), -1.0);
+    }
+    Status::Working
+}
+
 fn walk_to(w: &mut World, id: Id, p: V2, distance: f32) -> Option<WalkTask> {
     let mut wk = WalkTask::new(WalkParams { point: (p.x, p.y), distance, stop_at_end: true });
     ai::with_mover(w, id, |mv, _| wk.on_start(mv))?;
     Some(wk)
-}
-
-/// The nearest attackable enemy of `id` within `r` of `c`.
-fn enemy_near(w: &World, id: Id, c: V2, r: f32) -> Option<Id> {
-    let me = w.ents.get(&id)?;
-    w.ents
-        .values()
-        .filter(|e| e.id != id && attackable(e) && at_war(w, me.kingdom, e.kingdom) && dist(e.pos, c) <= r)
-        .min_by(|a, b| dist(a.pos, c).total_cmp(&dist(b.pos, c)).then(a.id.cmp(&b.id)))
-        .map(|e| e.id)
 }
 
 pub(super) fn fight_on(w: &World, target: Id, chase: bool) -> Fight {
@@ -374,31 +451,7 @@ pub fn process(w: &mut World, id: Id, fight: &mut Option<Fight>, run: &mut Run) 
             }
             None => Status::Done,
         },
-        Run::Protect { target, radius, walk, next_check } => {
-            let Some(tp) = w.ents.get(target).filter(|e| e.alive).map(|e| e.pos) else { return Status::Done };
-            if now >= *next_check {
-                *next_check = now + (w.task_set.protect_entity_update_time * 1000.0) as i64;
-                if let Some(e) = enemy_near(w, id, tp, *radius) {
-                    if let Some(mut wk) = walk.take() {
-                        ai::stop_walk(w, id, &mut wk);
-                    }
-                    *fight = Some(fight_on(w, e, false));
-                    return Status::Working;
-                }
-            }
-            if let Some(wk) = walk {
-                if ai::walk_status(w, id, wk) == Status::Working {
-                    return Status::Working;
-                }
-                ai::stop_walk(w, id, wk);
-                *walk = None;
-            }
-            let leash = w.task_set.protect_entity_delta_distance + w.ents.get(target).map_or(0.0, |t| t.def.radius);
-            if w.ents.get(&id).is_some_and(|e| dist(e.pos, tp) > leash) {
-                *walk = walk_to(w, id, tp, leash * 0.8);
-            }
-            Status::Working
-        }
+        Run::Protect { target, radius, walk, pe } => protect_step(w, id, *target, *radius, pe, walk, fight),
         Run::Waypoint { mode, cur, walk, next_check, zone_fight, first } => {
             let bold = *mode > 0;
             let (upd, internal) = (w.task_set.waypoint_bold_update_time, w.task_set.waypoint_bold_internal_radius);
