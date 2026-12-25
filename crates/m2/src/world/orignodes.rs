@@ -33,9 +33,20 @@
 //! (0x6b4360) or the random zone spawner's three (0x6b40f0), the observers
 //! (zone 0x6fa8a0, then tag and count 0x6fbb80 or the kingdom 0x6fbc30),
 //! `SC_TagAnnihilation` 0x6fe100 (the tag). scene.dll's `if` / `while`
-//! (eSC_Conditional 0x100eb320): the block, the condition's first enabled
-//! term and the body; `or` / `and` (0x100ed420): the block and the terms;
-//! `{! }` (0x100ed9b0) around an inverted term.
+//! (eSC_Conditional 0x100eb320) write `{if TERM CMD...}`: the keyword, the
+//! condition's first enabled term (eScriptCondition::Store 0x100ed270, `1`
+//! when none) and the body's commands. script.dll registers `if` to
+//! eAtomIf (factory 0x1000d1f0, ctor 0x1000d270: the atom and two embedded
+//! ones at +0x20 / +0x40, the else body) and `while` to eAtomWhile
+//! (factory 0x10004410, ctor 0x10004490: the atom and its embedded body,
+//! an eAtomLoopUnconditional at +0x20). eAtomIf::Load (0x1000d020) makes an
+//! eAtomSingleIf per branch (ctor 0x1000ce50: the atom and its embedded body
+//! at +0x24), then loads the term and the body into it; eAtomWhile::Load
+//! (0x10004350) loads the term, then the body into +0x20 [O]. So an `if`
+//! takes 5 atoms + term + body (its body block is the 5th, `if + 4`) and a
+//! `while` 2 + term + body (its body block `while + 1`). `or` / `and`
+//! (0x100ed420): the block and the terms; `{! }` (0x100ed9b0) around an
+//! inverted term.
 //!
 //! Checked against the template threads [S]: mission_start's 19 frames
 //! (box at 10, … `Set spawn prog` at 93), 4houses at 167 / 173 and
@@ -54,10 +65,51 @@ fn ty(a: &Action) -> String {
 pub fn cmd_atoms(c: &Cmd) -> Option<u32> {
     Some(match c {
         Cmd::Delay(_) | Cmd::DelayDays(_) => 2,
-        Cmd::If { cond, body } | Cmd::While { cond, body } => 1 + cond_atoms(cond)? + list_atoms(body)?,
+        Cmd::If { cond, body } => IF_ATOMS + cond_atoms(cond)? + list_atoms(body)?,
+        Cmd::While { cond, body } => WHILE_ATOMS + cond_atoms(cond)? + list_atoms(body)?,
         Cmd::Action(a) => action_atoms(a)?,
         _ => return None,
     })
+}
+
+/// eAtomIf, its two embedded atoms, the branch's eAtomSingleIf and its
+/// embedded body block.
+const IF_ATOMS: u32 = 5;
+/// eAtomWhile and its embedded body block.
+const WHILE_ATOMS: u32 = 2;
+
+/// The body of an `if` or `while` whose atom is `id`: the body block's
+/// atom (the frame a thread inside it keeps) and its commands' atoms.
+pub fn body_ids(id: u32, c: &Cmd) -> Option<(u32, &[Cmd], Vec<u32>)> {
+    let (block, cond, body) = match c {
+        Cmd::If { cond, body } => (id + IF_ATOMS - 1, cond, body),
+        Cmd::While { cond, body } => (id + 1, cond, body),
+        _ => return None,
+    };
+    let first = id + match c {
+        Cmd::If { .. } => IF_ATOMS,
+        _ => WHILE_ATOMS,
+    } + cond_atoms(cond)?;
+    // `command_ids` counts from `root + 3`.
+    Some((block, body.as_slice(), command_ids(first - 3, body)?))
+}
+
+/// The command a thread's deepest frame `id` names in a list whose
+/// commands' atoms are `ids`: its index path through nested `if` /
+/// `while` bodies.
+pub fn find_path(cmds: &[Cmd], ids: &[u32], id: u32) -> Option<Vec<usize>> {
+    for (i, c) in cmds.iter().enumerate() {
+        if ids[i] == id {
+            return Some(vec![i]);
+        }
+        if let Some((_, body, bids)) = body_ids(ids[i], c) {
+            if let Some(mut p) = find_path(body, &bids, id) {
+                p.insert(0, i);
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 fn list_atoms(cmds: &[Cmd]) -> Option<u32> {
@@ -295,6 +347,12 @@ mod tests {
         // The randomizer: no game save has its thread [I].
         let r = root("randomizer");
         assert_eq!(r, 351);
-        assert_eq!(command_ids(r, &s.triggers[names.iter().position(|x| *x == "randomizer").unwrap()].actions).unwrap(), vec![354, 363, 365, 370, 380]);
+        assert_eq!(command_ids(r, &s.triggers[names.iter().position(|x| *x == "randomizer").unwrap()].actions).unwrap(), vec![354, 363, 365, 370, 384]);
+        // Inside the first `if` (370): its body block is 374, the term
+        // (`Random`, 4 atoms) 375..378, the body's command 379.
+        let rcmds = &s.triggers[names.iter().position(|x| *x == "randomizer").unwrap()].actions;
+        let (block, _, bids) = body_ids(370, &rcmds[3]).unwrap();
+        assert_eq!((block, bids), (374, vec![379]));
+        assert_eq!(find_path(rcmds, &[354, 363, 365, 370, 384], 379), Some(vec![3, 0]));
     }
 }

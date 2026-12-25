@@ -332,6 +332,76 @@ impl Mission {
         self.threads.push(Thread { frames: vec![Frame::Block { cmds, pc }], wait_until, last: None, subject: None, owner, waiting });
     }
 
+    /// Start a thread inside nested `if` / `while` bodies: `path` is the
+    /// command index at each level (the last the command it waits on, the
+    /// others the `if` or `while` holding the next level).
+    pub fn resume_path(&mut self, cmds: Arc<Vec<Cmd>>, owner: String, path: &[usize], wait_until: i64, waiting: bool) -> bool {
+        let Some((&last, outer)) = path.split_last() else { return false };
+        let mut frames = Vec::new();
+        let mut list = cmds;
+        for &i in outer {
+            let next = match list.get(i) {
+                Some(Cmd::If { body, .. }) => {
+                    frames.push(Frame::Block { cmds: list.clone(), pc: i + 1 });
+                    Arc::new(body.clone())
+                }
+                Some(Cmd::While { cond, body }) => {
+                    frames.push(Frame::Block { cmds: list.clone(), pc: i + 1 });
+                    let body = Arc::new(body.clone());
+                    frames.push(Frame::While { cond: Arc::new(cond.clone()), body: body.clone() });
+                    body
+                }
+                _ => return false,
+            };
+            list = next;
+        }
+        if last >= list.len() {
+            return false;
+        }
+        frames.push(Frame::Block { cmds: list, pc: last + 1 });
+        self.threads.push(Thread { frames, wait_until, last: None, subject: None, owner, waiting });
+        true
+    }
+
+    /// The running threads as (owner, the index path of the last command
+    /// run through nested `if` / `while` bodies, waiting on a box, wait
+    /// end). `None` inside an `entity.for_each`.
+    pub fn thread_paths(&self) -> Vec<(String, Option<Vec<usize>>, bool, i64)> {
+        self.threads
+            .iter()
+            .map(|t| {
+                let mut path = Vec::new();
+                let mut ok = true;
+                let mut k = 0;
+                while k < t.frames.len() {
+                    match &t.frames[k] {
+                        Frame::Block { cmds, pc } => {
+                            let i = pc.saturating_sub(1);
+                            path.push(i);
+                            k += 1;
+                            if k < t.frames.len() {
+                                // The next frame must be this command's body.
+                                match (cmds.get(i), &t.frames[k]) {
+                                    (Some(Cmd::If { .. }), Frame::Block { .. }) => {}
+                                    (Some(Cmd::While { .. }), Frame::While { .. }) if matches!(t.frames.get(k + 1), Some(Frame::Block { .. })) => k += 1,
+                                    _ => ok = false,
+                                }
+                            }
+                        }
+                        _ => {
+                            ok = false;
+                            k += 1;
+                        }
+                    }
+                    if !ok {
+                        break;
+                    }
+                }
+                (t.owner.clone(), (ok && !path.is_empty()).then_some(path), t.waiting, t.wait_until)
+            })
+            .collect()
+    }
+
     /// The running threads as (owner, top-level command index of the last
     /// command run, waiting on a box, wait end), for writing a save the
     /// original game reads. `None` for a thread inside a nested block.
