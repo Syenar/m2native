@@ -795,30 +795,62 @@ impl World {
 
     /// A thread of a trigger's action list made from the compiled script's
     /// node numbers (orignodes.rs), for a list no template thread stands
-    /// in: the root and list frames, every command after the waiting one,
-    /// last first (the list pushes its commands in reverse; a `delay` or
-    /// `delay_days` frame not reached yet keeps a 0 counter, as in the
-    /// game's own saves), the waiting command's frame, a `{data error}`
-    /// per command already run, then the waiting command's data [O
-    /// script.dll eStack 0x100153b0; S: the template threads' layout].
-    fn synth_thread(&self, owner: &str, pc: usize, until: i64) -> Option<String> {
+    /// in. `path` is the command index at each level through `if` / `while`
+    /// bodies. Each list level pushes its commands' frames in reverse
+    /// before running them (eStack ExecSingleStep 0x10016210: an atom's
+    /// arguments are pushed last first with flags 0, then popped one by
+    /// one), so the frames are the root and list frames, every command of
+    /// the outer list after the one holding the thread (last first), and,
+    /// per nested level, the body block (`if + 4` / `while + 1`: the atom
+    /// eAtomSingleIf 0x1000ced0 or eAtomWhile 0x10004300 returns, so its
+    /// frame has flag 2 and both flags once its commands are pushed) and
+    /// the body's commands after the current one; the `if` and `while`
+    /// frames themselves are gone (an atom's frame is popped before its
+    /// Execute, and the returned atom takes its place). Each frame is
+    /// `id base pushed returned [state]` (eStack store 0x100153b0); `base` is
+    /// the data stack depth at the push, one value per command finished at
+    /// the outer levels. Unstarted frames carry the atom's new state:
+    /// `delay` / `delay_days` 0, an `if` -1 (0x1000cf80, the branch index).
+    /// Then a `{data error}` per command finished at any level and the
+    /// waiting command's data. `params` counts the returned frames, one per
+    /// level (+0x88, raised on each push of a returned atom) [O script.dll;
+    /// S: the template threads' top level; nested levels I: no game save
+    /// has one].
+    fn synth_thread(&self, owner: &str, path: &[usize], until: i64) -> Option<String> {
         use m2_game::mission::Cmd;
+        let pending = |c: &Cmd| match c {
+            Cmd::Delay(_) | Cmd::DelayDays(_) => " 0",
+            Cmd::If { .. } => " -1",
+            _ => "",
+        };
         let script = &self.mission.script;
         let ti = script.triggers.iter().position(|t| t.name == owner)?;
         let root = super::orignodes::trigger_roots(script).get(ti).copied().flatten()?;
-        let cmds = &script.triggers[ti].actions;
-        let ids = super::orignodes::command_ids(root, cmds)?;
-        let (state, data) = self.thread_state(cmds.get(pc)?, until)?;
-        let mut out = format!("{{thread\r\n\t\t\t{{params 1 0 0}}\r\n\t\t\t{{eval {root} 0 1 0}}\r\n\t\t\t{{eval {} 0 1 1}}", root + 2);
-        let mut frames = 2;
-        for i in (pc + 1..cmds.len()).rev() {
-            let extra = if matches!(cmds[i], Cmd::Delay(_) | Cmd::DelayDays(_)) { " 0" } else { "" };
-            out += &format!("\r\n\t\t\t{{eval {} 0 0 0{extra}}}", ids[i]);
-            frames += 1;
+        let mut cmds: &[Cmd] = &script.triggers[ti].actions;
+        let mut ids = super::orignodes::command_ids(root, cmds)?;
+        let (&last, outer) = path.split_last()?;
+        let mut evals = vec![format!("{root} 0 1 0"), format!("{} 0 1 1", root + 2)];
+        let mut base = 0usize;
+        for &i in outer {
+            for j in (i + 1..cmds.len()).rev() {
+                evals.push(format!("{} {base} 0 0{}", ids[j], pending(&cmds[j])));
+            }
+            let (block, body, bids) = super::orignodes::body_ids(ids[i], cmds.get(i)?)?;
+            base += i;
+            evals.push(format!("{block} {base} 1 1"));
+            cmds = body;
+            ids = bids;
         }
-        out += &format!("\r\n\t\t\t{{eval {} 0 1 0 {state}}}", ids[pc]);
-        frames += 1;
-        for _ in 0..(cmds.len() + 2).saturating_sub(frames) {
+        let (state, data) = self.thread_state(cmds.get(last)?, until)?;
+        for j in (last + 1..cmds.len()).rev() {
+            evals.push(format!("{} {base} 0 0{}", ids[j], pending(&cmds[j])));
+        }
+        evals.push(format!("{} {base} 1 0 {state}", ids[last]));
+        let mut out = format!("{{thread\r\n\t\t\t{{params {} 0 0}}", path.len());
+        for e in &evals {
+            out += &format!("\r\n\t\t\t{{eval {e}}}");
+        }
+        for _ in 0..base + last {
             out += "\r\n\t\t\t{data error}";
         }
         for d in data {
@@ -1067,23 +1099,26 @@ impl World {
         // Threads: those that stand where a template thread stood.
         let mut th = String::new();
         let mut lost = Vec::new();
-        for (owner, pc, waiting, until) in self.mission.thread_positions() {
-            let made = pc.and_then(|pc| {
+        for (owner, path, waiting, until) in self.mission.thread_paths() {
+            let made = path.as_deref().and_then(|path| {
                 // The template thread of the same list standing at or before
                 // this command: its frames, cut to this command's depth.
-                tpl.threads.iter().filter(|t| t.owner == owner && t.index <= pc).max_by_key(|t| t.index).and_then(|t| self.thread_text(t, pc, until, self.days.day as i64 - tpl.info.day))
-                    .or_else(|| self.synth_thread(&owner, pc, until))
+                let top = match path {
+                    [pc] => tpl.threads.iter().filter(|t| t.owner == owner && t.index <= *pc).max_by_key(|t| t.index).and_then(|t| self.thread_text(t, *pc, until, self.days.day as i64 - tpl.info.day)),
+                    _ => None,
+                };
+                top.or_else(|| self.synth_thread(&owner, path, until))
             });
             match made {
                 Some(text) => {
                     th += if th.is_empty() { " " } else { "\r\n\t\t" };
                     th += &text;
                 }
-                None => lost.push(format!("{owner}@{pc:?}{}", if waiting { " (box)" } else { "" })),
+                None => lost.push(format!("{owner}@{path:?}{}", if waiting { " (box)" } else { "" })),
             }
         }
         if !lost.is_empty() {
-            notes.push(format!("script threads not written (a command or term without a known node count, or inside a nested block): {lost:?}"));
+            notes.push(format!("script threads not written (a command or term without a known node count, or inside an entity.for_each): {lost:?}"));
         }
         match block("trigger.script_threads").and_then(|b| b.child("inherited")) {
             Some(inh) => ed.replace(inh, format!("{{inherited{th}\r\n\t}}")),
@@ -1310,6 +1345,36 @@ mod thread_tests {
                 format!("{{eval {}{}", v[..v.len().min(4)].join(" "), &p[j..])
             })
             .collect()
+    }
+
+    /// Threads written from the atom numbers: single_01's randomizer at
+    /// its `delay_days` (top level), and, with a `delay` put into its first
+    /// `if` body, inside that body (orignodes.rs; script.dll eStack
+    /// 0x10016210, store 0x100153b0) [O; the nested layout I: no game save
+    /// has one].
+    #[test]
+    fn synth_threads_top_level_and_nested() {
+        use m2_game::mission::Cmd;
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut w = World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).unwrap();
+        // Waiting until the next day: 4 of its 5 days counted.
+        let top = w.synth_thread("randomizer", &[1], w.now() + 1000).unwrap();
+        let evals: Vec<&str> = top.lines().map(str::trim).filter(|l| l.starts_with("{eval") || l.starts_with("{params") || l.starts_with("{data")).collect();
+        assert_eq!(evals, ["{params 1 0 0}", "{eval 351 0 1 0}", "{eval 353 0 1 1}", "{eval 384 0 0 0 -1}", "{eval 370 0 0 0 -1}", "{eval 365 0 0 0}", "{eval 363 0 1 0 4}", "{data error}", "{data int 5}"], "{top}");
+        // A `delay 3` before the first `if` body's command: the body's
+        // atoms do not move (the delay is the last atoms counted), the
+        // thread waits at [3, 0].
+        let mut script = (*w.mission.script).clone();
+        let t = script.triggers.iter_mut().find(|t| t.name == "randomizer").unwrap();
+        if let Cmd::If { body, .. } = &mut t.actions[3] {
+            body.insert(0, Cmd::Delay(3.0));
+        }
+        w.mission.script = Arc::new(script);
+        let nested = w.synth_thread("randomizer", &[3, 0], w.now() + 1000).unwrap();
+        let evals: Vec<&str> = nested.lines().map(str::trim).filter(|l| l.starts_with("{eval") || l.starts_with("{params") || l.starts_with("{data")).collect();
+        // The `if` (370) now takes 16 atoms: the next at 386; its body
+        // block 374, the term 375..378, the delay 379, the command 381.
+        assert_eq!(evals, ["{params 2 0 0}", "{eval 351 0 1 0}", "{eval 353 0 1 1}", "{eval 386 0 0 0 -1}", "{eval 374 3 1 1}", "{eval 381 3 0 0}", "{eval 379 3 1 0 2}", "{data error}", "{data error}", "{data error}", "{data int 3}"], "{nested}");
     }
 
     #[test]

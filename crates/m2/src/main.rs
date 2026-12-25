@@ -121,6 +121,10 @@ struct Opts {
     fx: Vec<String>,
     /// Shots: buy this building at the castle before the ticks run.
     build: Option<String>,
+    /// Shots: put one unit of this def beside the player's castle before
+    /// the ticks run (what exec.js's `m2SpawnCrowd "RAW" "player" 1` does
+    /// in the original, for a card to compare).
+    spawn: Option<String>,
     castle_level: Option<i64>,
     /// Shots: place a flag (attack, protect, fear, explore) before the ticks.
     flag: Option<String>,
@@ -206,6 +210,7 @@ fn parse() -> Result<Opts> {
         aa: None,
         fx: Vec::new(),
         build: None,
+        spawn: None,
         castle_level: None,
         flag: None,
         open: None,
@@ -246,6 +251,7 @@ fn parse() -> Result<Opts> {
             "--select" => o.select = Some(args.next().context("--select DEF")?),
             "--distance" => o.distance = Some(args.next().context("--distance M")?.parse()?),
             "--build" => o.build = Some(args.next().context("--build RAW")?),
+            "--spawn" => o.spawn = Some(args.next().context("--spawn RAW")?),
             "--castle-level" => o.castle_level = Some(args.next().context("--castle-level N")?.parse()?),
             "--flag" => o.flag = Some(args.next().context("--flag KIND")?),
             "--open" => o.open = Some(args.next().context("--open GROUP")?),
@@ -673,6 +679,12 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                 built = game.world.build(c, raw, q, f);
             }
         }
+        if let (Some(raw), Some(c)) = (&o.spawn, castle) {
+            let cpos = game.world.ents[&c].pos;
+            let k = game.world.player;
+            let id = game.world.spawn_unit_at(raw, m2_sim::loco::V2::new(cpos.x + 10.0, cpos.y + 10.0), k, None);
+            println!("spawn {raw}: {id:?}");
+        }
         if let Some(kind) = &o.flag {
             let k = ["attack", "protect", "fear", "explore"].iter().position(|n| n.eq_ignore_ascii_case(kind)).context("--flag attack|protect|fear|explore")?;
             let kind = m2_game::targets::flags::FlagKind::from_code(k as i32).unwrap();
@@ -749,9 +761,15 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                 }
             }
         }
-        if let Some(def) = &o.select {
-            // The one nearest the camera (the castle at the start).
-            let t = game.cam.cam.target;
+        if let Some(sel) = &o.select {
+            // The one nearest the camera (the castle at the start), or to
+            // the point of `DEF@X,Y` (exec.js `selbld DEF X Y` in the
+            // original picks the same one).
+            let (def, at) = match sel.split_once('@').and_then(|(d, p)| Some((d, p.split_once(',')?))) {
+                Some((d, (x, y))) => (d, Some((x.trim().parse::<f32>()?, y.trim().parse::<f32>()?))),
+                None => (sel.as_str(), None),
+            };
+            let t = at.map_or(game.cam.cam.target, |(x, y)| glam::Vec3::new(x, y, 0.0));
             let id = game
                 .world
                 .ents

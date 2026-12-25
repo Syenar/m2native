@@ -384,7 +384,9 @@ numbers reproduce every frame of the game saves' threads: mission_start,
 4houses and 5houses (save0-2), 2houses at its box (212, 214, 218),
 3houses (187, 189, 198) and ogre_near_castle (101, 103, 135, 133, 130,
 124) [S: sav2 game_ctrl, game_v2]; the randomizer's (root 351, commands
-354 / 363 / 365 / 370 / 380) stay predictions [I]: no game save holds a
+354 / 363 / 365 / 370 / 384; an `if` is 5 atoms + term + body, a `while`
+2 + term + body, script.dll eAtomIf / eAtomWhile [O]) stay predictions
+[I]: no game save holds a
 randomizer thread, not even save0 at the first message box: its
 `Randomization` term is the randomizer mode (the mission menu's
 `but_random` box, RandomizationManager +0x3c [O]), off in those games and
@@ -393,8 +395,17 @@ m2native.profile now also holds the boxes, `{randomizer {rnd_camp N}
 {rnd_single N} {rnd_mplayer N}}` as the game's profile does (0x4ae060),
 and m2's state saves the mode with the zones RandomizeALL moved
 (STATE_VERSION 29), so the term keeps its value after a load; the round trip test reads them back [R: m2's own writer].
-A command or term with no known count (or a thread inside a nested block)
-is still left out and named in the notes.
+A thread inside an `if` / `while` body keeps the body block's frame (`if +
+4` / `while + 1`, `id base 1 1`, the base the commands finished outside),
+then the body's commands after the current one and the current one, all
+with that base; the `if` / `while` frames themselves are gone (eStack
+0x10016210 pops a frame before its atom's Execute and pushes the atom it
+returns with flag 2); `params` is 1 + the nesting depth; a pending `if`
+frame carries -1 (its branch index, 0x1000cf80) [O script.dll; I: no game
+save has a nested thread]. m2 writes and reads them (orignodes.rs
+`body_ids` / `find_path`, `Mission::thread_paths` / `resume_path`). A
+command or term with no known count (or a thread inside an
+`entity.for_each`) is still left out and named in the notes.
 
 Outer `delay_days` counters: DaysScriptCounter (0x707570) Load (0x707420)
 calls Start and then sets the count, and the day event (0x6ad085, handler

@@ -23,7 +23,17 @@ other windows.
      0x40010006 and catches it itself, and Frida's native-call wrapper takes
      the exception for a crash, so any game function called from a script
      would be abandoned halfway.
+     Another game of the launcher: its index in
+     `<tmp>/m2oracle-<pid>-game.txt` before loading (0 = Majesty 2; the
+     expansions' indices are not checked).
    * `statewatch.js`: logs the menu/game state machine's active state.
+   * `record_randomizer.js` (before `startmission.js`): forces the
+     randomizer mode as the mission starts (the handler 0x41ca30's byte at
+     this+0x38; the profile's boxes stay as they are) and records
+     RandomizeALL 0x41c960: each pass with the synced generator's counter,
+     entity moves 0x41b1c0, the place picks 0x411cc0, the zone pass's castle
+     0x63ea50, no-build tests 0x41d170 and zone moves 0x41b6d0 (centre
+     before and after, trees deleted) in `m2oracle-<pid>-randomizer.jsonl`.
    * `startmission.js`: starts a single mission the way the menus do
      (evSingleGame, then the mission list's 0x6ddd18 with an eLocation
      "map:mission", then the start button's 0x6ddd14). Another mission:
