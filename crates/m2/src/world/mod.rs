@@ -696,6 +696,9 @@ pub struct World {
     /// Map entities of class `tree`: id and trunk position (map data, not
     /// saved).
     pub trees: Vec<(i64, V2)>,
+    /// A map tree's def and its model's trunk cylinder (map data, not
+    /// saved), for the physics start of its fall.
+    pub tree_kind: BTreeMap<i64, (String, [f32; 2])>,
     /// Trees a building's WoodCutter spawn effect felled (0x42f8f0, see
     /// m2_game::buildings::spawn::effects), by map id (saved).
     pub felled: BTreeMap<i64, Fall>,
@@ -905,6 +908,7 @@ impl World {
         let mut max_id = 0i64;
         let mut permits = Vec::new();
         let mut trees = Vec::new();
+        let mut tree_kind = BTreeMap::new();
         let mut tp_markers = Vec::new();
         for e in &all.entities {
             max_id = max_id.max(e.id.unwrap_or(0));
@@ -936,6 +940,9 @@ impl World {
             }
             if d.classes.iter().any(|c| c.eq_ignore_ascii_case("tree")) {
                 trees.push((id, V2::new(x, y)));
+                if let Some(c) = d.fall_cylinder {
+                    tree_kind.insert(id, (d.name.to_ascii_lowercase(), c));
+                }
             }
             let gameplay = d.is_building() && (d.spawner.is_some() || x0.nationality.is_some() || d.generator.is_some()) || d.loot_pickup;
             // A tagged map object stays too: scripts name it (34_skeleton_king's
@@ -1152,6 +1159,7 @@ impl World {
             heroes: heroes::Heroes::new(&vfs_spells),
             permits,
             trees,
+            tree_kind,
             felled: Default::default(),
             markers: tp_markers,
         };
@@ -1248,7 +1256,24 @@ impl World {
                 Some(f) => f.at_ms,
                 None => now,
             };
-            let r = [self.rng.next_raw(), self.rng.next_raw(), self.rng.next_raw(), self.rng.next_raw()];
+            let r3 = [self.rng.next_raw(), self.rng.next_raw(), self.rng.next_raw()];
+            // xPhysics::SimulationTry(tree, 1, "FallDown") between draws 3
+            // and 4 (0x65d98a .. 0x65da74): the tree's trunk cylinder gets
+            // its 16 random points once; the points stay with the model's
+            // traceable object, so a later fall of a tree of the same kind
+            // draws none [R tf-13292: every draw inside SimulationTry is
+            // CalculateRandomPoints' (traceable.dll 0x1000b768, 3 a try,
+            // 17..22 tries), and later falls draw none]. Shared per def
+            // here, and known from the saved falls (a real fall's spin is
+            // never 0) [I: per model resource].
+            if let Some((kind, [cr, ch])) = self.tree_kind.get(&t).cloned() {
+                let done = self.felled.iter().any(|(o, f)| f.spin != [0.0, 0.0] && self.tree_kind.get(o).is_some_and(|k| k.0 == kind));
+                if !done {
+                    let rng = &mut self.rng;
+                    m2_game::buildings::spawn::effects::cylinder_random_points(cr, ch, || rng.next_raw());
+                }
+            }
+            let r = [r3[0], r3[1], r3[2], self.rng.next_raw()];
             self.felled.insert(t, Fall { at_ms, spin: fall_spin(r) });
         }
     }

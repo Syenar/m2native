@@ -349,7 +349,7 @@ fn step<C: Clone, W: PlaceWorld + ?Sized>(r: &mut PlaceRequest<C>, cells: &[(i32
 /// 0x684ca0: probe fits, no building OBB and no sewer within Remoutness.
 fn fits<C, W: PlaceWorld + ?Sized>(r: &PlaceRequest<C>, pos: [f32; 3], world: &mut W) -> bool {
     let Some(p) = r.probe else { return false };
-    if !world.probe_fits(p, pos, r.kingdom) {
+    if !world.probe_fits(p, pos, r.kingdom) || !world.probe_allowed(&r.raw, pos, fixed_turn_angle(r.rand_turn)) {
         return false;
     }
     let xy = [pos[0], pos[1]];

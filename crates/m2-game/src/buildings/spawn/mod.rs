@@ -86,6 +86,15 @@ pub trait PlaceWorld {
     fn probe_hide(&mut self, probe: ProbeId);
     /// SetPlacement(probe, pos) then 0x5420a0(probe, kingdom, 1): may the building stand here.
     fn probe_fits(&mut self, probe: ProbeId, pos: [f32; 3], kingdom: KingdomId) -> bool;
+    /// The AllowedZone condition of 0x5420a0 (0x4c9ea0): the probe's build
+    /// area (BuildAreaStorage 0x541ed0: an OBB at the probe's position,
+    /// along its direction, with the def's build_area half sizes) must not
+    /// meet any zone of the prohibited-buildings registry (0xacad80, the
+    /// map's `prohibited_buildings_zones` polygons). `turn` is the probe's
+    /// turn from +x (radians). A world without those zones allows all.
+    fn probe_allowed(&mut self, _raw: &str, _pos: [f32; 3], _turn: f32) -> bool {
+        true
+    }
     /// 0x542ad0: delete the probe.
     fn probe_destroy(&mut self, probe: ProbeId);
     /// 0x5387c0: observed buildings (any kingdom) whose footprint OBB (0x5390b0) meets the disc.

@@ -2488,9 +2488,9 @@ fn install_randomize_all_replays_05_exp_03() {
         ([170.98, 77.33], [137.717, 55.555], 576),
         ([18.75, -138.95], [48.416, -137.528], 562),
         ([49.8, -168.54], [76.453, -125.625], 422),
-        // 352 in the game: the two felled trees' physics start drew 117
-        // more (between 0x65d98a and 0x65da74), not made by the port.
-        ([156.84, 160.44], [146.354, 75.768], 235),
+        // 117 of them the two felled trees' physics start (their trunk
+        // cylinders' random points, between 0x65d98a and 0x65da74).
+        ([156.84, 160.44], [146.354, 75.768], 352),
         ([38.33, 147.35], [97.383, 157.969], 236),
         ([-110.92, 172.67], [-148.633, 152.414], 282),
     ];
@@ -2543,4 +2543,60 @@ fn repair_adds_22_5_health_a_second() {
         }
     }
     assert!(checked >= 10, "one peasant repaired for {checked} s");
+}
+
+#[test]
+/// Each of the 16 lair moves of rnd-3120 (05_exp_03), started from the
+/// game's generator state at its place pick and with the lairs before it
+/// at the game's places, picks the game's place (the finder's tests:
+/// build area boxes, prohibited zones by centre, no walkability, chests
+/// not blocking) [R]. The first copy of cs-18252 too.
+fn install_randomize_moves_pick_game_places() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_exp_03/05_exp_03", 0.0, 1).unwrap();
+    let flagged: Vec<(Id, u8)> = w.rnd_flags.iter().map(|(i, f)| (*i, *f)).collect();
+    let supers: Vec<Id> = flagged.iter().filter(|(_, f)| f & super::randomize::FLAG_COPY != 0).map(|(i, _)| *i).collect();
+    // cs-18252's first copy: game pick out (157.271, 44.934).
+    let before: std::collections::BTreeSet<Id> = w.ents.keys().copied().collect();
+    w.rng.state = 3557707744;
+    w.rng.counter = 196294;
+    w.randomize_copies(supers[0]);
+    let first = w.ents.iter().filter(|(i, _)| !before.contains(i)).map(|(i, e)| (*i, e.pos)).min_by_key(|(i, _)| *i).unwrap().1;
+    assert!((first.x - 157.271).abs() < 0.01 && (first.y - 44.934).abs() < 0.01, "{first:?}");
+    let mut w = World::load(w.vfs.clone(), "map/campaign_exp_03/05_exp_03", 0.0, 1).unwrap();
+    w.rng.state = 65312081;
+    w.rng.counter = 196091;
+    w.randomize_copies(supers[0]);
+    let game: [(u32, [f32; 2], [f32; 2]); 16] = [
+        (200402, [128.06, -107.13], [104.164, -101.966]),
+        (202764, [101.48, -10.95], [136.849, 14.449]),
+        (204934, [162.71, -23.11], [127.722, -37.376]),
+        (207141, [108.12, 24.57], [115.959, 80.554]),
+        (209207, [52.5, 4.35], [25.753, -62.173]),
+        (211423, [41.11, -35.45], [105.786, -14.105]),
+        (213506, [-79.68, 87.92], [-115.811, 134.688]),
+        (215742, [-104.8, 121.88], [-60.891, 147.441]),
+        (217949, [-164.24, 131.83], [-171.045, 38.477]),
+        (220137, [-4.91, 32.83], [16.601, 19.922]),
+        (222661, [170.98, 77.33], [137.717, 55.555]),
+        (225171, [18.75, -138.95], [48.416, -137.528]),
+        (227667, [49.8, -168.54], [76.453, -125.625]),
+        (230023, [156.84, 160.44], [146.354, 75.768]),
+        (232309, [38.33, 147.35], [97.383, 157.969]),
+        (234479, [-110.92, 172.67], [-148.633, 152.414]),
+    ];
+    let mut ok = 0;
+    for (c0, from, to) in game {
+        let id = *w.ents.iter().find(|(_, e)| (e.pos.x - from[0]).abs() < 0.02 && (e.pos.y - from[1]).abs() < 0.02 && e.def.name.starts_with("logovo")).map(|(i, _)| i).unwrap();
+        w.rng.state = 3334511848;
+        w.rng.counter = 200402;
+        while w.rng.counter < c0 { w.rng.next_raw(); }
+        w.randomize_move(id);
+        let p = w.ents[&id].pos;
+        let good = (p.x - to[0]).abs() < 0.01 && (p.y - to[1]).abs() < 0.01;
+        ok += good as u32;
+        eprintln!("MV {} {:?} -> port ({:.3},{:.3}) game {:?} {}", w.ents[&id].def.name, from, p.x, p.y, to, if good { "OK" } else { "DIFF" });
+        w.ents.get_mut(&id).unwrap().pos = V2::new(to[0], to[1]);
+    }
+    assert_eq!(ok, 16);
 }

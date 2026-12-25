@@ -31,22 +31,16 @@ impl SpawnAdapter<'_> {
     }
 }
 
-impl PlaceWorld for SpawnAdapter<'_> {
-    fn clipper(&self) -> [f32; 4] {
-        self.w.clip_world
-    }
-    fn probe_create(&mut self, raw: &str) -> Option<ProbeId> {
-        let _ = Probe;
-        let vfs = self.w.vfs.clone();
-        let d = self.w.defs.get(&vfs, raw)?;
-        // The probe id carries the footprint radius (cm) for probe_fits.
-        Some((d.radius.max(2.0) * 100.0) as u32)
-    }
-    fn probe_turn(&mut self, _probe: ProbeId, _ang: f32) {}
-    fn probe_hide(&mut self, _probe: ProbeId) {}
-    /// Free from other buildings, on dry walkable land inside the map.
-    fn probe_fits(&mut self, probe: ProbeId, pos: [f32; 3], _kingdom: KingdomId) -> bool {
-        let r = probe as f32 / 100.0;
+/// Probe id bit: the def has a `build_area` zone (see `probe_allowed`).
+pub(super) const HAS_BUILD_AREA: ProbeId = 1 << 31;
+
+impl SpawnAdapter<'_> {
+    /// The port's own placement test (a player's or a script's building):
+    /// on dry walkable land (or a place marker that permits a body) at the
+    /// centre and eight points of the footprint circle, free from other
+    /// buildings by radius + 2 m [I].
+    pub(super) fn footprint_fits(&self, probe: ProbeId, pos: [f32; 3]) -> bool {
+        let r = (probe & !HAS_BUILD_AREA) as f32 / 100.0;
         let p = V2::new(pos[0], pos[1]);
         // Land under a map object that permits a building body
         // (place_tradepost: `body {permit body}`) takes the building [I]:
@@ -65,10 +59,83 @@ impl PlaceWorld for SpawnAdapter<'_> {
         }
         self.w.ents.values().filter(|e| e.kind == Kind::Building && e.alive).all(|e| nav::dist(e.pos, p) > r + e.def.radius.max(2.0) + 2.0)
     }
+}
+
+impl PlaceWorld for SpawnAdapter<'_> {
+    fn clipper(&self) -> [f32; 4] {
+        self.w.clip_world
+    }
+    fn probe_create(&mut self, raw: &str) -> Option<ProbeId> {
+        let _ = Probe;
+        let vfs = self.w.vfs.clone();
+        let d = self.w.defs.get(&vfs, raw)?;
+        // The probe id carries the footprint radius (cm) for probe_fits,
+        // and whether the def has a build area.
+        Some((d.radius.max(2.0) * 100.0) as u32 | if d.build_area.is_some() { HAS_BUILD_AREA } else { 0 })
+    }
+    fn probe_turn(&mut self, _probe: ProbeId, _ang: f32) {}
+    fn probe_hide(&mut self, _probe: ProbeId) {}
+    /// A def without a build area keeps the port's footprint test; one
+    /// with a build area is tested in `probe_allowed` alone.
+    fn probe_fits(&mut self, probe: ProbeId, pos: [f32; 3], _kingdom: KingdomId) -> bool {
+        probe & HAS_BUILD_AREA != 0 || self.footprint_fits(probe, pos)
+    }
+    /// The BuildingCondition list of 0x5420a0 for a probe with a build area
+    /// (BuildAreaStorage, filled by 0x545010 from the def's `build_area`
+    /// zone; 0x541ed0 puts it at the probe's position along its direction)
+    /// [O]:
+    /// - FreeFromOtherBuilding 0x4ca090: the box shrunk by
+    ///   m2BuildingsDistance (0.8 shipped) meets no other building's build
+    ///   area box (0x4c9330 -> 0x541ed0: at the building's position, along
+    ///   its direction; the zone's own centre offset is not used);
+    /// - AllowedZone 0x4c9ea0: geometry.dll `Intersecting` (0x4c9920) of
+    ///   the box and each zone's area of the prohibited-buildings registry
+    ///   0xacad80 (`no_build_polys`) must be false [O]. The port tests the
+    ///   box's centre inside the polygon: the whole box rejects places the
+    ///   game took, and the centre (or a box of up to 0.6 of the extents)
+    ///   gives all 16 moves of rnd-3120 [R]; what the polygon test does
+    ///   with the box is not traced (geometry.dll) [I].
+    /// FreeFromBigObjects (0x4ca240) always passes [O]. Not modelled [I]:
+    /// FreeFromUnits 0x4c9b70 (enemy units in the box), FreeFromSewers
+    /// 0x4c9d30 (sewers' boxes, mostly buildings already), FogOfWar,
+    /// EnoughtMoney and CheckSpecialZone 0x4ca2d0. There is no walkability
+    /// test, and buildings without a build area (chests) do not block
+    /// [R rnd-3120: the game put lairs where the port's eight-point
+    /// walkability test failed, and next to chests].
+    fn probe_allowed(&mut self, raw: &str, pos: [f32; 3], turn: f32) -> bool {
+        let vfs = self.w.vfs.clone();
+        let Some(d) = self.w.defs.get(&vfs, raw) else { return true };
+        let Some([_, _, ex, ey]) = d.build_area else { return true };
+        let a = m2_game::buildings::spawn::finder::rotate_dir([1.0, 0.0, 0.0], turn);
+        let (c, ax) = (V2::new(pos[0], pos[1]), V2::new(a[0], a[1]));
+        if self.w.no_build_polys.iter().any(|p| super::randomize::circle_hits_poly(c, 0.0, p)) {
+            return false;
+        }
+        let k = m2_game::buildings::consts::BUILDINGS_DISTANCE.value();
+        let half = [ex * k, ey * k];
+        !self.w.ents.values().filter(|e| e.alive && e.kind == Kind::Building).any(|e| {
+            let Some([_, _, bex, bey]) = e.def.build_area else { return false };
+            super::randomize::obb_hits_obb(c, ax, half, e.pos, e.fwd, [bex, bey])
+        })
+    }
     fn probe_destroy(&mut self, _probe: ProbeId) {}
+    /// 0x5387c0 [O]: buildings whose build area box (0x5390b0: the
+    /// `build_area` zone along the building's direction) meets the disc.
+    /// A building without one (a chest: 0x5390b0 finds no zone) does not
+    /// count [R rnd-3120: two lairs put within 5 of a chest].
     fn buildings_touching(&self, xy: [f32; 2], r: f32) -> u32 {
         let p = V2::new(xy[0], xy[1]);
-        self.w.ents.values().filter(|e| e.kind == Kind::Building && nav::dist(e.pos, p) < r + e.def.radius).count() as u32
+        self.w
+            .ents
+            .values()
+            .filter(|e| e.kind == Kind::Building)
+            .filter(|e| {
+                let Some([bx, by, ex, ey]) = e.def.build_area else { return false };
+                let s = V2::new(-e.fwd.y, e.fwd.x);
+                let c = V2::new(e.pos.x + e.fwd.x * bx + s.x * by, e.pos.y + e.fwd.y * bx + s.y * by);
+                super::randomize::obb_hits_disc(c, e.fwd, [ex, ey], p, r)
+            })
+            .count() as u32
     }
     /// Sewers count within a radius (0x53cdd0) [O]: the entries of the
     /// Sewers scene list (every entity with a `Sewers` extender, graveyards
