@@ -1069,8 +1069,52 @@ impl Hud {
         if let Some(e) = self.sel.and_then(|id| w.ents.get(&id)) {
             // Without the string's own font markup: the real panel draws it
             // in the label's white `minion_paragraph_c`.
-            let name = strip_tags(&crate::panels::entity_name(gui, &e.def.name));
+            // 0x5d3f30 / 0x5d7c30: the name is the Name extender's
+            // (0x5d35c0: index 0x46ea80, +0x98), else the localized raw
+            // name; a hero's gets " - " (0x88afb4) and its localized raw
+            // name appended ("<name> - Ranger") [O, REA].
+            let raw_name = strip_tags(&crate::panels::entity_name(gui, &e.def.name));
+            let name = if e.is_unit() && e.has_class("hero") {
+                format!("{} - {raw_name}", strip_tags(&crate::bpanels::hero_name(gui, w, e.id, &e.def.name)))
+            } else {
+                raw_name
+            };
             self.win.set_var("select_obj_name", Value::Str(name));
+            // A unit's task line (0x63e220): `#ai_Death_name` when dead,
+            // else its current task's display name (the task's slot 6,
+            // `#ai_<Type>Task`), empty without a task [O].
+            // The table keys are `#ai_<Type>Task_<raw>_name` for some
+            // units ("is out for trouble" for a mage) and
+            // `#ai_<Type>Task_name` [O: locdata.md] [I: the per-raw key
+            // first].
+            if e.is_unit() {
+                let text = if !e.alive {
+                    strip_tags(gui.loc.resolve("#ai_Death_name"))
+                } else {
+                    e.unit
+                        .as_ref()
+                        .and_then(|u| u.task.as_ref())
+                        .and_then(|t| m2_game::tasks::framework::TaskKind::from_name(&format!("{:?}", t.kind)))
+                        .map(|k| {
+                            let key = k.loc_key();
+                            [format!("{key}_{}_name", e.def.name), format!("{key}_name"), key].into_iter().find_map(|c| gui.loc.get(&c).map(strip_tags)).unwrap_or_default()
+                        })
+                        .unwrap_or_default()
+                };
+                self.win.set_var("select_obj_task_text", Value::Str(text));
+            }
+            // 0x5d78b0 → 0x5d7350: a unit's inventory in the panel's three
+            // lists, each container shown only with rows; nothing for a
+            // monster or a citizen (tags 0xacb73c / 0xacb738) [O].
+            let lists = if e.is_unit() && !e.has_class("monster") && !e.has_class("citizen") { crate::panels::Panels::inventory_lists(gui, w, e.id) } else { Default::default() };
+            for ((list, cont), rows) in [("LIST_items", "inventory_items_container"), ("LIST_bottles", "inventory_bottle_container"), ("LIST_artefacts", "inventory_artefact_container")].into_iter().zip(lists) {
+                set_visible(&mut self.win, cont, !rows.is_empty());
+                self.win.fill_list(gui, vfs, list, &rows, None, None);
+            }
+            // ui_modes' `b_cash` (0x40c4e0 byte +3) also gates the gold box.
+            if !self.bp.mode(vfs, &e.def.name).cash {
+                self.win.set_var("select_obj_gold_panel_visible", Value::Bool(false));
+            }
         }
         self.bp.update(&mut self.win, gui, vfs, w, self.sel);
         self.fill_hint_panel(gui, vfs, w);
@@ -1303,7 +1347,18 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
     set_visible(win, "marker_leader_status", leader);
     set_visible(win, "marker_lord_status", lord);
     v(win, "PANEL_RIP", Value::Bool(!e.alive));
-    v(win, "BUT_hero_info_vis", Value::Bool(true));
+    // The selection item's relation to the player (0x42a650: 3 own, 1 at
+    // war) gates the info button and the gold box.
+    let own = e.kingdom.is_some() && e.kingdom == w.player;
+    let enemy = ai::at_war(w, w.player, e.kingdom);
+    let hero = e.is_unit() && e.has_class("hero");
+    // BUT_hero_info_vis [O, REA procedure_assembly 0x5d7c30 / 0x5d3f30]:
+    // a building's when the item is own (`*item == 3`) and the building
+    // carries the `building` class (0x572160, tag 0xacb730); a unit's when
+    // it is a hero or a taxer (0x572060 / 0x572080, tags 0xacb734 /
+    // 0xacb754) of the player's own kingdom (0x557550 relation 3).
+    let info = if e.is_unit() { (hero || e.has_class("taxer")) && own } else { own && e.has_class("building") };
+    v(win, "BUT_hero_info_vis", Value::Bool(info));
     // Buildings show their income in green (0x5d7c30).
     // The castle keeps the kingdom's treasury: its panel shows that sum
     // (the real game's castle reads the treasury, 6900 when the top bar
@@ -1322,7 +1377,11 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
         gold.push_str(&format!("<green>+{}</green>", income as i64));
     }
     v(win, "select_obj_gold_text", Value::Str(gold));
-    v(win, "select_obj_gold_panel_visible", Value::Bool(true));
+    // The gold box [O, 0x5d7c30 / 0x5d3f30]: a building's when it has a
+    // cash machine (Building +0x7c) and is not at war with the player
+    // (0x557550 relation 1); a unit's when it has a purse (0x415170). Both
+    // also need ui_modes' `b_cash` (Hud::update applies it).
+    v(win, "select_obj_gold_panel_visible", Value::Bool(e.is_unit() || !enemy));
     let task = if !e.alive {
         "Dead".to_owned()
     } else if let Some(u) = &e.unit {
@@ -1343,14 +1402,54 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
             String::new()
         }
     };
-    v(win, "select_obj_task_text", Value::Str(task));
+    // A building's task line is the empty string 0xa1274c and its task
+    // marker panel is hidden (0x5d7c30: `panel_marker_task_vis` false) [O];
+    // the production line below shows the training instead.
+    v(win, "select_obj_task_text", Value::Str(if e.is_unit() { task } else { String::new() }));
     // The production line (bar and queue slots) only while something is
     // trained: the real castle's panel shows none of it when idle.
     set_visible(win, "panel_production", e.alive && !e.hire.is_empty());
-    // The castle's panel has no level bar and no task marker.
-    let castle = e.has_class("castle");
-    set_visible(win, "panel_obj_lvl", !castle);
-    set_visible(win, "panel_task_fr2", !castle);
+    // The level bar and caption: never on a building (0x5d7c30 sets
+    // `select_obj_lvl_panel_visible` / `select_obj_lvl_visible` false), on
+    // a unit only for a hero (0x5d3f30: both from 0x572060) [O]. The task
+    // marker panel: a hero, a monster or a citizen (0x572060, 0x5725a0,
+    // tag 0xacb738) [O].
+    let lvl_vis = hero;
+    v(win, "select_obj_lvl_panel_visible", Value::Bool(lvl_vis));
+    v(win, "select_obj_lvl_pbar_visible", Value::Bool(lvl_vis));
+    v(win, "select_obj_lvl_visible", Value::Bool(lvl_vis));
+    set_visible(win, "panel_obj_lvl", lvl_vis);
+    let task_vis = e.is_unit() && (hero || e.has_class("monster") || e.has_class("citizen"));
+    v(win, "panel_marker_task_vis", Value::Bool(task_vis));
+    set_visible(win, "panel_task_fr2", task_vis);
+    // The marker's image (0x5d3f30): the current task's icon (its vfunc
+    // +0x1c), then `img_state_homeless` over it for a hero whose purse has
+    // no home (+0x58 == 0) [O]. The tasks that name an icon return
+    // `IMG_<Type>Task` (0x50af60, 0x50d100, 0x50e8e0, 0x50f560, 0x510450,
+    // 0x529a70, 0x5131d0, 0x509a50, 0x516950, 0x519890, 0x51bff0, 0x51ddc0
+    // and the Theft and UndergoTreatment ones) [O]; the others none [I].
+    // SearchAdventure with a sub-task (+0x5b4) passes on the sub-task's
+    // icon; the port keeps its own [I].
+    const TASK_ICONS: [&str; 14] = [
+        "AttackEntityInZoneTask", "AttackEntityTask", "BuffEntityTask", "CastingTask", "CollectDutyTask", "CollectLootTask", "GoSafetyBuildingTask",
+        "HealEntityTask", "PayDutyTask", "PurchaseTask", "RepairBuildingTask", "SearchAdventureTask", "TheftTask", "UndergoTreatmentTask",
+    ];
+    if e.is_unit() {
+        let task_icon = e
+            .unit
+            .as_ref()
+            .and_then(|u| u.task.as_ref())
+            .and_then(|t| m2_game::tasks::framework::TaskKind::from_name(&format!("{:?}", t.kind)))
+            .map(|k| k.type_name())
+            .filter(|n| TASK_ICONS.contains(n))
+            .map(|n| format!("IMG_{n}"));
+        let marker = if hero && e.home.is_none() {
+            "img_state_homeless".to_owned()
+        } else {
+            task_icon.unwrap_or_default()
+        };
+        v(win, "panel_marker_task", Value::Str(marker));
+    }
     // 0x5d3f30: a unit's level is its Level extender's (index 0x46e960,
     // +0x1c), the same one the entity card reads (0x46ebc0 in 0x5da300),
     // written `#uiLevel ` + the number (0x63e170) [O exe decompile-all].
@@ -1620,6 +1719,68 @@ mod tests {
         let c = win.root.find("PANEL_banner").unwrap();
         assert_eq!(c.props.str("color"), format!("0x{color:x}"));
         assert_eq!(gui.skin.color(&c.props.str("color")), Some(color));
+    }
+
+    /// 0x5d7c30 / 0x5d3f30 [O]: no level bar or task marker on a building,
+    /// its info button only when own; a hero shows both and its info
+    /// button, a monster's lair (at war) neither gold box nor info button.
+    #[test]
+    fn install_selection_rows_by_kind() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 720);
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let c = w.ents[&w.player_castle().unwrap()].pos;
+        let guild = w.spawn_building_at("guild_warrior", m2_sim::loco::V2::new(c.x - 20.0, c.y), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        let hero = w.spawn_unit_at("hero_warrior", m2_sim::loco::V2::new(c.x + 12.0, c.y), Some(k), None).unwrap();
+        let lair = w.ents.values().find(|e| e.alive && e.def.name.starts_with("logovo")).unwrap().id;
+        let vis = |win: &Window, n: &str| win.root.find(n).unwrap().props.bool("visible");
+        let txt = |win: &Window, n: &str, p: &str| win.root.find(n).unwrap().props.str(p);
+        fill_selection(&mut win, &w, Some(guild));
+        assert!(!vis(&win, "panel_obj_lvl") && !vis(&win, "panel_task_fr2"));
+        assert!(vis(&win, "BUT_hero_info") && vis(&win, "panel_obj_gold"));
+        assert_eq!(txt(&win, "obj_task_text", "caption"), "");
+        fill_selection(&mut win, &w, Some(hero));
+        assert!(vis(&win, "panel_obj_lvl") && vis(&win, "panel_task_fr2") && vis(&win, "BUT_hero_info"));
+        fill_selection(&mut win, &w, Some(lair));
+        assert!(!vis(&win, "BUT_hero_info") && !vis(&win, "panel_obj_gold") && !vis(&win, "panel_obj_lvl"));
+    }
+
+    /// The hero's panel through Hud::fill_panels: "<name> - <class>", the
+    /// task line localized from `#ai_<Type>Task`, its worn items in
+    /// `LIST_items` [O: 0x5d3f30, 0x63e220, 0x5d7350].
+    #[test]
+    fn install_hero_panel_name_task_items() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let c = w.ents[&w.player_castle().unwrap()].pos;
+        let hero = w.spawn_unit_at("hero_hunter", m2_sim::loco::V2::new(c.x + 12.0, c.y), Some(k), None).unwrap();
+        for _ in 0..40 {
+            w.quant(crate::world::TICK_MS);
+        }
+        let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+        hud.sel = Some(hero);
+        hud.update(&w, Some(hero));
+        hud.fill_panels(&mut gui, &vfs, &w);
+        let class = strip_tags(&crate::panels::entity_name(&gui, "hero_hunter"));
+        let name = hud.win.root.find("sel_obj_name").unwrap().props.str("caption");
+        assert!(name.ends_with(&format!(" - {class}")), "{name:?}");
+        let task = hud.win.root.find("obj_task_text").unwrap().props.str("caption");
+        assert!(!task.is_empty() && !task.starts_with('#'), "{task:?} {:?}", w.ents[&hero].unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| t.kind));
+        let rows = crate::panels::Panels::backpack_rows(&gui, &w, hero);
+        let icons: Vec<String> = rows.iter().filter_map(|r| r.vars.iter().find(|v| v.0 == "obj_icon").map(|v| format!("{:?}", v.1))).collect();
+        assert!(icons[0].contains("img_bow0") && icons[1].contains("img_leather0"), "the unit_decour gui_name icons: {icons:?}");
+        let items = hud.win.root.find("LIST_items").unwrap();
+        assert!(items.children.iter().any(|c| c.name.starts_with("item")), "no worn items: {:?}", w.ents[&hero].fighter.items);
+        assert!(hud.win.root.find("inventory_items_container").unwrap().props.bool("visible"));
     }
 
     /// The result screen plays the win or lose movie full screen under the
