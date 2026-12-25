@@ -55,13 +55,21 @@ const readers = [];
 const by = {};
 function scan(mod, target) {
   for (const r of mod.enumerateRanges('r-x')) {
-    for (const hit of Memory.scanSync(r.base, r.size, le(target))) {
+    let hits = [];
+    try { hits = Memory.scanSync(r.base, r.size, le(target)); } catch (e) { continue; }
+    for (const hit of hits) {
+      if (hit.address.sub(2).compare(r.base) < 0) continue;
       const at = readerAt(hit.address, target);
       if (at) { readers.push(at); by[mod.name] = (by[mod.name] || 0) + 1; }
     }
   }
 }
-for (const mod of Process.enumerateModules()) {
+// Only the game's own modules (its folder): round 14's second run (pid
+// 7140) exited during the scan itself, before the candidates were
+// written, with every loaded module scanned (system DLLs and Frida's agent
+// included). Untested since.
+const gameDir = Process.getModuleByName('Majesty2.exe').path.replace(/[^\\/]+$/, '').toLowerCase();
+for (const mod of Process.enumerateModules().filter((m) => m.path.toLowerCase().startsWith(gameDir))) {
   if (mod.name === 'gembase.dll') { scan(mod, RP); continue; }
   let imps = [];
   try { imps = mod.enumerateImports().filter((i) => i.type === 'variable' && /randomizer/i.test(i.name) && i.slot); } catch (e) { continue; }
