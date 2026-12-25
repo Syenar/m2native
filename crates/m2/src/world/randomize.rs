@@ -10,10 +10,21 @@
 //! 2. 0x41bfd0: every `randomizable` entity moves to a place
 //!    [`MOVE_NEAR`]..[`MOVE_FAR`] from where it stood (0x41b1c0:
 //!    `SetPlacement`, then the building's built handler 0x547850 again).
-//! 3. 0x41c110: the `N@name` helper zones move (the castle's raw placed
-//!    near them, up to 5 tries, not into the `.mi`'s
-//!    `{"randomization_manager" {prohibited_zone ...}}`). Not ported [I]:
-//!    see docs/gaps.md.
+//! 3. 0x41c110: every helper zone named `N@name` (in the `.mi` order) is
+//!    tried at up to 5 places: it stays where it is tried while it is not
+//!    within [`ZONE_SPACING`] of an `@` zone (its own first place counts,
+//!    so the first try always fails) and, a `@temple` zone, not within
+//!    [`TEMPLE_TO_CASTLE`] of the player's castle; a failed try puts it at
+//!    a new place for the raw `castle` of the player's kingdom
+//!    [`ZONES_NEAR`]..[`ZONES_FAR`] from the last. Where it passes, a circle
+//!    of [`NO_BUILD_PROBE`] there must not intersect a
+//!    `prohibited_buildings_zones` polygon, or the zone stays; otherwise it
+//!    moves (0x41b6d0), unless the `.mi` lists it as a
+//!    `{"randomization_manager" {prohibited_zone ...}}`. A move carries the
+//!    place markers and farm or goblin props within [`DRAG_RADIUS`] of the
+//!    old centre along and deletes the trees within the zone's radius + 3
+//!    of the new one. Without a castle of the player's kingdom (0x63ea50)
+//!    no zone moves.
 //!
 //! It draws from the synced randomizer (0x41c960 points `xRnd::randomizer`
 //! at `synced` around the three) and finally sets the mode flag (+0x3c) that
@@ -104,6 +115,8 @@ impl World {
                 self.randomize_move(id);
             }
         }
+        // 0x41c110.
+        self.randomize_zones();
     }
 
     /// 0x411cc0: a place for a building of `raw` of kingdom `k` between
@@ -188,5 +201,187 @@ mod tests {
         let c = rng.counter;
         assert_eq!(ring_place(&mut rng, (1.0, 2.0), 7.0, 7.0, clip), (1.0, 2.0));
         assert_eq!(rng.counter, c);
+    }
+}
+
+/// `m2ZonesRandomizerNearRadius` / `FarRadius` (0x411940 / 0x411980; 10 / 200).
+pub const ZONES_NEAR: f32 = 10.0;
+pub const ZONES_FAR: f32 = 200.0;
+/// `m2TempleZoneMinimalDistanceToCastle` (0x4119c0 reads 0xa0eb7c; 60).
+pub const TEMPLE_TO_CASTLE: f32 = 60.0;
+/// An `@` zone closer than this to the tried place fails it (f32 0x882b6c).
+pub const ZONE_SPACING: f32 = 50.0;
+/// Radius of the circle tested against the no-build polygons (f32 0x87ff78).
+pub const NO_BUILD_PROBE: f32 = 10.0;
+/// 0x41b6d0: props within this of the old centre move with the zone.
+pub const DRAG_RADIUS: f32 = 12.0;
+/// 0x41b6d0: trees within the zone radius plus this of the new centre go.
+pub const TREE_MARGIN: f32 = 3.0;
+/// Tries per zone (0x41c81d `cmp edi, 5`).
+pub const ZONE_TRIES: u32 = 5;
+/// The raws 0x41b6d0 carries along (its 21-entry table at 0xa0f1b0).
+pub const DRAGGED: [&str; 21] = [
+    "farmery_fence_02",
+    "farmery_barrel_01",
+    "farmery_barrel_02",
+    "farmery_cart_01",
+    "farmery_signpost",
+    "stamp_tp",
+    "place_tradepost",
+    "place_temple",
+    "farmery_fence_01",
+    "farmery_cart_02",
+    "goblin_fence_10",
+    "goblin_fence_09",
+    "goblin_fence_08",
+    "goblin_fence_07",
+    "goblin_fence_06",
+    "goblin_fence_05",
+    "goblin_fence_04",
+    "goblin_fence_03",
+    "goblin_fence_02",
+    "goblin_fence_01",
+    "goblin_barrel_brk",
+];
+
+/// One zone the randomizer moved: centres with z (a zone loaded from the
+/// `.mi` has z 0 [I]; a placed one the land altitude).
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+pub struct ZoneMove {
+    pub id: String,
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+}
+
+fn dist3(a: [f32; 3], b: [f32; 3]) -> f64 {
+    let d = |i: usize| a[i] as f64 - b[i] as f64;
+    (d(0) * d(0) + d(1) * d(1) + d(2) * d(2)).sqrt()
+}
+
+/// A circle overlaps a polygon: its centre inside, or an edge nearer than
+/// the radius [I: the `Intersecting` virtual intersector 0x41d170 not read].
+pub fn circle_hits_poly(c: V2, r: f32, poly: &[V2]) -> bool {
+    let n = poly.len();
+    let mut inside = false;
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        if (a.y > c.y) != (b.y > c.y) && c.x < (b.x - a.x) * (c.y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+        let (ex, ey) = (b.x - a.x, b.y - a.y);
+        let l2 = ex * ex + ey * ey;
+        let t = if l2 > 0.0 { (((c.x - a.x) * ex + (c.y - a.y) * ey) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        let (px, py) = (a.x + ex * t - c.x, a.y + ey * t - c.y);
+        if px * px + py * py < r * r {
+            return true;
+        }
+    }
+    inside
+}
+
+impl World {
+    /// A zone's centre with z: as the randomizer last moved it, else z 0.
+    fn zone_at(&self, id: &str) -> Option<[f32; 3]> {
+        if let Some(m) = self.rnd_zone_moves.iter().rev().find(|m| m.id == id) {
+            return Some(m.to);
+        }
+        self.zones.get(id).map(|z| [z.center.x, z.center.y, 0.0])
+    }
+
+    /// 0x41c110.
+    fn randomize_zones(&mut self) {
+        let Some(pk) = self.player else { return };
+        // 0x63ea50: the kingdom's castle [I: the first by id].
+        let Some(castle) = self.ents.values().find(|e| e.alive && e.kingdom == Some(pk) && e.has_class("castle")).map(|e| (e.id, [e.pos.x, e.pos.y, e.z])) else { return };
+        let order = self.zone_order.clone();
+        for id in &order {
+            let Some(at) = id.find('@') else { continue };
+            let temple = &id[at + 1..] == "temple";
+            let Some(mut pos) = self.zone_at(id) else { continue };
+            let mut tries = 0;
+            loop {
+                tries += 1;
+                let near = order.iter().filter(|o| o.contains('@')).filter_map(|o| self.zone_at(o)).any(|z| dist3(z, pos) < ZONE_SPACING as f64);
+                let pass = !near && (!temple || dist3(castle.1, pos) >= TEMPLE_TO_CASTLE as f64);
+                if pass {
+                    let c = V2::new(pos[0], pos[1]);
+                    if !self.no_build_polys.iter().any(|p| circle_hits_poly(c, NO_BUILD_PROBE, p)) {
+                        self.move_zone(id, pos);
+                    }
+                    break;
+                }
+                let p = self.randomizer_place(castle.0, "castle", Some(pk), V2::new(pos[0], pos[1]), ZONES_NEAR, ZONES_FAR);
+                pos = [p.x, p.y, self.ground(p)];
+                if tries >= ZONE_TRIES {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// 0x41b6d0: move zone `id` to `to`, its props along, trees there gone.
+    fn move_zone(&mut self, id: &str, to: [f32; 3]) {
+        if self.rnd_prohibited.iter().any(|p| p == id) {
+            return;
+        }
+        let Some(from) = self.zone_at(id) else { return };
+        let m = ZoneMove { id: id.to_owned(), from, to };
+        self.apply_zone_move(&m, true);
+        self.rnd_zone_moves.push(m);
+    }
+
+    /// A zone move on the world: the zone, the place markers' permits, and
+    /// (`fresh`, not on a load, where the saved entities and trees have it)
+    /// the carried entities and the deleted trees.
+    pub fn apply_zone_move(&mut self, m: &ZoneMove, fresh: bool) {
+        let d = [m.to[0] - m.from[0], m.to[1] - m.from[1], m.to[2] - m.from[2]];
+        let Some(z) = self.zones.get_mut(&m.id) else { return };
+        z.center = V2::new(m.to[0], m.to[1]);
+        let radius = z.radius;
+        let old = V2::new(m.from[0], m.from[1]);
+        for p in &mut self.permits {
+            if super::nav::dist(p.0, old) < DRAG_RADIUS {
+                p.0 = V2::new(p.0.x + d[0], p.0.y + d[1]);
+            }
+        }
+        if !fresh {
+            return;
+        }
+        let ids: Vec<Id> = self.ents.keys().copied().collect();
+        for i in ids {
+            let e = &self.ents[&i];
+            if !DRAGGED.iter().any(|r| e.def.name.eq_ignore_ascii_case(r)) || dist3([e.pos.x, e.pos.y, e.z], m.from) >= DRAG_RADIUS as f64 {
+                continue;
+            }
+            let e = self.ents.get_mut(&i).unwrap();
+            e.pos = V2::new(e.pos.x + d[0], e.pos.y + d[1]);
+            e.z += d[2];
+            e.door = e.door.map(|q| V2::new(q.x + d[0], q.y + d[1]));
+            e.approach = e.approach.map(|q| V2::new(q.x + d[0], q.y + d[1]));
+            e.spawned = true;
+            self.raise_obstacles(i);
+        }
+        // xEntity::Delete of the trees: gone at once (a fall already over).
+        let now = self.now();
+        let c = V2::new(m.to[0], m.to[1]);
+        for k in 0..self.trees.len() {
+            let (t, p) = self.trees[k];
+            if super::nav::dist(p, c) < radius + TREE_MARGIN {
+                self.felled.insert(t, super::Fall { at_ms: now - m2_game::buildings::spawn::effects::TREE_FADE_MS, spin: [0.0, 0.0] });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod zone_tests {
+    use super::*;
+
+    #[test]
+    fn randomizer_circle_poly() {
+        let sq = [V2::new(0.0, 0.0), V2::new(10.0, 0.0), V2::new(10.0, 10.0), V2::new(0.0, 10.0)];
+        assert!(circle_hits_poly(V2::new(5.0, 5.0), 1.0, &sq));
+        assert!(circle_hits_poly(V2::new(-0.5, 5.0), 1.0, &sq));
+        assert!(!circle_hits_poly(V2::new(-2.0, 5.0), 1.0, &sq));
     }
 }

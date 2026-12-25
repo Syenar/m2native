@@ -2368,3 +2368,40 @@ fn install_single_01_ogre_order_after_a_late_box() {
         assert!(ordered.is_some_and(|t| (from..=to).contains(&t)), "box at {close_at}: order at {ordered:?}");
     }
 }
+
+/// The zone randomizer (0x41c110) on 05_exp_03: only `@` zones outside the
+/// `prohibited_zone` list move (temples away from the castle), the listed
+/// ones stay, and the mode and the moves come back with a save (v29).
+#[test]
+fn randomize_zones_and_save() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_exp_03/05_exp_03";
+    let mut w = World::load(vfs.clone(), dir, 0.0, 1).unwrap();
+    let before = w.zones.clone();
+    assert!(w.rnd_prohibited.iter().any(|z| z == "2@temple") && !w.no_build_polys.is_empty(), "{:?}", w.rnd_prohibited);
+    w.randomization = true;
+    w.randomize_all();
+    for p in &w.rnd_prohibited {
+        assert_eq!(w.zones[p].center, before[p].center, "{p} is prohibited");
+    }
+    assert!(!w.rnd_zone_moves.is_empty());
+    for m in &w.rnd_zone_moves {
+        assert!(!w.rnd_prohibited.contains(&m.id) && m.id.contains('@'));
+        let c = w.zones[&m.id].center;
+        assert_eq!([c.x, c.y], [m.to[0], m.to[1]]);
+        if m.id.ends_with("@temple") {
+            let castle = w.ents.values().find(|e| e.kingdom == w.player && e.has_class("castle")).unwrap();
+            assert!(super::nav::dist(castle.pos, c) >= super::randomize::TEMPLE_TO_CASTLE - 10.0, "{}", m.id);
+        }
+    }
+    eprintln!("zone moves: {:?}", w.rnd_zone_moves.iter().map(|m| (&m.id, m.from, m.to)).collect::<Vec<_>>());
+    let bytes = w.state().unwrap();
+    let r = World::restore(vfs, 0.0, &bytes).unwrap();
+    assert!(r.randomization);
+    assert_eq!(r.rnd_zone_moves, w.rnd_zone_moves);
+    for (id, z) in &w.zones {
+        assert_eq!(r.zones[id].center, z.center, "{id}");
+    }
+    assert_eq!(r.permits, w.permits);
+}

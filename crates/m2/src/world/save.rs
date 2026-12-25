@@ -36,7 +36,7 @@ use super::defs::{DefData, Defs};
 use super::{fight, fog, Ent, Id, World};
 
 /// Version of the state layout; a save of another version is refused.
-pub const STATE_VERSION: u32 = 28;
+pub const STATE_VERSION: u32 = 29;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -104,6 +104,10 @@ struct StateOut<'a> {
     land: &'a BTreeMap<u32, i16>,
     felled: &'a BTreeMap<i64, super::Fall>,
     markers: &'a Vec<super::markers::Marker>,
+    /// The randomizer mode (RandomizationManager +0x3c) and the zones
+    /// RandomizeALL moved (v29).
+    randomization: bool,
+    rnd_zone_moves: &'a Vec<super::randomize::ZoneMove>,
 }
 
 #[derive(Deserialize)]
@@ -143,6 +147,8 @@ struct StateIn {
     land: BTreeMap<u32, i16>,
     felled: BTreeMap<i64, super::Fall>,
     markers: Vec<super::markers::Marker>,
+    randomization: bool,
+    rnd_zone_moves: Vec<super::randomize::ZoneMove>,
 }
 
 /// The map folder and seed a state was saved with, without loading it.
@@ -199,6 +205,8 @@ impl World {
             land: &self.land,
             felled: &self.felled,
             markers: &self.markers,
+            randomization: self.randomization,
+            rnd_zone_moves: &self.rnd_zone_moves,
         };
         postcard::to_allocvec(&out).map_err(|e| anyhow!("save state: {e}"))
     }
@@ -235,6 +243,11 @@ impl World {
         self.ents = s.ents;
         self.felled = s.felled;
         self.markers = s.markers;
+        self.randomization = s.randomization;
+        for m in &s.rnd_zone_moves {
+            self.apply_zone_move(m, false);
+        }
+        self.rnd_zone_moves = s.rnd_zone_moves;
         self.next_id = s.next_id;
         self.kingdoms = s.kingdoms;
         self.player = s.player;
