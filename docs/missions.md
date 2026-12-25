@@ -673,7 +673,9 @@ single_03, game draws by site [R rng-single_03-54328]:
 Counter 143,125 at 221 s in the game. Left [I]: exact stepping against a
 single-player recording is not possible (time seed, frame-driven quants);
 The render-side load draws are not made by the port;
-`tools/oracle/record_loadsteps.js` is the probe to place them. Since round E the
+`tools/oracle/record_loadsteps.js` is the probe to place them (a static
+REA list of the 278 instructions that load the randomizer import slot in
+the exe and ten game DLLs; not yet run). Since round E the
 port's load draws from the synced generator: the grass clearing
 (`build::clear_grass`, 14,037 on single_03) and the BSP of all seven
 networks of pp_profiles.set (61,192; the game builds one per network name,
