@@ -153,10 +153,14 @@ tabled here). Fair wins lost or regressed:
   bot's heroes all die by 310 s (zombies, serpents) and the castle falls at
   about 910 s. The mission is not lost then: `donot_destroy_castle` has no
   `victory_condition`, so it is won at 0 s and its defeat condition is never
-  checked; the quest's three conditions come from the same factory
-  (DAT_00ad0388 in the SC_Quest ctor 0x669200 [O, REA decompile-all]), and an
-  empty launch condition launches at once, so an empty victory condition is
-  taken to be true as well [I]. Timeout, not a port fault found.
+  checked. That was a port fault: in the game an empty quest condition is
+  false (0x666a90 / 0x6664f0 [O, REA procedure_assembly], missions.md §9),
+  so the quest stays active and the castle's loss loses the mission. Fixed;
+  rerun (port, one process, `D:/m2native/target/quest-empty-cond`): fair
+  loss at 16 (castle destroyed), assist win at 0. The other missions with
+  such quests keep their results (assist wins 11_tutorial, 12, 22_attack,
+  43_imp, 10_exp_03, pp12; fair 11_tutorial win at 8); only their won-quest
+  counts drop by that quest.
 * 21_gasterbaters (fair win at 7 before): a hero now reaches zone
   `around_minotaur` at 109 s, which sets the cave's spawn program to
   `minotaur` (trigger `find_minotaur_logo`); the L10 minotaur keeps killing

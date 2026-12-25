@@ -74,8 +74,17 @@ which writes `{"camera.trajectory" n}{delay x}`.
   (`Counter_type` ...); save reader 0x668cb0.
 * State: Active 0, Victory 1, Defeat 2.
 * A quest condition is compiled as `"{expr " + condition + "}"` (0x6663f0);
-  an empty condition is true (0x6664f0). Event 0x331e reinitialises them
-  (0x666120).
+  an empty condition is false: the three conditions come from the factory
+  at DAT_00ad0388 (= 0x666f40, set by 0x86d990; object 0x18 bytes, ctor
+  0x6667b0, vt 0x8afaec), whose test (slot 5, 0x666a90) starts from false
+  and evaluates the terms only when slot 9 (0x6664f0, "no terms": +0x10
+  null or its list empty) is false [O, REA procedure_assembly]. So a quest
+  without a victory condition never wins and its defeat condition stays
+  live (11 quests: single_06's and 22_attack's `donot_destroy_castle`,
+  11_tutorial's `player_castle`, 43_imp's `defend_tradepost`, mp_05's
+  statues, 12_tradepost's `wait_for_caravan`, 10_exp_03's
+  `do_not_destroy_enemy_castle`, pp12's `dfgdfg`); the port took them as
+  won at once until this. Event 0x331e reinitialises them (0x666120).
 * `Quests` quant 0x6675b0: in game mode, every 0.25 s (timer 0x48f760 with
   0x3e800000), each quest in list order runs 0x669310.
 * Quest quant 0x669310, for a quest that is Active and not disabled:

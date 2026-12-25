@@ -214,11 +214,32 @@ fn quest_launches_wins_and_ends_mission() {
     assert!(m.events.contains(&MissionEvent::End { victory: true }));
 }
 
+/// A quest without a victory condition never wins (the condition class's
+/// test 0x666a90 is false when it has no terms, 0x6664f0 [O]), so its
+/// defeat condition stays live: single_06's `donot_destroy_castle`.
+#[test]
+fn quest_without_victory_condition_waits_for_its_defeat() {
+    let s = script(
+        r##"{"helper/quests"
+            {"keep" {state Active} {launch_condition {"Mission start"}}
+                {defeat_condition {"Flag" {properties {name lost}}}}
+                {defeat_reaction {"Lose mission" {properties}}}}
+        }"##,
+    );
+    let (mut m, mut w) = (Mission::new(s), Flags::default());
+    run(&mut m, &mut w, 0, 500);
+    assert_eq!(m.quest_state("keep"), Some(QuestState::Active));
+    w.set.push("lost".into());
+    run(&mut m, &mut w, 550, 800);
+    assert_eq!(m.quest_state("keep"), Some(QuestState::Defeat));
+    assert_eq!(m.ended, Some(false));
+}
+
 #[test]
 fn quest_defeat_and_lose_mission() {
     let s = script(
         r##"{"helper/quests"
-            {"q" {state Active} {launch_condition} {victory_condition {"false"}}
+            {"q" {state Active} {launch_condition {"true"}} {victory_condition {"false"}}
                 {defeat_condition {"Flag" {properties {name lost}}}}
                 {defeat_reaction {"Lose mission" {properties {Kingdoms player}}}}}
             {"off" {state Active} {launch_condition} {victory_condition}}

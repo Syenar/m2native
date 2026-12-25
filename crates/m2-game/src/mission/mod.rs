@@ -293,6 +293,14 @@ fn parse_cond_item(n: &Node) -> Result<Cond, ScriptError> {
 
 /// A `{condition ...}` block: its first enabled child, true when empty
 /// (`eScriptCondition::Store`, scene.dll 0x100ed270).
+/// A quest condition: false when absent or empty (see [`Quest`]'s loader).
+fn quest_condition(block: Option<&Node>) -> Result<Cond, ScriptError> {
+    match block {
+        Some(b) if items(b).next().is_some() => parse_condition(Some(b)),
+        _ => Ok(Cond::False),
+    }
+}
+
 pub fn parse_condition(block: Option<&Node>) -> Result<Cond, ScriptError> {
     match block.and_then(|b| items(b).next()) {
         Some(c) => parse_cond_item(c),
@@ -412,13 +420,19 @@ fn parse_quest(n: &Node) -> Result<Quest, ScriptError> {
         name: item_name(n),
         disabled: commented(n) || n.child("disabled").is_some(),
         state,
-        launch: parse_condition(n.child("launch_condition"))?,
-        victory: parse_condition(n.child("victory_condition"))?,
-        defeat: match n.child("defeat_condition") {
-            // A quest without a defeat condition never fails.
-            Some(b) if items(b).next().is_some() => parse_condition(Some(b))?,
-            _ => Cond::False,
-        },
+        // The quest's three conditions are one class (SC_Quest ctor 0x669200
+        // makes each with the factory at DAT_00ad0388 = 0x666f40: object
+        // 0x18, ctor 0x6667b0, vt 0x8afaec). Its test (slot 5, 0x666a90)
+        // starts from false and evaluates the terms only when slot 9
+        // (0x6664f0, "no terms") is false [O, REA procedure_assembly]: an
+        // absent or empty condition is false. So a quest without a victory
+        // condition never wins and its defeat condition keeps being checked
+        // (single_06's donot_destroy_castle, 22_attack's, 11_tutorial's
+        // player_castle), and one without a launch condition never launches
+        // by itself.
+        launch: quest_condition(n.child("launch_condition"))?,
+        victory: quest_condition(n.child("victory_condition"))?,
+        defeat: quest_condition(n.child("defeat_condition"))?,
         on_victory: parse_commands(n.child("victory_reaction"))?,
         on_defeat: parse_commands(n.child("defeat_reaction"))?,
         data,
