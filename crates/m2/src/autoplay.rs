@@ -366,7 +366,11 @@ impl Bot {
         // An opening: a hero guild and heroes before anything else.
         if spare(w) > 0.0 {
             let econ: Option<Command> = if guilds == 0 {
-                castle.and_then(|c| self.build(w, k, c, &goals, true))
+                // When no hero guild is on sale yet (11_tutorial's guilds wait
+                // on quests through the mission's `quest_helper`), the quest
+                // buildings and the rest that are come first; the bot never
+                // waits on a building the castle does not offer.
+                castle.and_then(|c| self.build(w, k, c, &goals, true).or_else(|| self.build(w, k, c, &goals, false)))
             } else {
                 match self.turn % 4 {
                     0 | 2 => self.recruit(w, k, &goals).or_else(|| castle.and_then(|c| self.build(w, k, c, &goals, false))),
