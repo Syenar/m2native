@@ -36,6 +36,7 @@ pub mod orignodes;
 pub mod origsave;
 pub mod origwrite;
 pub mod quest;
+pub mod randomize;
 pub mod save;
 pub mod script;
 pub mod spawn;
@@ -603,6 +604,27 @@ pub struct World {
     pub mission: m2_game::mission::run::Mission,
     /// A multiplayer game's places and players (None: single play).
     pub mp: Option<mp::MpState>,
+    /// The randomizer mode (RandomizationManager +0x3c): the `Randomization`
+    /// term and RandomizeALL read it. Set before the mission starts from
+    /// the menu's `but_random` box ([`crate::saves::SaveStore::random`])
+    /// or the multiplayer setup. A load does not set it again (0x4094b0
+    /// skips the setter while loading) [O], so m2's state saves it (v29).
+    pub randomization: bool,
+    /// The map entities' randomizer flags (entity flags +0x28, tags
+    /// 0xa0ebb0 / 0xa0ebb4 registered at 0x856310) [O]; read at load, used
+    /// once by [`World::randomize_all`].
+    pub rnd_flags: BTreeMap<Id, u8>,
+    /// The helper zones' ids in the `.mi` order (the zone randomizer walks
+    /// them so).
+    pub zone_order: Vec<String>,
+    /// `{"randomization_manager" {prohibited_zone "..."}}`: zones the zone
+    /// randomizer never moves (0x41b6d0's list at manager +0x44).
+    pub rnd_prohibited: Vec<String>,
+    /// `prohibited_buildings_zones` polygons (world space).
+    pub no_build_polys: Vec<Vec<V2>>,
+    /// The zone moves RandomizeALL made (saved; a load puts them back on
+    /// the zones and place markers the map reload rebuilt).
+    pub rnd_zone_moves: Vec<randomize::ZoneMove>,
     /// The end screen's statistics (saved like the original's
     /// `game_statistic` section; filled by the game after each quant).
     pub stats: crate::stats::Stats,
@@ -688,6 +710,9 @@ struct Extra {
     tags: Vec<String>,
     /// The `.mi` entity node when it carries an inline `{"fogvisor" ...}`.
     node: Option<Node>,
+    /// `{flags "randomizable"}` / `"super_randomizable"` as
+    /// [`randomize::FLAG_MOVE`] / [`randomize::FLAG_COPY`] bits.
+    rnd: u8,
 }
 
 impl World {
@@ -727,6 +752,9 @@ impl World {
         let mut kingdoms = Kingdoms::default();
         let mut extra: HashMap<i64, Extra> = HashMap::new();
         let mut zones = HashMap::new();
+        let mut zone_order = Vec::new();
+        let mut rnd_prohibited = Vec::new();
+        let mut no_build_polys = Vec::new();
         let mut locals = ProgramDb::default();
         let (mut trigger_node, mut quest_node): (Option<Node>, Option<Node>) = (None, None);
         let mut days = DaysCounter::default();
@@ -780,6 +808,9 @@ impl World {
                         {
                             e.nationality = Some(k.to_owned());
                         }
+                        if let Some(f) = n.child("flags") {
+                            e.rnd |= randomize::flag_bits(f.values().filter_map(Value::as_str));
+                        }
                         if let Some(z) = n.child("zones") {
                             e.disabled.extend(
                                 z.children()
@@ -801,6 +832,27 @@ impl World {
                             let r = z.child("radius").and_then(|c| c.value(0)).and_then(Value::as_f64);
                             if let (Some(id), Some(r), true) = (id, r, p.len() >= 2) {
                                 zones.insert(id.trim().to_owned(), Zone { center: V2::new(p[0], p[1]), radius: r as f32 });
+                                zone_order.push(id.trim().to_owned());
+                            }
+                        }
+                    }
+                    // RandomizationManager's `prohibited_zone` names (0x41cb40).
+                    "randomization_manager" => {
+                        rnd_prohibited.extend(n.children().filter(|c| c.name.eq_ignore_ascii_case("prohibited_zone")).filter_map(|c| c.value(0).and_then(Value::as_str)).map(|s| s.trim().to_owned()));
+                    }
+                    // ProhibitedBuildingsZones (static info 0xacad80): `poly`
+                    // zones, points relative to `position`.
+                    "prohibited_buildings_zones" => {
+                        for z in n.child("zones").into_iter().flat_map(|z| z.children()).filter(|c| c.name.eq_ignore_ascii_case("poly")) {
+                            let p = z.child("position").map(floats).unwrap_or_default();
+                            let count = z.child("count").and_then(|c| c.value(0)).and_then(Value::as_i64).unwrap_or(0);
+                            let pts: Vec<V2> = (0..count)
+                                .filter_map(|i| z.child(&format!("point{i}")).map(floats))
+                                .filter(|q| q.len() >= 2 && p.len() >= 2)
+                                .map(|q| V2::new(p[0] + q[0], p[1] + q[1]))
+                                .collect();
+                            if pts.len() >= 3 {
+                                no_build_polys.push(pts);
                             }
                         }
                     }
@@ -1007,6 +1059,7 @@ impl World {
         let player = kingdoms.list.iter().position(|k| k.human);
         let script = m2_game::mission::MissionScript::parse(trigger_node.as_ref(), quest_node.as_ref()).map_err(|e| anyhow::anyhow!("mission script: {e}"))?;
         let vfs_spells = vfs.clone();
+        let rnd_flags = extra.iter().filter(|(id, x)| x.rnd != 0 && ents.contains_key(&(**id as Id))).map(|(id, x)| (*id as Id, x.rnd)).collect();
         let mut w = World {
             vfs,
             dir,
@@ -1046,6 +1099,12 @@ impl World {
             mission: m2_game::mission::run::Mission::new(script),
             outcome: None,
             mp: None,
+            randomization: false,
+            rnd_flags,
+            zone_order,
+            rnd_prohibited,
+            no_build_polys,
+            rnd_zone_moves: Vec::new(),
             stats: Default::default(),
             missiles: Vec::new(),
             events: Vec::new(),

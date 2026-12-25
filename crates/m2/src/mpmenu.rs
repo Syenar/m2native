@@ -82,6 +82,10 @@ pub struct MpMenu {
     chat_edit: EditLine,
     name_edit: EditLine,
     pwd_edit: EditLine,
+    /// The create-server popup's `but_random` box: the randomizer mode of
+    /// the game hosted (0x5f3410 hands it to CreateSession 0x5e6010) [O].
+    /// The menu keeps it in the profile.
+    pub random: bool,
     /// Markers of the places on the minimap (0..1), by place.
     markers: Vec<Option<(f32, f32)>>,
     marked_map: String,
@@ -176,6 +180,7 @@ impl MpMenu {
             chat_edit: EditLine::default(),
             name_edit,
             pwd_edit: EditLine::default(),
+            random: false,
             markers: Vec::new(),
             marked_map: String::new(),
             shown: 0,
@@ -258,6 +263,10 @@ impl MpMenu {
             self.name_edit = EditLine::new(self.games.iter().find(|g| g.0 == *host).map(|g| g.1.name.clone()).unwrap_or_default());
             set(&mut w, "server_name_text", "active", Value::Bool(false));
             set(&mut w, "but_random", "visible", Value::Bool(false));
+        } else {
+            // 0x5f3100: shown, ticked from the profile (+0xaacce) [O].
+            set(&mut w, "but_random", "visible", Value::Bool(true));
+            set(&mut w, "but_random", "checked", Value::Bool(self.random));
         }
         self.pwd_edit.clear();
         w.layout(self.size.0, self.size.1);
@@ -639,6 +648,7 @@ impl MpMenu {
                 let Some(m) = self.missions.get(i) else { return MpAct::None };
                 let title = if self.name_edit.text.trim().is_empty() { format!("{} game", net.ep.name()) } else { self.name_edit.text.trim().to_owned() };
                 net.host(&m.dir, m.places.len() as u8, &title, &self.pwd_edit.text);
+                net.setup.random = self.random;
             }
             Popup::Password(host) => net.join(host, &self.pwd_edit.text),
         }
@@ -698,7 +708,7 @@ impl MpMenu {
                 self.fill_popup(gui);
             }
             for e in &evs {
-                let UiEvent::Message { action: Some(a), message, component } = e else { continue };
+                let UiEvent::Message { action: Some(a), message, .. } = e else { continue };
                 if !message.eq_ignore_ascii_case("MT_MOUSELCLICK") {
                     continue;
                 }
@@ -709,13 +719,11 @@ impl MpMenu {
                         self.field = Field::Chat;
                         self.refresh(gui, vfs);
                     }
-                    _ if component.eq_ignore_ascii_case("but_random") => {
-                        let n = gui.loc.resolve("#uiServer").to_owned();
-                        self.name_edit = EditLine::new(format!("{n} {}", std::process::id() % 1000));
-                        self.fill_popup(gui);
-                    }
                     _ => {}
                 }
+            }
+            if let (Input::Up { .. }, Some((w, Popup::Create(_)))) = (input, &self.popup) {
+                self.random = w.root.find("but_random").is_some_and(|c| c.props.bool("checked"));
             }
             return (evs, MpAct::None);
         }

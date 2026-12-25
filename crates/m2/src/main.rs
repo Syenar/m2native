@@ -1204,6 +1204,10 @@ impl App {
         let loaded = match launch {
             Launch::Map { map, campaign } => Game::load(self.vfs.clone(), &self.gui, map, self.opts.seed, (w, h)).map(|mut g| {
                 g.campaign = campaign.clone();
+                // 0x4094b0 on 0x3304: the campaign (+0xaaccc) or single
+                // (+0xaaccd) box of the profile [O].
+                g.world.randomization = self.store.random(if campaign.is_some() { saves::RND_CAMPAIGN } else { saves::RND_SINGLE });
+                g.world.randomize_all();
                 // The campaign's lords can be summoned in the level.
                 if let Some((c, _)) = campaign {
                     g.world.set_lords(self.store.lords(c));

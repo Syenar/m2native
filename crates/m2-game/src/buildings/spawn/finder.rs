@@ -213,6 +213,33 @@ impl<C: Clone> PlaceFinder<C> {
         if len >= QUEUE_CAP {
             return false;
         }
+        let req = self.request(a, s, rng, rng_std, world);
+        if req.alt {
+            self.queue_b.push(req);
+        } else {
+            self.queue_a.push(req);
+        }
+        true
+    }
+
+    /// 0x685370: one search run to its end at once, outside the queues
+    /// (the RandomizationManager's placements 0x411cc0): the request is
+    /// built as [`Self::add`] builds it (ctor 0x6859b0, the table reshuffled),
+    /// then stepped (0x684e00) until it delivers; the found point, or the
+    /// origin, with z the land altitude.
+    pub fn place_now<W: PlaceWorld + ?Sized>(&mut self, a: PlaceArgs<'_, C>, s: &FinderSettings, rng: &mut Lcg, rng_std: &mut Lcg, world: &mut W) -> [f32; 3] {
+        let mut req = self.request(a, s, rng, rng_std, world);
+        let tab = if req.alt { &self.table_b } else { &self.table_a };
+        let cells: &[(i32, i32)] = tab.as_ref().map_or(&[], |t| t.cells.as_slice());
+        loop {
+            if let Some(d) = step(&mut req, cells, s, world) {
+                return d.pos;
+            }
+        }
+    }
+
+    /// The request ctor 0x6859b0.
+    fn request<W: PlaceWorld + ?Sized>(&mut self, a: PlaceArgs<'_, C>, s: &FinderSettings, rng: &mut Lcg, rng_std: &mut Lcg, world: &mut W) -> PlaceRequest<C> {
         let clip = world.clipper();
         let (x0, y0, x1, y1) = (clip[0] as f64, clip[1] as f64, clip[2] as f64, clip[3] as f64);
         let (w, h) = (st(x1 - x0) as f64, st(y1 - y0) as f64);
@@ -235,7 +262,7 @@ impl<C: Clone> PlaceFinder<C> {
         }
         let k = HALF_SPAN as f64;
         let bounds = [st(cx - w * k), st(cy - h * k), st(w.abs() * k + cx), st(h.abs() * k + cy)];
-        let req = PlaceRequest {
+        PlaceRequest {
             origin: a.origin,
             raw: a.raw.to_string(),
             callback: a.callback,
@@ -247,13 +274,7 @@ impl<C: Clone> PlaceFinder<C> {
             probe,
             bounds,
             rand_turn: a.rand_turn,
-        };
-        if a.alt {
-            self.queue_b.push(req);
-        } else {
-            self.queue_a.push(req);
         }
-        true
     }
 
     /// 0x685110: work on the head of queue A (else B): remove it if done,

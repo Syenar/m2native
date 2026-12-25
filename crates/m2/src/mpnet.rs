@@ -127,6 +127,10 @@ pub struct Setup {
     /// `BUT_zero_flags`: hide flags with zero reward.
     pub zero_flags: bool,
     pub seats: Vec<Seat>,
+    /// The randomizer mode (the create-server popup's `but_random`;
+    /// `Game::Multiplayer::IsRandomizerMode` reads session +0xa0 in
+    /// Multiplayer.dll 0x1000b220) [O].
+    pub random: bool,
     /// Set by the host's Start: every machine loads the mission with it.
     pub launch: Option<u64>,
 }
@@ -294,7 +298,7 @@ impl MpNet {
         let name = self.ep.name().to_owned();
         self.session = Some(Session::host(self.ep.id(), &name, cfg));
         self.password = password.to_owned();
-        self.setup = Setup { map: map.to_owned(), title: title.to_owned(), places, flag_limit: crate::world::mp::DEFAULT_FLAG_LIMIT, zero_flags: false, seats: Vec::new(), launch: None };
+        self.setup = Setup { map: map.to_owned(), title: title.to_owned(), places, flag_limit: crate::world::mp::DEFAULT_FLAG_LIMIT, zero_flags: false, random: false, seats: Vec::new(), launch: None };
         let place = self.setup.free_place();
         self.setup.seats.push(Seat { slot: 0, name, place, ready: false, race: 0, loaded: false });
         self.phase = Phase::Lobby;
@@ -661,7 +665,7 @@ mod tests {
 
     #[test]
     fn setup_rules_and_encoding() {
-        let mut s = Setup { map: "map/multiplayer_missions/mp_02".into(), title: "t".into(), places: 3, flag_limit: 20, zero_flags: false, seats: vec![seat(0, Some(0), false), seat(1, Some(2), false)], launch: None };
+        let mut s = Setup { map: "map/multiplayer_missions/mp_02".into(), title: "t".into(), places: 3, flag_limit: 20, zero_flags: false, random: true, seats: vec![seat(0, Some(0), false), seat(1, Some(2), false)], launch: None };
         // The host needs no Ready; clients do.
         assert!(!s.all_ready());
         s.seats[1].ready = true;

@@ -27,6 +27,9 @@ pub fn water(vfs: &Arc<Vfs>, dir: &str) -> Result<f32> {
 pub fn load_world(vfs: Arc<Vfs>, setup: &Setup, seed: u64, local: Option<u8>, water: f32) -> Result<World> {
     let mut w = World::load_with(vfs, &setup.map, water, seed as u32, Some(world::mp::START_GOLD))?;
     w.start_mp(&setup.assignment(), local, setup.flag_limit);
+    // 0x4094b0 on 0x3304: the session's randomizer mode [O].
+    w.randomization = setup.random;
+    w.randomize_all();
     Ok(w)
 }
 

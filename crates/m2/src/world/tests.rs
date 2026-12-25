@@ -2303,6 +2303,45 @@ fn install_sim_speed_single_03() {
     eprintln!("SPEED {n} quants in {s:.2} s: {:.0} quants/s", n as f64 / s);
 }
 
+/// RandomizeALL (world::randomize): 12_trade_posts' randomizable lairs move
+/// 30..60 from where they stood, its super_randomizable ones get 0..5
+/// copies within 200, with their tags; off, nothing changes.
+#[test]
+fn randomize_all_moves_and_copies() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/12_trade_posts";
+    let mut off = World::load(vfs.clone(), dir, 0.0, 1).unwrap();
+    let n0 = off.ents.len();
+    let before: Vec<(Id, u8, V2)> = off.rnd_flags.iter().map(|(i, f)| (*i, *f, off.ents[i].pos)).collect();
+    assert!(before.iter().any(|b| b.1 & super::randomize::FLAG_MOVE != 0) && before.iter().any(|b| b.1 & super::randomize::FLAG_COPY != 0), "{before:?}");
+    off.randomize_all();
+    assert_eq!(off.ents.len(), n0);
+    assert!(before.iter().all(|(i, _, p)| off.ents[i].pos == *p));
+
+    let mut w = World::load(vfs, dir, 0.0, 1).unwrap();
+    w.randomization = true;
+    let c0 = w.rng.counter;
+    w.randomize_all();
+    assert!(w.rng.counter > c0);
+    for (i, f, p) in &before {
+        let e = &w.ents[i];
+        let d = super::nav::dist(e.pos, *p);
+        if f & super::randomize::FLAG_MOVE != 0 {
+            // The place finder may shift the ring point by up to its table's
+            // reach; it never stays put.
+            assert!(d > 0.0 && e.spawned, "{i}: moved {d}");
+        } else {
+            assert_eq!(d, 0.0, "{i}");
+        }
+    }
+    let copies: Vec<&Ent> = w.ents.values().filter(|e| e.spawned && !before.iter().any(|b| b.0 == e.id)).collect();
+    let supers = before.iter().filter(|b| b.1 & super::randomize::FLAG_COPY != 0).count();
+    assert!(copies.len() <= 5 * supers, "{} copies of {supers}", copies.len());
+    assert_eq!(w.ents.len(), n0 + copies.len());
+    eprintln!("randomize: {} moved, {} copies of {supers}", before.iter().filter(|b| b.1 & 1 != 0).count(), copies.len());
+}
+
 /// single_01 with the opening box closed late. mission_start waits on the
 /// box, then `delay_days 1` and `delay_days 2` before the ogre's
 /// Waypoint. SC_DaysDelay (0x6eb5f0) starts its own days counter when it is
@@ -2349,4 +2388,41 @@ fn install_single_01_monsters_without_randomizer() {
     }
     assert!(!w.ents.values().any(|e| e.def.name == "null_spawner"));
     assert!(w.ents.values().any(|e| e.alive && e.def.name == "giant_ogre"), "the ogre lair spawns");
+}
+
+/// The zone randomizer (0x41c110) on 05_exp_03: only `@` zones outside the
+/// `prohibited_zone` list move (temples away from the castle), the listed
+/// ones stay, and the mode and the moves come back with a save (v29).
+#[test]
+fn randomize_zones_and_save() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_exp_03/05_exp_03";
+    let mut w = World::load(vfs.clone(), dir, 0.0, 1).unwrap();
+    let before = w.zones.clone();
+    assert!(w.rnd_prohibited.iter().any(|z| z == "2@temple") && !w.no_build_polys.is_empty(), "{:?}", w.rnd_prohibited);
+    w.randomization = true;
+    w.randomize_all();
+    for p in &w.rnd_prohibited {
+        assert_eq!(w.zones[p].center, before[p].center, "{p} is prohibited");
+    }
+    assert!(!w.rnd_zone_moves.is_empty());
+    for m in &w.rnd_zone_moves {
+        assert!(!w.rnd_prohibited.contains(&m.id) && m.id.contains('@'));
+        let c = w.zones[&m.id].center;
+        assert_eq!([c.x, c.y], [m.to[0], m.to[1]]);
+        if m.id.ends_with("@temple") {
+            let castle = w.ents.values().find(|e| e.kingdom == w.player && e.has_class("castle")).unwrap();
+            assert!(super::nav::dist(castle.pos, c) >= super::randomize::TEMPLE_TO_CASTLE - 10.0, "{}", m.id);
+        }
+    }
+    eprintln!("zone moves: {:?}", w.rnd_zone_moves.iter().map(|m| (&m.id, m.from, m.to)).collect::<Vec<_>>());
+    let bytes = w.state().unwrap();
+    let r = World::restore(vfs, 0.0, &bytes).unwrap();
+    assert!(r.randomization);
+    assert_eq!(r.rnd_zone_moves, w.rnd_zone_moves);
+    for (id, z) in &w.zones {
+        assert_eq!(r.zones[id].center, z.center, "{id}");
+    }
+    assert_eq!(r.permits, w.permits);
 }
