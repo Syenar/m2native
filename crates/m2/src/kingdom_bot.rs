@@ -322,16 +322,22 @@ impl KingdomAiWorld for Bind<'_> {
     /// 0x4dd4a0 (research: the spells of the invention). It is not every
     /// spell without an invention: the port drew over all of them and cast
     /// the shipped monster spells (magic_black_wizard_spell on its own
-    /// tavern ring killed 30 heroes at once). The mission `spellbook` and
-    /// the level-start part are not modelled: on single_01 the player's
-    /// list held only magic_black_wizard_spell, the first of its 7
-    /// `spellbook` entries [R] (run s1-28984), which is not yet understood;
-    /// 12_tradepost has no `spellbook` [I].
+    /// tavern ring killed 30 heroes at once). The book starts with the
+    /// ctor's default entries (only magic_black_wizard_spell in the base
+    /// game, s1-28984 and s2-28620 [R]); the game draws it too but never
+    /// casts it, as it has no icon. The mission `spellbook` and the
+    /// level-start part are not modelled.
     fn cast_spell(&mut self, rng: &mut Lcg) -> bool {
         let Some(k) = self.k() else { return false };
         let list = self.w.spell_book(k);
         let Some(i) = kai::pick_index(list.len(), rng) else { return false };
         let Some(s) = self.w.spells.spells.iter().find(|s| s.name.eq_ignore_ascii_case(&list[i])) else { return false };
+        // 0x6745c0 casts only a spell whose `icon` (+0x24) is set; the
+        // book's default magic_black_wizard_spell has none, so drawing it
+        // ends the step without a cast (return 0) [O].
+        if s.icon.is_empty() {
+            return false;
+        }
         if !self.w.spell_known(k, s) {
             return false;
         }
@@ -525,6 +531,25 @@ mod tests {
         assert!(heroes > 12);
         assert!(!casts.is_empty());
         assert!(casts.iter().all(|c| w.spells.get(c).is_some_and(|s| s.invention.is_some())));
+    }
+
+    /// The SpellBook ctor's default entries (0x4dd2b0 -> 0x4dd1d0 [O]): in
+    /// the base game only magic_black_wizard_spell, as the game's books held
+    /// in s1-28984 and s2-28620 [R]; the bot never casts it (no icon).
+    #[test]
+    fn install_spell_book_starts_with_black_wizard() {
+        let Some(v) = m2_game::install::vfs() else { return };
+        let base = m2_vfs::Vfs::mount_install(v.install(), m2_vfs::Edition::Base).unwrap();
+        let mut w = World::load(Arc::new(base), "map/single_missions/single_01", 0.0, 1).unwrap();
+        assert_eq!(w.spells.spells.len(), 25);
+        let k = w.player.unwrap();
+        assert_eq!(w.spell_book(k), ["magic_black_wizard_spell"]);
+        let (mut placer, mut rng) = (None, Lcg::new(7));
+        let mut b = Bind { w: &mut w, out: Vec::new(), placer: &mut placer, fixed: true };
+        for _ in 0..20 {
+            assert!(!b.cast_spell(&mut rng));
+        }
+        assert!(b.out.is_empty());
     }
 }
 

@@ -213,12 +213,16 @@ impl SpellDb {
     pub const PATH: &'static str = "gamedata/magic/spells.xml";
 
     /// Every mounted copy in mount order (the XMLFileMerger for
-    /// `/spells.xml`, 0x7304b0, appends the copies' spells). A later spell
-    /// of the same name replaces an earlier one [U]: the loader 0x4dce60
-    /// keeps at most 50 (StackArray), fewer than the appended copies hold.
+    /// `/spells.xml`, 0x7304b0, appends the copies' spells), with
+    /// `resource_patch.pak`'s copy replacing `resource.pak`'s
+    /// ([`Vfs::read_all_patched`]): 25 spells in the base game, as the game's
+    /// table holds [R s2-28620], and 26/30/46 with expansion 1/2/3 mounted.
+    /// The copies then hold no name twice, so a later spell of the same name
+    /// replacing an earlier one never applies to the shipped data; the
+    /// loader 0x4dce60 keeps at most 50 (StackArray).
     pub fn load(vfs: &Vfs) -> SpellDb {
         let mut db = SpellDb::default();
-        for d in vfs.read_all(Self::PATH).unwrap_or_default() {
+        for d in vfs.read_all_patched(Self::PATH).unwrap_or_default() {
             let Ok(root) = m2_txml::parse_any(&d) else { continue };
             db.merge(&root);
         }
@@ -481,5 +485,23 @@ mod tests {
         c.start(&b, 1.0);
         assert_eq!(c.special, (1.0, 120.0));
         assert!(!c.ready(&a, 100.0));
+    }
+
+    /// The base game's table is the 25 spells the game reads [R s2-28620],
+    /// in its order; each expansion mounts its own extra copy.
+    #[test]
+    fn install_spell_table_per_edition() {
+        let Some(v) = crate::install::vfs() else { return };
+        let mount = |ed| m2_vfs::Vfs::mount_install(v.install(), ed).unwrap();
+        let base = SpellDb::load(&mount(m2_vfs::Edition::Base));
+        let names: Vec<&str> = base.spells.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names.len(), 25, "{names:?}");
+        assert_eq!(names[18..], ["magic_black_wizard_spell", "magic_aoe_burn", "magic_mass_heal", "magic_summon_beast", "magic_blizzard", "magic_magic_rust", "magic_range_weakness"]);
+        assert!(!names.contains(&"magic_kiss_of_helia_spell"));
+        assert!(base.ranges.len() >= 7, "{:?}", base.ranges);
+        for (n, count) in [(1, 26), (2, 30), (3, 46)] {
+            let db = SpellDb::load(&mount(m2_vfs::Edition::Expansion(n)));
+            assert_eq!(db.spells.len(), count, "expansion {n}");
+        }
     }
 }

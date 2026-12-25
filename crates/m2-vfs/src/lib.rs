@@ -346,6 +346,44 @@ impl Vfs {
         Ok(out)
     }
 
+    /// Like [`Vfs::read_all`], but a copy in `X_patch.pak` replaces the copy
+    /// in `X.pak` instead of being merged with it. The base game's spell
+    /// table holds `resource_patch.pak`'s 19 spells, then `resource_pp_01`'s
+    /// 4 and `resource_pp_03`'s 2, in that order, and not
+    /// `magic_kiss_of_helia_spell`, which only `resource.pak`'s copy holds
+    /// [R s2-28620: 25 records read from the table at 0xac0ce0]. Whether the
+    /// other merged tables follow the same rule is [U].
+    pub fn read_all_patched(&self, name: &str) -> Result<Vec<Vec<u8>>, VfsError> {
+        let key = normalize(name);
+        let mut out: Vec<(Option<PathBuf>, Vec<u8>)> = Vec::new();
+        for m in &self.mounts {
+            match m {
+                Mount::Pak { archive, point } => {
+                    if let Some(e) = archive.entries().iter().find(|e| !e.is_dir() && format!("{point}{}", normalize(&e.name)) == key) {
+                        let data = archive.read(e)?;
+                        let path = archive.path().to_owned();
+                        let base = path.to_str().and_then(|s| s.strip_suffix("_patch.pak")).map(|s| PathBuf::from(format!("{s}.pak")));
+                        if let Some(base) = base {
+                            out.retain(|(p, _)| p.as_deref() != Some(base.as_path()));
+                        }
+                        out.push((Some(path), data));
+                    }
+                }
+                Mount::Folder { root, point, files } => {
+                    if let Some(f) = files.iter().find(|f| format!("{point}{}", normalize(f)) == key) {
+                        let p = root.join(f);
+                        out.push((None, std::fs::read(&p).map_err(|e| VfsError::io(&p, e))?));
+                    }
+                }
+                Mount::Skipped { .. } => {}
+            }
+        }
+        if out.is_empty() {
+            return Err(VfsError::NotFound(name.to_owned()));
+        }
+        Ok(out.into_iter().map(|(_, d)| d).collect())
+    }
+
     pub fn read(&self, name: &str) -> Result<Vec<u8>, VfsError> {
         let key = normalize(name);
         let loc = *self.index.get(&key).ok_or_else(|| VfsError::NotFound(name.to_owned()))?;

@@ -185,10 +185,27 @@ impl World {
     /// whose `invention` is the researched one; 0x4dd5f0 drops spells again
     /// on the 0x6ad10c event. The game bot's casts in tr-32476 cost 250
     /// (lightning/heal/roots/recon) or 0, so researched spells are in the
-    /// list [R]. The list keeps the order of addition; the port takes the
-    /// regalia first, then the spell table's order [I].
+    /// list [R]. The SpellBook ctor 0x4dd2b0 -> 0x4dd1d0 first adds every
+    /// table spell whose `icon` (+0x24; the loader 0x480b00 reads the
+    /// string at 0x888b5c, "icon", ev_f47a980c...) is empty or that has no
+    /// `invention` (+0x40), unless it is `special` (+0x130) [O]: in the base
+    /// table that is only `magic_black_wizard_spell`, the one entry of the
+    /// game bot's book before any research [R s2-28620]. The list keeps the
+    /// order of addition; the port takes those, then the regalia, then the
+    /// researched spells in the table's order [I].
     pub fn spell_book(&self, k: usize) -> Vec<String> {
-        let mut v: Vec<String> = self.script.regal.get(&k).cloned().unwrap_or_default();
+        let mut v: Vec<String> = self
+            .spells
+            .spells
+            .iter()
+            .filter(|s| (s.icon.is_empty() || s.invention.is_none()) && !s.special)
+            .map(|s| s.name.clone())
+            .collect();
+        for r in self.script.regal.get(&k).into_iter().flatten() {
+            if !v.iter().any(|x| x.eq_ignore_ascii_case(r)) {
+                v.push(r.clone());
+            }
+        }
         for s in self.spells.spells.iter().filter(|s| s.invention.as_ref().is_some_and(|i| self.invented(k, i))) {
             if !v.iter().any(|x| x.eq_ignore_ascii_case(&s.name)) {
                 v.push(s.name.clone());
