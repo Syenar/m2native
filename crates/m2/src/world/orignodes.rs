@@ -282,9 +282,17 @@ mod tests {
         assert_eq!(command_ids(167, &s.triggers[names.iter().position(|x| *x == "4houses").unwrap()].actions).unwrap()[1], 173);
         assert_eq!(root("5houses"), 257);
         assert_eq!(command_ids(257, &s.triggers[names.iter().position(|x| *x == "5houses").unwrap()].actions).unwrap()[1], 263);
-        // 2houses' box, and the randomizer's commands: what m2 writes
-        // [I: no save of the game has these threads yet].
-        assert_eq!(command_ids(root("2houses"), &s.triggers[names.iter().position(|x| *x == "2houses").unwrap()].actions).unwrap()[1], 218);
+        // Threads of later game saves (sav2 game_ctrl, game_v2) [S]:
+        // 2houses at its box (212, 214, 218), 3houses (187, 189, 198) and
+        // ogre_near_castle at its 7th command (101, 103, then 135, 133, 130
+        // after it, 124 current).
+        let cmds = |n: &str| command_ids(root(n), &s.triggers[names.iter().position(|x| *x == n).unwrap()].actions).unwrap();
+        assert_eq!((root("2houses"), cmds("2houses")[1]), (212, 218));
+        assert_eq!(root("3houses"), 187);
+        assert!(cmds("3houses").contains(&198), "{:?}", cmds("3houses"));
+        assert_eq!(root("ogre_near_castle"), 101);
+        assert_eq!(&cmds("ogre_near_castle")[6..], &[124, 130, 133, 135]);
+        // The randomizer: no game save has its thread [I].
         let r = root("randomizer");
         assert_eq!(r, 351);
         assert_eq!(command_ids(r, &s.triggers[names.iter().position(|x| *x == "randomizer").unwrap()].actions).unwrap(), vec![354, 363, 365, 370, 380]);

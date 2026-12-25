@@ -380,10 +380,13 @@ zone) 9, `Set spawn prog` 5, `Waypoint` 5, `Go safety building` 3 (zone
 root, root + 2, the commands after the current one (last first, "id 0 0 0",
 a delay's frame with a fifth 0), then the current one ("id 0 1 0 state");
 `{data error}` fills the data stack to commands + 2 − frames. Checked: the
-numbers reproduce every frame of the saves' mission_start, 4houses and
-5houses threads [S]; the randomizer's (root 351, commands 354 / 363 / 365
-/ 370 / 380) and 2houses' box (218) are predictions [I] until a game save
-holds them; the round trip test reads them back [R: m2's own writer].
+numbers reproduce every frame of the game saves' threads: mission_start,
+4houses and 5houses (save0-2), 2houses at its box (212, 214, 218),
+3houses (187, 189, 198) and ogre_near_castle (101, 103, 135, 133, 130,
+124) [S: sav2 game_ctrl, game_v2]; the randomizer's (root 351, commands
+354 / 363 / 365 / 370 / 380) stay predictions [I]: no game save holds a
+randomizer thread, not even save0 at the first message box, while the
+port starts it at the mission start (`Randomization` taken as true [I]); the round trip test reads them back [R: m2's own writer].
 A command or term with no known count (or a thread inside a nested block)
 is still left out and named in the notes.
 

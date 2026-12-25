@@ -493,7 +493,12 @@ Port bugs found and fixed:
 | single_03's sleeping ogres woke up whenever an enemy was in sight and attacked the castle without end; the castle never dies under repair, so that AttackEntity never finished and they never slept again | HeroMonsterBehaviour (vtable 0x890ae4): StartRelaxation 0x4e5a20 is SleepTask, React 0x4e56b0 answers hits (xrefs ev_2ad811ef…, ev_deb897b6…) [O]; giant_ogre Motivator `max_tasks {work 4} {relaxation 1}`; 39156: each ogre kills four targets, then sleeps about 240 s next to the castle among guards and wakes only on a guard's hit, strikes once and sleeps again; the ogres never hit the castle [R] | the sight reaction skips a unit whose task is Sleep |
 | Guards saw every enemy in sight and chased it with a bare AttackEntity (single_02: 46 guards dead by 1000 s, game 24) | PatrolTask (ctor 0x526a90, vtable 0x8954f4: GuardTask at +0x3c, AttackEntityInZone at +0x104; ev_404e7d9f…, ev_ec80c979…) Process 0x527120: while GuardTask runs and the guard is within the post's guard radius (GuardPoint +0x24) of the post's position (0x527690) it tries a zone round its own position, zone radius +0x20 and guard radius as the external one (0x526d00 → 0x427fc0); when the zone ends GuardTask starts over. The radii come from the post's def: the GuardPoint loader (GuardPoint.cpp, decomp all.c 342420) reads `zoneradius` (>= 1) and `guardradius` (>= zone + 5); shipped castles 15 / 20, guard towers 12 / 18, lairs and guilds 20 / 25 (the port had the ctor's 5 / 10 for every post). Guard React 0x4e8280 (vtable 0x890e94 slot +0x58) starts AttackEntity only on a hitter. 36960: the guards ran PatrolTask/GuardTask or PatrolTask/AttackEntityInZoneTask only, never a bare AttackEntity; every guard AttackEntity Process ran under the zone's [R] | `Body::Patrol { post, zone }`, `DefData::guard_point`; guards left the sight reaction; STATE_VERSION 21 |
 
-Result, 12 seeds each (`siege_castle_fall`, `M2_SIEGE_RECORDINGS`; within
+Result with zone fights' pursuit limited and `.black_out` (round F, 12
+seeds, release): single_02 port 702-1126 s, mean 905 s, game 902 s
+(+0.3 %); single_03 port 610-882 s, mean 749 s, game 774 s (−3.2 %); the
+same build without the zone limit: single_02 mean 1017 s.
+
+Earlier result, 12 seeds each (`siege_castle_fall`, `M2_SIEGE_RECORDINGS`; within
 10 % or two standard errors of the game's mean):
 single_02 port 611-1139 s, mean 1032 s, game mean 902 s (+14.5 %, inside
 two standard errors, ±291 s, of four game runs 523-1179 s; 1072 s before
