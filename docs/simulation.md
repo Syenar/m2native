@@ -506,6 +506,8 @@ then uid.Quant()
     - escape search 0x4bb910 with `(2n, 5)`, retried with `(5, 5)` if invalid.
   - A 2-point path shorter than 0.1 gets `dest` inserted.
   - **Escape point:** LCG draw, `radius = ((x>>8)*2^-25 + 0.5)*1.7^k*r`, `angle = (x>>8)*2π/2^24`.
+  - **Escape search** 0x4bb910 `(k, tries)` [O, rest-b 0x4bb910/0x4bae00]: up to `tries` points from the synced generator (two draws each, distance then angle), the first not blocked (`IsPositionBlocked`). Found: a straight leg from the position to it, then the normal search 0x4bef60 from it, attached. Not found: the normal search from the position. `n` is repathCount (+0x88); the 5 is `m2PathStruckCount` (0xabeed0).
+  - **Port** (`nav.rs escape_path`): a fresh walk (n = 0) from a blocked spot runs `(0, 5)` then `(5, 5)`; repaths after a blocked step (n > 0, arrive radius growth) are not modelled. Before, a unit inside a building footprint never found a path (a 12_trade_posts cleric next to a guard tower re-chose Casting every quant for 9 minutes).
 - **`BuildLocomotion`** (0x4bc8a0/0x4bc460):
   - An invalid path or length <= 0.1 → `ClearPaths` + `Done`.
   - `|pos - start|^2 >= 0.1` or controller total <= 0.1 → `ClearPaths` + FAILED (no `anim.stop`).

@@ -334,6 +334,58 @@ impl Nav {
     }
 }
 
+/// `FindPath` (0x4bc0c0) for a walk that starts on a blocked spot, with
+/// repathCount 0 (every port walk is fresh): the escape search 0x4bb910
+/// with `(0, m2PathStruckCount 5)`, then `(5, 5)` when that gave no path
+/// [O]. A unit standing inside a building's footprint (pushed there, or
+/// spawned at a door that a later building covered) would otherwise never
+/// find a path: the network locates its start in a node priced blocked.
+/// The game's repaths after a blocked step (n = repathCount > 0, which
+/// also widens the arrive radius) are not modelled.
+fn escape_path(nav: &Nav, pos: V2, dest: V2, radius: f32, rng: &mut Lcg) -> Option<Vec<V2>> {
+    for k in [0, 5] {
+        let from = escape_point(nav, pos, radius, k, 5, rng);
+        let tail = nav.path(from.unwrap_or(pos), dest, radius);
+        if let Some(mut pts) = tail {
+            // 0x4bb910: the straight leg out, then the normal search from
+            // its end, attached.
+            if from.is_some() {
+                pts.insert(0, pos);
+            }
+            return Some(pts);
+        }
+    }
+    None
+}
+
+/// 0x4bae00: up to `tries` points around `pos`, two synced draws each:
+/// distance `((x>>8)*2^-25 + 0.5) * 1.7^k * radius`, angle
+/// `(x>>8)*2pi/2^24`; the first one not blocked [O].
+fn escape_point(nav: &Nav, pos: V2, radius: f32, k: u32, tries: u32, rng: &mut Lcg) -> Option<V2> {
+    // 1.7^k by squaring, in f32.
+    let (mut base, mut pow, mut e) = (1.7f32, 1.0f32, k);
+    loop {
+        if e & 1 != 0 {
+            pow *= base;
+        }
+        e >>= 1;
+        if e == 0 {
+            break;
+        }
+        base *= base;
+    }
+    for _ in 0..tries {
+        let d = ((rng.next_raw() >> 8) as f32 * 2.980_232_2e-8 + 0.5) * pow * radius;
+        let a = (rng.next_raw() >> 8) as f32 * 3.745_070_4e-7;
+        let a = a as f64;
+        let p = V2::new(pos.x + (a.cos() as f32) * d, d * (a.sin() as f32) + pos.y);
+        if !nav.blocked(p) {
+            return Some(p);
+        }
+    }
+    None
+}
+
 /// One move request of a unit (`PathHandle`, docs/simulation.md §2.4).
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Move {
@@ -375,13 +427,19 @@ impl Motion {
     }
 
     /// FindPath + BuildLocomotion: a curve from `pos` (facing `fwd`) to `dest`.
-    pub fn walk(&mut self, nav: &Nav, pos: V2, fwd: V2, dest: V2, stop_dist: f32, dest_ok: bool, pass: Option<&mut Passage<'_>>) -> u32 {
+    pub fn walk(&mut self, nav: &Nav, pos: V2, fwd: V2, dest: V2, stop_dist: f32, dest_ok: bool, mut pass: Option<&mut Passage<'_>>) -> u32 {
         let handle = self.handle();
         // The new curve starts where the unit stands, avoidance offset
         // included, so the offset starts again from zero ([I]: not traced).
         self.offset = V2::new(0.0, 0.0);
         let mut m = Move { handle, status: 0, stop_dist, segs: Vec::new(), ctl: None, armed: false, face: None };
-        let pts = if dest_ok { nav.path(pos, dest, self.radius) } else { None };
+        let pts = if !dest_ok {
+            None
+        } else if let Some(p) = pass.as_deref_mut().filter(|_| nav.blocked(pos)) {
+            escape_path(nav, pos, dest, self.radius, p.rng)
+        } else {
+            nav.path(pos, dest, self.radius)
+        };
         match pts {
             None => m.status = bits::NOT_FOUND | bits::FAILED,
             Some(mut pts) => {

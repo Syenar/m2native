@@ -2649,3 +2649,65 @@ fn death_prize_shares_80_percent_among_near_heroes() {
     w.kill(lone, None);
     assert_eq!(w.ents[&lone].gold, 100.0);
 }
+
+/// The lair's count (0x68bbf0) drops only units whose UnitDeath reached
+/// state 7 (0x552c80): a corpse still counts until it goes, so a lair at
+/// its cap does not refill as soon as its spawn dies.
+#[test]
+fn install_lair_counts_corpses_until_they_go() {
+    use m2_game::buildings::spawn::SpawnWorld;
+    let Some(mut w) = single_01(11) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let foe = enemy_kingdom(&w, k);
+    quiet(&mut w);
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let bear = w.spawn_unit_at("beast_bear", near_spot(&w, c, 30.0), Some(foe), None).unwrap();
+    assert_eq!(super::spawn::SpawnAdapter { w: &mut w }.death_state(bear), Some(0));
+    w.kill(bear, None);
+    let corpse = w.ents[&bear].def.corpse_ms;
+    assert!(corpse > 0);
+    assert_eq!(super::spawn::SpawnAdapter { w: &mut w }.death_state(bear), Some(2), "a corpse still counts");
+    let until = w.now() + corpse + 2 * TICK_MS as i64;
+    let mut seen_gone = false;
+    while w.now() < until {
+        w.quant(TICK_MS);
+        let a = super::spawn::SpawnAdapter { w: &mut w };
+        match (a.exists(bear), a.death_state(bear)) {
+            (false, _) | (true, Some(7)) => seen_gone = true,
+            (true, s) => assert_eq!(s, Some(2)),
+        }
+    }
+    assert!(seen_gone, "the corpse goes after {corpse} ms");
+}
+
+/// FindPath (0x4bc0c0) from a blocked spot runs the escape search
+/// (0x4bb910): a unit standing inside a building's footprint still walks
+/// out, starting with a straight leg to a free point near it.
+#[test]
+fn install_walk_escapes_a_footprint() {
+    use m2_game::tasks::movement::{bits, Mover};
+    let Some(mut w) = single_01(7) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    w.kingdoms.list[k].add(Treasure::Money, 5000.0).unwrap();
+    let cpos = w.ents[&castle].pos;
+    let at = free_spot(&mut w, "market", cpos).expect("room for a market");
+    w.run_tick(&frame(1, &[Command::Build { seller: castle, raw: "market".into(), x: at.x, y: at.y, fx: 1.0, fy: 0.0 }]));
+    w.quant(TICK_MS);
+    let m = w.owned(k, "market").next().expect("the market stands").id;
+    let inside = w.ents[&m].pos;
+    assert!(w.nav.blocked(inside));
+    let u = w.spawn_unit_at("hero_warrior", near_spot(&w, cpos, 15.0), Some(k), None).unwrap();
+    let dest = near_spot(&w, cpos, 25.0);
+    w.ents.get_mut(&u).unwrap().pos = inside;
+    let draws = w.rng.counter;
+    let status = super::ai::with_mover(&mut w, u, |mv, _| {
+        let h = mv.walk((dest.x, dest.y), 0.5);
+        mv.status(h)
+    })
+    .unwrap();
+    assert!(status & bits::FOUND != 0 && status & bits::NOT_FOUND == 0, "status {status:#x}");
+    assert!(w.rng.counter >= draws + 2, "the escape point draws twice per try");
+}

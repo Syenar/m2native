@@ -2705,6 +2705,7 @@ Valid operators are ==, !=, >, << (less), >= and <<= (less or equal). Anything e
 4. **On fire.**
    - Sets timer = 0 and first_execute = false.
    - Drops spawned entries that are gone or in UnitDeath state 7.
+     A corpse (states before 7) still counts toward max count [O: predicate 0x552c80 tests Death+0x1c == 7]. **Port**: `SpawnAdapter::death_state` gives 2 to a dead unit until its corpse time (`corpse_ms`) runs out, then 7 [I: the phases before 7 are not told apart].
    - Takes the count from 0x687d40.
    - For each unit:
      - stops if spawned ≥ max count;

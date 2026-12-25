@@ -169,8 +169,22 @@ impl SpawnWorld for SpawnAdapter<'_> {
     }
     /// UnitDeath state 7 is "dead and gone"; the world has no other states.
     fn death_state(&self, e: EntityId) -> Option<u32> {
+        // UnitDeath reaches state 7 (gone) only when the corpse goes, after
+        // the death clip and the putrefaction / grave phases (`corpse_ms`,
+        // the same rule that removes it); until then the lair still counts
+        // it (0x68bbf0 drops only state 7, 0x552c80) [O]. The port had given
+        // every dead unit 7, so a lair refilled at each firing: 81 bears
+        // from one logovo_bear in 8 minutes of 12_trade_posts [R, port].
+        // The phases before 7 are not told apart here [I: 2 for all].
         let x = self.w.ents.get(&e)?;
-        x.is_unit().then_some(if x.alive { 0 } else { 7 })
+        if !x.is_unit() {
+            return None;
+        }
+        if x.alive {
+            return Some(0);
+        }
+        let gone = x.unit.as_ref().and_then(|u| u.died).is_some_and(|t| self.w.now() - t > x.def.corpse_ms);
+        Some(if gone { 7 } else { 2 })
     }
     fn kingdom(&self, e: EntityId) -> KingdomId {
         kid(self.w.ents.get(&e).and_then(|x| x.kingdom))
