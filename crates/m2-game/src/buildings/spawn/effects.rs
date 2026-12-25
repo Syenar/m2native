@@ -124,6 +124,22 @@ pub fn fells(pos: [f32; 2], fwd: [f32; 2], area: [f32; 4], tree: [f32; 2]) -> bo
 mod tests {
     use super::*;
 
+    /// The draws inside eight tree falls' SimulationTry of run tf-13292
+    /// (tools/oracle/record_treefall.js: the generator state at entry and
+    /// the counter's step, all charged to traceable.dll 0x1000b768) [R].
+    #[test]
+    fn trunk_random_points_draw_as_the_game() {
+        let runs = [(3413914063u32, 60u32), (2140987279, 60), (763972943, 63), (4114242112, 63), (1156717991, 54), (1678071509, 51), (2242145586, 66), (76988107, 60)];
+        for (state, want) in runs {
+            let mut s = state;
+            let n = cylinder_random_points(0.98425, 8.85825, || {
+                s = s.wrapping_mul(0x7FF8_A3ED).wrapping_add(0x2AA0_1D31);
+                s
+            });
+            assert_eq!(n, want, "state {state}");
+        }
+    }
+
     /// peasant_house1's `build_area` (centre 0 0.56, extent 3.5 4) at the
     /// def's 0.9: the box grows by half on each axis.
     #[test]
@@ -180,4 +196,27 @@ mod tests {
         assert!(fells([0.0, 0.0], up, area, [1.4, 1.0]));
         assert!(!fells([0.0, 0.0], up, area, [1.6, 1.0]));
     }
+}
+
+/// xTraceable::eObject::CalculateRandomPoints (traceable.dll 0x1000b710)
+/// for an eCylinder of radius `r` and height `h` (0x1000a840: bounds
+/// (-r, -r, -h/2)..(r, r, h/2)): until 16 points are inside, three synced
+/// draws (z, y, x in that order) make a point `(s >> 8) * size * 2^-24 +
+/// min` per axis, kept when eCylinder::Intersecting (0x1000a450) finds it
+/// inside: |z| < h/2 and sqrt(x² + y²) < r [O]. Returns the draws made.
+pub fn cylinder_random_points(r: f32, h: f32, mut next: impl FnMut() -> u32) -> u32 {
+    let hh = h * 0.5;
+    let (min, size) = ([-r, -r, -hh], [r - -r, r - -r, hh - -hh]);
+    let axis = |s: u32, k: usize| ((s >> 8) as f64 * size[k] as f64 * 5.960_464_5e-8 + min[k] as f64) as f32;
+    let (mut kept, mut draws) = (0, 0);
+    while kept < 16 {
+        let (s1, s2, s3) = (next(), next(), next());
+        draws += 3;
+        let (x, y, z) = (axis(s3, 0), axis(s2, 1), axis(s1, 2));
+        let d = ((x as f64 * x as f64 + y as f64 * y as f64) as f32 as f64).sqrt();
+        if -hh < z && z < hh && (r as f64) > d {
+            kept += 1;
+        }
+    }
+    draws
 }

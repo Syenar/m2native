@@ -43,6 +43,12 @@ other windows.
      starts, the painter extender and the tags, and every synced step
      charged to the record_rng.js reader sites
      (`m2oracle-<pid>-copyspawn.jsonl`).
+   * `record_treefall.js` (with `record_randomizer.js`, before
+     `startmission.js`): for each tree fall 0x65d850, the counter around
+     its `xPhysics::SimulationTry` (scene.dll 0x10070650); for the first
+     twelve falls the thread is followed with Stalker and each synced step
+     is charged to the basic block that ran before it
+     (`m2oracle-<pid>-treefall.jsonl`).
    * `startmission.js`: starts a single mission the way the menus do
      (evSingleGame, then the mission list's 0x6ddd18 with an eLocation
      "map:mission", then the start button's 0x6ddd14). Another mission:

@@ -391,7 +391,10 @@ mod tests {
         // The finder's deliveries became buildings of the bot's kingdom.
         eprintln!("own buildings {own0} -> {}", own(&w));
         assert!(own(&w) > own0);
-        assert!(!built.is_empty() && !built.iter().any(|r| r.starts_with("tradepost")));
+        // The bot may pick the trade post (its place request goes out
+        // before the offer is looked at), but none is bought.
+        let tradeposts = |w: &World| w.ents.values().filter(|e| e.alive && e.kingdom == w.player && e.def.name.starts_with("tradepost")).count();
+        assert!(!built.is_empty() && tradeposts(&w) == 0);
         let q = w.mission.script.quest("supportcaravan").unwrap();
         w.mission.quests[q].state = m2_game::mission::QuestState::Victory;
         built.clear();

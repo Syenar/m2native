@@ -368,7 +368,7 @@ impl World {
         }
         let mut a = SpawnAdapter { w: self };
         let Some(probe) = a.probe_create(raw) else { return false };
-        a.probe_fits(probe, [pos.x, pos.y, 0.0], 0)
+        a.footprint_fits(probe, [pos.x, pos.y, 0.0])
     }
 
     /// Buy building `raw` from `seller` and lay it out at `pos` facing

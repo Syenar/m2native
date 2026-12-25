@@ -190,16 +190,19 @@ impl World {
     }
 
     /// SetPlacement of a moved building (0x41b1c0): two draws, then the
-    /// ground and grass under its build area (0x54e8b0) and the trees it
-    /// fells. [R rnd-3120: each of the 16 moves draws 2 + the grass margin
-    /// at its new place (+ 4 per tree felled) between its pick and the
-    /// next, except where a felled tree's physics start draws too (open).]
+    /// trees it fells and the ground and grass under its build area
+    /// (0x54e8b0). [R rnd-3120: each of the 16 moves draws 2 + the grass
+    /// margin at its new place + 4 per tree felled + a first-felled tree
+    /// kind's trunk random points between its pick and the next.]
     pub(super) fn put_down_again(&mut self, id: Id) {
         self.rng.next_raw();
         self.rng.next_raw();
+        // The trees fall before the grass margin is cleared: with the
+        // falls' physics start (trunk random points) only this order gives
+        // the imp move's 352 draws of rnd-3120 (the other order 355) [R].
+        self.fell(id);
         self.flatten_ground(id);
         self.raise_obstacles(id);
-        self.fell(id);
     }
 }
 
@@ -310,6 +313,39 @@ pub fn circle_hits_poly(c: V2, r: f32, poly: &[V2]) -> bool {
         }
     }
     inside
+}
+
+/// Two oriented boxes meet (separating axes; `ax` unit axes, half sizes
+/// along the axis and across it).
+pub fn obb_hits_obb(c1: V2, a1: V2, h1: [f32; 2], c2: V2, a2: V2, h2: [f32; 2]) -> bool {
+    let n = |a: V2| {
+        let l = (a.x * a.x + a.y * a.y).sqrt();
+        if l > 1e-6 { V2::new(a.x / l, a.y / l) } else { V2::new(1.0, 0.0) }
+    };
+    let (a1, a2) = (n(a1), n(a2));
+    let axes1 = [a1, V2::new(-a1.y, a1.x)];
+    let axes2 = [a2, V2::new(-a2.y, a2.x)];
+    let d = V2::new(c2.x - c1.x, c2.y - c1.y);
+    let dot = |u: V2, v: V2| u.x * v.x + u.y * v.y;
+    for l in axes1.iter().chain(axes2.iter()) {
+        let r1 = h1[0] * dot(axes1[0], *l).abs() + h1[1] * dot(axes1[1], *l).abs();
+        let r2 = h2[0] * dot(axes2[0], *l).abs() + h2[1] * dot(axes2[1], *l).abs();
+        if dot(d, *l).abs() > r1 + r2 {
+            return false;
+        }
+    }
+    true
+}
+
+/// An oriented box meets a disc (the nearest box point within `r`).
+pub fn obb_hits_disc(c: V2, ax: V2, half: [f32; 2], p: V2, r: f32) -> bool {
+    let l = (ax.x * ax.x + ax.y * ax.y).sqrt();
+    let ax = if l > 1e-6 { V2::new(ax.x / l, ax.y / l) } else { V2::new(1.0, 0.0) };
+    let (dx, dy) = (p.x - c.x, p.y - c.y);
+    let u = (dx * ax.x + dy * ax.y).abs() - half[0];
+    let v = (-dx * ax.y + dy * ax.x).abs() - half[1];
+    let (u, v) = (u.max(0.0), v.max(0.0));
+    u * u + v * v < r * r
 }
 
 impl World {

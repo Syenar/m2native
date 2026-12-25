@@ -39,6 +39,11 @@ pub struct DefData {
     /// starts on the entity's creation (0x71c000 notify 7) [O, R copyspawn
     /// run 18252: logovo_serpent's two make two, logovo_wolf none].
     pub fx_defaults: u32,
+    /// The model's first `{"volumes"}` `{cylinder R H}` (a tree's trunk):
+    /// radius and height as written. A felled tree's physics start samples
+    /// random points in it (xTraceable::eObject::CalculateRandomPoints,
+    /// traceable.dll 0x1000b710) [O].
+    pub fall_cylinder: Option<[f32; 2]>,
     /// The def's `Level` block.
     pub level: Level,
     /// The `ActionManager` actions, resolved in unit_actions.xml, then the
@@ -486,6 +491,9 @@ impl Defs {
             rpg: def.rpg.clone(),
             hero,
             name_ext: def.component("Name").is_some(),
+            fall_cylinder: mdl.as_ref().and_then(|doc| {
+                doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()).find_map(|v| v.child("cylinder").map(floats).filter(|c| c.len() >= 2).map(|c| [c[0], c[1]]))
+            }),
             fx_defaults: def.components("FXAttachment").flat_map(|n| n.children()).filter(|c| c.name.eq_ignore_ascii_case("defaults")).count() as u32,
             level,
             actions,
