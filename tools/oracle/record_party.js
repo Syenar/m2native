@@ -26,8 +26,12 @@
 //       Keeper Pay 0x4b1280 (thiscall on the payer keeper; [esp+4] cost
 //       keeper, [esp+8] receiver keeper or null): money +4 of the payer
 //       before / after (p0, p1), of the cost (c) and of the receiver
-//       before / after (r0, r1, null without one); hero purchases, rests
-//       and building payments pass here (who pays a shop how much)
+//       before / after (r0, r1, null without one): the kingdom's payments
+//       (hire, research, placement, upgrade, resurrection); hero purchases
+//       do not pass here (run s2-28620)
+//   {ev:"buy", t, hero, bld, type, tag, ok}
+//       Purchaser order 0x4fb9a0 (hero, building, commodity type, commodity
+//       tag): one per item a hero orders
 // Context hooks (source of a treasury change, by the function on the
 // stack): bot steps build 0x673e00, research 0x673120, resurrect 0x672de0,
 // hire 0x673c10, upgrade 0x6732f0, flag 0x674970, spell 0x6745c0, party
@@ -120,6 +124,14 @@ Interceptor.attach(at(0x4b1280), {
       ret: '0x' + this.returnAddress.toString(16), ctx: (ctxStack[Process.getCurrentThreadId()] || []).slice() };
   },
   onLeave(ret) { const r = this.rec; r.ok = ret.toInt32() & 0xff; r.p1 = this.m(this.p); r.r1 = this.m(this.r); log(r); },
+});
+Interceptor.attach(at(0x4fb9a0), {
+  onEnter() {
+    const sp = this.context.esp;
+    this.rec = { ev: 'buy', t: now(), hero: sp.add(4).readPointer().toString(), bld: sp.add(8).readPointer().toString(), type: sp.add(12).readU32() };
+    try { const q = sp.add(16).readPointer().add(0xc); this.rec.tag = (q.add(0x18).readU32() >= 16 ? q.add(4).readPointer() : q.add(4)).readCString(); } catch (x) { /* skip */ }
+  },
+  onLeave(ret) { this.rec.ok = ret.toInt32() & 0xff; log(this.rec); },
 });
 goldHook(0x6563a0, 'add');
 goldHook(0x656320, 'set');

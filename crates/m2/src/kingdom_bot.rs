@@ -214,9 +214,17 @@ impl KingdomAiWorld for Bind<'_> {
         true
     }
 
+    /// Research step 0x673120 [O]: the building's invention list as
+    /// 0x58bfe0(3, 1) rebuilds it (0x58a000: only commodities whose vt+0x30
+    /// 0x444ef0 passes with flag 1, i.e. inventable but for the money,
+    /// `World::invent_available`), one draw, then vt+0x30 with flag 0 (the
+    /// full check) before InventAction. The port drew over the whole shop
+    /// list, invented and level-locked entries included, so most draws
+    /// missed: 16 researches in 886 s on 12_trade_posts against the
+    /// game's 45 (tr-32476) [R].
     fn research(&mut self, b: Id, rng: &mut Lcg) -> bool {
         let Some(shop) = self.w.ents.get(&b).and_then(|e| self.w.shops.by_entity(&e.def.name)) else { return false };
-        let list: Vec<String> = shop.list(CommodityType::Inventions).iter().map(|c| c.name.clone()).collect();
+        let list: Vec<String> = shop.list(CommodityType::Inventions).iter().map(|c| c.name.clone()).filter(|n| self.w.invent_available(b, n)).collect();
         let Some(i) = kai::pick_index(list.len(), rng) else { return false };
         if self.w.invent_offer(b, &list[i]).offer != Offer::Active {
             return false;
@@ -501,7 +509,7 @@ mod tests {
         let mut bot = KingdomBot::new(0.5, 1);
         bot.fixed_placer = true;
         let mut casts = Vec::new();
-        for _ in 0..(300_000 / crate::world::TICK_MS) {
+        for _ in 0..(886_000 / crate::world::TICK_MS) {
             for c in bot.quant(&mut w) {
                 if let Command::Cast { spell, .. } = &c {
                     casts.push(spell.clone());

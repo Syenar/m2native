@@ -95,6 +95,23 @@ impl World {
         OfferState { offer: if ok { Offer::Active } else { Offer::Inactive }, cost: Some(info.price) }
     }
 
+    /// The invention could be researched at `building` but for the money:
+    /// 0x644990 (CanInvent 0x642170 without the treasury: not invented, not
+    /// in research, every parent invented, the building level). The shop's
+    /// invention list (0x58bfe0(3, 1) -> 0x58a000) keeps only the
+    /// commodities whose CommodityInvention vt+0x30 (0x444ef0) passes this,
+    /// and the Kingdom Bot's research step draws from that list [O].
+    pub fn invent_available(&self, building: Id, name: &str) -> bool {
+        let Some(b) = self.ents.get(&building).filter(|b| b.alive) else { return false };
+        let Some(k) = b.kingdom else { return false };
+        let Some(i) = self.invention_db.find(name) else { return false };
+        if self.invented(k, name) || self.in_research(k, name) {
+            return false;
+        }
+        let info = &self.invention_db.items[i];
+        self.invention_db.parents[i].iter().all(|&p| self.invented(k, &self.invention_db.items[p].name)) && info.building_level as i64 <= b.upgrade.unwrap_or(0) + 1
+    }
+
     /// InventAction: pay the price and queue the research at the building.
     pub fn order_research(&mut self, building: Id, name: &str) -> bool {
         let st = self.invent_offer(building, name);
