@@ -2509,7 +2509,3 @@ fn install_randomize_all_replays_05_exp_03() {
     want.extend(["logovo_wolf"; 4]);
     assert_eq!(names, want);
 }
-
-
-
-

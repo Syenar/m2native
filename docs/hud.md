@@ -20,7 +20,7 @@ plus the live REA calls named below.
 
 Dispatch 0x5d8690 (flag 0x5d5330, unit 0x5d78b0, building 0x5d7c30) [R].
 `select_obj_name`, `select_obj_img` = `IMG_<RawId>` (the rule at 0x888b94),
-`select_obj_hp_pbar_value` = hp / max × 100, `select_obj_hp_text`,
+`select_obj_hp_pbar_value` = hp / max × 100, `select_obj_hp_text` (`"%i/%i"` of current and max, each rounded up: 0x5d8a20 [O, exe-decomp]; the port rounded to nearest until now),
 `select_obj_mana_panel_visible` / `_pbar_value` / `_text`,
 `select_obj_lvl_pbar_value` (experience into the next level, 0x56a140 [I]),
 `select_obj_lvl_text`, `select_obj_gold_text` (a building's income as
@@ -199,7 +199,7 @@ Ctor 0x5d9d70, tabs 0x5d96f0 with the title table 0x9be050 (0
 5 `#uiCardVisitors`, 6 `#uiCardMerchendize`, 7 `#uiCardTenants`), open
 0x5dd930 → 0x5dd790 from BUT_hero_info, I, or a right click on a hero row
 [R]. Fill 0x5da300 [R]: `card_name`, `card_type`, `card_hp_prog` (health
-rounded up to whole percent), `card_hp_text`, mana, `card_lvl_text` /
+rounded up to whole percent), `card_hp_text` (0x5bbae0, `"%i/%i"`, both rounded up [O]), mana, `card_lvl_text` /
 `card_lvl_prog`, `entity_portrait` = `CARD_<RawId>` for units,
 `building_portrait_img` = `IMG_<RawId>`, `card_desc` = `#<RawId>_text`, the
 pages' `card_*_visible`. The stats page fills `rpg_ttx_LIST`

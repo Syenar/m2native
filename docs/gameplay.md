@@ -3985,6 +3985,15 @@ call on Majesty2.exe (sha256 76655838…).
   are one ulp off.] Potions bought in a shop carry the bottles.set effect (50 health, 25 mana);
   every potion that reached an inventory outside a purchase (a newly hired hero, after a rest
   order) had effect 0 at +0x114 and drinking it changed nothing [R; their source is not traced].
+  Static narrowing [O, exe-decomp]: a HealthPotion is made by the clone 0x650330 (`new 0x118`,
+  then vt+0x78 copies the source, effect included) or by the default ctor 0x650bb0 behind the
+  factory entry `TrivialConstructorObjectCreator<HealthPotion, Bottle>` (registered by name
+  "HealthPotion", 0x650f20), which leaves +0x114 at 0; bottles.set's effect 50 only reaches
+  the shop's bottles. So the free potions are made by type name, not from a shop bottle; the
+  caller is outside the decompiled ranges (0x4e02c0-0x51ffb0, 0x5a4000-0x690000), and neither
+  hero_hunter.def's `m2inventory` nor any .mi or .set names them. They still count: the
+  hit reflex asks for help and 0x4e66a0 starts UndergoTreatmentTask only when the hero has no
+  HealthPotion. The port gives none [I]; next: a Frida backtrace on 0x650bb0 at a hire.
 
 #### 7.5.5 Upgrade bonuses
 - Built 0x53b720 [O ev_41b237b9f37cd8b96897bcf62375b901fd7f27a8e01aa9d5d046be1894896e33]

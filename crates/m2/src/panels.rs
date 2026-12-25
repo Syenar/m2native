@@ -479,7 +479,7 @@ impl Panels {
         // 0x5da300: health rounded up to whole percent.
         let hp = if e.max_hp > 0.0 { ((e.hp / e.max_hp).clamp(0.0, 1.0) * 100.0).ceil() as i32 } else { 0 };
         set(card, "card_hp_prog", Value::Int(hp));
-        set(card, "card_hp_text", Value::Str(format!("{}/{}", e.hp.max(0.0).round() as i64, e.max_hp.round() as i64)));
+        set(card, "card_hp_text", Value::Str(crate::hud::hp_text(e.hp, e.max_hp)));
         let f = &e.fighter;
         set(card, "panel_stats_mana_visible", Value::Bool(f.has_mana));
         if f.has_mana {

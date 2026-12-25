@@ -1285,7 +1285,7 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
     v(win, "select_obj_img", Value::Str(format!("IMG_{}", e.def.name)));
     v(win, "select_obj_hp_panel_visible", Value::Bool(true));
     v(win, "select_obj_hp_pbar_value", Value::Int(crate::bars::percent(e.hp, e.max_hp)));
-    v(win, "select_obj_hp_text", Value::Str(format!("{}/{}", e.hp.max(0.0).round() as i64, e.max_hp.round() as i64)));
+    v(win, "select_obj_hp_text", Value::Str(hp_text(e.hp, e.max_hp)));
     let f = &e.fighter;
     v(win, "select_obj_mana_panel_visible", Value::Bool(f.has_mana));
     if f.has_mana {
@@ -1881,5 +1881,26 @@ mod unit_upgrade_tests {
         }
         assert!(!on(&w));
         assert!(w.temp_action_fx(tower).is_none());
+    }
+}
+
+/// `"%i/%i"` of the health extender's current (+0x1c) and maximum (+0x24),
+/// each rounded up (`ceil` then `_ftol`): 0x5d8a20 (`select_obj_hp_text`)
+/// and 0x5bbae0 (`card_hp_text`) [O, exe-decomp]. A level-1 hunter with
+/// max 50.4 shows 51/51.
+pub fn hp_text(hp: f32, max: f32) -> String {
+    format!("{}/{}", (hp.max(0.0) as f64).ceil() as i64, (max as f64).ceil() as i64)
+}
+
+#[cfg(test)]
+mod hp_text_tests {
+    /// 0x5d8a20 / 0x5bbae0 round both up: a level-1 hunter rolled stamina
+    /// -2 has (10 - 2 + 6) x 3.6 = 50.4 and shows 51/51; +1 gives 61.2, 62/62.
+    #[test]
+    fn hp_text_rounds_up() {
+        assert_eq!(super::hp_text(50.4, 50.4), "51/51");
+        assert_eq!(super::hp_text(61.2, 61.2), "62/62");
+        assert_eq!(super::hp_text(0.0, 80.0), "0/80");
+        assert_eq!(super::hp_text(-1.0, 80.0), "0/80");
     }
 }
