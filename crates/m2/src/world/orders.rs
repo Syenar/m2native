@@ -267,18 +267,23 @@ pub struct ProtectState {
 ///   (0x517280), BuffEntity (0x5171e0), then AttackEntityInZone (0x5175d0:
 ///   centre the target's position, internal `inner`, external `outer`,
 ///   aggressive 0);
-/// * a building target (0x572040): 0x5179c0 walks to the target's position
-///   plus one offset point (0x5177d0, fixed once) when 5 m
-///   (`m2ProtectEntityTask_DeltaDistance`) or more from it, else waits 5 s;
-/// * any other target: after a walk wait 5 s (0x517120), after anything else
-///   walk to the next ring point (0x517910 → 0x5177d0; the angle steps
-///   24..35 degrees each time), so the protector circles the target.
+/// * a unit target (0x572040 = 0x571fe0(target, eTag "unit"), tag set at
+///   0x865aa0): 0x5179c0 walks to the target's position plus one offset
+///   point (0x5177d0, fixed once) when 5 m (`m2ProtectEntityTask_DeltaDistance`)
+///   or more from it, else waits 5 s, so the protector keeps its place
+///   beside a moving unit;
+/// * any other target (buildings, a casting tavern): after a walk wait 5 s
+///   (0x517120), after anything else walk to the next ring point (0x517910
+///   → 0x5177d0; the angle steps 24..35 degrees each time), so the
+///   protector circles it. Game run tp-27536 [R]: 385 ring points around
+///   the casting tavern, all at `[0.5, 0.95)·inner` with the recorded angle,
+///   steps of 24..35 degrees, median 9.5 s apart (walk + 5 s).
 ///
 /// [I: Theft, HealEntity and BuffEntity offers and 0x518270's check are not
 /// ported; the fight keeps its target past the external radius.]
 pub(super) fn protect_step(w: &mut World, id: Id, target: Id, inner: f32, pe: &mut ProtectState, walk: &mut Option<WalkTask>, fight: &mut Option<Fight>) -> Status {
     let Some(te) = w.ents.get(&target).filter(|e| e.alive) else { return Status::Done };
-    let (tp, building) = (te.pos, te.kind == super::Kind::Building);
+    let (tp, unit) = (te.pos, te.is_unit());
     let now = w.now();
     if pe.ring.is_none() {
         pe.ring = Some(m2_game::tasks::quests::ProtectRing::start(&mut w.task_rng));
@@ -304,7 +309,7 @@ pub(super) fn protect_step(w: &mut World, id: Id, target: Id, inner: f32, pe: &m
         None => false,
     };
     let waiting = pe.wait_until > 0 && now < pe.wait_until;
-    if building {
+    if unit {
         // 0x5179c0, also while waiting.
         let off = pe.offset.unwrap_or((0.0, 0.0));
         let me = w.ents.get(&id).map_or(tp, |e| e.pos);

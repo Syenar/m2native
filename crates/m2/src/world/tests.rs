@@ -1681,16 +1681,18 @@ fn install_tavern_party() {
                 break;
             }
         }
-        // CastingTask's ProtectEntity point: [0.5, 0.95) of 0.9 r from the
-        // tavern's position (0x5177d0), inside the gather radius.
+        // CastingTask's ProtectEntity ring points: [0.5, 0.95) of 0.9 r from
+        // the tavern's position (0x5177d0), inside the gather radius.
         let tp = w.ents[&tavern].pos;
         let inner = 0.9 * w.heroes.c.present_prize;
         for h in &heroes {
             let t = w.ents[h].unit.as_ref().unwrap().task.as_ref().unwrap();
-            let ai::Body::Casting { pe, .. } = &t.body else { panic!("{:?}", t.body) };
-            let off = pe.offset.expect("the offset point is fixed");
-            let d = (off.0 * off.0 + off.1 * off.1).sqrt();
-            assert!(d >= 0.5 * inner - 0.01 && d < 0.95 * inner && d < w.heroes.c.party_radius, "{d}");
+            let ai::Body::Casting { pe, walk, .. } = &t.body else { panic!("{:?}", t.body) };
+            assert!(pe.ring.is_some() && pe.offset.is_none(), "the tavern is circled, not followed");
+            if let Some(wk) = walk {
+                let d = nav::dist(tp, V2::new(wk.params.point.0, wk.params.point.1));
+                assert!(d >= 0.5 * inner - 0.01 && d < 0.95 * inner && d < w.heroes.c.party_radius, "{d}");
+            }
         }
         Some((w, tavern, heroes))
     };
@@ -2761,10 +2763,11 @@ fn install_hero_go_safety_needs_card_and_rest() {
     assert_eq!(super::ai::evaluate(&w, h, TaskKind::GoSafetyBuilding, &p).flatten(), Some(b), "money == price");
 }
 
-/// ProtectEntityTask from an order (0x518300): around a unit the protector
-/// walks to 0x5177d0 ring points ([0.5, 0.95) of the radius from the
-/// target), waits 5 s after each walk, and the angle steps on; the task's
-/// ring state survives a save (STATE_VERSION 30).
+/// ProtectEntityTask from an order (0x518300): around a building the
+/// protector walks to 0x5177d0 ring points ([0.5, 0.95) of the radius from
+/// the target), waits 5 s after each walk, and the angle steps on; beside a
+/// unit it keeps one offset point. The task's state survives a save
+/// (STATE_VERSION 30).
 #[test]
 fn install_protect_order_circles_and_saves() {
     let Some(mut w) = single_01(4) else { return };
@@ -2773,8 +2776,9 @@ fn install_protect_order_circles_and_saves() {
     let k = w.player.unwrap();
     quiet(&mut w);
     let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
-    let t = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 25.0), Some(k), None).unwrap();
-    let p = w.spawn_unit_at("hero_warrior", near_spot(&w, c, 30.0), Some(k), None).unwrap();
+    let t = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).expect("a guild");
+    let gp = w.ents[&t].pos;
+    let p = w.spawn_unit_at("hero_warrior", near_spot(&w, gp, 20.0), Some(k), None).unwrap();
     assert!(orders::give(&mut w, p, orders::Order::Protect { target: t, radius: 10.0 }));
     let state = |w: &World| -> Option<(orders::ProtectState, Option<(f32, f32)>)> {
         let task = w.ents[&p].unit.as_ref()?.task.as_ref()?;
@@ -2806,6 +2810,18 @@ fn install_protect_order_circles_and_saves() {
     }
     assert!(points >= 2 && angles.len() >= 3, "circles: {points} points, {} angles", angles.len());
     assert!(waits > 0, "waits after a walk");
+    // Beside a unit: one offset point, followed.
+    let u = w.spawn_unit_at("hero_warrior", near_spot(&w, gp, 25.0), Some(k), None).unwrap();
+    let q = w.spawn_unit_at("hero_warrior", near_spot(&w, gp, 30.0), Some(k), None).unwrap();
+    assert!(orders::give(&mut w, q, orders::Order::Protect { target: u, radius: 10.0 }));
+    for _ in 0..(5_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    let task = w.ents[&q].unit.as_ref().unwrap().task.as_ref().unwrap();
+    let ai::Body::Scripted(orders::Run::Protect { pe, .. }) = &task.body else { panic!("{:?}", task.body) };
+    let off = pe.offset.expect("an offset beside a unit");
+    let d = (off.0 * off.0 + off.1 * off.1).sqrt();
+    assert!((5.0..9.5).contains(&d), "{d}");
     let before = state(&w).unwrap().0;
     let bytes = w.state().unwrap();
     let r = World::restore(vfs, 0.0, &bytes).unwrap();

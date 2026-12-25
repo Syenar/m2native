@@ -1163,12 +1163,13 @@ pub fn casting_stop(w: &mut World, hero: Id, tavern: Id) {
 
 /// CastingTask Process: its ProtectEntity sub-task (params 0.9 r, r, −1;
 /// r = m2Radius_PresentPrize via 0x4e3080) is [`orders::protect_step`]
-/// around the tavern: the tavern is a building, so the hero walks once to
-/// an offset point `[0.5, 0.95) · 0.9 r` from the tavern's entity position
-/// +0x54 (0x5179c0 → 0x5177d0; not the door), inside the RandomFill radius
-/// around the same point, and fights enemies within 0.9 r of the tavern
-/// (0x5175d0). Ends via notify 0x5a or when the tavern stops casting or is
-/// gone. [O]
+/// around the tavern: the tavern is not a unit, so the hero circles it on
+/// ring points `[0.5, 0.95) · 0.9 r` from the tavern's entity position
+/// +0x54 (0x517910 → 0x5177d0; not the door), waiting 5 s at each, inside
+/// the RandomFill radius around the same point, and fights enemies within
+/// 0.9 r of the tavern (0x5175d0). Ends via notify 0x5a or when the tavern
+/// stops casting or is gone. [O; R tp-27536: 385 ring points around the
+/// tavern, RandomFill candidates up to 14.99 m]
 pub fn casting_process(w: &mut World, id: Id, tavern: Id, walk: &mut Option<WalkTask>, pe: &mut orders::ProtectState, fight: &mut Option<ai::Fight>) -> Status {
     let casting = w.heroes.builders.get(&tavern).is_some_and(|b| b.casting) && w.ents.get(&tavern).is_some_and(|t| t.alive);
     if !casting {

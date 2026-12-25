@@ -1104,14 +1104,24 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   0x429710(0.85·R, R, −1). CastingTask: 0x429710(0.9f·r, r, −1), r =
   0x4e3080(building+0x24); candidates over the building observer.
   ProtectEntity's params land at +0x58 time, +0x5c inner, +0x60 outer
-  (Activate 0x5176e0). For a building target (0x572040) 0x5179c0 fixes one
-  offset point with 0x5177d0 when the unit is 5 m or more
-  (`m2ProtectEntityTask_DeltaDistance`) from it, walks there, then waits 5 s
-  (0x517120) and walks back only when displaced; Reset 0x517780 clears the
-  offset. So a casting hero waits `[0.5, 0.95)·0.9 r` from the tavern's
-  entity position, the same centre RandomFill (0x5b4da0) measures
-  m2PartyGatherRadius from (0x5b73e0 with +0x54/+0x58/+0x5c, squared
-  radius). [O]
+  (Activate 0x5176e0). 0x572040 = 0x571fe0(target, eTag "unit") (the tag
+  set by 0x865aa0). For a unit target 0x5179c0 fixes one offset point with
+  0x5177d0 when the protector is 5 m or more
+  (`m2ProtectEntityTask_DeltaDistance`) from target + offset, walks there,
+  then waits 5 s (0x517120) and walks again only when 5 m off (it follows
+  the unit); any other target is circled: walk to the next ring point
+  (0x517910 → 0x5177d0), wait 5 s, next point. Reset 0x517780 clears the
+  angle and the offset. So a casting hero circles the tavern at
+  `[0.5, 0.95)·0.9 r` from its entity position, the same centre RandomFill
+  (0x5b4da0) measures m2PartyGatherRadius from (0x5b73e0 with
+  +0x54/+0x58/+0x5c, squared radius). [O] Game run tp-27536
+  (12_trade_posts, record_party.js, 916 s) [R]: 1,400 ring points, every one
+  at `[0.5, 0.95)·inner` from the target with the recorded angle (tavern
+  1,172, inner 15.3; logovo_bear 194, inner 30; taxer 22; party leaders 12,
+  inner 10); successive points of one task 24..35 degrees apart, median
+  9.5 s (walk + 5 s); a party follower (unit target) draws one point per
+  start; RandomFill candidates up to 15.0 m (0 to 22 heroes); 37 parties
+  approved.
 - [O] TheftTask (rogues): candidates from Sensor lists ally, enemy, fellow,
   neutral (in that order); MakeOffer needs a path (0x4f8890) within the Thief
   ext steal distance (+0x100→+0x4c); walk → rotate → steal 0x4d2fd0 → done;
@@ -1312,9 +1322,9 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   Buff, try the HealEntity (0x517280) and BuffEntity (0x5171e0) offers,
   then, unless it is AttackEntityInZone, its offer (0x5175d0:
   AttackEntityInZone(target +0x54, internal +0x5c, external +0x60,
-  aggressive 0)); a building target that is Waiting re-runs 0x5179c0. When
+  aggressive 0)); a unit target that is Waiting re-runs 0x5179c0. When
   it ended: 0x518270 (false → 3), then the offers Theft (0x5171a0), Heal,
-  Buff, AttackEntityInZone; then a building target walks to its offset
+  Buff, AttackEntityInZone; then a unit target walks to its offset
   point when 5 m or more away (0x5179c0) else waits 5 s (0x517120); another
   target walks to the next ring point (0x517910 → 0x5177d0) unless the
   ended sub-task was that walk, then it waits 5 s. Port:
