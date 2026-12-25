@@ -46,14 +46,18 @@ impl Gpu {
         if !adapter.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
             bail!("the graphics adapter has no BC (DXT) texture support");
         }
+        // The adapter's own format features: more sample counts than the
+        // WebGPU minimum (1 and 4) when the hardware has them.
+        let specific = adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
-                required_features: wgpu::Features::TEXTURE_COMPRESSION_BC,
+                required_features: wgpu::Features::TEXTURE_COMPRESSION_BC | specific,
                 // Maps with grass need vertex buffers past the 256 MiB default.
                 required_limits: adapter.limits(),
                 ..Default::default()
             })
             .await?;
+        let _ = SAMPLE_COUNTS.set(sample_counts_of(&adapter, &device));
         Ok(Gpu { instance, adapter, device, queue })
     }
 
@@ -62,6 +66,43 @@ impl Gpu {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         pollster::block_on(Gpu::new(instance, None))
     }
+}
+
+/// The colour formats a frame may be drawn in (surfaces and shots).
+const COLOR_FORMATS: [wgpu::TextureFormat; 4] =
+    [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureFormat::Bgra8UnormSrgb];
+
+static SAMPLE_COUNTS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+
+/// The multisample counts above 1 that the device can draw and resolve in
+/// every frame format and the depth format. The game lists each
+/// D3DMULTISAMPLE_TYPE from 2 to 16 the device supports (0x660550,
+/// `MultiSampleSupported`); wgpu knows 2, 4, 8 and 16.
+fn sample_counts_of(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Vec<u32> {
+    let specific = device.features().contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
+    let flags = |f: wgpu::TextureFormat| if specific { adapter.get_texture_format_features(f).flags } else { f.guaranteed_format_features(device.features()).flags };
+    [2, 4, 8, 16]
+        .into_iter()
+        .filter(|&n| {
+            flags(DEPTH_FORMAT).sample_count_supported(n)
+                && COLOR_FORMATS.iter().all(|&f| {
+                    let fl = flags(f);
+                    fl.sample_count_supported(n) && fl.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+                })
+        })
+        .collect()
+}
+
+/// The multisample counts the first device made supports (empty before
+/// one is made).
+pub fn sample_counts() -> &'static [u32] {
+    SAMPLE_COUNTS.get().map_or(&[], |v| v.as_slice())
+}
+
+/// The sample count to draw with for a wanted one: it if supported, else
+/// the largest supported count below it, else 1.
+pub fn supported_samples(wanted: u32, counts: &[u32]) -> u32 {
+    counts.iter().copied().filter(|&n| n <= wanted).max().unwrap_or(1)
 }
 
 /// Where a frame is seen from.
@@ -322,8 +363,8 @@ pub struct Renderer {
     /// shipped "high" option. Type none turns shadows off.
     pub shadow_settings: ShadowSettings,
     depth: Option<(wgpu::TextureView, u32, u32, u32)>,
-    /// Antialiasing (screen/antialiasing/mode): 1, or 4 for "4x" (the
-    /// device's multisampled back buffer, D3DMULTISAMPLE_4_SAMPLES).
+    /// Antialiasing (screen/antialiasing/mode): samples per pixel, 1 or one
+    /// of [`sample_counts`] (the device's multisampled back buffer).
     pub msaa: u32,
     /// The multisampled colour targets of the main and glow passes, resolved
     /// into the frame and the glow target: (main, glow, w, h, format, samples).
@@ -966,7 +1007,7 @@ impl Renderer {
     /// The pipeline key of a draw in this frame's passes: the main and glow
     /// passes multisample at `msaa`, the water reflection never.
     fn key_ms(&self, d: &Draw, mirrored: bool, format: wgpu::TextureFormat) -> PipeKey {
-        PipeKey { samples: if mirrored { 1 } else { self.msaa.max(1) }, ..Self::key(d, mirrored, format) }
+        PipeKey { samples: if mirrored { 1 } else { self.samples() }, ..Self::key(d, mirrored, format) }
     }
 
     fn frame_constants(&self, view_proj: Mat4, main_view_proj: Mat4, v: &View, clip: Option<f32>, shadow: Option<&ShadowFrame>) -> FrameU {
@@ -1197,9 +1238,17 @@ impl Renderer {
         }
     }
 
+    /// The samples per pixel drawn: `msaa` brought down to what the device
+    /// supports (4, which WebGPU guarantees, for a device not made by
+    /// [`Gpu::new`]).
+    pub fn samples(&self) -> u32 {
+        let counts = sample_counts();
+        supported_samples(self.msaa.max(1), if counts.is_empty() { &[4] } else { counts })
+    }
+
     /// Draw a frame into `target` (`w` x `h`, `format`).
     pub fn render(&mut self, target_view: &wgpu::TextureView, format: wgpu::TextureFormat, w: u32, h: u32, v: &View) {
-        let ms = self.msaa.max(1);
+        let ms = self.samples();
         if self.depth.as_ref().is_none_or(|d| d.1 != w || d.2 != h || d.3 != ms) {
             let t = target_ms(&self.device, w, h, DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT, ms);
             self.depth = Some((t.create_view(&Default::default()), w, h, ms));
@@ -1540,6 +1589,19 @@ pub fn save_png(path: &str, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The device's sample counts: a subset of 2, 4, 8, 16 with 4 (WebGPU
+    /// guarantees it for these formats), and a renderer drawing at a
+    /// count the device lacks drops to one it has.
+    #[test]
+    fn sample_counts_of_the_device() {
+        let Ok(_gpu) = Gpu::headless() else { return };
+        let c = sample_counts();
+        assert!(c.iter().all(|n| [2, 4, 8, 16].contains(n)), "{c:?}");
+        assert!(c.contains(&4), "{c:?}");
+        assert_eq!(supported_samples(32, c), *c.last().unwrap());
+        assert_eq!(supported_samples(1, c), 1);
+    }
 
     #[test]
     fn depth_range_keeps_the_field_of_view() {

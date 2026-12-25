@@ -23,6 +23,8 @@ pub mod locate;
 pub mod panel;
 #[cfg(feature = "gui")]
 pub mod gui;
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub mod macurl;
 #[cfg(feature = "gui")]
 pub mod raster;
 pub mod registry;
