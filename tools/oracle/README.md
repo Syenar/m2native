@@ -34,6 +34,15 @@ other windows.
      entity moves 0x41b1c0, the place picks 0x411cc0, the zone pass's castle
      0x63ea50, no-build tests 0x41d170 and zone moves 0x41b6d0 (centre
      before and after, trees deleted) in `m2oracle-<pid>-randomizer.jsonl`.
+   * `record_copyspawn.js` (with `record_randomizer.js`, before
+     `startmission.js`): inside the copies pass 0x41b3f0 only, logs in order
+     the place picks, the eSpawn of each copy, its grass clearing 0x545980,
+     0x41dc90, the Building quants 0x549820 (last percent +0xc0, +0x80,
+     in_build, visual state) with their fire / piece / rising / falling /
+     notify 0x5d calls, the health set 0x56d260 (value, max, new), FX
+     starts, the painter extender and the tags, and every synced step
+     charged to the record_rng.js reader sites
+     (`m2oracle-<pid>-copyspawn.jsonl`).
    * `startmission.js`: starts a single mission the way the menus do
      (evSingleGame, then the mission list's 0x6ddd18 with an eLocation
      "map:mission", then the start button's 0x6ddd14). Another mission:
