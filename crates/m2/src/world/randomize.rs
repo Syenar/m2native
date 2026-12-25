@@ -140,7 +140,7 @@ impl World {
     }
 
     /// One super_randomizable entity's copies (0x41b3f0).
-    fn randomize_copies(&mut self, id: Id) {
+    pub(super) fn randomize_copies(&mut self, id: Id) {
         let Some(e) = self.ents.get(&id) else { return };
         let (raw, k, pos, tags) = (e.def.name.clone(), e.kingdom, e.pos, e.tags.clone());
         let span = (SUPER_MAX - SUPER_MIN).unsigned_abs() + 1;
@@ -148,8 +148,22 @@ impl World {
         let n = SUPER_MIN + extra as i32;
         for _ in 0..n.max(0) {
             let p = self.randomizer_place(id, &raw, k, pos, SUPER_NEAR, SUPER_FAR);
+            // The copy's creation draws around what spawn_building_at
+            // makes (grass, trees) [R copyspawn run 18252, every copy]:
+            // first the render side's two (eSprite::MakeInstance 0x10014db0
+            // and the animation phase 0x100134f0), then after the trees one
+            // per FXAttachment `defaults` effect (0x71bcc0). The two
+            // Building quants around the health set 0x56d260 (0x41b5a2..
+            // 0x41b627) see the copy go from its starting 10 % to full
+            // health and make the piece direction's three draws (0x542f80).
+            self.rng.next_raw();
+            self.rng.next_raw();
             // eSpawn with a position only: unturned [I: forward +x].
             if let Some(c) = self.spawn_building_at(&raw, p, V2::new(1.0, 0.0), k) {
+                let fx = self.ents.get(&c).map_or(0, |e| e.def.fx_defaults);
+                for _ in 0..fx + 3 {
+                    self.rng.next_raw();
+                }
                 if let Some(c) = self.ents.get_mut(&c) {
                     c.tags = tags.clone();
                 }
@@ -158,7 +172,7 @@ impl World {
     }
 
     /// One randomizable entity moved (0x41bfd0, 0x41b1c0).
-    fn randomize_move(&mut self, id: Id) {
+    pub(super) fn randomize_move(&mut self, id: Id) {
         let Some(e) = self.ents.get(&id) else { return };
         let (raw, k, old) = (e.def.name.clone(), e.kingdom, e.pos);
         let p = self.randomizer_place(id, &raw, k, old, MOVE_NEAR, MOVE_FAR);
@@ -172,7 +186,20 @@ impl World {
         // Drawn with the units from now on, its static draws hidden
         // (game::hide_ruins), like a building raised in play.
         e.spawned = true;
+        self.put_down_again(id);
+    }
+
+    /// SetPlacement of a moved building (0x41b1c0): two draws, then the
+    /// ground and grass under its build area (0x54e8b0) and the trees it
+    /// fells. [R rnd-3120: each of the 16 moves draws 2 + the grass margin
+    /// at its new place (+ 4 per tree felled) between its pick and the
+    /// next, except where a felled tree's physics start draws too (open).]
+    pub(super) fn put_down_again(&mut self, id: Id) {
+        self.rng.next_raw();
+        self.rng.next_raw();
+        self.flatten_ground(id);
         self.raise_obstacles(id);
+        self.fell(id);
     }
 }
 
@@ -295,7 +322,7 @@ impl World {
     }
 
     /// 0x41c110.
-    fn randomize_zones(&mut self) {
+    pub(super) fn randomize_zones(&mut self) {
         let Some(pk) = self.player else { return };
         // 0x63ea50: the first castle of the kingdom in the EntityNationality
         // registry (static info 0xacad98, list +0x38..+0x3c, in the order

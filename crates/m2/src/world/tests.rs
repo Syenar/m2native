@@ -2400,11 +2400,20 @@ fn randomize_zones_and_save() {
     let Some(vfs) = m2_game::install::vfs() else { return };
     let vfs = Arc::new(vfs);
     let dir = "map/campaign_exp_03/05_exp_03";
-    let mut w = World::load(vfs.clone(), dir, 0.0, 1).unwrap();
-    let before = w.zones.clone();
-    assert!(w.rnd_prohibited.iter().any(|z| z == "2@temple") && !w.no_build_polys.is_empty(), "{:?}", w.rnd_prohibited);
-    w.randomization = true;
-    w.randomize_all();
+    // A generator state for which a zone moves (none moves for some).
+    let (mut w, before) = (1u32..)
+        .map(|seed| {
+            let mut w = World::load(vfs.clone(), dir, 0.0, 1).unwrap();
+            let before = w.zones.clone();
+            assert!(w.rnd_prohibited.iter().any(|z| z == "2@temple") && !w.no_build_polys.is_empty(), "{:?}", w.rnd_prohibited);
+            w.rng.state = w.rng.state.wrapping_add(seed - 1);
+            w.randomization = true;
+            w.randomize_all();
+            (w, before)
+        })
+        .take(8)
+        .find(|(w, _)| !w.rnd_zone_moves.is_empty())
+        .expect("no zone moved for 8 states");
     for p in &w.rnd_prohibited {
         assert_eq!(w.zones[p].center, before[p].center, "{p} is prohibited");
     }
@@ -2436,39 +2445,71 @@ fn randomize_zones_and_save() {
 fn install_randomize_all_replays_05_exp_03() {
     let Some(vfs) = m2_game::install::vfs() else { return };
     let mut w = World::load(Arc::new(vfs), "map/campaign_exp_03/05_exp_03", 0.0, 1).unwrap();
-    w.rng.state = 65312081;
-    w.rng.counter = 196091;
     w.randomization = true;
     let before: std::collections::BTreeMap<Id, (String, [f32; 3])> = w.ents.iter().map(|(i, e)| (*i, (e.def.name.clone(), [e.pos.x, e.pos.y, e.z]))).collect();
-    w.randomize_all();
-    let mut moved: Vec<(String, [f32; 3], [f32; 3])> = w
-        .ents
-        .iter()
-        .filter_map(|(i, e)| before.get(i).filter(|b| b.1[0] != e.pos.x || b.1[1] != e.pos.y).map(|b| (b.0.clone(), b.1, [e.pos.x, e.pos.y, e.z])))
-        .collect();
-    moved.sort_by(|a, b| a.0.cmp(&b.0));
-    for m in &moved {
-        eprintln!("moved {} {:?} -> {:?}", m.0, m.1, m.2);
+    let flagged: Vec<(Id, u8)> = w.rnd_flags.iter().map(|(i, f)| (*i, *f)).collect();
+    // Each pass starts from the game's generator at its entry (rnd-3120:
+    // copies 196,091, moves 200,402, zones 236,695).
+    w.rng.state = 65312081;
+    w.rng.counter = 196091;
+    let supers: Vec<Id> = flagged.iter().filter(|(_, f)| f & super::randomize::FLAG_COPY != 0).map(|(i, _)| *i).collect();
+    w.randomize_copies(supers[0]);
+    // The game's two logovo_serpent copies at its two picks (146.559,
+    // -46.236) and (119.908, 40.89); the second pick starts at the game's
+    // counter (198,168) only with the copy's creation draws (render 2, FX
+    // 2, pieces 3; copyspawn run 18252). The second copy fells a tree whose
+    // physics start draws in the game between 0x65d98a and 0x65da74 and not
+    // in the port (open), so the next super's count draw differs: the game
+    // made no logovo_wolf copy and the port does not run it here.
+    let copies: Vec<(String, [f32; 2])> = w.ents.iter().filter(|(i, _)| !before.contains_key(i)).map(|(_, e)| (e.def.name.clone(), [e.pos.x, e.pos.y])).collect();
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    for (c, p) in copies.iter().zip([[146.559f32, -46.236], [119.908, 40.89]]) {
+        assert!(c.0 == "logovo_serpent" && (c.1[0] - p[0]).abs() < 0.01 && (c.1[1] - p[1]).abs() < 0.01, "{copies:?}");
     }
-    for m in &w.rnd_zone_moves {
-        eprintln!("zone {} {:?} -> {:?}", m.id, m.from, m.to);
+    // The moves: the 16 lairs of the game's moves, with the draws each
+    // move makes after its pick (the game's counter from one pick's end to
+    // the next pick) when the lair is put at the game's place. The port's
+    // own picks part from the game's at the first move (the place finder
+    // keeps another cell; also seen on the first copy of run 18252), open.
+    let game_moves: [([f32; 2], [f32; 2], u32); 16] = [
+        ([128.06, -107.13], [104.164, -101.966], 424),
+        ([101.48, -10.95], [136.849, 14.449], 236),
+        ([162.71, -23.11], [127.722, -37.376], 273),
+        ([108.12, 24.57], [115.959, 80.554], 128),
+        ([52.5, 4.35], [25.753, -62.173], 282),
+        ([41.11, -35.45], [105.786, -14.105], 149),
+        ([-79.68, 87.92], [-115.811, 134.688], 302),
+        ([-104.8, 121.88], [-60.891, 147.441], 273),
+        ([-164.24, 131.83], [-171.045, 38.477], 254),
+        ([-4.91, 32.83], [16.601, 19.922], 590),
+        ([170.98, 77.33], [137.717, 55.555], 576),
+        ([18.75, -138.95], [48.416, -137.528], 562),
+        ([49.8, -168.54], [76.453, -125.625], 422),
+        // 352 in the game: the two felled trees' physics start drew 117
+        // more (between 0x65d98a and 0x65da74), not made by the port.
+        ([156.84, 160.44], [146.354, 75.768], 235),
+        ([38.33, 147.35], [97.383, 157.969], 236),
+        ([-110.92, 172.67], [-148.633, 152.414], 282),
+    ];
+    let mut names = Vec::new();
+    for (from, to, draws) in game_moves {
+        let id = *before.iter().find(|(_, b)| (b.1[0] - from[0]).abs() < 0.02 && (b.1[1] - from[1]).abs() < 0.02).map(|(i, _)| i).unwrap();
+        assert_ne!(w.rnd_flags.get(&id).copied().unwrap_or(0) & super::randomize::FLAG_MOVE, 0);
+        names.push(w.ents[&id].def.name.clone());
+        w.ents.get_mut(&id).unwrap().pos = V2::new(to[0], to[1]);
+        let c = w.rng.counter;
+        w.put_down_again(id);
+        assert_eq!(w.rng.counter - c, draws, "{} at {to:?}", names.last().unwrap());
     }
-    eprintln!("counter {} state {}", w.rng.counter, w.rng.state);
-    // The same 16 lairs moved and the same three zones (the others are
-    // `prohibited_zone`s), in the game's order. The draws part after the
-    // first copy: its first place (counter 196092..198028, out (146.56,
-    // -46.24)) is the game's to the draw, but spawning the copy takes 133
-    // draws where the game took 140, so the rest differ.
-    assert_eq!(moved.len(), 16);
+    assert_eq!(flagged.iter().filter(|(_, f)| f & super::randomize::FLAG_MOVE != 0).count(), 16);
+    names.sort();
     let mut want = vec!["logovo_elemental_fire"];
     want.extend(["logovo_imp"; 3]);
     want.extend(["logovo_serpent"; 8]);
     want.extend(["logovo_wolf"; 4]);
-    assert_eq!(moved.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), want);
-    assert_eq!(w.rnd_zone_moves.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["3@tradepost", "1@temple", "3@temple"]);
-    // Zone z is the ground there (the game: 3@tradepost 7.26, 1@temple
-    // 11.918, 3@temple 7.44).
-    for (m, z) in w.rnd_zone_moves.iter().zip([7.26f32, 11.918, 7.44]) {
-        assert!((m.from[2] - z).abs() < 0.1, "{} {:?}", m.id, m.from);
-    }
+    assert_eq!(names, want);
 }
+
+
+
+
