@@ -328,7 +328,9 @@ numbers beside the game's [R]:
 The upgrading-seller fix does not change the fair bot's single_03 and
 14_ratking results (it upgrades the castle only after four heroes). 14_ratking is a bot limit:
 the boss_ratman_king raids the castle zone every ~47 s for as long as no
-neutral cheese_trap exists, and the bot never builds one.
+neutral cheese_trap exists. Nobody builds the trap: the mission spawns it
+(neutral, `cheeze_trap_appears`) in `defend_caravan`'s victory reaction,
+after `visit_port`, and the fair bot wins neither quest.
 
 ## Not done
 
