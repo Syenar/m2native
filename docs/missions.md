@@ -657,12 +657,12 @@ single_03, game draws by site [R rng-single_03-54328]:
 | | render 0x100134f0 / 0x10014db0 | 16,871 / 205 | 0 (render side: the sprite animation's random phase, one draw per animated sprite in `eSprite::ApplyAnimation` with bit 0x40 and in `eSprite::MakeInstance`, which draws again for a sprite with flag 0x400 [O, REA CLI decompile]; counted at their entries on a single_03 load (record_loaddraws.js, pid 1596) these functions draw only 205 (MakeInstance, all from scene 0x10034087) and 216 (the phase): the 16,871 of this row came from record_rng.js charging every counter step up to the next probe to the last probe passed, so other, unprobed code drew them [R]) |
 | | 0x545980 grass margin (0x545cbc) | 14,066 | 0 |
 | | scene 0x10013300 | 636 | 0 (the random start of a periodic timer, 0x10013410 on its first run; called from `eZones::Quant` (0.15 s), `eSkeleton::ViewVolumeUpdate` (0.4 s), `eSimulatorRigidBody::SimulateBody`, `xHelper::eTrigger::Quant`, 0x10049cc0 and 0x1006d5a0 [O, REA CLI xrefs and decompile]; counted at its entry on a single_03 load, 1,921 random starts by level start and about 2,750 after 59 s, most from the eSkeleton timers (FUZZY backtraces, so the per-caller split is rough) [R]) |
-| | 0x71c086 effect variants, 0x65d98a | 94, 67 | 0 |
+| | 0x71c086 FXAttachment start delay (0x71c000 notify 7), 0x65d98a tree fall | 94, 67 | 94 (the 94 chests' `delay 5` `delay_min 1`), tree fall ported |
 | play, per 221 s | 0x4b63fe + 0x4b68c5 (behaviour, 2 per unit per quant) | 31,992 | 48,910 per 240 s (draw24; scales with the quant count: port 50 ms, game about 120 ms) |
 | | scene 0x100ef890 xPather::PassageCost | 5,122 | 7,547 per 221 s (`install_play_draws_single_03`; from the curve check `eCurveBuilder::CheckPassability` 0x10106030 of every walk, as FootMover 0x4bc330 calls it) |
 | | 0x542f80 building piece direction (3 each) | 2,078 triples | 2,313 per 240 s (since this work) |
 | | 0x685750 place finder | 1,932 | 1,932 |
-| | 0x4c87b0 random animation pick (StartAnim 0x4c8930) | 298 | 0 |
+| | 0x4c87b0 random animation pick (StartAnim 0x4c8930) | 298 | 50 per 221 s: the `{random}` attack states' clip picks (`AttackAnims::start_clip`); the `{random}` idle loops are not made |
 | | 0x545cbc grass margin | 225 | 0 |
 | | 0x48f6da Periodic random start | 86 | 126 per 240 s |
 | | 0x4bae00 (from 0x4bb910), 0x52de70 / 0x52dfb0 / 0x52e010 | 61+61, 43+41+33 | not identified in the port |
@@ -672,8 +672,8 @@ single_03, game draws by site [R rng-single_03-54328]:
 
 Counter 143,125 at 221 s in the game. Left [I]: exact stepping against a
 single-player recording is not possible (time seed, frame-driven quants);
-The animation pick, the FXAttachment start delay (0x71c086)
-and the render-side load draws are not made by the port. Since round E the
+The idle loops' animation picks and the render-side load draws are not made
+by the port. Since round E the
 port's load draws from the synced generator: the grass clearing
 (`build::clear_grass`, 14,037 on single_03) and the BSP of all seven
 networks of pp_profiles.set (61,192; the game builds one per network name,

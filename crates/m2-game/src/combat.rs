@@ -295,12 +295,42 @@ pub struct AttackClip {
     pub frames: u32,
     pub fps: f32,
     pub speed: f32,
+    /// The entry's `count`, its weight in a random pick (1 when absent).
+    pub count: f32,
 }
 
 /// The work-state clips a def plays for an action's animation tag.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AttackAnims {
     pub by_tag: HashMap<String, Vec<AttackClip>>,
+    /// The tags whose work state is `{random}` (+0x11): StartAnim 0x4c8930
+    /// picks the clip with one synced draw (0x4c87b0) [O].
+    pub random: std::collections::HashSet<String>,
+}
+
+impl AttackAnims {
+    /// The clip StartAnim plays for `tag` (0x4c8930): a `{random}` state
+    /// picks by weight with one synced draw (0x4c87b0: `((s >> 8) % 100) *
+    /// 0.01` against the cumulative weights, the first not below wins),
+    /// any other the first entry, no draw [O]. `None` without clips.
+    pub fn start_clip(&self, tag: &str, rng: &mut m2_sim::num::Lcg) -> Option<&AttackClip> {
+        let clips = self.by_tag.get(tag)?;
+        if !self.random.contains(tag) {
+            return clips.first();
+        }
+        let r = ((rng.next_raw() >> 8) % 100) as f64 * 0.01;
+        let total: f64 = clips.iter().map(|c| c.count as f64).sum();
+        let mut cum = 0.0;
+        for c in clips {
+            cum += c.count as f64 / if total > 0.0 { total } else { 1.0 };
+            if r <= cum {
+                return Some(c);
+            }
+        }
+        // Past the last weight 0x4c87b0 returns none and nothing starts;
+        // the port keeps the last clip [I].
+        clips.last()
+    }
 }
 
 impl AttackAnims {
@@ -358,9 +388,12 @@ impl AttackAnims {
                     .find(|&f| f >= 0.0);
                 let dur = clip_duration(fc - 1, fps, es);
                 let hit = hit_frame.map_or(dur as f32, |f| st(f / (fps as f64 * es as f64)));
-                clips.push(AttackClip { clip: clip.to_owned(), hit, duration: dur, frames: fc, fps, speed: es });
+                clips.push(AttackClip { clip: clip.to_owned(), hit, duration: dur, frames: fc, fps, speed: es, count: sdl_f(e, "count").unwrap_or(1.0) as f32 });
             }
             if !clips.is_empty() {
+                if work.children().any(|c| c.name.eq_ignore_ascii_case("random")) {
+                    out.random.insert(tag.clone());
+                }
                 out.by_tag.insert(tag.clone(), clips);
             }
         }

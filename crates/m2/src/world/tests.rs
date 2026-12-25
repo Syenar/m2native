@@ -2292,6 +2292,25 @@ fn install_load_draws_single_03() {
 }
 
 
+/// The map entities' late-starting FXAttachments draw their delay at load
+/// (0x71c000 notify 7, site 0x71c086): 94 on single_03 in the game [R
+/// rng-single_03-54328, roundG-34128].
+#[test]
+fn install_fx_delay_draws_single_03() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let w = World::load(std::sync::Arc::new(vfs), "map/single_missions/single_03", 0.0, 1).unwrap();
+    let mut by: std::collections::BTreeMap<String, usize> = Default::default();
+    for e in w.ents.values() {
+        if !e.def.fx_delays.is_empty() {
+            *by.entry(e.def.name.clone()).or_default() += e.def.fx_delays.len();
+        }
+    }
+    let n: usize = by.values().sum();
+    eprintln!("fx delay draws {n}: {by:?}");
+    assert_eq!(n, 94);
+}
+
+
 /// The play draws of single_03 by port source line over 221 game seconds
 /// (compare missions.md §8.2: PassageCost 5,122 in the game).
 #[test]

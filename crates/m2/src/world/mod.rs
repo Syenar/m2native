@@ -1030,6 +1030,15 @@ impl World {
             build::flatten_under(&mut terrain, &mut heightmap, e);
             build::clear_grass(grass.as_ref(), e, &mut rng);
         }
+        // Each map entity's late-starting FXAttachments draw their start
+        // delay as they spawn (0x71c000 notify 7, site 0x71c086: 94 on a
+        // single_03 load [R rng-single_03-54328]); their place among the
+        // load draws [I].
+        for e in ents.values() {
+            for _ in &e.def.fx_delays {
+                rng.next_raw();
+            }
+        }
         let grass_draws = rng.counter;
         let t0 = std::time::Instant::now();
         let (nav, idx) = Nav::build(clip_world, clip_pather, &outlines, Some(&terrain), &mut rng);
@@ -1355,8 +1364,19 @@ impl World {
         self.name_spawned(&e);
         roll_spawn_stats(&mut e, &mut self.rng);
         self.ents.insert(id, e);
+        self.fx_start_draws(id);
         self.events.push(Event::Spawned(id));
         Some(id)
+    }
+
+    /// Notify 7 of the entity's FXAttachments (0x71c000): one synced draw
+    /// for each that starts late (`DefData::fx_delays`) [O]. The delay only
+    /// times the effect, which the renderer draws.
+    pub(super) fn fx_start_draws(&mut self, id: Id) {
+        let n = self.ents.get(&id).map_or(0, |e| e.def.fx_delays.len());
+        for _ in 0..n {
+            self.rng.next_raw();
+        }
     }
 
     /// Apply one command.
