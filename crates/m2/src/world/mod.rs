@@ -609,6 +609,10 @@ pub struct World {
     /// The upgrade level each map building was placed at: the static scene
     /// draws that level (not saved: rebuilt from the map on a restore).
     pub map_upgrade: HashMap<Id, i64>,
+    /// A map building's own upgrade cap (`{"upgrades" {max_upgrade N}}`,
+    /// Upgrades +0x210) where the map sets one (not saved: rebuilt from
+    /// the map on a restore, as map_upgrade).
+    pub map_upgrade_cap: HashMap<Id, i64>,
     pub shops: Shops,
     /// Personal name keys and upgrade bases (`names`; not saved).
     pub name_table: std::rc::Rc<names::NameTable>,
@@ -895,6 +899,7 @@ impl World {
         let linked: std::collections::HashSet<i64> = all.links.iter().map(|l| l.child).collect();
         let mut ents = BTreeMap::new();
         let mut map_upgrade = HashMap::new();
+        let mut map_upgrade_cap = HashMap::new();
         let mut outlines = Vec::new();
         let mut owner_of: Vec<i64> = Vec::new();
         let mut max_id = 0i64;
@@ -992,6 +997,9 @@ impl World {
             }
             if ent.kind == Kind::Building {
                 map_upgrade.insert(id as Id, ent.upgrade.unwrap_or(0));
+                if let Some(m) = e.max_upgrade.filter(|&m| m >= 0) {
+                    map_upgrade_cap.insert(id as Id, m);
+                }
             }
             ents.insert(id as Id, ent);
         }
@@ -1108,6 +1116,7 @@ impl World {
             clip_world,
             zones,
             map_upgrade,
+            map_upgrade_cap,
             shops,
             name_table,
             behaviour_set: Settings::shipped(),

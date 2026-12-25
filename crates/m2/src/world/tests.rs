@@ -387,6 +387,9 @@ fn install_12_tradepost_mission_shop() {
     assert_eq!(w.build_offer(castle, "guild_mage").offer, build::Offer::Hidden);
     assert_eq!(w.build_offer(castle, "tavern").offer, build::Offer::Active);
     assert_eq!(w.build_offer(castle, "guild_rogue").offer, build::Offer::Active);
+    // The map's castle carries `{"upgrades" {max_upgrade 0}}` (Upgrades
+    // +0x210, 0x53bb40): no upgrade, even with the gold [R kai-tp-3824].
+    assert_eq!(w.upgrade_offer(castle).offer, build::Offer::Hidden);
     let cpos = w.ents[&castle].pos;
     let at = free_spot(&mut w, "market", cpos).expect("room for a market");
     w.run_tick(&frame(1, &[Command::Build { seller: castle, raw: "market".into(), x: at.x, y: at.y, fx: 1.0, fy: 0.0 }]));
@@ -2508,4 +2511,36 @@ fn install_randomize_all_replays_05_exp_03() {
     want.extend(["logovo_serpent"; 8]);
     want.extend(["logovo_wolf"; 4]);
     assert_eq!(names, want);
+}
+
+/// One repairing peasant adds f32(delta * m2Repair_Speed) = 2.25 on every
+/// second quant (the behaviour's 0.1 s update drives the task): 22.5 health
+/// a second, as the game's recording (castle 600 -> 1339 in about 36 s,
+/// adds two quants apart) [R].
+#[test]
+fn repair_adds_22_5_health_a_second() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/12_trade_posts", 0.0, 1).expect("12_trade_posts loads");
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    w.ents.get_mut(&castle).unwrap().hp = 500.0;
+    let repairers = |w: &World| {
+        w.ents
+            .values()
+            .filter(|e| e.unit.as_ref().and_then(|u| u.task.as_ref()).is_some_and(|t| t.target == Some(castle) && matches!(t.body, ai::Body::Repair { walk: None, .. })))
+            .count()
+    };
+    let mut checked = 0;
+    for _ in 0..30 {
+        let (n0, hp0) = (repairers(&w), w.ents[&castle].hp);
+        for _ in 0..20 {
+            w.quant(TICK_MS);
+        }
+        if n0 == 1 && repairers(&w) == 1 {
+            assert_eq!(w.ents[&castle].hp - hp0, 22.5);
+            checked += 1;
+        }
+    }
+    assert!(checked >= 10, "one peasant repaired for {checked} s");
 }

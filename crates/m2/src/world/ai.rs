@@ -79,8 +79,9 @@ pub enum Body {
     Attack,
     Sleep { until: i64 },
     /// RepairBuildingTask: walk to the building, then raise its health.
-    /// `skip`: this quant adds no health (the game repairs every second
-    /// quant).
+    /// `skip`: unused, always false (kept for the saved layout): the
+    /// every-second-quant cadence of the game's adds is the behaviour's
+    /// update period (0.1 s, two quants), which already drives `process`.
     Repair { walk: Option<WalkTask>, skip: bool },
     /// AttackQuest (0x506610): fight the flag's target until it or the
     /// order is gone.
@@ -1223,20 +1224,19 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                     }
                 }
             } else {
-                // RepairBuildingTask (0x51bb70): a repairing quant adds
+                // RepairBuildingTask (0x51bb70): each process adds
                 // f32(delta * m2Repair_Speed) to the building's health. [R:
                 // the game adds on every second quant of a repairer (349 of
                 // 350 gaps between one peasant's adds are two quants; castle
-                // 600 -> 1339 in about 36 s), so about 22.5 health a second;
-                // I: which quant of the two, and why, is not read: the
-                // port alternates from the first repairing quant.]
-                if !*skip {
-                    let step = (w.clock.delta * w.task_set.repair_speed) as f32;
-                    if let Some(e) = w.ents.get_mut(&b) {
-                        e.hp = (e.hp + step).min(e.max_hp);
-                    }
+                // 600 -> 1339 in about 36 s), so about 22.5 health a second.
+                // O: the task is processed from the behaviour's update, due
+                // every update period (0.1 s, behaviour::settings, cadence 0x4b68a0), i.e. every second
+                // 50 ms quant, so no extra skip here.]
+                let _ = skip;
+                let step = (w.clock.delta * w.task_set.repair_speed) as f32;
+                if let Some(e) = w.ents.get_mut(&b) {
+                    e.hp = (e.hp + step).min(e.max_hp);
                 }
-                *skip = !*skip;
                 Status::Working
             }
         }

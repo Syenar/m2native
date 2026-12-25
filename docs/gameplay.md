@@ -1952,8 +1952,11 @@ MCP address_name ev_aae269cfbdd5f424485e1d952a257c907a8ab5a48bcfcc137f9d6a63f8b8
 3. **Construction progress is health.** There is no separate progress value. Each
    repairing peasant adds `f32(delta * m2Repair_Speed)` on every second quant [R: a
    rendering-agent recording, 349 of 350 gaps between one peasant's adds are two quants,
-   so about 22.5 health a second; castle 600 -> 1339 in about 36 s; I: why, and which of
-   the two quants, is not read; the port alternates from the first repairing quant] through Health.Add
+   so about 22.5 health a second; castle 600 -> 1339 in about 36 s. O: the task is
+   processed from the behaviour's update, due every `m2Behaviour_UpdatePeriod` 0.1 s
+   (0x4b68a0), every second 50 ms quant; the port adds on each process (it had also
+   skipped every other process, half the rate: 11.25 a second;
+   `repair_adds_22_5_health_a_second`)] through Health.Add
    (0x443070 -> 0x443010: f32(value + amount) clamped by 0x442f50 on a copy of the bounds;
    then SetValue 0x56d260 stores it, again through 0x442f50, unless Health +0x2d or +0x2e is
    set, and raises event 0x6ad122 with the change), as long as
@@ -2081,7 +2084,13 @@ most 5 slots. In the install, 97 defs have an Upgrades node: 61 are empty, 17 ha
 
 - **Max level** 0x53bb40: `max_upgrade` if it is not -1 (capped at the slot count); else,
   if the scene's UpgradesLimitations extender (0xacadcc; 0x53ca40 / 0x53cad0) gives a limit
-  L, `min(slots, L - 1)`; else the slot count. [O]
+  L, `min(slots, L - 1)`; else the slot count. [O] `max_upgrade` (+0x210) is the
+  entity's: a map entity's `{"upgrades" {max_upgrade N}}` overrides the def's. Eight
+  campaign maps set it on the castle (11_tutorial, 12_trade_posts, 21, 22: 0; 13, 14, 23,
+  24: 1; m2tool grep). On 12_trade_posts the castle stays at 1500 of 1500 for 677 s under
+  the Kingdom Bot with 50000 gold [R, kai-tp-3824], where the port had upgraded it at 25 s
+  and its peasants spent a minute on the 1000 new health before the guilds
+  (`World::upgrade_cap`, `install_12_tradepost_mission_shop`).
 - **Check** 0x53bc70 / 0x53b180 [O]: at max (max <= current, unsigned) -> 1; not ready while
   the pay flag +0x20c is set -> 5. Then 0x53b180 gets the pay flag: only when it is set,
   owner without kingdom (nationality +0x2c clear) -> 2 and cannot afford (0x4b1220) -> 3.

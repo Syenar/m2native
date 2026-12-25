@@ -200,6 +200,10 @@ pub struct Entity {
     pub player: Option<i64>,
     /// `{"upgrades" {currentupgrade N}}` of a building.
     pub upgrade: Option<i64>,
+    /// `{"upgrades" {max_upgrade N}}`: the entity's own upgrade cap
+    /// (Upgrades +0x210, read first by 0x53bb40), e.g. 0 on
+    /// 12_tradepost's castle.
+    pub max_upgrade: Option<i64>,
     /// `{"health" {value_new {current V}}}`: stored only below the maximum (store 0x56ced0).
     pub health_current: Option<f32>,
     /// `{"health" {value_new {max M}}}`: stored when it differs from the def's.
@@ -331,6 +335,7 @@ fn parse_entity(n: &Node) -> Entity {
         constrain: None,
         player: None,
         upgrade: None,
+        max_upgrade: None,
         health_current: None,
         health_max: None,
     };
@@ -367,7 +372,10 @@ fn parse_entity(n: &Node) -> Entity {
             }
             "constrain" => e.constrain = c.value(0).and_then(Value::as_str).map(str::to_owned),
             "player" => e.player = c.value(0).and_then(Value::as_i64),
-            "upgrades" => e.upgrade = c.child("currentupgrade").and_then(|u| u.value(0)).and_then(Value::as_i64),
+            "upgrades" => {
+                e.upgrade = c.child("currentupgrade").and_then(|u| u.value(0)).and_then(Value::as_i64);
+                e.max_upgrade = c.child("max_upgrade").and_then(|u| u.value(0)).and_then(Value::as_i64);
+            }
             "health" => {
                 if let Some(v) = c.child("value_new") {
                     let f = |k: &str| v.child(k).and_then(|n| n.value(0)).and_then(Value::as_f64).map(|x| x as f32);

@@ -261,7 +261,7 @@ impl World {
                 .map(|(_, c)| c)
                 .collect();
             if sold.is_empty() {
-                let low = self.ents.values().any(|e| e.kind == Kind::Building && e.def.name.eq_ignore_ascii_case(name) && e.def.upgrades.as_ref().is_some_and(|u| u.max_upgrade >= 0 && (u.max_upgrade as i64) + 1 < l));
+                let low = self.ents.values().any(|e| e.kind == Kind::Building && e.def.name.eq_ignore_ascii_case(name) && self.upgrade_cap(e).is_some_and(|c| c + 1 < l));
                 if low {
                     return false;
                 }
@@ -414,7 +414,10 @@ impl World {
         // else the mission's `upgrades_limitations` `max_up_level` - 1
         // (0x53cad0, the limit's other reader), else every slot [O].
         let mission_max = self.script.upgrade_limits.get(&e.def.name.to_ascii_lowercase()).copied();
-        let cap = if def.max_upgrade >= 0 { def.max_upgrade as i64 } else { mission_max.map_or(i64::MAX, |m| m - 1) };
+        let cap = match self.upgrade_cap(e) {
+            Some(c) => c,
+            None => mission_max.map_or(i64::MAX, |m| m - 1),
+        };
         let max = (def.slots.len() as i64).min(cap).min(shop_max.map_or(i64::MAX, |m| m - 1));
         let Some(slot) = def.slots.get(cur as usize).filter(|_| cur < max) else { return OfferState::HIDDEN };
         let cost: f32 = slot.cost.iter().filter(|(r, _)| r.eq_ignore_ascii_case("money")).map(|(_, v)| *v).sum();
@@ -426,6 +429,18 @@ impl World {
         });
         let ok = !e.in_build && self.treasury(Some(k)) >= cost && pre.is_none_or(|p| self.prerequisites_met(k, &p));
         OfferState::of(ok, cost)
+    }
+
+    /// The entity's own upgrade cap (Upgrades +0x210, 0x53bb40 reads it
+    /// first): the map entity's `{"upgrades" {max_upgrade N}}` when the map
+    /// sets one, else the def's; `None` when neither does [O; R kai-tp-3824:
+    /// 12_tradepost's castle, `max_upgrade 0` on the map, stayed 1500 of
+    /// 1500 for 677 s under the Kingdom Bot with 50000 gold].
+    pub fn upgrade_cap(&self, e: &super::Ent) -> Option<i64> {
+        if let Some(&c) = self.map_upgrade_cap.get(&e.id).filter(|_| !e.spawned) {
+            return Some(c);
+        }
+        e.def.upgrades.as_ref().map(|u| u.max_upgrade as i64).filter(|&m| m >= 0)
     }
 
     /// GotoNextUpgrade (0x53bcf0): pay, raise max health by the slot's
