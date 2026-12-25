@@ -246,6 +246,7 @@ not committed].
 
 ## Not done
 
-* The port does not put `place_tradepost` back when a trade post dies
-  (0x670430) and does not move markers to `@` zones (0x430b90, a console
-  helper).
+* Trade-post markers (world::markers): a building put on one takes it
+  (0x430b90, a building spawn effect with a 2 s SoftDeleter, not a console
+  helper) and a dead trade post puts one back (0x670430); the fades are not
+  drawn (gaps row 209).

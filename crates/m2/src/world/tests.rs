@@ -399,6 +399,37 @@ fn install_12_tradepost_mission_shop() {
     assert_eq!(w.build_offer(castle, "tradepost").offer, build::Offer::Active);
     let CommodityKind::Building { max_upgrade, .. } = &w.shops.by_name("castle").unwrap().find(CommodityType::Buildings, "guild_warrior").unwrap().kind else { panic!() };
     assert_eq!(*max_upgrade, Some(2));
+    // Round H (roundH-tp-24896) [R]: the trade post built at the marker
+    // (41.76, -68.91) takes it (SoftDeleter 2 s, 0x430b90); killed, a
+    // marker goes back at the post's position with SmartSpawn 5 s / 10 s.
+    let mk = w.markers.iter().position(|m| (m.pos.x - 41.76).abs() < 0.1 && (m.pos.y + 68.91).abs() < 0.1).expect("the marker at (41.76, -68.91)");
+    let id0 = w.markers[mk].map_id.unwrap();
+    let n0 = w.markers.len();
+    // The site is not explored at the start: no fog for this check.
+    w.fog = None;
+    w.run_tick(&frame(2, &[Command::Build { seller: castle, raw: "tradepost".into(), x: 41.8, y: -68.9, fx: 1.0, fy: 0.0 }]));
+    let tp = w.owned(k, "tradepost").next().expect("the trade post stands").id;
+    let t0 = w.markers[mk].gone_ms.expect("the marker is taken");
+    let others = w.markers.iter().filter(|m| m.gone_ms.is_some()).count();
+    assert_eq!(others, 1, "only the marker under the post goes");
+    while w.now() < t0 + markers::MARKER_FADE_MS {
+        w.quant(TICK_MS);
+    }
+    assert!(w.marker_draws().contains(&(id0, 0.0)));
+    let pos = w.ents[&tp].pos;
+    let died = w.now();
+    w.kill(tp, None);
+    assert_eq!(w.markers.len(), n0 + 1);
+    let back = w.markers.last().unwrap().clone();
+    assert_eq!((back.map_id, back.pos, back.due_ms), (None, pos, Some(died + 10_000)));
+    while w.now() < died + 10_000 + markers::MARKER_SPAWN_MS {
+        w.quant(TICK_MS);
+    }
+    assert!(w.marker_draws().contains(&(id0, 1.0)), "{:?}", w.marker_draws());
+    // A save keeps them.
+    let bytes = w.state().unwrap();
+    let w2 = World::restore(w.vfs.clone(), 0.0, &bytes).expect("load");
+    assert_eq!(w2.markers, w.markers);
 }
 
 #[test]
