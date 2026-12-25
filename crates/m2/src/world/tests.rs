@@ -2711,3 +2711,34 @@ fn install_walk_escapes_a_footprint() {
     assert!(status & bits::FOUND != 0 && status & bits::NOT_FOUND == 0, "status {status:#x}");
     assert!(w.rng.counter >= draws + 2, "the escape point draws twice per try");
 }
+
+/// A hero's GoSafetyBuilding {0, 0} candidates (GoSafetyBuildingTestFunctor
+/// 0x522090): own buildings whose machine takes the hero's personal card
+/// and that sell rest below the hero's money; none when broke.
+#[test]
+fn install_hero_go_safety_needs_card_and_rest() {
+    use m2_game::behaviour::ids::TaskKind;
+    use m2_game::behaviour::ports::TaskParams;
+    let Some(mut w) = single_01(5) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    quiet(&mut w);
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let spot = free_spot(&mut w, "guild_hunter", c).expect("room for a guild");
+    let g = w.spawn_building_at("guild_hunter", spot, V2::new(1.0, 0.0), Some(k)).expect("guild");
+    w.ents.get_mut(&g).unwrap().in_build = false;
+    assert!(w.ents[&g].def.accepts_personal.iter().any(|s| s == "hero_hunter"));
+    let h = w.spawn_unit_at("hero_hunter", near_spot(&w, spot, 6.0), Some(k), None).unwrap();
+    assert_eq!(w.ents[&h].def.card_classes, vec!["hero_hunter".to_string()]);
+    let p = TaskParams::GoSafety { homeless: false, b5: false };
+    w.ents.get_mut(&h).unwrap().gold = 1000.0;
+    let got = super::ai::evaluate(&w, h, TaskKind::GoSafetyBuilding, &p).flatten();
+    let b = got.expect("a building that takes the hunter's card");
+    assert!(w.ents[&b].def.accepts_personal.iter().any(|s| s == "hero_hunter"), "{}", w.ents[&b].def.name);
+    // A warrior's card is not taken by the hunters' guild.
+    let wr = w.spawn_unit_at("hero_warrior", near_spot(&w, spot, 6.0), Some(k), None).unwrap();
+    w.ents.get_mut(&wr).unwrap().gold = 1000.0;
+    assert_ne!(super::ai::evaluate(&w, wr, TaskKind::GoSafetyBuilding, &p).flatten(), Some(g));
+    w.ents.get_mut(&h).unwrap().gold = 0.0;
+    assert_eq!(super::ai::evaluate(&w, h, TaskKind::GoSafetyBuilding, &p).flatten(), None, "broke: no rest to buy");
+}

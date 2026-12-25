@@ -147,6 +147,12 @@ pub struct DefData {
     /// `m2Economics_PercentTreasuresForDie` of its purse when it dies
     /// (0x4e30b0) [O].
     pub grave_name: bool,
+    /// `PersonalCashCard {Classes ...}`: the card's classes (cards +0x10).
+    pub card_classes: Vec<String>,
+    /// `CashMachine` / `CastleCashMachine {Base {AcceptableCards {Personal
+    /// ...}}}`: the personal-card classes the building's machine takes
+    /// (0x431990 matches them against a card's classes).
+    pub accepts_personal: Vec<String>,
     /// `{".black_out" {time T}}` (Game::BlackOut, reader 0x50ba30, getter
     /// 0x50d420), in ms: how long AttackEntity waits after its pursuit ran
     /// out of time before it ends (0x50c790 → 0x420760) [O].
@@ -559,6 +565,17 @@ impl Defs {
             parts_builder: def.component("parts_builder").is_some(),
             grave: def.component("grave_extender").is_some(),
             corpse_ms,
+            // Both blocks sit inside a component (`Building`, the unit's).
+            card_classes: def.nodes.iter().find_map(|n| n.child("PersonalCashCard")).and_then(|n| n.child("Classes")).map(|c| c.values().filter_map(Value::as_str).map(|s| s.to_ascii_lowercase()).collect()).unwrap_or_default(),
+            accepts_personal: def
+                .nodes
+                .iter()
+                .find_map(|n| n.child("CashMachine").or_else(|| n.child("CastleCashMachine")))
+                .and_then(|n| n.child("Base"))
+                .and_then(|n| n.child("AcceptableCards"))
+                .and_then(|n| n.child("Personal"))
+                .map(|c| c.values().filter_map(Value::as_str).map(|s| s.to_ascii_lowercase()).collect())
+                .unwrap_or_default(),
             grave_name: def.component("IDeath.UnitDeath").and_then(|d| d.child("grave_name")).and_then(|c| c.value(0)).and_then(Value::as_str).is_some_and(|s| !s.is_empty()),
             black_out_ms: def.component(".black_out").and_then(|n| m2_game::sdl::f32_of(n, "time")).map(|t| (t * 1000.0) as i64),
             guard_point: def.component("guard_point").map(|n| {

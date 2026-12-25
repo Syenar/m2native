@@ -223,7 +223,7 @@ pub struct Builder {
 }
 
 impl Builder {
-    fn members(&self) -> usize {
+    pub fn members(&self) -> usize {
         self.slots.iter().filter(|s| s.hero.is_some()).count()
     }
     fn reset(&mut self) {

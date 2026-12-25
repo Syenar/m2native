@@ -332,13 +332,25 @@ impl KingdomAiWorld for Bind<'_> {
         Some(b as EntityId)
     }
 
-    /// 0x673550 is not bound beyond sending the party off [I].
+    /// 0x673550 [O]: while the tavern still gathers (0x4f5e10: casting on
+    /// and a rank slot empty) "Added heroes to party": RandomFill
+    /// (0x5b5010) and keep the tavern; otherwise "Party is full": approve
+    /// (0x5b46d0 applies the approve action with ok 1) and forget it. The
+    /// port used to fill and approve at every step, so most approvals were
+    /// of empty parties at 500 gold each: the 12_trade_posts treasury was
+    /// gone by 245 s and the casting tavern then stayed on with its heroes
+    /// waiting in CastingTask; in the game (run tt-2604) the castings end
+    /// every ~25 s for all registered heroes at once [R].
     fn party_step(&mut self, tavern: EntityId) -> PartyStep {
         let id = tavern as Id;
         if !self.w.ents.get(&id).is_some_and(|e| e.alive) {
             return PartyStep::TavernGone;
         }
-        self.out.push(Command::RandomFillParty { tavern: id });
+        let gathering = self.w.builder(id).is_some_and(|b| b.casting && b.members() < crate::world::heroes::SLOTS);
+        if gathering {
+            self.out.push(Command::RandomFillParty { tavern: id });
+            return PartyStep::Continued;
+        }
         self.out.push(Command::ApproveParty { tavern: id, ok: true });
         PartyStep::Finished
     }

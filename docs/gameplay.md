@@ -1054,8 +1054,19 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
 - [O] GoSafetyBuildingTask (+0x3c stay, +0x40 UseBuilding, +0x100
   GoSafetyBuildingMovement 0x894064). Params +4 to_castle, +5 stay.
   Candidates 0x512bc0: to_castle → first own castle in building-observer
-  order; peasant → its home; else GoSafetyBuildingTestFunctor (0x718080) over
-  the building observer (scene ext 0xacad98). Reaction 0x512b70: stay or no
+  order; peasant → its home; else GoSafetyBuildingTestFunctor (vftable set in
+  0x512bc0, holding the unit's personal cash card from 0x718080; per building
+  0x522090) over the building observer (scene ext 0xacad98). Per building [O]:
+  relation 3 (0x5575d0), not dead (0x47f8b0), not 0x544290 / 0x544380 (health
+  below 5 %); with a lord id (0x5133e0 +0x28 non-empty) the building must be
+  `hall_lords` (0x5724c0) or tag 0xacb7c4 (0x572340), else its machine (+0x7c)
+  must take the card (0x431990); then it must sell rest (category 8,
+  0x58a880) and one rest commodity's price is compared with the money
+  (0x4b1120 twice) [I: accepted when the price is below the hero's money].
+  **Port**: heroes without a lord, the nearest such building [I: the scorer's
+  term is not read]. The port had offered heroes nothing, so their relaxation
+  always ended in RandomWalk; the game run tt-2604 had 292 hero
+  GoSafetyBuilding starts and no RandomWalk in 1121 s [R]. Reaction 0x512b70: stay or no
   entity → 1; health% < `m2GoSafetyBuilding_OnDamage_Health` (50) → 1; else 0.
   Movement OnEnter 0x514340 (normal mode): when the flags +0x16 and +0x17 are
   clear, a hero stays `.sleep_in_guild {time}` (heroes 7 s, default 10 s from
@@ -2497,6 +2508,11 @@ Tags: [O] observed in decompile/asm (address given),
   (0x674ab3, jump table 0x674e18): 0-1 build at a castle (0x673e00), 2 research (0x673120),
   3-5 resurrect (0x672de0) else hire (0x673c10), 6 upgrade (0x6732f0), 7 flag (0x674970),
   8 spell (0x6745c0), 9 party (0x673550 if a tavern is remembered at +0x30, else 0x673440).
+  Party step 0x673550 [O]: tavern gone → forget it; while it still gathers (0x4f5e10:
+  casting on and a rank slot empty) "Added heroes to party", RandomFill 0x5b5010, keep it;
+  else "Party is full": 0x5b46d0 applies the approve action with ok 1, forget it.
+  **Port** (`kingdom_bot.rs party_step`): the same; it used to fill and approve at every
+  step (empty parties at 500 gold each).
   Building cases loop over the scene building list (0xacad98) in order, own only (0x557550 relation
   code 3), stopping at the first success.
 - [O] Build pick 0x673700: counts own markets, taverns, smithies, guilds, towers (tower_guard or
