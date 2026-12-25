@@ -116,7 +116,7 @@ pub struct RpgTable {
 impl RpgTable {
     pub const PATH: &'static str = "gamedata/units/rpg_params.xml";
 
-    /// Every mounted copy is merged, as the game does (`XMLFileMerger`,
+    /// The copies the game merges ([`Vfs::read_merged`]: `XMLFileMerger`,
     /// rpg_params handler 0x730350, per Heroes/Citizens/Monsters/Buildings
     /// section): rows are read in mount order and a later row of the same
     /// type replaces an earlier one. Some patch copies are partial (the DLC
@@ -124,7 +124,7 @@ impl RpgTable {
     /// most units.
     pub fn load(vfs: &Vfs) -> Result<Self> {
         let mut rows = HashMap::new();
-        for data in vfs.read_all(Self::PATH)? {
+        for data in vfs.read_merged(Self::PATH)? {
             let root = m2_txml::parse_any(&data)?;
             for group in &root.children {
                 for p in group.children_named("Params") {

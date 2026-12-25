@@ -934,7 +934,7 @@ Gamedata XMLs are **merged** across mounted paks, not last-wins (`FileSystem::XM
 - The merged files include `rpg_params`, `unit_actions`, `action_effects`, `perks`, `unit_decour`, `spells`, `ask` and `snd_*`.
 - Generic merge (0x730330) appends root attributes and children. `rpg_params` (0x730350) merges per Heroes/Citizens/Monsters/Buildings section.
 - The DLC paks (`resource_pp_01..03`) ship partial files; for example their `perks.xml` copies are root-only.
-- [U] Whether the full copies in `resource.pak` and `resource_patch.pak` merge or replace each other.
+- A copy merges only when its mount's FolderType is not 0 (io.dll `xRepository` 0x10012250 passes it to NeedFileMerge 0x7309c0); otherwise it replaces the earlier copy [O]. MountDefault gives FolderType 0 to everything but the DLC paks (4..7), MountExpansion its paks and sound folders the edition number, so `resource_patch.pak` replaces `resource.pak`'s copy (`Vfs::read_merged`). The port's loaders let a later row of a name win, so only rows found in `resource.pak` alone changed: cut goblin / ice-mage rows, now gone as in the game.
 - Any data count from a last-wins view is invalid.
 
 ### 4.1 RPG stats [O]

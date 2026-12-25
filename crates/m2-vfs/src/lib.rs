@@ -109,6 +109,10 @@ pub struct Vfs {
     index: HashMap<String, Loc>,
     keys: Result<KeyTable, String>,
     edition: Edition,
+    /// The `FolderType` each mount was made with (parallel to `mounts`).
+    folder_types: Vec<u32>,
+    /// The `FolderType` the next mounts get.
+    folder_type: u32,
 }
 
 /// One edition row from the table in Majesty2.exe (0x8c0c98): the launcher's
@@ -169,7 +173,7 @@ impl Vfs {
     pub fn mount_install(install: &Path, edition: Edition) -> Result<Self, VfsError> {
         let install = Self::find_install(install)?;
         let keys = KeyTable::load(&install.join("Majesty2.exe")).map_err(|e| e.to_string());
-        let mut vfs = Vfs { install: install.clone(), mounts: Vec::new(), index: HashMap::new(), keys, edition };
+        let mut vfs = Vfs { install: install.clone(), mounts: Vec::new(), index: HashMap::new(), keys, edition, folder_types: Vec::new(), folder_type: 0 };
         let loc = "localization";
 
         // FileSystem::MountDefault
@@ -187,21 +191,31 @@ impl Vfs {
             vfs.mount_folder(&format!("resource.mod/{f}"), f);
         }
         vfs.mount_folder("user_maps", "map/Single_missions");
+        // 0x72bbc0 mounts the four DLC paks with FolderType 4..7.
         for n in 1..=4 {
+            vfs.folder_type = 3 + n;
             vfs.mount_pak(&format!("resource/resource_pp_0{n}.pak"), "");
         }
+        vfs.folder_type = 0;
 
         // FileSystem::MountExpansion, for the chosen edition only.
         if let Edition::Expansion(n) = edition {
             if let Some(ed) = edition_dirs(n) {
                 let (res, l10n) = (ed.resource, ed.localization);
+                // 0x72dd50: the two paks (and their patches) and the two
+                // sound folders get the edition (0x729b00 +0) as their
+                // FolderType, the video and enGUIne folders 0.
+                vfs.folder_type = n as u32;
                 vfs.mount_pak_with_patch(&format!("{l10n}/texts/texts.{}.pak", ed.name), "");
                 vfs.mount_pak_with_patch(&format!("{res}/{res}.pak"), "");
+                vfs.folder_type = 0;
                 vfs.mount_folder(&format!("{res}/video"), "video");
                 vfs.mount_folder(&format!("{l10n}/texts/video"), "video");
                 vfs.mount_folder(&format!("{l10n}/texts/enGUIne"), "enGUIne");
+                vfs.folder_type = n as u32;
                 vfs.mount_folder(&format!("{l10n}/sound/2d"), "music");
                 vfs.mount_folder(&format!("{l10n}/sound/3d"), "sound");
+                vfs.folder_type = 0;
             }
         }
         Ok(vfs)
@@ -276,6 +290,7 @@ impl Vfs {
 
     fn push(&mut self, m: Mount) {
         let mi = self.mounts.len();
+        self.folder_types.push(self.folder_type);
         match &m {
             Mount::Pak { archive, point } => {
                 for (ei, e) in archive.entries().iter().enumerate() {
@@ -346,42 +361,49 @@ impl Vfs {
         Ok(out)
     }
 
-    /// Like [`Vfs::read_all`], but a copy in `X_patch.pak` replaces the copy
-    /// in `X.pak` instead of being merged with it. The base game's spell
-    /// table holds `resource_patch.pak`'s 19 spells, then `resource_pp_01`'s
-    /// 4 and `resource_pp_03`'s 2, in that order, and not
-    /// `magic_kiss_of_helia_spell`, which only `resource.pak`'s copy holds
-    /// [R s2-28620: 25 records read from the table at 0xac0ce0]. Whether the
-    /// other merged tables follow the same rule is [U].
-    pub fn read_all_patched(&self, name: &str) -> Result<Vec<Vec<u8>>, VfsError> {
+    /// The copies of a resource that the game's repository merges, in
+    /// mount order: for a name in `FileSystem::XMLFileMerger`'s table
+    /// (0x8c1b58), a copy from a mount with FolderType 0 replaces whatever
+    /// was there and a copy from any other mount is merged into it (io.dll
+    /// `xRepository` 0x10012250 asks each registered merger's NeedFileMerge,
+    /// exe 0x7309c0, with the mount's FolderType, which merges only when it
+    /// is not 0). MountDefault (0x72bc60) mounts every pak and folder with
+    /// FolderType 0 (resource.pak and resource_patch.pak through 0x72b950
+    /// with EBX 0) except the DLC paks (4..7, through 0x72bbc0);
+    /// MountExpansion (0x72dd50) gives its paks and sound folders the
+    /// edition number [O]. So `resource_patch.pak`'s copy replaces
+    /// `resource.pak`'s: the base game's spell table is the patch's 19
+    /// spells, then pp_01's 4 and pp_03's 2 [R s2-28620: the 25 records of
+    /// the table at 0xac0ce0, without resource.pak's
+    /// magic_kiss_of_helia_spell]. For the merged tables only; other files
+    /// are last-wins ([`Vfs::read`]).
+    pub fn read_merged(&self, name: &str) -> Result<Vec<Vec<u8>>, VfsError> {
         let key = normalize(name);
-        let mut out: Vec<(Option<PathBuf>, Vec<u8>)> = Vec::new();
-        for m in &self.mounts {
-            match m {
-                Mount::Pak { archive, point } => {
-                    if let Some(e) = archive.entries().iter().find(|e| !e.is_dir() && format!("{point}{}", normalize(&e.name)) == key) {
-                        let data = archive.read(e)?;
-                        let path = archive.path().to_owned();
-                        let base = path.to_str().and_then(|s| s.strip_suffix("_patch.pak")).map(|s| PathBuf::from(format!("{s}.pak")));
-                        if let Some(base) = base {
-                            out.retain(|(p, _)| p.as_deref() != Some(base.as_path()));
-                        }
-                        out.push((Some(path), data));
-                    }
-                }
-                Mount::Folder { root, point, files } => {
-                    if let Some(f) = files.iter().find(|f| format!("{point}{}", normalize(f)) == key) {
+        let mut out = Vec::new();
+        for (m, &ft) in self.mounts.iter().zip(&self.folder_types) {
+            let data = match m {
+                Mount::Pak { archive, point } => match archive.entries().iter().find(|e| !e.is_dir() && format!("{point}{}", normalize(&e.name)) == key) {
+                    Some(e) => archive.read(e)?,
+                    None => continue,
+                },
+                Mount::Folder { root, point, files } => match files.iter().find(|f| format!("{point}{}", normalize(f)) == key) {
+                    Some(f) => {
                         let p = root.join(f);
-                        out.push((None, std::fs::read(&p).map_err(|e| VfsError::io(&p, e))?));
+                        std::fs::read(&p).map_err(|e| VfsError::io(&p, e))?
                     }
-                }
-                Mount::Skipped { .. } => {}
+                    None => continue,
+                },
+                Mount::Skipped { .. } => continue,
+            };
+            if ft == 0 {
+                out.clear();
             }
+            out.push(data);
         }
         if out.is_empty() {
             return Err(VfsError::NotFound(name.to_owned()));
         }
-        Ok(out.into_iter().map(|(_, d)| d).collect())
+        Ok(out)
     }
 
     pub fn read(&self, name: &str) -> Result<Vec<u8>, VfsError> {

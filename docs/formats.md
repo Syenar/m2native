@@ -46,7 +46,12 @@ Traced with REA in Majesty2.exe. `FileSystem::MountResources` (0x72e510)
 calls `MountDefault` (0x72bc60, MountConfig.cpp), then `MountExpansion`
 (0x72dd50) for the edition chosen in the launcher. Editions come from a table
 at 0x8c0c98 (name, campaign, resource dir, localization dir, xbox dir, GUID,
-short name). Later mounts override earlier ones. Paths are relative to the
+short name). Later mounts override earlier ones, except that for the 16
+files of `XMLFileMerger`'s table (0x8c1b58) a copy from a mount with a
+non-zero FolderType is merged into the earlier one: the DLC paks get 4..7
+(0x72bbc0), the expansion's paks and sound folders the edition number,
+everything else 0, so `resource_patch.pak` replaces `resource.pak`'s copy
+(io.dll 0x10012250, `Vfs::read_merged`). Paths are relative to the
 install; mount points are virtual folders (`/` is the root).
 
 | Order | Source | Mount point |

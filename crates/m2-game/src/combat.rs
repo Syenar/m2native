@@ -171,7 +171,7 @@ impl ActionsDb {
 
     pub fn load(vfs: &Vfs) -> Result<ActionsDb, m2_txml::TxmlError> {
         let mut anim = HashMap::new();
-        for d in vfs.read_all(Self::EFFECTS).unwrap_or_default() {
+        for d in vfs.read_merged(Self::EFFECTS).unwrap_or_default() {
             for a in m2_txml::parse_any(&d)?.children_named("Action") {
                 if let (Some(n), Some(an)) = (tv_s(a, "name"), tv_s(a, "animation")) {
                     anim.insert(n.to_ascii_lowercase(), an.to_owned());
@@ -179,7 +179,7 @@ impl ActionsDb {
             }
         }
         let mut actions = HashMap::new();
-        for d in vfs.read_all(Self::PATH).unwrap_or_default() {
+        for d in vfs.read_merged(Self::PATH).unwrap_or_default() {
             for a in m2_txml::parse_any(&d)?.children_named("Action") {
                 let Some(name) = tv_s(a, "name") else { continue };
                 let mut effects = Vec::new();
@@ -403,7 +403,7 @@ impl PerkDb {
 
     pub fn load(vfs: &Vfs) -> Result<PerkDb, m2_txml::TxmlError> {
         let mut perks = HashMap::new();
-        for d in vfs.read_all(Self::PATH).unwrap_or_default() {
+        for d in vfs.read_merged(Self::PATH).unwrap_or_default() {
             for p in m2_txml::parse_any(&d)?.children_named("Perk") {
                 let Some(name) = tv_s(p, "name") else { continue };
                 let blocks = p

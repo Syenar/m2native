@@ -215,14 +215,14 @@ impl SpellDb {
     /// Every mounted copy in mount order (the XMLFileMerger for
     /// `/spells.xml`, 0x7304b0, appends the copies' spells), with
     /// `resource_patch.pak`'s copy replacing `resource.pak`'s
-    /// ([`Vfs::read_all_patched`]): 25 spells in the base game, as the game's
+    /// ([`Vfs::read_merged`]): 25 spells in the base game, as the game's
     /// table holds [R s2-28620], and 26/30/46 with expansion 1/2/3 mounted.
     /// The copies then hold no name twice, so a later spell of the same name
     /// replacing an earlier one never applies to the shipped data; the
     /// loader 0x4dce60 keeps at most 50 (StackArray).
     pub fn load(vfs: &Vfs) -> SpellDb {
         let mut db = SpellDb::default();
-        for d in vfs.read_all_patched(Self::PATH).unwrap_or_default() {
+        for d in vfs.read_merged(Self::PATH).unwrap_or_default() {
             let Ok(root) = m2_txml::parse_any(&d) else { continue };
             db.merge(&root);
         }
@@ -503,5 +503,22 @@ mod tests {
             let db = SpellDb::load(&mount(m2_vfs::Edition::Expansion(n)));
             assert_eq!(db.spells.len(), count, "expansion {n}");
         }
+    }
+
+    /// Every merged table follows the repository's FolderType rule
+    /// (`Vfs::read_merged`): resource.pak's rows that the patch dropped
+    /// (the cut goblin units) are gone in the base game and come back with
+    /// expansion 1, whose pak merges.
+    #[test]
+    fn install_merged_tables_patch_replaces() {
+        let Some(v) = crate::install::vfs() else { return };
+        let base = m2_vfs::Vfs::mount_install(v.install(), m2_vfs::Edition::Base).unwrap();
+        let rpg = m2_def::RpgTable::load(&base).unwrap();
+        assert!(rpg.get("hero_warrior").is_some());
+        assert!(rpg.get("goblin_spear").is_none());
+        let acts = crate::combat::ActionsDb::load(&base).unwrap();
+        assert!(acts.get("goblin_spear_basic_attack").is_none());
+        let exp1 = m2_vfs::Vfs::mount_install(v.install(), m2_vfs::Edition::Expansion(1)).unwrap();
+        assert!(m2_def::RpgTable::load(&exp1).unwrap().get("goblin_spear").is_some());
     }
 }

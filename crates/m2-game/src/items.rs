@@ -116,7 +116,7 @@ impl Decour {
     /// says 20) matches only the later copy.
     pub fn load(vfs: &Vfs) -> Result<Decour, m2_txml::TxmlError> {
         let mut d = Decour::default();
-        for data in vfs.read_all(Self::PATH).unwrap_or_default() {
+        for data in vfs.read_merged(Self::PATH).unwrap_or_default() {
             d.merge(&m2_txml::parse_any(&data)?);
         }
         Ok(d)
@@ -318,7 +318,7 @@ impl PerkItems {
         let mut art: Vec<(String, String)> = Vec::new();
         let mut eli: Vec<(String, (u8, String))> = Vec::new();
         let mut enc: Vec<(String, (u8, String))> = Vec::new();
-        for d in vfs.read_all("gamedata/units/unit_artefacts.xml").unwrap_or_default() {
+        for d in vfs.read_merged("gamedata/units/unit_artefacts.xml").unwrap_or_default() {
             let Ok(r) = m2_txml::parse_any(&d) else { continue };
             for a in r.children_named("Artefact") {
                 if let (Some(n), Some(p)) = (s(a, "name"), s(a, "perk")) {
@@ -326,7 +326,7 @@ impl PerkItems {
                 }
             }
         }
-        for d in vfs.read_all("gamedata/units/unit_elixirs.xml").unwrap_or_default() {
+        for d in vfs.read_merged("gamedata/units/unit_elixirs.xml").unwrap_or_default() {
             let Ok(r) = m2_txml::parse_any(&d) else { continue };
             for a in r.children_named("Elixir") {
                 let ty = s(a, "type").and_then(|t| ELIXIR_TYPES.iter().position(|x| x.eq_ignore_ascii_case(&t)));
@@ -335,7 +335,7 @@ impl PerkItems {
                 }
             }
         }
-        for d in vfs.read_all("gamedata/units/unit_enchants.xml").unwrap_or_default() {
+        for d in vfs.read_merged("gamedata/units/unit_enchants.xml").unwrap_or_default() {
             let Ok(r) = m2_txml::parse_any(&d) else { continue };
             for a in r.children_named("Enchant") {
                 if let (Some(n), Some(p), Some(t)) = (s(a, "name"), s(a, "perk"), s(a, "type").and_then(|t| enchant_type(&t))) {

@@ -505,7 +505,7 @@ pub struct WorldSound {
 fn decour_sounds(vfs: &Vfs) -> (HashMap<String, String>, HashMap<(String, i32), String>) {
     let (mut w, mut a) = (HashMap::new(), HashMap::new());
     let s = |n: &m2_txml::Node, k: &str| n.value(k).and_then(|v| v.as_str()).map(str::to_owned);
-    for data in vfs.read_all("gamedata/units/unit_decour.xml").unwrap_or_default() {
+    for data in vfs.read_merged("gamedata/units/unit_decour.xml").unwrap_or_default() {
         let Ok(root) = m2_txml::parse_any(&data) else { continue };
         for ws in root.children_named("Weapons") {
             for g in ws.children_named("WeaponGroup") {

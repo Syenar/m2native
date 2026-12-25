@@ -3142,10 +3142,12 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
 * Loader 0x4dce60 reads `/gameData/magic/spells.xml` into a
   StackArray<Spell, 50> (array ctor 0x4dd140: 0x32 × 0x134 bytes) [O E1].
   The XMLFileMerger entry for `/spells.xml` (0x7304b0) appends the
-  `<spells>` children of every copy [O E5]. The appended copies hold more
-  than 50 spells, so how duplicates are dropped is [U]; the port keeps one
-  spell per name, a later copy replacing an earlier one (the patch's
-  `magic_roots` costs 250).
+  `<spells>` children of every copy the repository merges [O E5]: the
+  patch pak's copy replaces resource.pak's (FolderType 0 mounts replace,
+  see `Vfs::read_merged`), so the base game reads 19 + 4 + 2 = 25 spells
+  without duplicates [R s2-28620]; the port keeps one spell per name, a
+  later copy replacing an earlier one (the patch's `magic_roots` costs
+  250).
 * Spell fields (0x480b00, defaults 0x480850/0x480570) [O E1]: `name`,
   `school`, `icon`, `invention`, `BuildingCount {building count}`,
   `conditions target/area/culldownTime`, `cost_money` (int),

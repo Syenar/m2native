@@ -227,7 +227,7 @@ pub struct Skin {
 /// (`textures.xml` and `texture_units.xml` among them): the children of all
 /// copies, in mount order, under one root.
 fn read_merged(vfs: &Vfs, path: &str) -> Result<Element, SkinError> {
-    let copies = vfs.read_all(path).map_err(|e| SkinError::Vfs(path.into(), e))?;
+    let copies = vfs.read_merged(path).map_err(|e| SkinError::Vfs(path.into(), e))?;
     let mut root: Option<Element> = None;
     for d in copies {
         let e = xml::parse(&d).map_err(|e| SkinError::Xml(path.into(), e))?;

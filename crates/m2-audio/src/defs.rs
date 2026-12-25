@@ -619,18 +619,18 @@ impl SoundDefs {
                 Err(e) => warn(format!("{n}: {e}")),
             }
         }
-        for copy in vfs.read_all("sound/snd_playlists.xml").unwrap_or_default() {
+        for copy in vfs.read_merged("sound/snd_playlists.xml").unwrap_or_default() {
             if let Err(e) = d.playlists.add(&copy) {
                 warn(format!("sound/snd_playlists.xml: {e}"));
             }
         }
-        for copy in vfs.read_all("sound/snd_effect.xml").unwrap_or_default() {
+        for copy in vfs.read_merged("sound/snd_effect.xml").unwrap_or_default() {
             if let Err(e) = d.effects.add(&copy) {
                 warn(format!("sound/snd_effect.xml: {e}"));
             }
         }
         d.materials = vfs.read("sound/snd_material_playlists.xml").ok().and_then(|b| MaterialPlaylists::parse(&b));
-        for copy in vfs.read_all("gamedata/units/ask.xml").unwrap_or_default() {
+        for copy in vfs.read_merged("gamedata/units/ask.xml").unwrap_or_default() {
             if let Err(e) = d.asks.add(&copy) {
                 warn(format!("gamedata/units/ask.xml: {e}"));
             }

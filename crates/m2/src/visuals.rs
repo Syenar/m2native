@@ -85,12 +85,12 @@ fn s(n: &m2_txml::Node, k: &str) -> String {
 impl Looks {
     pub fn load(vfs: &Vfs) -> Looks {
         let mut l = Looks::default();
-        for d in vfs.read_all(m2_game::combat::ActionsDb::EFFECTS).unwrap_or_default() {
+        for d in vfs.read_merged(m2_game::combat::ActionsDb::EFFECTS).unwrap_or_default() {
             if let Ok(root) = m2_txml::parse_any(&d) {
                 l.merge_actions(&root);
             }
         }
-        for d in vfs.read_all(m2_game::items::Decour::PATH).unwrap_or_default() {
+        for d in vfs.read_merged(m2_game::items::Decour::PATH).unwrap_or_default() {
             if let Ok(root) = m2_txml::parse_any(&d) {
                 l.merge_decour(&root);
             }
