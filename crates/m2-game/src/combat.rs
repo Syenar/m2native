@@ -401,6 +401,85 @@ impl AttackAnims {
     }
 }
 
+/// One clip of a looped `{random}` idle work state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IdleClip {
+    /// Last frame index (`L`).
+    pub last: u32,
+    /// Clip fps (`50 * binary speed`).
+    pub fps: f32,
+    /// The entry's speed multiplier.
+    pub speed: f32,
+    /// The entry's `count` weight (1 when absent).
+    pub count: f32,
+}
+
+/// The `idle_default` work state when it is `{looped}` and `{random}` (62
+/// of the shipped fsm.inc files): AnimationsFSM restarts it at every clip
+/// end and StartAnim 0x4c8930 picks each clip with one synced draw
+/// (0x4c87b0) [O]. `pose` is the blend into it: `pose_to_idle_default`'s
+/// first entry speed, seconds (§5.6).
+#[derive(Debug, Clone, PartialEq)]
+pub struct IdleAnims {
+    pub pose: f32,
+    pub clips: Vec<IdleClip>,
+}
+
+impl IdleAnims {
+    pub fn load(vfs: &Vfs, def: &EntityDef) -> Option<IdleAnims> {
+        let fsm = def.component("FSM.AnimationsFSM")?;
+        let work = |name: &str| fsm.children().find(|c| c.name.eq_ignore_ascii_case("StateWork") && c.value(0).and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(name)));
+        let idle = work("idle_default")?;
+        let has = |k: &str| idle.children().any(|c| c.name.eq_ignore_ascii_case(k));
+        if !has("random") || !has("looped") {
+            return None;
+        }
+        let dir = def.path.rsplit_once('/').map_or("", |p| p.0);
+        let mut binary = HashMap::new();
+        for sk in def.components("Skeleton") {
+            for an in sk.children().filter(|c| c.name.eq_ignore_ascii_case("animation")) {
+                for b in an.children().filter(|c| c.name.eq_ignore_ascii_case("binary")) {
+                    if let Some(n) = b.value(0).and_then(Value::as_str) {
+                        binary.insert(n.to_ascii_lowercase(), sdl_f(b, "speed").unwrap_or(1.0) as f32);
+                    }
+                }
+            }
+        }
+        let mut clips = Vec::new();
+        for e in idle.children().filter(|c| c.name.eq_ignore_ascii_case("AnimName")) {
+            let Some(clip) = e.value(0).and_then(Value::as_str) else { continue };
+            let key = clip.to_ascii_lowercase();
+            // A clip the skeleton does not list cannot start [I, as AttackAnims].
+            let Some(&cs) = binary.get(&key) else { continue };
+            let fc = vfs.read(&format!("{dir}/{key}.anm")).ok().and_then(|d| m2_anim::parse(&d).ok()).map_or(0, |a| a.frame_count);
+            if fc == 0 {
+                continue;
+            }
+            clips.push(IdleClip { last: fc - 1, fps: clip_fps(cs), speed: sdl_f(e, "speed").unwrap_or(1.0) as f32, count: sdl_f(e, "count").unwrap_or(1.0) as f32 });
+        }
+        if clips.is_empty() {
+            return None;
+        }
+        let pose = work("pose_to_idle_default").and_then(|w| w.children().find(|c| c.name.eq_ignore_ascii_case("AnimName"))).and_then(|e| sdl_f(e, "speed")).unwrap_or(0.0) as f32;
+        Some(IdleAnims { pose, clips })
+    }
+
+    /// StartAnim's pick (0x4c87b0): one synced draw, `((s >> 8) % 100) *
+    /// 0.01` against the cumulative weights; `None` past the last [O].
+    pub fn pick(&self, rng: &mut m2_sim::num::Lcg) -> Option<usize> {
+        let r = ((rng.next_raw() >> 8) % 100) as f64 * 0.01;
+        let total: f64 = self.clips.iter().map(|c| c.count as f64).sum();
+        let mut cum = 0.0;
+        for (i, c) in self.clips.iter().enumerate() {
+            cum += c.count as f64 / if total > 0.0 { total } else { 1.0 };
+            if r <= cum {
+                return Some(i);
+            }
+        }
+        None
+    }
+}
+
 /// One block of a perk.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PerkBlock {

@@ -662,7 +662,7 @@ single_03, game draws by site [R rng-single_03-54328]:
 | | scene 0x100ef890 xPather::PassageCost | 5,122 | 7,547 per 221 s (`install_play_draws_single_03`; from the curve check `eCurveBuilder::CheckPassability` 0x10106030 of every walk, as FootMover 0x4bc330 calls it) |
 | | 0x542f80 building piece direction (3 each) | 2,078 triples | 2,313 per 240 s (since this work) |
 | | 0x685750 place finder | 1,932 | 1,932 |
-| | 0x4c87b0 random animation pick (StartAnim 0x4c8930) | 298 | 50 per 221 s: the `{random}` attack states' clip picks (`AttackAnims::start_clip`); the `{random}` idle loops are not made |
+| | 0x4c87b0 random animation pick (StartAnim 0x4c8930) | 298 | 105 per 221 s: 49 `{random}` attack clip picks (`AttackAnims::start_clip`) and 56 idle loop picks (`World::idle_anims`) |
 | | 0x545cbc grass margin | 225 | 0 |
 | | 0x48f6da Periodic random start | 86 | 126 per 240 s |
 | | 0x4bae00 (from 0x4bb910), 0x52de70 / 0x52dfb0 / 0x52e010 | 61+61, 43+41+33 | not identified in the port |
@@ -672,8 +672,8 @@ single_03, game draws by site [R rng-single_03-54328]:
 
 Counter 143,125 at 221 s in the game. Left [I]: exact stepping against a
 single-player recording is not possible (time seed, frame-driven quants);
-The idle loops' animation picks and the render-side load draws are not made
-by the port. Since round E the
+The render-side load draws are not made by the port;
+`tools/oracle/record_loadsteps.js` is the probe to place them. Since round E the
 port's load draws from the synced generator: the grass clearing
 (`build::clear_grass`, 14,037 on single_03) and the BSP of all seven
 networks of pp_profiles.set (61,192; the game builds one per network name,

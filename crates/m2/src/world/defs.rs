@@ -69,6 +69,9 @@ pub struct DefData {
     /// 2^-24 + delay_min))` [O]. The effect itself is drawn by the
     /// renderer only.
     pub fx_delays: Vec<(f32, f32)>,
+    /// The looped `{random}` idle work state, when the def has one: each
+    /// clip start draws (`World::idle_anims`).
+    pub idle: Option<m2_game::combat::IdleAnims>,
     /// The model's first `{"volumes"}` `{cylinder R H}` (a tree's trunk):
     /// radius and height as written. A felled tree's physics start samples
     /// random points in it (xTraceable::eObject::CalculateRandomPoints,
@@ -537,6 +540,7 @@ impl Defs {
             // Late-starting ones draw their delay instead (0x71c000).
             fx_defaults: def.components("FXAttachment").filter(|n| fx_delay(n).is_none()).flat_map(|n| n.children()).filter(|c| c.name.eq_ignore_ascii_case("defaults")).count() as u32,
             fx_delays: def.components("FXAttachment").filter_map(fx_delay).collect(),
+            idle: m2_game::combat::IdleAnims::load(vfs, &def),
             level,
             actions,
             mana: def.component("Mana").is_some(),

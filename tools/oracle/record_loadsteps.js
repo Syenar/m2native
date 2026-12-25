@@ -1,0 +1,96 @@
+// Charge every step of the synced generator to the instruction that loaded
+// the generator pointer just before it, in every module, so the level-load
+// steps that record_rng.js put on 'other' (43,664 on single_03, round G)
+// get a site (docs/missions.md §8.2, gaps row 105).
+//
+// record_rng.js probes the exe's 126 readers that REA xrefs lists and the
+// module functions of the decompile-all output. This script instead finds
+// the readers at run time: for each loaded module that imports gembase's
+// randomizer variable it scans the module's code for the import slot's
+// address (`mov r32, [slot]`, 8B /r with a disp32, or `mov eax, [slot]`,
+// A1) and probes each such instruction; gembase's own code is scanned for
+// the variable's address itself. The LCG is inlined after every load, so
+// the steps between one probe and the next are charged to the earlier one;
+// a step after NextQuant and before any probe goes to 'quant'. No hardware
+// watchpoint (one crashed the game during a mission load, record_rng.js).
+//
+// Load right after attaching, before startmission.js. Only reads memory.
+// Lines of <tmp>/m2oracle-<pid>-loadsteps.jsonl:
+//   {ev:"sites", n, bad, by:{module:n}}   once, the probed readers
+//   {ev:"q", t, c, d:{site:n}}            each quant whose counter moved
+//                                         (site = module:address of the load)
+//   {ev:"reset", t, from, c}              the counter was set back (seeding)
+'use strict';
+const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
+const out = new File(dir + '/m2oracle-' + Process.id + '-loadsteps.jsonl', 'w');
+const nowPtr = ptr(0x87d090);
+const now = () => { const q = nowPtr.readPointer(); return q.isNull() ? -1 : q.readU32(); };
+const gem = Process.getModuleByName('gembase.dll');
+const varExp = gem.enumerateExports().find((e) => e.type === 'variable' && /randomizer/i.test(e.name));
+const RP = varExp ? varExp.address : ptr(0x87d0d0).readPointer();
+// The synced object is the variable + 0x550 (+0 state, +4 counter); the
+// variable points at xRnd::std (+0x548) while rendering (record_rng.js).
+const synced = RP.add(0x550);
+const count = () => synced.add(4).readU32();
+const fmt = (p) => {
+  const m = Process.findModuleByAddress(p);
+  return m ? m.name.split('.')[0] + ':0x' + p.sub(m.base).add(m.name === 'Majesty2.exe' ? 0x400000 : 0x10000000).toString(16) : p.toString();
+};
+const le = (p) => { const v = p.toUInt32(); return [0, 8, 16, 24].map((s) => ('0' + ((v >>> s) & 0xff).toString(16)).slice(-2)).join(' '); };
+
+// The instruction that holds `target` as its disp32 at `at`, if it loads it.
+function readerAt(at, target) {
+  for (const back of [2, 1]) {
+    const start = at.sub(back);
+    try {
+      const ins = Instruction.parse(start);
+      if (ins.mnemonic === 'mov' && ins.size >= 5 && start.add(ins.size).compare(at.add(4)) === 0 && ins.opStr.indexOf(target.toString()) >= 0) return start;
+    } catch (e) { /* not an instruction start */ }
+  }
+  return null;
+}
+
+const readers = [];
+const by = {};
+function scan(mod, target) {
+  for (const r of mod.enumerateRanges('r-x')) {
+    for (const hit of Memory.scanSync(r.base, r.size, le(target))) {
+      const at = readerAt(hit.address, target);
+      if (at) { readers.push(at); by[mod.name] = (by[mod.name] || 0) + 1; }
+    }
+  }
+}
+for (const mod of Process.enumerateModules()) {
+  if (mod.name === 'gembase.dll') { scan(mod, RP); continue; }
+  let imps = [];
+  try { imps = mod.enumerateImports().filter((i) => i.type === 'variable' && /randomizer/i.test(i.name) && i.slot); } catch (e) { continue; }
+  for (const i of imps) scan(mod, i.slot);
+}
+
+let d = {}, last = 'start', lastC = count();
+function settle() {
+  const c = count();
+  const dc = (c - lastC) >>> 0;
+  if (dc > 0x1000000) { out.write(JSON.stringify({ ev: 'reset', t: now(), from: lastC, c }) + '\n'); lastC = c; return; }
+  if (dc) { d[last] = (d[last] || 0) + dc; lastC = c; }
+}
+const bad = [];
+for (const at of readers) {
+  const site = fmt(at);
+  try { Interceptor.attach(at, function () { settle(); last = site; }); } catch (e) { bad.push(site + ':' + e); }
+}
+const nq = Process.getModuleByName('scene.dll').getExportByName('?NextQuant@eQuantControl@xScene@@QAEXXZ');
+Interceptor.attach(nq, {
+  onLeave() {
+    settle();
+    last = 'quant';
+    if (Object.keys(d).length) {
+      out.write(JSON.stringify({ ev: 'q', t: now(), c: lastC, d }) + '\n');
+      out.flush();
+      d = {};
+    }
+  },
+});
+out.write(JSON.stringify({ ev: 'sites', n: readers.length, bad, by }) + '\n');
+out.flush();
+send({ loadsteps: readers.length, bad: bad.length, by, counter: lastC, t: now() });
