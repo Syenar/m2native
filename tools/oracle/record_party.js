@@ -14,6 +14,20 @@
 //   {ev:"fill", t, tavern}      RandomFill 0x5b5010 (ecx +8 = tavern)
 //   {ev:"approve", t, a}        Approve 0x5b4300 (first argument)
 //   {ev:"botstep", t}           Kingdom-Bot party step 0x673550
+//   {ev:"gold", t, op, k, kind, v, m0, m1, ret, ctx}
+//       Kingdom::Add 0x6563a0 (op "add", v = f32 delta) and Kingdom::Set
+//       0x656320 (op "set", v = new value): ECX kingdom k, [esp+4] kind,
+//       [esp+8] f32; money +4 before (m0) and after (m1); ret = return
+//       address (the caller's call site, mapped to its procedure with REA
+//       afterwards: the keeper calls are mostly virtual, vt+0x10); ctx = the
+//       context hooks below active on this thread, innermost last
+//   {ev:"treasury", t, k, m}    every kingdom seen by Add/Set, every 5 s
+// Context hooks (source of a treasury change, by the function on the
+// stack): bot steps build 0x673e00, research 0x673120, resurrect 0x672de0,
+// hire 0x673c10, upgrade 0x6732f0, flag 0x674970, spell 0x6745c0, party
+// 0x673550 / 0x673440, bot placer callback 0x4a0b30; party approve 0x5b4300;
+// daily income TreasuresGenerator::Pay 0x724c00; duty put_card 0x4319f0;
+// tax get_to_card 0x431a30; Unit::GiveMoney 0x718280 (caravans: tax card).
 'use strict';
 const MAX = 400000;
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
@@ -61,3 +75,42 @@ Interceptor.attach(at(0x5b4da0), {
 Interceptor.attach(at(0x5b5010), function () { try { log({ ev: 'fill', t: now(), tavern: this.context.ecx.add(8).readPointer().toString() }); } catch (x) { /* skip */ } });
 Interceptor.attach(at(0x5b4300), function () { log({ ev: 'approve', t: now(), a: this.context.esp.add(4).readPointer().toString() }); });
 Interceptor.attach(at(0x673550), function () { log({ ev: 'botstep', t: now() }); });
+
+const ctxStack = {};
+const CTX = [
+  [0x673e00, 'bot_build'], [0x673120, 'bot_research'], [0x672de0, 'bot_resurrect'], [0x673c10, 'bot_hire'],
+  [0x6732f0, 'bot_upgrade'], [0x674970, 'bot_flag'], [0x6745c0, 'bot_spell'], [0x673550, 'bot_party'],
+  [0x673440, 'bot_party_start'], [0x4a0b30, 'bot_place_cb'], [0x5b4300, 'party_approve'],
+  [0x724c00, 'day_income'], [0x4319f0, 'duty_put'], [0x431a30, 'tax_get'], [0x718280, 'unit_give_money'],
+];
+for (const [a, name] of CTX) {
+  Interceptor.attach(at(a), {
+    onEnter() { const id = Process.getCurrentThreadId(); (ctxStack[id] = ctxStack[id] || []).push(name); this.id = id; },
+    onLeave() { const s = ctxStack[this.id]; if (s) s.pop(); },
+  });
+}
+const kingdoms = {};
+function goldHook(a, op) {
+  Interceptor.attach(at(a), {
+    onEnter() {
+      const sp = this.context.esp;
+      this.k = this.context.ecx;
+      kingdoms[this.k.toString()] = this.k;
+      this.rec = { ev: 'gold', t: now(), op, k: this.k.toString(), kind: sp.add(4).readU32(), v: sp.add(8).readFloat(),
+        m0: this.k.add(4).readFloat(), ret: '0x' + this.returnAddress.toString(16),
+        ctx: (ctxStack[Process.getCurrentThreadId()] || []).slice() };
+    },
+    onLeave() { try { this.rec.m1 = this.k.add(4).readFloat(); } catch (x) { /* skip */ } log(this.rec); },
+  });
+}
+goldHook(0x6563a0, 'add');
+goldHook(0x656320, 'set');
+let lastSample = -1;
+Interceptor.attach(scn.getExportByName('?NextQuant@eQuantControl@xScene@@QAEXXZ'), {
+  onLeave() {
+    const t = now();
+    if (t < 0 || (lastSample >= 0 && t - lastSample < 5000)) return;
+    lastSample = t;
+    for (const key in kingdoms) { try { log({ ev: 'treasury', t, k: key, m: kingdoms[key].add(4).readFloat() }); } catch (x) { /* skip */ } }
+  },
+});
