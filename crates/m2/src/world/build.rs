@@ -375,7 +375,17 @@ impl World {
     /// `fwd`: the kingdom pays GetCost (BuyBuildingOrderCallback 0x586580
     /// spawns it), it starts at [`START_HEALTH`] and `in_build`.
     pub fn build(&mut self, seller: Id, raw: &str, pos: V2, fwd: V2) -> Option<Id> {
-        if self.build_offer(seller, raw).offer != Offer::Active || !self.can_place(raw, pos) {
+        if !self.can_place(raw, pos) {
+            return None;
+        }
+        self.build_here(seller, raw, pos, fwd)
+    }
+
+    /// [`Self::build`] without the port's placement test: for a point the
+    /// place finder already took (its 0x684ca0 test: the build-area
+    /// conditions of 0x5420a0 for a def with a build area).
+    fn build_here(&mut self, seller: Id, raw: &str, pos: V2, fwd: V2) -> Option<Id> {
+        if self.build_offer(seller, raw).offer != Offer::Active {
             return None;
         }
         let k = self.ents.get(&seller)?.kingdom?;
@@ -846,7 +856,14 @@ impl World {
         let (dx, dy) = (s.x - pos[0], s.y - pos[1]);
         let l = (dx * dx + dy * dy).sqrt();
         let fwd = if l > 1e-6 { V2::new(dx / l, dy / l) } else { V2::new(0.0, 1.0) };
-        if self.build(seller, raw, V2::new(pos[0], pos[1]), fwd).is_none() {
+        // The delivery passed the finder's own test (0x684ca0) this quant,
+        // and the callback 0x4a0b30 tests only cost <= treasury before the
+        // buy action [O]; the port's footprint test (`can_place`) refused
+        // every hunter and rogue guild delivery on 12_trade_posts, where the
+        // game had hunter and rogue heroes from 39 s [R tp-27536].
+        let fogged = self.fog.as_ref().zip(self.player).is_some_and(|(f, p)| f.fogged(p, pos[0], pos[1]));
+        // A search that ran out delivers the origin (the castle) [I: refused].
+        if fogged || l < 0.01 || self.build_here(seller, raw, V2::new(pos[0], pos[1]), fwd).is_none() {
             self.events.push(Event::Message(format!("cannot build {raw} there")));
         }
     }

@@ -306,11 +306,23 @@ impl KingdomAiWorld for Bind<'_> {
         true
     }
 
+    /// Spell step 0x6745c0 [O]: one draw over the kingdom's spell tag list
+    /// (kingdom +0x20, a StackArray of 50 tags: count +0x24, items +0x28;
+    /// filled only by 0x4dd3d0, whose callers are the `player.regal_artefact`
+    /// atom 0x6dd0c0 and the profile loader 0x4556d0), then the spell of
+    /// that tag (0x4dd320). It is not every spell without an invention: the
+    /// port drew over all of them and cast the shipped monster spells
+    /// (magic_black_wizard_spell on its own tavern ring killed 30 heroes at
+    /// once). The profile part (0x4556d0) is not modelled [I].
     fn cast_spell(&mut self, rng: &mut Lcg) -> bool {
         let Some(k) = self.k() else { return false };
-        let spells: Vec<(String, Target, f32)> = self.w.spells.spells.iter().filter(|s| self.w.spell_known(k, s)).map(|s| (s.name.clone(), s.target, s.area)).collect();
-        let Some(i) = kai::pick_index(spells.len(), rng) else { return false };
-        let (name, target, area) = spells[i].clone();
+        let list = self.w.script.regal.get(&k).cloned().unwrap_or_default();
+        let Some(i) = kai::pick_index(list.len(), rng) else { return false };
+        let Some(s) = self.w.spells.spells.iter().find(|s| s.name.eq_ignore_ascii_case(&list[i])) else { return false };
+        if !self.w.spell_known(k, s) {
+            return false;
+        }
+        let (name, target, area) = (s.name.clone(), s.target, s.area);
         let (at, t) = if area > 0.0 {
             (self.rand_point(rng), None)
         } else {
@@ -450,6 +462,45 @@ mod tests {
         let k = w.player.unwrap();
         let first_own = ents.iter().find(|id| w.ents[id].kingdom == Some(k)).unwrap();
         assert!(w.ents[first_own].is_unit());
+    }
+
+    /// 300 s of the bot on 12_trade_posts with 50,000 gold: the finder's
+    /// deliveries become guilds, hunter guilds among them (they used
+    /// to be refused by the port's own footprint test: no hunter or rogue
+    /// guild, 12 heroes at most), and the spell step casts nothing while
+    /// the kingdom's RegalList is empty (it drew the monster spells).
+    #[test]
+    fn install_kingdom_bot_builds_guilds_and_casts_regalia_only() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut w = World::load(Arc::new(vfs), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
+        for _ in 0..(60_000 / crate::world::TICK_MS) {
+            w.quant(crate::world::TICK_MS);
+        }
+        let k = w.player.unwrap();
+        let have = w.treasury(Some(k));
+        {
+            use m2_game::economy::treasure::Keeper;
+            let _ = w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 50000.0 - have);
+        }
+        assert!(w.script.regal.get(&k).is_none_or(|l| l.is_empty()));
+        let mut bot = KingdomBot::new(0.5, 1);
+        bot.fixed_placer = true;
+        let mut casts = Vec::new();
+        for _ in 0..(300_000 / crate::world::TICK_MS) {
+            for c in bot.quant(&mut w) {
+                if let Command::Cast { spell, .. } = &c {
+                    casts.push(spell.clone());
+                }
+                w.command(&c);
+            }
+            w.quant(crate::world::TICK_MS);
+        }
+        let own = |raw: &str| w.ents.values().filter(|e| e.alive && e.kind == Kind::Building && e.kingdom == Some(k) && e.def.name.eq_ignore_ascii_case(raw)).count();
+        let heroes = w.ents.values().filter(|e| e.alive && e.kingdom == Some(k) && e.has_class("hero")).count();
+        eprintln!("hunter {} rogue {} warrior {} cleric {} heroes {heroes} casts {casts:?}", own("guild_hunter"), own("guild_rogue"), own("guild_warrior"), own("guild_cleric"));
+        assert!(own("guild_hunter") > 0);
+        assert!(heroes > 12);
+        assert!(casts.is_empty());
     }
 }
 

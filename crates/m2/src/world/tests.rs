@@ -2775,7 +2775,6 @@ fn install_protect_order_circles_and_saves() {
     w.quant(TICK_MS);
     let k = w.player.unwrap();
     quiet(&mut w);
-    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
     let t = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).expect("a guild");
     let gp = w.ents[&t].pos;
     let p = w.spawn_unit_at("hero_warrior", near_spot(&w, gp, 20.0), Some(k), None).unwrap();

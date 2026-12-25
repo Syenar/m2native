@@ -2569,7 +2569,9 @@ Tags: [O] observed in decompile/asm (address given),
   (1 with m2ShowDebugBSPF), each `origin + cell * m2BSPFCellSize` clamped to the middle 10/11 of the
   clipper, and delivers the first that fits (0x684ca0: placement test 0x5420a0, no object within the
   remoutness by 0x5387c0 / 0x53cdd0) or, when the table runs out, the origin; the callback (0x4a0b30)
-  then builds. The port runs this through `PlaceFinder` (world `bot_place`).
+  then builds: it tests only cost <= treasury before the buy action (0x4a0b30) [O]. The port runs this
+  through `PlaceFinder` (world `bot_place`); the delivery builds without the port's own footprint test
+  (`can_place`), which had refused every hunter and rogue guild on 12_trade_posts.
 - [O] Research/hire: one draw over the list (kinds 3/0 of 0x58bfe0) per building tried. Upgrade: no draw.
   Resurrect 0x672de0: own graveyards (GraveExtender, index 0x5a7ef0) from the sewers list
   (0xacae34); for each, the GraveManager's (0xacc658) dead heroes of the owner's nationality (0x5a4870)
@@ -2586,8 +2588,12 @@ Tags: [O] observed in decompile/asm (address given),
   unit; explore: random point. [R quest-tp-27504: the game's first protect flag went on a taxer, its first attack flag on an
   undead_skeleton; the port now picks the same two.] Random point 0x6725f0: two draws, `x = trunc((u1-0.5)*trunc(W))`,
   `y = trunc((u2-0.5)*trunc(H))`, centred on 0 (not on the clipper centre).
-- [O] Spell 0x6745c0: draw over the local kingdom's spells; unit target, or two more draws for an area
-  spell. Relation codes [O]: the relation enum is read by 0x556760: `neutral` 0, `enemy` 1, `ally` 2, `same` 3 (MCP procedure_pseudo_code ev_710548070539691e5dffeeb6fdb627193ee9984f87dc906f0bbc8690a5c38200).
+- [O] Spell 0x6745c0: one draw over the local kingdom's spell tag list (kingdom +0x20, StackArray of 50
+  tags: count +0x24, items +0x28; added to only by 0x4dd3d0, whose callers are the `player.regal_artefact`
+  atom 0x6dd0c0 and the profile loader 0x4556d0), the spell of that tag (0x4dd320); unit target, or two
+  more draws for an area spell. With an empty list it casts nothing. **Port**: `cast_spell` draws over
+  `script.regal` (the profile part is not modelled [I]); it used to draw over every spell without an
+  invention, the monster spells included. Relation codes [O]: the relation enum is read by 0x556760: `neutral` 0, `enemy` 1, `ally` 2, `same` 3 (MCP procedure_pseudo_code ev_710548070539691e5dffeeb6fdb627193ee9984f87dc906f0bbc8690a5c38200).
 - The KingdomAI setting defaults above are [O]: they are set by static initialisers
   outside any Ghidra procedure, and match `consts::SETTINGS` (read from the initialiser stores, §1,
   ev_bd90a37a2b6aacbb872f8d62f80f54922f6ae81d4391223110d1446280e20d2b).
