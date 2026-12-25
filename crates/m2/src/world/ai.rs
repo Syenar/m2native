@@ -395,7 +395,7 @@ pub fn evaluate(w: &World, id: Id, kind: TaskKind, params: &TaskParams) -> Optio
             // 0x516620: the kingdom's min_duty_money for a taxer, else the
             // tax card's SatietyBarrier (0 for the caravan).
             let min = if me.has_class("taxer") { k.map_or(100.0, |k| k.min_duty_money) } else { 0.0 };
-            if me.gold < min {
+            if me.tax_gold < min {
                 return None;
             }
             nearest_building(w, id, |b| tags.iter().any(|t| b.has_class(t))).map(Some)
@@ -788,24 +788,16 @@ fn settle(w: &mut World, id: Id, purpose: Purpose, b: Id) {
     let Some(k) = w.ents.get(&id).and_then(|e| e.kingdom) else { return };
     match purpose {
         Purpose::Collect => {
+            // CollectDuty 0x428690: the building's tax account onto the
+            // taxer's tax card (0x717ec0).
             let gold = w.ents.get_mut(&b).map_or(0.0, |b| std::mem::take(&mut b.gold));
             if let Some(e) = w.ents.get_mut(&id) {
-                e.gold += gold;
+                e.tax_gold += gold;
             }
         }
         Purpose::Pay => {
-            let gold = w.ents.get_mut(&id).map_or(0.0, |e| std::mem::take(&mut e.gold));
-            // PutCard into the building's machine: a castle's or guard
-            // tower's CastleCashMachine feeds the treasury, others keep it
-            // in the building's tax account (7.3).
-            let treasury = w.ents.get(&b).is_none_or(|b| b.has_class("castle") || b.has_class("tower_guard"));
-            if treasury {
-                if let Some(king) = w.kingdoms.list.get_mut(k) {
-                    let _ = m2_game::economy::treasure::Keeper::add(king, m2_game::economy::treasure::Kind::Money, gold);
-                }
-            } else if let Some(b) = w.ents.get_mut(&b) {
-                b.gold += gold;
-            }
+            let _ = k;
+            pay_tax_card(w, id, b);
             // PayDuty is_die (the caravan's preset): the payer is removed.
             let die = w.ents.get(&id).and_then(|e| e.unit.as_ref()).and_then(|u| u.class) == Some(m2_game::tasks::framework::BehaviourClass::Caravan);
             if die {
@@ -841,8 +833,74 @@ fn settle(w: &mut World, id: Id, purpose: Purpose, b: Id) {
                 e.hp = e.max_hp;
             }
         }
+        // Paid on the way in (see `inside`).
         Purpose::Safety => {}
     }
+}
+
+/// Once inside: GoSafetyBuildingMovement slot 5 0x514340 (normal mode)
+/// and UndergoTreatmentMovement slot 5 0x4299a0 run 0x4f2530, the PayDuty
+/// transfer 0x4291d0 and the rest purchase 0x5826b0 on every visit (REA
+/// read_function_instructions
+/// ev_98f41645ce0d75bf8ffb15e57c3369926816d8502b7ec2009f6d519304718d4c;
+/// 0x4299a0 is vtable 0x883cac's slot, xrefs
+/// ev_b481eaaf05fdb84e2375fa6676d5258e1bbaa892fe01eef412e3dfffd942f35e):
+/// a hero resting in its guild leaves its tax card there, a taxer resting
+/// in the castle pays whatever it carries [O]. [I] the port runs them when
+/// the unit enters.
+fn inside(w: &mut World, id: Id, b: Id) {
+    pay_tax_card(w, id, b);
+    buy_rest(w, id, b);
+}
+
+/// 0x5826b0: below 95 % health the unit buys the first rest it can afford
+/// with its personal card (0x718080); the order (0x582b90 with a buyer)
+/// credits the seller building's tax account [O]. [I] the port reads the
+/// building's own enabled rest list (the game walks commodity list 8) and
+/// heals by the stay, not by the order.
+fn buy_rest(w: &mut World, id: Id, b: Id) {
+    let Some(e) = w.ents.get(&id) else { return };
+    if !(e.max_hp > 0.0 && e.hp / e.max_hp * 100.0 < 95.0) {
+        return;
+    }
+    let gold = e.gold;
+    let Some(bb) = w.ents.get(&b) else { return };
+    let Some(sh) = w.shops.by_entity(&bb.def.name) else { return };
+    let Some(price) = sh.list(m2_game::economy::trading::CommodityType::Rest).iter().filter(|c| c.enabled).map(|c| c.cost.as_ref().map_or(0.0, |t| t.value[0])).find(|p| *p <= gold) else { return };
+    if let Some(e) = w.ents.get_mut(&id) {
+        e.gold = m2_sim::num::st(e.gold as f64 - price as f64);
+    }
+    if let Some(bb) = w.ents.get_mut(&b) {
+        bb.gold = m2_sim::num::st(bb.gold as f64 + price as f64);
+    }
+}
+
+/// The PayDuty transfer 0x4291d0: the unit's whole tax card (+0x44) into
+/// the building's cash machine (+0x7c); either missing → nothing. PutCard
+/// 0x4319f0 needs the card's `CanGetFromCard` and, unless the unit has a
+/// lord (lord id at Unit +0x28 non-empty; [I] the port has no lords on
+/// units), a class of the card in the machine's `AcceptableCards {Tax}`
+/// (0x431990). A CastleCashMachine pays the owner's treasury, a default
+/// machine its tax account [O].
+pub(super) fn pay_tax_card(w: &mut World, id: Id, b: Id) -> f32 {
+    let (Some(me), Some(bb)) = (w.ents.get(&id), w.ents.get(&b)) else { return 0.0 };
+    if !me.def.has_tax_card || bb.def.machine == 0 || !me.def.tax_card_get {
+        return 0.0;
+    }
+    if !bb.def.accepts_tax.iter().any(|c| me.def.tax_card_classes.contains(c)) {
+        return 0.0;
+    }
+    let castle = bb.def.machine == 2;
+    let k = bb.kingdom;
+    let gold = w.ents.get_mut(&id).map_or(0.0, |e| std::mem::take(&mut e.tax_gold));
+    if castle {
+        if let Some(king) = k.and_then(|k| w.kingdoms.list.get_mut(k)) {
+            let _ = m2_game::economy::treasure::Keeper::add(king, m2_game::economy::treasure::Kind::Money, gold);
+        }
+    } else if let Some(bb) = w.ents.get_mut(&b) {
+        bb.gold = m2_sim::num::st(bb.gold as f64 + gold as f64);
+    }
+    gold
 }
 
 /// One fight step: chase into reach, then swing (World::strike).
@@ -1232,6 +1290,9 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
                                 Purpose::Collect | Purpose::Pay => 1.5,
                             };
                             enter(w, id, b);
+                            if matches!(purpose, Purpose::Safety | Purpose::Treatment) {
+                                inside(w, id, b);
+                            }
                             // The movements' OnEnter (slot 3: 0x513c10,
                             // 0x4c4f00, 0x429950, 0x428ff0) clear the
                             // emotion; CollectDutyMovement does not.

@@ -157,8 +157,15 @@ pub struct Ent {
     pub max_hp: f32,
     /// RPG blocks, level, perks and action cooldowns.
     pub fighter: Fighter,
-    /// Gold carried (units) or held in the building's account.
+    /// Gold held in the building's accounts, or a unit's personal card
+    /// (`PersonalCashCard`, Unit+0x48: what shops charge, 0x718260).
     pub gold: f32,
+    /// A unit's tax card (`TaxCashCard`, Unit+0x44): half of every
+    /// GiveMoney for a unit with both cards, a taxer's collected taxes, a
+    /// caravan's income. Paid into a building's machine by PayDuty and by
+    /// every GoSafetyBuilding / UndergoTreatment visit (0x4291d0) [O].
+    #[serde(default)]
+    pub tax_gold: f32,
     pub tags: Vec<String>,
     pub level: i64,
     pub upgrade: Option<i64>,
@@ -983,6 +990,7 @@ impl World {
                 max_hp: d.max_health,
                 fighter: Fighter::new(&d),
                 gold: 0.0,
+                tax_gold: 0.0,
                 tags: x0.tags.clone(),
                 level: 1,
                 upgrade: e.upgrade,
@@ -1327,6 +1335,7 @@ impl World {
             max_hp: d.max_health,
             fighter: Fighter::new(&d),
             gold: 0.0,
+            tax_gold: 0.0,
             tags: Vec::new(),
             level: d.level.level as i64,
             upgrade: None,
@@ -1799,19 +1808,67 @@ impl World {
             return;
         }
         let pct = rw::percent_kept_on_death(building, e.def.grave_name, self.target_set.percent_treasures_for_die);
-        let x = rw::taken_part(pct, e.gold);
-        let total = m2_sim::num::st(x);
-        if let Some(e) = self.ents.get_mut(&id) {
-            e.gold = m2_sim::num::st(e.gold as f64 + m2_sim::num::st(-x) as f64);
-        }
+        // 0x597000: each card, tax then personal (0x5970f0 for a building).
+        let (total, d) = m2_game::targets::flags::gold_taken(self.purse(id), pct);
+        self.debit_purse(id, d);
         if !(total > 0.0) {
             return;
         }
         let share = m2_sim::num::st(total as f64 / recipients.len() as f64);
         for h in recipients {
-            if let Some(h) = self.ents.get_mut(&h) {
-                h.gold += share;
+            self.give_money(h, share);
+        }
+    }
+
+    /// `Unit::GiveMoney` 0x718280 [O]: both cards → each gets
+    /// `f32(amount * 0.5)`, tax card first; one card → it gets all; none →
+    /// nothing (false). Buildings take it into their account.
+    pub fn give_money(&mut self, id: Id, amount: f32) -> bool {
+        let Some(e) = self.ents.get_mut(&id) else { return false };
+        let add = |v: &mut f32, a: f32| *v = m2_sim::num::st(*v as f64 + a as f64);
+        if e.kind == Kind::Building {
+            add(&mut e.gold, amount);
+            return true;
+        }
+        match (e.def.has_tax_card, e.def.has_personal_card) {
+            (true, true) => {
+                let half = m2_sim::num::st(amount as f64 * 0.5);
+                add(&mut e.tax_gold, half);
+                add(&mut e.gold, half);
             }
+            (true, false) => add(&mut e.tax_gold, amount),
+            (false, true) => add(&mut e.gold, amount),
+            (false, false) => return false,
+        }
+        true
+    }
+
+    /// The money containers the death takes (0x597000 / 0x5970f0) and the
+    /// steal (0x4d2fd0) read, in their order: a unit's tax card then its
+    /// personal card (absent cards `None`); a building's accounts (one sum
+    /// in the port).
+    pub(crate) fn purse(&self, id: Id) -> [Option<f32>; 2] {
+        let Some(e) = self.ents.get(&id) else { return [None, None] };
+        if e.kind == Kind::Building {
+            return [Some(e.gold), None];
+        }
+        if !e.def.has_tax_card && !e.def.has_personal_card {
+            // [I] a unit without cards keeps whatever the port gave it.
+            return [None, Some(e.gold)];
+        }
+        [e.def.has_tax_card.then_some(e.tax_gold), e.def.has_personal_card.then_some(e.gold)]
+    }
+
+    /// Adds `d` (the negative takes of [`World::purse`]'s order) to the
+    /// containers.
+    pub(crate) fn debit_purse(&mut self, id: Id, d: [f32; 2]) {
+        let building = self.ents.get(&id).is_some_and(|e| e.kind == Kind::Building);
+        let Some(e) = self.ents.get_mut(&id) else { return };
+        if building {
+            e.gold = m2_sim::num::st(e.gold as f64 + d[0] as f64);
+        } else {
+            e.tax_gold = m2_sim::num::st(e.tax_gold as f64 + d[0] as f64);
+            e.gold = m2_sim::num::st(e.gold as f64 + d[1] as f64);
         }
     }
 
@@ -1913,6 +1970,7 @@ impl World {
             h.u32(e.fwd.x.to_bits());
             h.u32(e.hp.to_bits());
             h.u32(e.gold.to_bits());
+            h.u32(e.tax_gold.to_bits());
             h.u8(e.alive as u8);
             h.u32(e.fighter.mana.to_bits());
         }

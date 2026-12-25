@@ -515,6 +515,11 @@ impl World {
                     ed.replace(t, txt);
                 }
             }
+            if let Some(t) = u.path(&["taxcashcard", "treasurekeeper"]) {
+                if let Some(txt) = money_text(src, t, e.tax_gold) {
+                    ed.replace(t, txt);
+                }
+            }
             if let Some(h) = e.home {
                 if let Some(c) = u.child("owner_building") {
                     ed.replace(c, format!("{{owner_building {}}}", hex(h)));
@@ -657,6 +662,9 @@ impl World {
             s += "\t{\"unit\"\r\n";
             if let Some(h) = e.home {
                 s += &format!("\t\t{{building {}}}\r\n\t\t{{owner_building {}}}\r\n", hex(h), hex(h));
+            }
+            if e.def.has_tax_card {
+                s += &format!("\t\t{{taxcashcard\r\n\t\t\t{{treasurekeeper\r\n\t\t\t\t\"money\" {}}}\r\n\t\t}}\r\n", fmt_f(e.tax_gold as f64));
             }
             s += &format!("\t\t{{personalcashcard\r\n\t\t\t{{treasurekeeper\r\n\t\t\t\t\"money\" {}}}\r\n\t\t}}\r\n\t}}\r\n", fmt_f(e.gold as f64));
             if !e.fighter.items.is_empty() {

@@ -223,11 +223,15 @@ impl World {
                 let home = present(u.child("owner_building").and_then(|c| c.value(0)).and_then(Value::as_i64));
                 let inside = present(u.child("in_building").and_then(|c| c.value(0)).and_then(Value::as_i64));
                 let purse = u.child("personalcashcard").and_then(|c| c.child("treasurekeeper")).and_then(money);
+                let tax = u.child("taxcashcard").and_then(|c| c.child("treasurekeeper")).and_then(money);
                 let e = w.ents.get_mut(&id).unwrap();
                 e.home = home.or(e.home);
                 e.inside = inside;
                 if let Some(g) = purse {
                     e.gold = g as f32;
+                }
+                if let Some(g) = tax {
+                    e.tax_gold = g as f32;
                 }
             }
             if let Some(b) = quoted(x, "building") {

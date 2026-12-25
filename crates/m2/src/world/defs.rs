@@ -153,6 +153,20 @@ pub struct DefData {
     /// ...}}}`: the personal-card classes the building's machine takes
     /// (0x431990 matches them against a card's classes).
     pub accepts_personal: Vec<String>,
+    /// `TaxCashCard {Classes ...}` (cards +0x10).
+    pub tax_card_classes: Vec<String>,
+    /// Which cash cards the unit has (`TaxCashCard` Unit+0x44,
+    /// `PersonalCashCard` Unit+0x48) and whether the tax card has
+    /// `CanGetFromCard` (+8, PutCard 0x4319f0 refuses a card without it).
+    pub has_tax_card: bool,
+    pub has_personal_card: bool,
+    pub tax_card_get: bool,
+    /// `AcceptableCards {Tax ...}`: the tax-card classes the machine takes.
+    pub accepts_tax: Vec<String>,
+    /// The building's cash machine (+0x7c): 0 none, 1 `CashMachine`
+    /// (DefaultCashMachine, its own accounts), 2 `CastleCashMachine` (the
+    /// kingdom treasury).
+    pub machine: u8,
     /// `{".black_out" {time T}}` (Game::BlackOut, reader 0x50ba30, getter
     /// 0x50d420), in ms: how long AttackEntity waits after its pursuit ran
     /// out of time before it ends (0x50c790 → 0x420760) [O].
@@ -567,6 +581,26 @@ impl Defs {
             corpse_ms,
             // Both blocks sit inside a component (`Building`, the unit's).
             card_classes: def.nodes.iter().find_map(|n| n.child("PersonalCashCard")).and_then(|n| n.child("Classes")).map(|c| c.values().filter_map(Value::as_str).map(|s| s.to_ascii_lowercase()).collect()).unwrap_or_default(),
+            tax_card_classes: def.nodes.iter().find_map(|n| n.child("TaxCashCard")).and_then(|n| n.child("Classes")).map(|c| c.values().filter_map(Value::as_str).map(|s| s.to_ascii_lowercase()).collect()).unwrap_or_default(),
+            has_tax_card: def.nodes.iter().any(|n| n.child("TaxCashCard").is_some()),
+            has_personal_card: def.nodes.iter().any(|n| n.child("PersonalCashCard").is_some()),
+            tax_card_get: def.nodes.iter().find_map(|n| n.child("TaxCashCard")).is_some_and(|n| n.child("CanGetFromCard").is_some()),
+            accepts_tax: def
+                .nodes
+                .iter()
+                .find_map(|n| n.child("CashMachine").or_else(|| n.child("CastleCashMachine")))
+                .and_then(|n| n.child("Base"))
+                .and_then(|n| n.child("AcceptableCards"))
+                .and_then(|n| n.child("Tax"))
+                .map(|c| c.values().filter_map(Value::as_str).map(|s| s.to_ascii_lowercase()).collect())
+                .unwrap_or_default(),
+            machine: if def.nodes.iter().any(|n| n.child("CastleCashMachine").is_some()) {
+                2
+            } else if def.nodes.iter().any(|n| n.child("CashMachine").is_some()) {
+                1
+            } else {
+                0
+            },
             accepts_personal: def
                 .nodes
                 .iter()

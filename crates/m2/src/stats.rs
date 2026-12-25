@@ -118,13 +118,15 @@ impl Stats {
         let mut seen = BTreeMap::new();
         for e in w.ents.values() {
             let Some(k) = e.kingdom else { continue };
-            let before = self.gold.get(&e.id).copied().unwrap_or(e.gold);
-            if e.gold > before {
+            // Both cards of a unit.
+            let held = e.gold + e.tax_gold;
+            let before = self.gold.get(&e.id).copied().unwrap_or(held);
+            if held > before {
                 if let Some(s) = self.kingdoms.get_mut(k) {
-                    s.money += e.gold - before;
+                    s.money += held - before;
                 }
             }
-            seen.insert(e.id, e.gold);
+            seen.insert(e.id, held);
         }
         self.gold = seen;
     }

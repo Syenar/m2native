@@ -232,8 +232,7 @@ shows for a shop. The icons are matched by name to the skin's `IMG_SELL_*`
 textures [I]. `owngold_LIST` and `taxgold_LIST` (0x5da300) both get an
 `ICON_COUNTER_GOLD` row when the unit has a purse: PersonalMoney (purse
 +0x40) and TaxMoney (+0x3c) [O, ev_4d35ba66f6b766d6d057f07bf4fa47d530f353e7ee600daaece2d0c1c9c2c3c4];
-the port keeps one purse, so a `taxer`'s gold shows as its tax and its own
-money as 0 [I]. Not done: lord/leader marks.
+the port's personal card `Ent::gold` and tax card `Ent::tax_gold`. Not done: lord/leader marks.
 
 The castle's `LIST_sitizens` (TMP_LIST_ICON40, filled by 0x5d6520 from the
 def's `.citizen_options`: icon, `name{..}` localised, the count of the

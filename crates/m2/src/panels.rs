@@ -621,9 +621,9 @@ impl Panels {
         win.fill_list(gui, vfs, "rpg_defence_LIST", &def, None, None);
         // 0x5da300: a unit with a purse gets two ICON_COUNTER_GOLD rows,
         // PersonalMoney (the purse's +0x40) and TaxMoney (+0x3c, the duty a
-        // taxer carries) [O: ev_4d35ba66]. The port keeps one purse, so a
-        // taxer's gold is its tax and its own money 0 [I].
-        let (own, tax) = if e.has_class("taxer") { (0, e.gold as i64) } else { (e.gold as i64, 0) };
+        // taxer carries) [O: ev_4d35ba66]: the personal card and the tax
+        // card.
+        let (own, tax) = (e.gold as i64, e.tax_gold as i64);
         win.fill_list(gui, vfs, "owngold_LIST", &[row("ICON_COUNTER_GOLD", format!("{own}"), "PersonalMoney")], None, None);
         win.fill_list(gui, vfs, "taxgold_LIST", &[row("ICON_COUNTER_GOLD", format!("{tax}"), "TaxMoney")], None, None);
     }
@@ -886,7 +886,7 @@ mod tests {
         // The stats page: a taxer's gold is its TaxMoney row (0x5da300).
         {
             let tx = w.spawn_unit_at("taxer", at, Some(k), None).unwrap();
-            w.ents.get_mut(&tx).unwrap().gold = 140.0;
+            w.ents.get_mut(&tx).unwrap().tax_gold = 140.0;
             Panels::fill_stats(&mut win, &gui, &vfs, &w, tx);
             let rows = |list: &str| win.root.find(list).unwrap().children.iter().filter(|c| c.name.starts_with("item")).count();
             assert_eq!((rows("owngold_LIST"), rows("taxgold_LIST")), (1, 1));

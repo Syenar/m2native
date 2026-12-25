@@ -90,8 +90,9 @@ impl World {
         let (dx, dy) = (to.x as f64 - pos.x as f64, to.y as f64 - pos.y as f64);
         let d = (dx * dx + dy * dy).sqrt() as f32;
         let money = m2_game::behaviour::data::caravan_income(&self.heroes.c.caravans, d);
+        // GiveMoney: the caravan has only its tax card.
+        self.give_money(id, money);
         if let Some(e) = self.ents.get_mut(&id) {
-            e.gold += money;
             // 0x4e8d70 ends with sound event 0x11 (caravan_exited).
             let ev = super::Event::Caravan { kingdom: e.kingdom, at: [e.pos.x, e.pos.y, e.z], arrived: false };
             self.events.push(ev);

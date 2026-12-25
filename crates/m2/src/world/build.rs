@@ -793,22 +793,19 @@ impl World {
             let tower_guard = self.ents.get(&id).is_some_and(|e| e.has_class("tower_guard"));
             let pct = self.ents.get(&id).map_or(0.0, |e| if e.def.grave_name { self.target_set.percent_treasures_for_die } else { 0.0 });
             let building = self.ents.get(&id).is_some_and(|e| e.kind == Kind::Building);
-            let gold = self.ents.get(&id).map_or(0.0, |e| e.gold);
-            // 0x597000 (unit purse, with the grave percentage) or 0x5970f0
-            // (building treasury, 0 %); taken only when the pool is paid.
-            let (t, d) = m2_game::targets::flags::gold_taken([Some(gold), None], if building { 0.0 } else { pct });
+            // 0x597000 (unit cards, tax then personal, with the grave
+            // percentage) or 0x5970f0 (building treasury, 0 %); taken only
+            // when the pool is paid.
+            let (t, d) = m2_game::targets::flags::gold_taken(self.purse(id), if building { 0.0 } else { pct });
             let unit_t = if building { 0.0 } else { t };
             let bldg_t = if building { t } else { 0.0 };
             let share = m2_game::targets::flags::attack_payout(total, recipients.len(), tower_guard, || unit_t, || bldg_t);
-            let taken = if share.is_some() && !tower_guard { -d[0] } else { 0.0 };
-            if let Some(e) = self.ents.get_mut(&id) {
-                e.gold = m2_sim::num::st(e.gold as f64 - taken as f64);
+            if share.is_some() && !tower_guard {
+                self.debit_purse(id, d);
             }
             if let Some(share) = share {
                 for h in recipients {
-                    if let Some(h) = self.ents.get_mut(&h) {
-                        h.gold += share;
-                    }
+                    self.give_money(h, share);
                 }
             }
         }
