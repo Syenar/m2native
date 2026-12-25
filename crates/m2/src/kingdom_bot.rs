@@ -306,17 +306,22 @@ impl KingdomAiWorld for Bind<'_> {
         true
     }
 
-    /// Spell step 0x6745c0 [O]: one draw over the kingdom's spell tag list
-    /// (kingdom +0x20, a StackArray of 50 tags: count +0x24, items +0x28;
-    /// filled only by 0x4dd3d0, whose callers are the `player.regal_artefact`
-    /// atom 0x6dd0c0 and the profile loader 0x4556d0), then the spell of
-    /// that tag (0x4dd320). It is not every spell without an invention: the
-    /// port drew over all of them and cast the shipped monster spells
-    /// (magic_black_wizard_spell on its own tavern ring killed 30 heroes at
-    /// once). The profile part (0x4556d0) is not modelled [I].
+    /// Spell step 0x6745c0 [O]: one draw over the kingdom's SpellBook
+    /// (kingdom +0x20, a StackArray of 50 tags: count +0x24, items +0x28),
+    /// then the spell of that tag (0x4dd320); see [`World::spell_book`].
+    /// Adders: 0x4dd3d0 (the `player.regal_artefact` atom 0x6dd0c0, the
+    /// mission `spellbook` reader 0x4dd6c0, the level start 0x4556d0) and
+    /// 0x4dd4a0 (research: the spells of the invention). It is not every
+    /// spell without an invention: the port drew over all of them and cast
+    /// the shipped monster spells (magic_black_wizard_spell on its own
+    /// tavern ring killed 30 heroes at once). The mission `spellbook` and
+    /// the level-start part are not modelled: on single_01 the player's
+    /// list held only magic_black_wizard_spell, the first of its 7
+    /// `spellbook` entries [R] (run s1-28984), which is not yet understood;
+    /// 12_tradepost has no `spellbook` [I].
     fn cast_spell(&mut self, rng: &mut Lcg) -> bool {
         let Some(k) = self.k() else { return false };
-        let list = self.w.script.regal.get(&k).cloned().unwrap_or_default();
+        let list = self.w.spell_book(k);
         let Some(i) = kai::pick_index(list.len(), rng) else { return false };
         let Some(s) = self.w.spells.spells.iter().find(|s| s.name.eq_ignore_ascii_case(&list[i])) else { return false };
         if !self.w.spell_known(k, s) {
@@ -363,7 +368,16 @@ impl KingdomAiWorld for Bind<'_> {
             self.out.push(Command::RandomFillParty { tavern: id });
             return PartyStep::Continued;
         }
+        // 0x5b46d0 applies the approve action with ok 1 (0x5b4270(id, 1)),
+        // then 0x5b4610 applies it again with ok 0 (0x5b4270(id, 0)): when
+        // the treasury is below m2PartyGatherCost the first returns early
+        // (0x5b4300) and the second ends the casting without a party
+        // (0x4f70a0(0)), so the registered heroes are let go [O]. The port
+        // sent only the first, and its 12_trade_posts heroes stayed in
+        // CastingTask for minutes with ~26,000 gold unspent (no shopping, so
+        // little to tax); the game's castings end every ~25 s (tt-2604) [R].
         self.out.push(Command::ApproveParty { tavern: id, ok: true });
+        self.out.push(Command::ApproveParty { tavern: id, ok: false });
         PartyStep::Finished
     }
 }
@@ -467,10 +481,11 @@ mod tests {
     /// 300 s of the bot on 12_trade_posts with 50,000 gold: the finder's
     /// deliveries become guilds, hunter guilds among them (they used
     /// to be refused by the port's own footprint test: no hunter or rogue
-    /// guild, 12 heroes at most), and the spell step casts nothing while
-    /// the kingdom's RegalList is empty (it drew the monster spells).
+    /// guild, 12 heroes at most), and the spell step casts only the
+    /// researched spells while the RegalList is empty (it drew the monster
+    /// spells, then after 4b36988 nothing at all).
     #[test]
-    fn install_kingdom_bot_builds_guilds_and_casts_regalia_only() {
+    fn install_kingdom_bot_builds_guilds_and_casts_researched_spells() {
         let Some(vfs) = m2_game::install::vfs() else { return };
         let mut w = World::load(Arc::new(vfs), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
         for _ in 0..(60_000 / crate::world::TICK_MS) {
@@ -500,7 +515,8 @@ mod tests {
         eprintln!("hunter {} rogue {} warrior {} cleric {} heroes {heroes} casts {casts:?}", own("guild_hunter"), own("guild_rogue"), own("guild_warrior"), own("guild_cleric"));
         assert!(own("guild_hunter") > 0);
         assert!(heroes > 12);
-        assert!(casts.is_empty());
+        assert!(!casts.is_empty());
+        assert!(casts.iter().all(|c| w.spells.get(c).is_some_and(|s| s.invention.is_some())));
     }
 }
 

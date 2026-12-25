@@ -161,6 +161,25 @@ impl World {
         self.spells.spells.iter().filter(|s| s.invention.is_some() && self.spell_known(k, s)).collect()
     }
 
+    /// The kingdom's SpellBook (kingdom +0x20, StackArray<tag,50>) that the
+    /// bot's spell step 0x6745c0 draws from [O]: the regalia
+    /// (`player.regal_artefact`, 0x6dd0c0 -> 0x4dd3d0) and, from the
+    /// research event 0x6ad168 (handler 0x654d10 -> 0x4dd4a0), every spell
+    /// whose `invention` is the researched one; 0x4dd5f0 drops spells again
+    /// on the 0x6ad10c event. The game bot's casts in tr-32476 cost 250
+    /// (lightning/heal/roots/recon) or 0, so researched spells are in the
+    /// list [R]. The list keeps the order of addition; the port takes the
+    /// regalia first, then the spell table's order [I].
+    pub fn spell_book(&self, k: usize) -> Vec<String> {
+        let mut v: Vec<String> = self.script.regal.get(&k).cloned().unwrap_or_default();
+        for s in self.spells.spells.iter().filter(|s| s.invention.as_ref().is_some_and(|i| self.invented(k, i))) {
+            if !v.iter().any(|x| x.eq_ignore_ascii_case(&s.name)) {
+                v.push(s.name.clone());
+            }
+        }
+        v
+    }
+
     /// The kingdom's cooldowns.
     pub fn cooldowns(&self, k: usize) -> Option<&Cooldowns> {
         self.magic.cooldowns.get(k)
