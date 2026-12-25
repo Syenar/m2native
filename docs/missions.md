@@ -120,7 +120,8 @@ an empty defeat condition was not found **[U]**.
 | `Player spell casted {spell}` | the last spell cast (event 0x6ddd29) is this one; never reset | 0x703f00..0x704180 [O] |
 | `Counter {type days} {count} {current}` | days since first checked + `current` ≥ `count` | [I] |
 | `Random {MaxRndValue} {Operation} {Value}` | a draw in 1..=MaxRndValue compared with Value | [I: range] |
-| `Randomization`, `Autolaunch` | true | [I] |
+| `Randomization` | the randomizer mode is on: RandomizationManager +0x3c (eval 0x418630 → 0x41b0d0), set on event 0x3304 (0x4094b0 → 0x41b0b0, "Randomizer::EnableRandomization") from the multiplayer server's randomizer mode, or in a single / campaign mission from the mission menu's `but_random` box (profile +0xaaccd / +0xaaccc, 0x607b60 / 0x6035e0); m2 has no such box: false, as in every game save read (no randomizer thread) [O, S] |
+| `Autolaunch` | true | [I] |
 
 Operations in the data: `==` (365), `<<=` (48), `>=` (43), `<<` (3), `!=`
 (1); `<<` is "less than" [O]: the comparer 0x6ebb60 knows `==`, `!=`, `>`, `<<`, `>=`, `<<=` and returns `value < count` for `<<` (`>` is a single character; `>=` is false on NaN). Its only caller is 0x6eba30, which passes the measured value first (MCP procedure_callers ev_3f09fcbab6c3e660f57011fd9b1de98f653e078bf1333ec23ec66379fb8da6e7; bodies in exe-decomp 0x6ebb60.c, 0x6eba30.c). `Building exist` (0x6eea00) tests the same six strings and compares the building count unsigned (`==` SETZ, `!=` SETNZ, `>` SETA, `<<` SETC, `>=` SETNC, `<<=` SETBE; any other string leaves false) [O] (ev_9c29a7d2fe32c7ef7d63d0b12ec6330e7b49feba78a7d9ad45795bca615ab0cf). Port (`crates/m2/src/world/script.rs`): follows `completely_built` and the missing-zone rule; it still counts any kingdom when the kingdom name does not resolve, and also matches a building class, where the game wants the exact raw type.

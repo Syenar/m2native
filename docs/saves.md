@@ -385,8 +385,10 @@ numbers reproduce every frame of the game saves' threads: mission_start,
 3houses (187, 189, 198) and ogre_near_castle (101, 103, 135, 133, 130,
 124) [S: sav2 game_ctrl, game_v2]; the randomizer's (root 351, commands
 354 / 363 / 365 / 370 / 380) stay predictions [I]: no game save holds a
-randomizer thread, not even save0 at the first message box, while the
-port starts it at the mission start (`Randomization` taken as true [I]); the round trip test reads them back [R: m2's own writer].
+randomizer thread, not even save0 at the first message box: its
+`Randomization` term is the randomizer mode (the mission menu's
+`but_random` box, RandomizationManager +0x3c [O]), off in those games and
+in m2 (docs/missions.md §4); the round trip test reads them back [R: m2's own writer].
 A command or term with no known count (or a thread inside a nested block)
 is still left out and named in the notes.
 

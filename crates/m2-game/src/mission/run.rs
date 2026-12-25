@@ -37,6 +37,16 @@ pub trait MissionWorld {
     fn term(&mut self, t: &Term, subject: Option<u32>) -> Option<bool>;
     /// Carry out a world action. Returns false when it is not supported.
     fn action(&mut self, a: &Action, subject: Option<u32>) -> bool;
+    /// RandomizationManager +0x3c (getter 0x41b0d0), read by
+    /// eAtom_is_randomization_started (eval 0x418630) [O]. The game sets it
+    /// on 0x3304 (0x4094b0 → setter 0x41b0b0, "Randomizer::
+    /// EnableRandomization"): in multiplayer the server's randomizer mode,
+    /// in a single or campaign mission the mission menu's `but_random`
+    /// box (profile +0xaaccd, 0x607b60; campaign +0xaaccc, 0x6035e0). m2
+    /// has no such box, so it is off, as in every game save read [S].
+    fn randomization(&self) -> bool {
+        false
+    }
     /// Entities an `entity.for_each` selector picks.
     fn select(&mut self, selector: &Node) -> Vec<u32>;
     /// A uniform draw in `0..n` (n > 0).
@@ -538,8 +548,8 @@ impl Mission {
         match t.name.as_str() {
             // eAtom_is_mission_started: the mission has started (0x331e sent).
             "mission start" | "autolaunch" => true,
-            // eAtom_is_randomization_started [I]: true once the mission runs.
-            "randomization" => true,
+            // eAtom_is_randomization_started: the randomizer mode is on.
+            "randomization" => w.randomization(),
             "trigger complete" => t.props.str("trigger").is_some_and(|n| self.trigger_on(&n)),
             // eAtom_SC_QuestComplete (0x704710): the quest's state equals the
             // wanted one (default Victory, SC_QuestComplete +0x34 = 1).
