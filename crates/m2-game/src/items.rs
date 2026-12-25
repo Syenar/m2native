@@ -48,6 +48,9 @@ pub struct WeaponDef {
     /// shipped weapon).
     pub time_diff: f32,
     pub params: Stats,
+    /// `gui_name`: the item's icon in panels and shops (e.g.
+    /// `img_sell_bows_1`); empty when the data has none.
+    pub gui_name: String,
 }
 
 /// One armour grade of a unit class (`Units/Unit/Armour/Set`).
@@ -56,6 +59,8 @@ pub struct ArmourDef {
     pub grade: i32,
     pub cost: f32,
     pub params: Stats,
+    /// `gui_name`: the icon (e.g. `img_sell_leather_4`); may be empty.
+    pub gui_name: String,
 }
 
 /// A unit class of `unit_decour.xml`: the weapon groups it can use and its
@@ -124,7 +129,7 @@ impl Decour {
                 let group = s(g, "name").unwrap_or_default();
                 for w in g.children_named("Weapon") {
                     let Some(name) = s(w, "name") else { continue };
-                    let def = WeaponDef { name: name.clone(), group: group.clone(), cost: f(w, "cost").unwrap_or(0.0), time_diff: f(w, "timeDiff").unwrap_or(1.0), params: params_of(w.child("Params")) };
+                    let def = WeaponDef { name: name.clone(), group: group.clone(), cost: f(w, "cost").unwrap_or(0.0), time_diff: f(w, "timeDiff").unwrap_or(1.0), params: params_of(w.child("Params")), gui_name: s(w, "gui_name").unwrap_or_default() };
                     self.weapons.insert(name.to_ascii_lowercase(), def);
                 }
             }
@@ -143,7 +148,7 @@ impl Decour {
                 for a in u.children_named("Armour") {
                     for set in a.children_named("Set") {
                         let grade = f(set, "grade").unwrap_or(0.0) as i32;
-                        rec.armour.insert(grade, ArmourDef { grade, cost: f(set, "cost").unwrap_or(0.0), params: params_of(set.child("Params")) });
+                        rec.armour.insert(grade, ArmourDef { grade, cost: f(set, "cost").unwrap_or(0.0), params: params_of(set.child("Params")), gui_name: s(set, "gui_name").unwrap_or_default() });
                     }
                 }
             }

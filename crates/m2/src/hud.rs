@@ -1422,19 +1422,33 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
     let task_vis = e.is_unit() && (hero || e.has_class("monster") || e.has_class("citizen"));
     v(win, "panel_marker_task_vis", Value::Bool(task_vis));
     set_visible(win, "panel_task_fr2", task_vis);
-    // The marker's image: the current task's icon (its vfunc +0x1c), or
-    // `img_state_homeless` for a hero whose purse has no home (+0x58 == 0)
-    // [O]; the port has no per-task icons yet, so in a building it shows
-    // the hero list's `IMG_InBuilding` [I].
+    // The marker's image (0x5d3f30): the current task's icon (its vfunc
+    // +0x1c), then `img_state_homeless` over it for a hero whose purse has
+    // no home (+0x58 == 0) [O]. The tasks that name an icon return
+    // `IMG_<Type>Task` (0x50af60, 0x50d100, 0x50e8e0, 0x50f560, 0x510450,
+    // 0x529a70, 0x5131d0, 0x509a50, 0x516950, 0x519890, 0x51bff0, 0x51ddc0
+    // and the Theft and UndergoTreatment ones) [O]; the others none [I].
+    // SearchAdventure with a sub-task (+0x5b4) passes on the sub-task's
+    // icon; the port keeps its own [I].
+    const TASK_ICONS: [&str; 14] = [
+        "AttackEntityInZoneTask", "AttackEntityTask", "BuffEntityTask", "CastingTask", "CollectDutyTask", "CollectLootTask", "GoSafetyBuildingTask",
+        "HealEntityTask", "PayDutyTask", "PurchaseTask", "RepairBuildingTask", "SearchAdventureTask", "TheftTask", "UndergoTreatmentTask",
+    ];
     if e.is_unit() {
+        let task_icon = e
+            .unit
+            .as_ref()
+            .and_then(|u| u.task.as_ref())
+            .and_then(|t| m2_game::tasks::framework::TaskKind::from_name(&format!("{:?}", t.kind)))
+            .map(|k| k.type_name())
+            .filter(|n| TASK_ICONS.contains(n))
+            .map(|n| format!("IMG_{n}"));
         let marker = if hero && e.home.is_none() {
-            "img_state_homeless"
-        } else if e.inside.is_some() {
-            "IMG_InBuilding"
+            "img_state_homeless".to_owned()
         } else {
-            ""
+            task_icon.unwrap_or_default()
         };
-        v(win, "panel_marker_task", Value::Str(marker.into()));
+        v(win, "panel_marker_task", Value::Str(marker));
     }
     // 0x5d3f30: a unit's level is its Level extender's (index 0x46e960,
     // +0x1c), the same one the entity card reads (0x46ebc0 in 0x5da300),
@@ -1761,6 +1775,9 @@ mod tests {
         assert!(name.ends_with(&format!(" - {class}")), "{name:?}");
         let task = hud.win.root.find("obj_task_text").unwrap().props.str("caption");
         assert!(!task.is_empty() && !task.starts_with('#'), "{task:?} {:?}", w.ents[&hero].unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| t.kind));
+        let rows = crate::panels::Panels::backpack_rows(&gui, &w, hero);
+        let icons: Vec<String> = rows.iter().filter_map(|r| r.vars.iter().find(|v| v.0 == "obj_icon").map(|v| format!("{:?}", v.1))).collect();
+        assert!(icons[0].contains("img_bow0") && icons[1].contains("img_leather0"), "the unit_decour gui_name icons: {icons:?}");
         let items = hud.win.root.find("LIST_items").unwrap();
         assert!(items.children.iter().any(|c| c.name.starts_with("item")), "no worn items: {:?}", w.ents[&hero].fighter.items);
         assert!(hud.win.root.find("inventory_items_container").unwrap().props.bool("visible"));

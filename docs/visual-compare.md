@@ -662,3 +662,32 @@ None of it has been re-shot yet.
   ribbon and missing info button both mean it was not the player's own
   unit [I]. A hero hired from a guild would show the player's colour and
   the info button.
+
+### Round 13: port re-shots after the panel fixes
+
+The port shots were taken the same way as in round 12. They are in
+`target/av2shots/r13` and are not committed.
+
+* **Buildings** [R]: Liches Guild, Ratman Guild, Portal to Hell and Hall of
+  Chieftains now match the game's panels.
+  * No status line and no Level bar.
+  * The lair has no info button and no gold box.
+  * The citizens rows are as before. The imps still read 0/3 against the
+    game's 3/3 because of timing.
+* **Hunter card** [R], against the round 11 real card. These now match:
+  * the "<name> - Ranger" title;
+  * the bow (`img_bow0`) and leather (`img_leather0`) icons, taken from
+    unit_decour `gui_name`, in the item column;
+  * the Level bar, the gold box and the layout.
+
+  These still differ:
+  * the game's hunter has 2 health potions in the bottle column. The def's
+    m2inventory lists only the bow and the armour, so the potions come from
+    somewhere else (not found).
+  * health: the game shows 51/51, the port 61/61.
+  * the status: the game shows "is looking for adventure" with the
+    spyglass. The port's spawned hunter has no home, so it shows
+    `img_state_homeless` (which 0x5d3f30 lays over the task icon) and "is
+    going home".
+  * the ribbon and the info button: by 0x5d8690 / 0x5d3f30 these mean the
+    real hunter was foreign [I].
