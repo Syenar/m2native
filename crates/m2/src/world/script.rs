@@ -297,6 +297,10 @@ impl Adapter<'_> {
 }
 
 impl MissionWorld for Adapter<'_> {
+    fn randomization(&self) -> bool {
+        self.w.randomization
+    }
+
     fn term(&mut self, t: &Term, _subject: Option<u32>) -> Option<bool> {
         let p = &t.props;
         let w = &*self.w;

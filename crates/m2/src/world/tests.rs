@@ -2232,3 +2232,42 @@ fn install_sim_speed_single_03() {
     let s = t.elapsed().as_secs_f64();
     eprintln!("SPEED {n} quants in {s:.2} s: {:.0} quants/s", n as f64 / s);
 }
+
+/// RandomizeALL (world::randomize): 12_trade_posts' randomizable lairs move
+/// 30..60 from where they stood, its super_randomizable ones get 0..5
+/// copies within 200, with their tags; off, nothing changes.
+#[test]
+fn randomize_all_moves_and_copies() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = Arc::new(vfs);
+    let dir = "map/campaign_01/12_trade_posts";
+    let mut off = World::load(vfs.clone(), dir, 0.0, 1).unwrap();
+    let n0 = off.ents.len();
+    let before: Vec<(Id, u8, V2)> = off.rnd_flags.iter().map(|(i, f)| (*i, *f, off.ents[i].pos)).collect();
+    assert!(before.iter().any(|b| b.1 & super::randomize::FLAG_MOVE != 0) && before.iter().any(|b| b.1 & super::randomize::FLAG_COPY != 0), "{before:?}");
+    off.randomize_all();
+    assert_eq!(off.ents.len(), n0);
+    assert!(before.iter().all(|(i, _, p)| off.ents[i].pos == *p));
+
+    let mut w = World::load(vfs, dir, 0.0, 1).unwrap();
+    w.randomization = true;
+    let c0 = w.rng.counter;
+    w.randomize_all();
+    assert!(w.rng.counter > c0);
+    for (i, f, p) in &before {
+        let e = &w.ents[i];
+        let d = super::nav::dist(e.pos, *p);
+        if f & super::randomize::FLAG_MOVE != 0 {
+            // The place finder may shift the ring point by up to its table's
+            // reach; it never stays put.
+            assert!(d > 0.0 && e.spawned, "{i}: moved {d}");
+        } else {
+            assert_eq!(d, 0.0, "{i}");
+        }
+    }
+    let copies: Vec<&Ent> = w.ents.values().filter(|e| e.spawned && !before.iter().any(|b| b.0 == e.id)).collect();
+    let supers = before.iter().filter(|b| b.1 & super::randomize::FLAG_COPY != 0).count();
+    assert!(copies.len() <= 5 * supers, "{} copies of {supers}", copies.len());
+    assert_eq!(w.ents.len(), n0 + copies.len());
+    eprintln!("randomize: {} moved, {} copies of {supers}", before.iter().filter(|b| b.1 & 1 != 0).count(), copies.len());
+}

@@ -160,6 +160,36 @@ impl Dialog {
         &self.win.name
     }
 
+    /// The profile box of the window's `but_random` (hidden in the layout):
+    /// MISSION_SINGLE's (0x608c50 shows it), CAMPAIGN_MAP's (0x604390) [O].
+    fn random_box(&self) -> Option<usize> {
+        match self.kind {
+            Kind::Missions => Some(crate::saves::RND_SINGLE),
+            Kind::CampaignMap { .. } => Some(crate::saves::RND_CAMPAIGN),
+            _ => None,
+        }
+    }
+
+    /// Show `but_random` ticked as the profile has it (0x608c50, 0x604390:
+    /// FUN_0077a490 visible, FUN_0077a760 checked from +0xaaccd/+0xaaccc) [O].
+    pub fn show_random(&mut self, store: &SaveStore) {
+        if let Some(b) = self.random_box() {
+            set(&mut self.win, "but_random", "visible", Value::Bool(true));
+            set(&mut self.win, "but_random", "checked", Value::Bool(store.random(b)));
+        }
+    }
+
+    /// Keep the box in the profile as it is now (the game stores it as the
+    /// window is left, 0x607b60 / 0x6035e0; the port as it changes, so a
+    /// mission started from the window sees it) [O].
+    pub fn store_random(&self, store: &SaveStore) {
+        if let (Some(b), Some(c)) = (self.random_box(), self.win.root.find("but_random")) {
+            if let Err(e) = store.set_random(b, c.props.bool("checked")) {
+                eprintln!("profile: {e:#}");
+            }
+        }
+    }
+
     pub fn resize(&mut self, w: i32, h: i32) {
         if self.size != (w, h) {
             self.size = (w, h);

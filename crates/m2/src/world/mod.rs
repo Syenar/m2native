@@ -35,6 +35,7 @@ pub mod orignodes;
 pub mod origsave;
 pub mod origwrite;
 pub mod quest;
+pub mod randomize;
 pub mod save;
 pub mod script;
 pub mod spawn;
@@ -602,6 +603,16 @@ pub struct World {
     pub mission: m2_game::mission::run::Mission,
     /// A multiplayer game's places and players (None: single play).
     pub mp: Option<mp::MpState>,
+    /// The randomizer mode (RandomizationManager +0x3c): the `Randomization`
+    /// term and RandomizeALL read it. Set before the mission starts from
+    /// the menu's `but_random` box ([`crate::saves::SaveStore::random`])
+    /// or the multiplayer setup; not saved: on a load the game
+    /// does not set it again (0x4094b0 skips the setter while loading) [O].
+    pub randomization: bool,
+    /// The map entities' randomizer flags (entity flags +0x28, tags
+    /// 0xa0ebb0 / 0xa0ebb4 registered at 0x856310) [O]; read at load, used
+    /// once by [`World::randomize_all`].
+    pub rnd_flags: BTreeMap<Id, u8>,
     /// The end screen's statistics (saved like the original's
     /// `game_statistic` section; filled by the game after each quant).
     pub stats: crate::stats::Stats,
@@ -684,6 +695,9 @@ struct Extra {
     tags: Vec<String>,
     /// The `.mi` entity node when it carries an inline `{"fogvisor" ...}`.
     node: Option<Node>,
+    /// `{flags "randomizable"}` / `"super_randomizable"` as
+    /// [`randomize::FLAG_MOVE`] / [`randomize::FLAG_COPY`] bits.
+    rnd: u8,
 }
 
 impl World {
@@ -775,6 +789,9 @@ impl World {
                             .and_then(Value::as_str)
                         {
                             e.nationality = Some(k.to_owned());
+                        }
+                        if let Some(f) = n.child("flags") {
+                            e.rnd |= randomize::flag_bits(f.values().filter_map(Value::as_str));
                         }
                         if let Some(z) = n.child("zones") {
                             e.disabled.extend(
@@ -995,6 +1012,7 @@ impl World {
         let player = kingdoms.list.iter().position(|k| k.human);
         let script = m2_game::mission::MissionScript::parse(trigger_node.as_ref(), quest_node.as_ref()).map_err(|e| anyhow::anyhow!("mission script: {e}"))?;
         let vfs_spells = vfs.clone();
+        let rnd_flags = extra.iter().filter(|(id, x)| x.rnd != 0 && ents.contains_key(&(**id as Id))).map(|(id, x)| (*id as Id, x.rnd)).collect();
         let mut w = World {
             vfs,
             dir,
@@ -1034,6 +1052,8 @@ impl World {
             mission: m2_game::mission::run::Mission::new(script),
             outcome: None,
             mp: None,
+            randomization: false,
+            rnd_flags,
             stats: Default::default(),
             missiles: Vec::new(),
             events: Vec::new(),

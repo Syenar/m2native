@@ -120,7 +120,7 @@ an empty defeat condition was not found **[U]**.
 | `Player spell casted {spell}` | the last spell cast (event 0x6ddd29) is this one; never reset | 0x703f00..0x704180 [O] |
 | `Counter {type days} {count} {current}` | days since first checked + `current` ≥ `count` | [I] |
 | `Random {MaxRndValue} {Operation} {Value}` | a draw in 1..=MaxRndValue compared with Value | [I: range] |
-| `Randomization` | the randomizer mode is on: RandomizationManager +0x3c (eval 0x418630 → 0x41b0d0), set on event 0x3304 (0x4094b0 → 0x41b0b0, "Randomizer::EnableRandomization") from the multiplayer server's randomizer mode, or in a single / campaign mission from the mission menu's `but_random` box (profile +0xaaccd / +0xaaccc, 0x607b60 / 0x6035e0); m2 has no such box: false, as in every game save read (no randomizer thread) [O, S] |
+| `Randomization` | the randomizer mode is on: RandomizationManager +0x3c (eval 0x418630 → 0x41b0d0), set on event 0x3304 (0x4094b0 → 0x41b0b0, "Randomizer::EnableRandomization") from the multiplayer server's randomizer mode, or in a single / campaign mission from the mission menu's `but_random` box (profile +0xaaccd / +0xaaccc, 0x607b60 / 0x6035e0); m2 reads the same boxes (saves.rs `SaveStore::random`) and the lobby setup's mode; off in every game save read (no randomizer thread) [O, S]. With it on, RandomizeALL 0x41c960 moves and copies the flagged map entities at the start (world/randomize.rs; the zone part 0x41c110 is not done) [O] |
 | `Autolaunch` | true | [I] |
 
 Operations in the data: `==` (365), `<<=` (48), `>=` (43), `<<` (3), `!=`

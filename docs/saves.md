@@ -388,7 +388,9 @@ numbers reproduce every frame of the game saves' threads: mission_start,
 randomizer thread, not even save0 at the first message box: its
 `Randomization` term is the randomizer mode (the mission menu's
 `but_random` box, RandomizationManager +0x3c [O]), off in those games and
-in m2 (docs/missions.md §4); the round trip test reads them back [R: m2's own writer].
+in m2 unless the box is ticked (docs/missions.md §4); the profile file
+m2native.profile now also holds the boxes, `{randomizer {rnd_camp N}
+{rnd_single N} {rnd_mplayer N}}` as the game's profile does (0x4ae060); the round trip test reads them back [R: m2's own writer].
 A command or term with no known count (or a thread inside a nested block)
 is still left out and named in the notes.
 

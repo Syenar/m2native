@@ -132,6 +132,7 @@ impl Menu {
             Kind::Missions => {
                 d.missions = missions::single_missions(vfs, &gui.loc);
                 d.sel = (!d.missions.is_empty()).then_some(0);
+                d.show_random(&self.store);
             }
             Kind::Load { .. } => {}
             Kind::Campaigns => {
@@ -192,6 +193,7 @@ impl Menu {
         let mut d = Dialog::open(gui, vfs, "CAMPAIGN_MAP", Kind::CampaignMap { campaign: i }, self.size)?;
         d.campaigns = all;
         d.progress = Some(p);
+        d.show_random(&self.store);
         d.refresh(gui, vfs);
         self.dlg = d;
         Ok(())
@@ -370,10 +372,23 @@ impl Menu {
             }
         }
         if let Some(mp) = &mut self.mp {
+            // The create-server popup's box (+0xaacce, 0x5f3100 / 0x5f3380).
+            let click = matches!(input, Input::Down { .. } | Input::Up { .. });
+            if click {
+                mp.random = self.store.random(crate::saves::RND_SERVER);
+            }
             let (evs, act) = mp.input(gui, vfs, input);
+            if click {
+                if let Err(e) = self.store.set_random(crate::saves::RND_SERVER, mp.random) {
+                    eprintln!("profile: {e:#}");
+                }
+            }
             return (evs, self.follow_mp(gui, vfs, act));
         }
         let (evs, act) = self.dlg.input(gui, vfs, &self.store.clone(), input);
+        if let Input::Up { .. } = input {
+            self.dlg.store_random(&self.store);
+        }
         // The window's own answer, else the plain menu buttons.
         let own = act != Act::None;
         let mut out = self.follow(gui, vfs, act);
@@ -632,6 +647,30 @@ mod tests {
         let p = std::env::temp_dir().join(format!("m2native-menu-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         SaveStore::at(p)
+    }
+
+    /// MISSION_SINGLE's `but_random` is shown ticked as the profile has it
+    /// (0x608c50) and a click keeps the new state in the profile (0x607b60);
+    /// the campaign map has its own box (0x604390).
+    #[test]
+    fn install_random_box() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let store = temp_store("rnd");
+        let mut m = Menu::new(&mut gui, &vfs, "MISSION_SINGLE", 1280, 720, store.clone()).unwrap();
+        let b = m.dlg.win.root.find("but_random").unwrap();
+        assert!(b.visible() && !b.props.bool("checked"));
+        click(&mut m, &mut gui, &vfs, "but_random");
+        assert!(store.random(crate::saves::RND_SINGLE) && !store.random(crate::saves::RND_CAMPAIGN));
+        m.go(&mut gui, &vfs, "MISSION_SINGLE");
+        assert!(m.dlg.win.root.find("but_random").unwrap().props.bool("checked"));
+        click(&mut m, &mut gui, &vfs, "but_random");
+        assert!(!store.random(crate::saves::RND_SINGLE));
+        m.open_campaign_map(&mut gui, &vfs, "Campaign_01").unwrap();
+        assert!(m.dlg.name().eq_ignore_ascii_case("CAMPAIGN_MAP"));
+        assert!(m.dlg.win.root.find("but_random").unwrap().visible());
+        click(&mut m, &mut gui, &vfs, "but_random");
+        assert!(store.random(crate::saves::RND_CAMPAIGN) && !store.random(crate::saves::RND_SINGLE));
     }
 
     /// Main menu > Single Mission > Quick Mission opens the mission list;

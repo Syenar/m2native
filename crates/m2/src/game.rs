@@ -1177,7 +1177,13 @@ pub fn hide_ruins(scene: &Scene, world: &crate::world::World, hidden: &mut [bool
                 None => Some(scene.damage_pieces.contains(id)),
             }
         };
-        if ruined || upgraded() || broken().unwrap_or(false) {
+        // A map building the randomizer moved (world::randomize): drawn
+        // with the units at its new place.
+        let moved = || {
+            let owner = scene.piece_owner.get(id).map_or(wid, |o| *o as crate::world::Id);
+            world.ents.get(&owner).is_some_and(|e| e.spawned)
+        };
+        if ruined || upgraded() || moved() || broken().unwrap_or(false) {
             for h in &mut hidden[draws.clone()] {
                 *h = true;
             }

@@ -343,20 +343,62 @@ impl SaveStore {
     }
 
     fn set_last(&self, campaign: bool, name: &str) -> Result<()> {
-        let read = |c: bool| -> String {
-            std::fs::read(self.profile_file())
-                .ok()
-                .and_then(|d| m2_sdl::parse(&d).ok())
-                .and_then(|doc| doc.nodes().find(|n| n.name == "last_saves").and_then(|ls| ls.child(if c { "campaign" } else { "single" })).and_then(|n| n.value(0)).and_then(Value::as_str).map(str::to_owned))
-                .unwrap_or_default()
-        };
-        let (single, camp) = if campaign { (read(false), name.to_owned()) } else { (name.to_owned(), read(true)) };
+        let (single, camp) = if campaign { (self.last_name(false), name.to_owned()) } else { (name.to_owned(), self.last_name(true)) };
+        self.write_profile(&single, &camp, [0, 1, 2].map(|i| self.random(i)))
+    }
+
+    fn last_name(&self, campaign: bool) -> String {
+        std::fs::read(self.profile_file())
+            .ok()
+            .and_then(|d| m2_sdl::parse(&d).ok())
+            .and_then(|doc| doc.nodes().find(|n| n.name == "last_saves").and_then(|ls| ls.child(if campaign { "campaign" } else { "single" })).and_then(|n| n.value(0)).and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    fn write_profile(&self, single: &str, camp: &str, rnd: [bool; 3]) -> Result<()> {
         std::fs::create_dir_all(&self.profile)?;
-        let text = format!("{{last_saves {{single {}}} {{campaign {}}}}}\n", quote(&single), quote(&camp));
+        let text = format!(
+            "{{last_saves {{single {}}} {{campaign {}}}}}\n{{randomizer {{rnd_camp {}}} {{rnd_single {}}} {{rnd_mplayer {}}}}}\n",
+            quote(single),
+            quote(camp),
+            rnd[0] as u8,
+            rnd[1] as u8,
+            rnd[2] as u8
+        );
         std::fs::write(self.profile_file(), text)?;
         Ok(())
     }
+
+    /// The profile's `but_random` boxes, `{randomizer {rnd_camp}
+    /// {rnd_single} {rnd_mplayer}}` (Profile +0xaaccc/+0xaaccd/+0xaacce,
+    /// written 0x4ae060, read 0x4ae230) [O]: [`RND_CAMPAIGN`] for the
+    /// campaign map, [`RND_SINGLE`] for the single mission window,
+    /// [`RND_SERVER`] for the create-server popup. Each window shows its box
+    /// as last left (0x604390, 0x608c50, 0x5f3100) and stores it when left
+    /// (0x6035e0, 0x607b60, 0x5f3380).
+    pub fn random(&self, which: usize) -> bool {
+        const KEYS: [&str; 3] = ["rnd_camp", "rnd_single", "rnd_mplayer"];
+        std::fs::read(self.profile_file())
+            .ok()
+            .and_then(|d| m2_sdl::parse(&d).ok())
+            .and_then(|doc| doc.nodes().find(|n| n.name == "randomizer").and_then(|r| r.child(KEYS[which])).and_then(|n| n.value(0)).and_then(Value::as_i64))
+            .is_some_and(|v| v != 0)
+    }
+
+    pub fn set_random(&self, which: usize, on: bool) -> Result<()> {
+        if self.random(which) == on {
+            return Ok(());
+        }
+        let mut rnd = [0, 1, 2].map(|i| self.random(i));
+        rnd[which] = on;
+        self.write_profile(&self.last_name(false), &self.last_name(true), rnd)
+    }
 }
+
+/// [`SaveStore::random`]'s boxes.
+pub const RND_CAMPAIGN: usize = 0;
+pub const RND_SINGLE: usize = 1;
+pub const RND_SERVER: usize = 2;
 
 /// Campaign progress of the profile (`campaigns.sav`, SDL): per campaign
 /// the state, medal and hidden flag of each level by name, and the
@@ -459,6 +501,26 @@ impl SaveStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `but_random` boxes live beside `last_saves` in the profile, each
+    /// on its own, and neither write loses the other's.
+    #[test]
+    fn random_boxes_kept_in_profile() {
+        let dir = std::env::temp_dir().join(format!("m2-rnd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = SaveStore::at(dir.clone());
+        assert!(!(0..3).any(|i| store.random(i)));
+        store.set_random(RND_SINGLE, true).unwrap();
+        store.set_last(true, "camp save").unwrap();
+        assert_eq!([store.random(RND_CAMPAIGN), store.random(RND_SINGLE), store.random(RND_SERVER)], [false, true, false]);
+        store.set_random(RND_SERVER, true).unwrap();
+        store.set_random(RND_SINGLE, false).unwrap();
+        assert_eq!([store.random(RND_CAMPAIGN), store.random(RND_SINGLE), store.random(RND_SERVER)], [false, false, true]);
+        assert_eq!(store.last_name(true), "camp save");
+        let text = std::fs::read_to_string(store.profile_file()).unwrap();
+        assert!(text.contains("{randomizer {rnd_camp 0} {rnd_single 0} {rnd_mplayer 1}}"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn lords_are_kept_per_campaign() {
