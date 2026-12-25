@@ -1120,8 +1120,10 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   1,172, inner 15.3; logovo_bear 194, inner 30; taxer 22; party leaders 12,
   inner 10); successive points of one task 24..35 degrees apart, median
   9.5 s (walk + 5 s); a party follower (unit target) draws one point per
-  start; RandomFill candidates up to 15.0 m (0 to 22 heroes); 37 parties
-  approved.
+  start; RandomFill candidates up to 15.0 m (0 to 22 heroes); 37 approve
+  calls (each hooked twice at 0x5b4300), not parties: run tr-32476 (same
+  settings, treasury hooks) shows 24 approve calls in 946 s and 3 paid (500
+  each, call site 0x5b43d9); the rest found the treasury below 500.
 - [O] TheftTask (rogues): candidates from Sensor lists ally, enemy, fellow,
   neutral (in that order); MakeOffer needs a path (0x4f8890) within the Thief
   ext steal distance (+0x100→+0x4c); walk → rotate → steal 0x4d2fd0 → done;
@@ -1329,8 +1331,13 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   target walks to the next ring point (0x517910 → 0x5177d0) unless the
   ended sub-task was that walk, then it waits 5 s. Port:
   `orders::protect_step` for protect orders, ProtectQuest and CastingTask
-  [I: Theft, Heal and Buff offers, 0x518270 and the time limit not ported;
-  the fight is not dropped at the external radius]. Settings `m2ProtectEntityTask_UpdateTime` 0.6 (no
+  [I: Theft, Heal and Buff offers, 0x518270 and the time limit not ported];
+  its zone fight is dropped once the target leaves the external radius of
+  the protected target (as AttackEntityInZone Process 0x50aa30; external =
+  1.25 r for a protect order, 0x4c7940, the outer radius for ProtectQuest
+  and CastingTask) [O]. A spawn program's `protect` task passes
+  `protect_radius` r as inner and 1.25 r as outer (0x6838c0 loads it at
+  +0x20, 0x6820f0 → 0x4c7940 → 0x4c7f20 → order 0x4b9000) [O]. Settings `m2ProtectEntityTask_UpdateTime` 0.6 (no
   reader of 0xac838c: [O] the setting is never read; the only reference is the initialiser's `FSTP [0xac838c]` at 0x861c45, MCP xrefs ev_c3d5d3aee4124495fb93eab8c6e11596941295c81a6aa6365ad3f9927f0146eb, inspect_native_instruction ev_26f0cf5df8ebece6f8da6ea5e04c394791072be7cef996272c2eb9387fe25b24),
   `DeltaDistance` 5 (read by 0x5179c0).
 - [O] RepairBuildingTask (peasants; +0x2cc building, +0x44 repairing, +0x48

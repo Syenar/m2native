@@ -1029,6 +1029,21 @@ fn theft(w: &mut World, id: Id, victim: Id, walk: &mut Option<WalkTask>) -> Stat
     Status::Done
 }
 
+/// The AttackEntityInZone zone of a ProtectEntity body: the protected
+/// target's position and the external radius.
+fn protect_zone(w: &World, t: &Task) -> Option<(V2, f32)> {
+    match &t.body {
+        Body::Scripted(super::orders::Run::Protect { target, radius, .. }) => w.ents.get(target).map(|e| (e.pos, radius * 1.25)),
+        Body::Guard { .. } => {
+            let te = w.ents.get(&t.target?)?;
+            let r = m2_game::targets::flags::guard_radius(te.kind == Kind::Building, &w.target_set) as f32;
+            Some((te.pos, m2_game::tasks::quests::protect_quest_params(r, false).outer))
+        }
+        Body::Casting { tavern, .. } => w.ents.get(tavern).map(|e| (e.pos, m2_game::tasks::quests::casting_params(w.heroes.c.present_prize).outer)),
+        _ => None,
+    }
+}
+
 /// Process: one step of the current task.
 fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
     if !t.started {
@@ -1041,6 +1056,18 @@ fn process(w: &mut World, id: Id, t: &mut Task) -> Status {
     // however far (AttackEntityTask's PursueTask has no sight leash).
     if let (Some(f), Body::Scripted(super::orders::Run::AttackZone { center, external, .. })) = (&t.fight, &t.body) {
         if !w.ents.get(&f.target).is_some_and(|e| dist(e.pos, *center) < *external) {
+            if let Some(mut wk) = t.fight.take().and_then(|f| f.walk) {
+                stop_walk(w, id, &mut wk);
+            }
+        }
+    }
+    // ProtectEntity's AttackEntityInZone (offer 0x5175d0: centre the
+    // target's position, external +0x60) drops a target beyond the
+    // external radius alike [O]: 1.25 r for a protect order (0x4c7940
+    // stores r and 1.25 r), the outer radius for ProtectQuest and
+    // CastingTask.
+    if let Some((c, ext)) = t.fight.as_ref().and_then(|_| protect_zone(w, t)) {
+        if !t.fight.as_ref().and_then(|f| w.ents.get(&f.target)).is_some_and(|e| dist(e.pos, c) < ext) {
             if let Some(mut wk) = t.fight.take().and_then(|f| f.walk) {
                 stop_walk(w, id, &mut wk);
             }
