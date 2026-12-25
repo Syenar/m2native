@@ -2335,3 +2335,18 @@ fn install_single_01_ogre_order_after_a_late_box() {
         assert!(ordered.is_some_and(|t| (from..=to).contains(&t)), "box at {close_at}: order at {ordered:?}");
     }
 }
+
+/// single_01 with the mission menu's randomizer box off (the Randomization
+/// term false, 0a8f750): its `randomizer` trigger spawns no null_spawner,
+/// so no day-5 attackers (bearman / earth / fire); the game's single_01 runs
+/// 44092 (1,766 s) and 43700 (4,795 s) show none either, while the ogre lair
+/// works from the start (giant_ogre within 6 s in run 44092) [R].
+#[test]
+fn install_single_01_monsters_without_randomizer() {
+    let Some(mut w) = single_01(5) else { return };
+    for _ in 0..(1_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    assert!(!w.ents.values().any(|e| e.def.name == "null_spawner"));
+    assert!(w.ents.values().any(|e| e.alive && e.def.name == "giant_ogre"), "the ogre lair spawns");
+}
