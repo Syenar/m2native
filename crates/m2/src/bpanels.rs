@@ -194,7 +194,7 @@ fn unit48_row(gui: &Gui, name: String, raw: &str, level: u32, money: Option<(f32
 
 /// A hero's shown name: its NameExtender name (lords window or the
 /// generator 0x568240, `world::names`), else its type.
-fn hero_name(gui: &Gui, w: &World, id: Id, raw: &str) -> String {
+pub fn hero_name(gui: &Gui, w: &World, id: Id, raw: &str) -> String {
     w.heroes.names.get(&id).cloned().unwrap_or_else(|| entity_name(gui, raw))
 }
 
@@ -211,6 +211,11 @@ fn set_active(win: &mut Window, name: &str, on: bool) {
 }
 
 impl BuildingPanels {
+    /// The `ui_modes.xml` flags of a raw (the file read on first use).
+    pub fn mode(&mut self, vfs: &Vfs, raw: &str) -> UiMode {
+        self.modes.get_or_insert_with(|| UiModes::load(vfs)).of(raw)
+    }
+
     /// Fill a list only when its rows changed.
     fn fill(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, list: &'static str, items: Vec<ListItem>, sel: Option<usize>) {
         let mut key = items.clone();
@@ -567,13 +572,27 @@ impl BuildingPanels {
 /// kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiMode {
+    /// +0: `b_seller` (0x5d6520's seller rows).
     pub seller: bool,
+    /// +1: `b_ttxhint`.
+    pub ttxhint: bool,
+    /// +2: `b_level`.
+    pub level: bool,
+    /// +3: `b_cash` (0x5d7c30's gold box, read through 0x40c4e0).
+    pub cash: bool,
+    /// +4: `b_log`.
+    pub log: bool,
+    /// +5: `b_merchandise`.
+    pub merchandise: bool,
+    /// +6: `b_tenants`.
+    pub tenants: bool,
+    /// +7: `b_visitors` (0x5d6520's visitors row).
     pub visitors: bool,
 }
 
 impl Default for UiMode {
     fn default() -> Self {
-        UiMode { seller: false, visitors: true }
+        UiMode { seller: false, ttxhint: true, level: true, cash: true, log: true, merchandise: true, tenants: true, visitors: true }
     }
 }
 
@@ -591,9 +610,25 @@ impl UiModes {
                 _ => d,
             };
             let d = UiMode::default();
-            out.insert(n.name.to_ascii_lowercase(), UiMode { seller: flag("seller", d.seller), visitors: flag("visitors", d.visitors) });
+            out.insert(
+                n.name.to_ascii_lowercase(),
+                UiMode {
+                    seller: flag("seller", d.seller),
+                    ttxhint: flag("ttxhint", d.ttxhint),
+                    level: flag("level", d.level),
+                    cash: flag("cash", d.cash),
+                    log: flag("log", d.log),
+                    merchandise: flag("merchandise", d.merchandise),
+                    tenants: flag("tenants", d.tenants),
+                    visitors: flag("visitors", d.visitors),
+                },
+            );
         }
         UiModes(out)
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = (&String, &UiMode)> {
+        self.0.iter()
     }
 
     pub fn of(&self, raw: &str) -> UiMode {

@@ -622,3 +622,43 @@ map points. Object ids came out the same in both (castle 1105, lich guild
   * the port lacks the hunter's starting bow, armour and 2 potions.
 * **exec.js** [O]: `Infinity` reads as NaN in the scripts' runtime, so the
   first `selbld` never chose a building. It now starts from 1e30.
+
+### Round 12 follow-up (static): panel and hero card fixes
+
+All read with REA (procedure_assembly 0x5d7c30, 0x5d3f30, 0x63cb50;
+decompile-all 0x5d8690, 0x5d35c0, 0x63e220, 0x5d7350, 0x572160, 0x557550).
+None of it has been re-shot yet.
+
+* 0x5d8690 sends a building to 0x5d7c30 and a unit to 0x5d78b0, which
+  calls 0x5d3f30.
+* **Buildings:**
+  * `select_obj_lvl_panel_visible` and `select_obj_lvl_visible` are always
+    false, as is `panel_marker_task_vis`.
+  * The task text is a static empty string (0xa1274c).
+  * `BUT_hero_info_vis` = the selection item is own (its first field 3)
+    and the entity has the `building` class (0x572160 → 0x571fe0, tag
+    0xacb730).
+  * `select_obj_gold_panel_visible` = ui_modes `b_cash` and a cash machine
+    (Building +0x7c) and no war with the player (0x557550 relation code 1).
+  * The Portal to Hell has the `building` class and a cash machine, but it
+    belongs to the monsters, so it shows neither.
+* **Units:**
+  * The name is the Name extender's string (index 0x46ea80, +0x98), else
+    the localized raw name. A hero (tag 0xacb734 "hero") gets " - " and
+    the localized raw name appended.
+  * The level panel, bar and caption show only for a hero.
+  * `BUT_hero_info_vis` = hero or taxer (0xacb754) and relation code 3
+    (own).
+  * `panel_marker_task_vis` = hero, monster (0xacb73c) or citizen
+    (0xacb738).
+  * `panel_marker_task` = the task's icon, or `img_state_homeless` for a
+    homeless hero.
+  * The task text comes from 0x63e220: the task's display name, or
+    `#ai_Death_name`.
+  * 0x5d7350 fills `LIST_items`, `LIST_bottles` and `LIST_artefacts`; each
+    `inventory_*_container` is visible only when its list has rows.
+* **The ribbon:** 0x63cb50 writes the colour of the kingdom from 0x40fdf0
+  (the unit's nationality). By the code above, the round 11 hunter's red
+  ribbon and missing info button both mean it was not the player's own
+  unit [I]. A hero hired from a guild would show the player's colour and
+  the info button.
