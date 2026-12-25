@@ -385,7 +385,8 @@ function special(cmd) {
   // `bldinfo` reads it), the way `selcastle` selects the castle; map
   // positions are the port's, so both pick the same building.
   if ((m = /^selbld\s+(\S+)\s+(-?[\d.]+)\s+(-?[\d.]+)$/.exec(cmd))) {
-    const bl = seGet(ptr(0xacad98)); const x = parseFloat(m[2]), y = parseFloat(m[3]); let best = null, bd = Infinity;
+    // (Infinity reads as NaN in this runtime [O, round 12].)
+    const bl = seGet(ptr(0xacad98)); const x = parseFloat(m[2]), y = parseFloat(m[3]); let best = null; let bd = 1e30;
     for (let p = bl.add(0x38).readPointer(), end = bl.add(0x3c).readPointer(); p.compare(end) < 0; p = p.add(4)) {
       const e = p.readPointer(); if (e.isNull() || (nameOf(e) || '').indexOf(m[1]) < 0) continue;
       const h = ext(e, HEALTH); if (h.isNull() || h.add(0x1c).readFloat() <= 0) continue;
