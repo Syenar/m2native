@@ -551,3 +551,37 @@ A hidden copy (pid 49916) ran this round. Its recordings were moved to
   The port does the same in `update`. Test
   `key_scroll_matches_the_recorded_ramp` replays five recorded updates to
   within 2 mm.
+
+## Round 11: the card gate without a hand clear; castle panel matched
+
+One hidden copy ran (pid 40508). Its recordings were moved to
+`target/oracle-recordings/av2-40508`; none are committed.
+
+* **Card gate** [O]: `okbox` popped GAME_MSG (GAME_WINDOW on top), and
+  +0xd1 was still 1. `wsinput`, the workspace's 0x63aa00(0) that an
+  untaken mouse event makes, set it to 0. The castle's and a hunter's
+  0x6ad0e2 then passed 0x5747b0 and ran 0x623b10, and both cards opened.
+  No `wsclear` was used. No second script box came up within 60 s.
+* **Royal Palace panel** [R]: the real panel against the port's
+  `--select castle --close-boxes --ticks 480` at 3840x2160. Mean colours of
+  the portrait, panel background, ribbon (24, 39, 58), frame, first icon and
+  health bar agree within 1 per channel. The fourth slot is the visitors
+  chest in both. Only the counts differ, because the times differ
+  (gold 5050/5000, peasants 8/6, guards 3/3, visitors 2/4).
+
+### Round 11 follow-up (static): the other `LIST_sitizens` rows
+
+0x5d6520 then adds these rows [O exe decompile-all]. `ui_modes.xml` (reader
+0x40d4a0) in the installed edition marks the expansion's guilds, its hall of
+lords and the father frost temple as sellers. It turns visitors off for the
+mill, statue, lich tower, trade post and obelisks.
+* a seller lists the units its shop sells: `IMG_<raw>` (0x4f9b00),
+  `name{#<raw>_name}about{#<raw>_desc}` (0x63ca90), the number of its own
+  units of that raw, and `/max` from the commodity's type-6 parameter
+  [I: read as Max count];
+* a hall of lords (0x5724c0) lists up to three lords, then `img_tenants`,
+  `name{#uiCardTenants}` and `n/3`;
+* only when there is no row yet, a spawner lists its local executors
+  (0x68a0c0): `name{%s} about{%s}` and `%d/%d`. single_01's lairs have none,
+  so they show nothing.
+None of these rows has been compared with the real game yet.
