@@ -600,10 +600,15 @@ impl Default for UiMode {
 pub struct UiModes(BTreeMap<String, UiMode>);
 
 impl UiModes {
+    /// `/ui_modes.xml` is in XMLFileMerger's table with the generic merge
+    /// (0x730330, entry at 0x8c1b58), so the copies the repository merges
+    /// ([`Vfs::read_merged`]: resource_patch.pak, then the DLC paks and the
+    /// expansion's) are read in order; a later row of a raw replaces an
+    /// earlier one [I].
     pub fn load(vfs: &Vfs) -> UiModes {
         let mut out = BTreeMap::new();
-        let Ok(root) = vfs.read("interface/dynamic/ui_modes.xml").map_err(|_| ()).and_then(|d| m2_txml::parse_any(&d).map_err(|_| ())) else { return UiModes(out) };
-        for n in &root.children {
+        let roots: Vec<m2_txml::Node> = vfs.read_merged("interface/dynamic/ui_modes.xml").unwrap_or_default().iter().filter_map(|d| m2_txml::parse_any(d).ok()).collect();
+        for n in roots.iter().flat_map(|r| &r.children) {
             let flag = |k: &str, d: bool| match n.value(k) {
                 Some(m2_txml::Value::Bool(b)) => *b,
                 Some(m2_txml::Value::Int(i)) => *i != 0,
@@ -821,15 +826,21 @@ mod tests {
         assert!(p.graveyard.is_none());
     }
 
-    /// ui_modes.xml (0x40d4a0): the installed edition's file (the
-    /// expansion's guilds sell, some buildings show no visitors).
+    /// ui_modes.xml (0x40d4a0): the merged copies (the patch's 68 rows,
+    /// the DLC paks' and the expansion's: its guilds sell, some buildings
+    /// show no visitors). The port read only the last copy, so the patch's
+    /// rows (the castle without merchandise) were lost.
     #[test]
     fn install_ui_modes() {
         let Some(vfs) = m2_game::install::vfs() else { return };
         let m = UiModes::load(&vfs);
         assert!(m.of("mks_guild_lich").seller && m.of("mks_hall_of_lords").seller, "{m:?}");
         assert!(!m.of("mks_mill").visitors && !m.of("mks_tradepost").visitors);
-        assert_eq!(m.of("castle"), UiMode::default());
+        assert_eq!(m.of("castle"), UiMode { merchandise: false, ..UiMode::default() });
+        let base = m2_vfs::Vfs::mount_install(vfs.install(), m2_vfs::Edition::Base).unwrap();
+        let b = UiModes::load(&base);
+        assert_eq!(b.entries().count(), 79, "{b:?}");
+        assert!(!b.of("castle").merchandise);
     }
 
     /// The seller, hall of lords and lair rows of 0x5d6520.

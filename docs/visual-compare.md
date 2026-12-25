@@ -574,7 +574,11 @@ One hidden copy ran (pid 40508). Its recordings were moved to
 0x5d6520 then adds these rows [O exe decompile-all]. `ui_modes.xml` (reader
 0x40d4a0) in the installed edition marks the expansion's guilds, its hall of
 lords and the father frost temple as sellers. It turns visitors off for the
-mill, statue, lich tower, trade post and obelisks.
+mill, statue, lich tower, trade post and obelisks. The file is merged
+(XMLFileMerger generic merge 0x730330): resource_patch.pak's 68 rows (the
+castle without merchandise among them), then the DLC paks' and the
+expansion's; the port read only the last copy until `UiModes::load` took
+`Vfs::read_merged` [O].
 * a seller lists the units its shop sells: `IMG_<raw>` (0x4f9b00),
   `name{#<raw>_name}about{#<raw>_desc}` (0x63ca90), the number of its own
   units of that raw, and `/max` from the commodity's type-6 parameter
