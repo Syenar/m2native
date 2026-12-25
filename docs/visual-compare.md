@@ -585,3 +585,40 @@ mill, statue, lich tower, trade post and obelisks.
   (0x68a0c0): `name{%s} about{%s}` and `%d/%d`. single_01's lairs have none,
   so they show nothing.
 None of these rows has been compared with the real game yet.
+
+## Round 12: seller guilds, hall, lair and the hero card (08_exp_03)
+
+One hidden copy ran (pid 18328, Monster Kingdom, launcher index 3 through
+`<tmp>/m2oracle-<pid>-game.txt`, a background.js that reads it, mission
+`campaign_exp_03/08_exp_03:08_exp03`). An earlier start (pid 11704) took the
+base game and stayed in GameStateSelectMission, so it was stopped. The
+recordings are in `target/oracle-recordings/av2-18328` and `av2-11704`.
+None of them are committed. The port shots used `--expansion 3 --map
+campaign_exp_03/08_exp_03 --close-boxes --ticks 480 --size 3840x2160`
+with `--select DEF@X,Y`. The real ones used exec.js `selbld` at the same
+map points. Object ids came out the same in both (castle 1105, lich guild
+1472, imp lair 1892).
+
+* **Citizens rows** [R]: the rows match in icons, order and texts:
+  * Ratman Guild: `0/3`, `0/2`, then the visitors chest `0`.
+  * Liches Guild: `0/3`, then `0`.
+  * Hall of Chieftains (mks_hall_of_lords, built by `buildat` / `--build`
+    at 39.08, 8.92 and finished): `img_tenants` `0/3`, then `0`.
+  * Portal to Hell (logovo_imp): one imp row. It read `3/3` in the game
+    once its imps were out; the port at 24 s read `0/3`.
+* **Panel differences** [R]: the game shows no status line and no Level
+  bar on these guilds, the hall and the lair; the port draws both. The
+  lair's panel has no info button and no gold box in the game.
+* **Hero card** [R]: port `--map single_01 --spawn hero_hunter --select
+  hero_hunter`, compared with the real hunter of round 11. These match:
+  the frame, portrait, health bar, Level 1 bar, gold box and slot grid.
+  These differ:
+  * the game titles the card with the hero's name and class; the port
+    shows only "Ranger";
+  * the status reads "is looking for adventure" with a spyglass icon in
+    the game, and "In a building" with a dark icon in the port;
+  * the game's ribbon is red;
+  * the port has an info button;
+  * the port lacks the hunter's starting bow, armour and 2 potions.
+* **exec.js** [O]: `Infinity` reads as NaN in the scripts' runtime, so the
+  first `selbld` never chose a building. It now starts from 1e30.

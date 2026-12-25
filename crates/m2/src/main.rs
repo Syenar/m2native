@@ -114,13 +114,17 @@ struct Opts {
     /// `--fxdemo`: a shot of the game's effects (heroes with gear, a fight
     /// with missiles, a damaged castle).
     fxdemo: bool,
-    /// `--aa MODE`: the shot's antialiasing ("none", "4x") over the profile's.
+    /// `--aa MODE`: the shot's antialiasing ("none", "2x" .. "16x") over the profile's.
     aa: Option<String>,
     /// `--fx NAME`: start that fx entity at the camera's target before the
     /// ticks run (repeatable).
     fx: Vec<String>,
     /// Shots: buy this building at the castle before the ticks run.
     build: Option<String>,
+    /// Shots: put one unit of this def beside the player's castle before
+    /// the ticks run (what exec.js's `m2SpawnCrowd "RAW" "player" 1` does
+    /// in the original, for a card to compare).
+    spawn: Option<String>,
     castle_level: Option<i64>,
     /// Shots: place a flag (attack, protect, fear, explore) before the ticks.
     flag: Option<String>,
@@ -206,6 +210,7 @@ fn parse() -> Result<Opts> {
         aa: None,
         fx: Vec::new(),
         build: None,
+        spawn: None,
         castle_level: None,
         flag: None,
         open: None,
@@ -246,6 +251,7 @@ fn parse() -> Result<Opts> {
             "--select" => o.select = Some(args.next().context("--select DEF")?),
             "--distance" => o.distance = Some(args.next().context("--distance M")?.parse()?),
             "--build" => o.build = Some(args.next().context("--build RAW")?),
+            "--spawn" => o.spawn = Some(args.next().context("--spawn RAW")?),
             "--castle-level" => o.castle_level = Some(args.next().context("--castle-level N")?.parse()?),
             "--flag" => o.flag = Some(args.next().context("--flag KIND")?),
             "--open" => o.open = Some(args.next().context("--open GROUP")?),
@@ -673,6 +679,12 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                 built = game.world.build(c, raw, q, f);
             }
         }
+        if let (Some(raw), Some(c)) = (&o.spawn, castle) {
+            let cpos = game.world.ents[&c].pos;
+            let k = game.world.player;
+            let id = game.world.spawn_unit_at(raw, m2_sim::loco::V2::new(cpos.x + 10.0, cpos.y + 10.0), k, None);
+            println!("spawn {raw}: {id:?}");
+        }
         if let Some(kind) = &o.flag {
             let k = ["attack", "protect", "fear", "explore"].iter().position(|n| n.eq_ignore_ascii_case(kind)).context("--flag attack|protect|fear|explore")?;
             let kind = m2_game::targets::flags::FlagKind::from_code(k as i32).unwrap();
@@ -749,9 +761,15 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
                 }
             }
         }
-        if let Some(def) = &o.select {
-            // The one nearest the camera (the castle at the start).
-            let t = game.cam.cam.target;
+        if let Some(sel) = &o.select {
+            // The one nearest the camera (the castle at the start), or to
+            // the point of `DEF@X,Y` (exec.js `selbld DEF X Y` in the
+            // original picks the same one).
+            let (def, at) = match sel.split_once('@').and_then(|(d, p)| Some((d, p.split_once(',')?))) {
+                Some((d, (x, y))) => (d, Some((x.trim().parse::<f32>()?, y.trim().parse::<f32>()?))),
+                None => (sel.as_str(), None),
+            };
+            let t = at.map_or(game.cam.cam.target, |(x, y)| glam::Vec3::new(x, y, 0.0));
             let id = game
                 .world
                 .ents
@@ -1042,17 +1060,15 @@ fn apply_shadows(r: &mut Renderer, s: &options::Settings) {
         Some(1) => 3,
         _ => m2_render::gpu::MAX_LOCAL_LIGHTS,
     };
-    // screen/antialiasing/mode: "none", or "4x" (the high preset) as a
-    // 4-sample back buffer; wgpu guarantees 4 samples on every target format.
+    // screen/antialiasing/mode: "none", or "Nx" as an N-sample back buffer;
+    // the renderer draws the nearest count the device has at or below it.
     r.msaa = antialiasing_samples(&s.word("video/screen/antialiasing/mode"));
 }
 
-/// Samples per pixel for an antialiasing mode word ("none", "4x", ...).
+/// Samples per pixel for an antialiasing mode word ("none", "4x", ...;
+/// D3DMULTISAMPLE_TYPE names, 2x to 16x).
 fn antialiasing_samples(mode: &str) -> u32 {
-    match mode.trim().trim_matches('"').trim_end_matches(['x', 'X']).parse::<u32>() {
-        Ok(n) if n >= 4 => 4,
-        _ => 1,
-    }
+    mode.trim().trim_matches('"').trim_end_matches(['x', 'X']).parse::<u32>().ok().filter(|n| (2..=16).contains(n)).unwrap_or(1)
 }
 
 /// A key's name as the profile's `key_bindings` write it.
@@ -2493,7 +2509,13 @@ mod aa_tests {
         assert_eq!(super::antialiasing_samples("none"), 1);
         assert_eq!(super::antialiasing_samples("\"4x\""), 4);
         assert_eq!(super::antialiasing_samples("4x"), 4);
-        assert_eq!(super::antialiasing_samples("8x"), 4);
+        assert_eq!(super::antialiasing_samples("8x"), 8);
+        assert_eq!(super::antialiasing_samples("nonmaskable"), 1);
+        assert_eq!(super::antialiasing_samples("32x"), 1);
+        // The renderer draws the largest supported count at or below.
+        assert_eq!(m2_render::gpu::supported_samples(8, &[2, 4]), 4);
+        assert_eq!(m2_render::gpu::supported_samples(3, &[4]), 1);
+        assert_eq!(m2_render::gpu::supported_samples(16, &[2, 4, 8, 16]), 16);
         assert_eq!(super::antialiasing_samples(""), 1);
     }
 }

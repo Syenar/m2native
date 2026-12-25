@@ -717,6 +717,28 @@ used by the renderer: gamma, texture quality and filtering, anisotropy,
 antialiasing, lights, FX and model quality, glow, refraction, vsync;
 startup videos, emotions, auto pause, update check.
 
+Opening the window sets `video_preset` to custom (0x610050 calls 0x60ff20
+with 0) [O]. The Low/Medium/High buttons are checkbox-mode buttons, and
+0x60ff20 leaves down only the chosen preset's button. Moving a slider does
+not change the preset; only those buttons and opening do. The antialiasing
+counter is filled when the window opens: "Off" plus each multisample type the
+device supports from 2x (0x610050, the list built at start-up by 0x660550
+with `MultiSampleSupported` for 2x to 16x) [O]. The port lists the wgpu
+device's counts in the same way, out of 2x, 4x, 8x and 16x (see rendering.md),
+and the renderer draws at the chosen count. The game stores the shown entry's index + 2 as the D3D
+type (0x60f500), which is the right type only while the list has no gaps;
+the port stores the entry's name. `ToggleShopAutorisation_CHECKBOX`
+(`skip_shop_autorisation`) is filled like the other boxes (0x60f290) but
+the layout hides it. `ToggleCheckUpdate` is shown by a flag the game sets
+true at start-up (0x86c3bf), so it is always visible, as the layout has it.
+
+The backdrop (layout `OPTIONS`, AL_CLIENT): `m2_bg1` (m2_gui tuv 13,
+256×256, opaque dark blue, tiled, unfiltered) tinted `Trans50Dark`
+(0x80000000). That gives the uniform half-black veil seen in the game and in
+the port [R, run 57044]. A frame that showed an opaque dark gradient instead
+would be that texture drawn without its tint. No code path that does this
+was found, so it is left as it is [I].
+
 `OptionsSlider` and `Counter` are drawn and stepped by `m2_ui::controls`
 (track = width − 2·`slider_hspace`, dents at the `option_values`, buttons
 `button_width` wide) [I: the GUI classes' own code was not traced].

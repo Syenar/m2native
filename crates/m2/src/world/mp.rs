@@ -141,6 +141,8 @@ impl World {
             Command::CancelProduction { building, .. } => owns(self, building),
             Command::UpgradeUnit { hero, .. } => owns(self, hero),
             Command::TempAction { building } => owns(self, building),
+            Command::FlagCost { .. } => true,
+            Command::BotPlace { seller, .. } => owns(self, seller),
         };
         if !ok {
             return;

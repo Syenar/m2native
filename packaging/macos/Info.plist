@@ -27,6 +27,17 @@
 	<string>public.app-category.strategy-games</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>10.12</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>io.github.syenar.m2native.join</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>m2native</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

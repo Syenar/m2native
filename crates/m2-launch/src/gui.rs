@@ -28,6 +28,9 @@ use crate::{update, TARGET, VERSION};
 enum Done {
     Checked(Box<Result<update::Selection>>, String, bool),
     Applied(Result<String>),
+    /// An `m2native://` link the system sent (macOS: the Get URL event).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Link(String),
 }
 
 struct Win {
@@ -66,6 +69,19 @@ pub fn run() -> Result<()> {
         app.check();
     }
     let event_loop = EventLoop::new().context("no window system (try the m2launch commands in a terminal)")?;
+    // The NSApplication exists now and has not finished launching: the link
+    // that started the app arrives after this (crate::macurl).
+    #[cfg(target_os = "macos")]
+    {
+        let tx = std::sync::Mutex::new(app.tx.clone());
+        let proxy = event_loop.create_proxy();
+        crate::macurl::install(move |url| {
+            if let Ok(tx) = tx.lock() {
+                let _ = tx.send(Done::Link(url));
+            }
+            let _ = proxy.send_event(());
+        });
+    }
     event_loop.run_app(&mut app)?;
     if let Some(e) = app.error {
         return Err(e);
@@ -120,6 +136,12 @@ impl App {
             match d {
                 Done::Checked(r, current, release_install) => self.panel.checked(*r, &current, release_install),
                 Done::Applied(r) => self.panel.applied(r),
+                Done::Link(url) => {
+                    self.panel.message = Some(match crate::links::open_link(&url) {
+                        Ok(m) => m,
+                        Err(e) => format!("{e:#}"),
+                    })
+                }
             }
         }
         any

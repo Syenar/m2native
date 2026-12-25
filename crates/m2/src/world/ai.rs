@@ -1495,6 +1495,30 @@ impl TaskPort for UnitEnv<'_> {
                 u.task = Some(t);
             }
         }
+        // The current task's vt19 (called by ReactTo, slot 15 0x4273d0):
+        // GoSafetyBuildingFearTask 0x511af0 and GoHomeTask 0x510fb0 return 1,
+        // so a hero fleeing on its health reflex keeps running when hit;
+        // GoSafetyBuildingTask 0x512b70 keeps running with its +0x3c flag,
+        // with no attacker, or below m2GoSafetyBuilding_OnDamage_Health (50)
+        // [O, vtables 0x893ecc / 0x893d34 / 0x893e34 read from the exe; REA
+        // decompile-all]. Single_03 with the Kingdom Bot: the port's hunters
+        // turned back on the skeleton hitting them and died; the game's
+        // broke off at 14-40 % and healed at home [R bal-single_03-kai-5456].
+        if let Some(cur) = self.current() {
+            use m2_game::tasks::framework::{Reaction, TaskKind as FK};
+            if let Some(fk) = FK::from_name(cur.name()) {
+                match fk.info().reaction {
+                    Reaction::Handled => return true,
+                    Reaction::Rule(0x512b70) => {
+                        let stay = matches!(self.unit().and_then(|u| u.task.as_ref()).map(|t| &t.params), Some(TaskParams::GoSafety { b5: true, .. }));
+                        let (c, m) = self.health();
+                        let set = m2_game::behaviour::settings::Settings::shipped();
+                        return m2_game::tasks::building::go_safety_reaction(stay, e.is_some(), (c, m), set.go_safety_on_damage_health) == Reaction::Handled;
+                    }
+                    _ => {}
+                }
+            }
+        }
         // AttackEntity's reaction (0x50c4d0): keep the fight or let the
         // behaviour react to the attacker.
         let cur = self.unit().and_then(|u| u.task.as_ref()).and_then(|t| t.fight.as_ref().map(|f| f.target).or(if t.kind == TaskKind::AttackEntity { t.target } else { None }));
