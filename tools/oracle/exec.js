@@ -380,6 +380,22 @@ function special(cmd) {
     }
     return 'places: ' + r.join('; ');
   }
+  // `selbld NAME X Y`: select the living building whose name holds NAME
+  // nearest to (X, Y) in the buildings list (0xacad98 +0x38..+0x3c, as
+  // `bldinfo` reads it), the way `selcastle` selects the castle; map
+  // positions are the port's, so both pick the same building.
+  if ((m = /^selbld\s+(\S+)\s+(-?[\d.]+)\s+(-?[\d.]+)$/.exec(cmd))) {
+    const bl = seGet(ptr(0xacad98)); const x = parseFloat(m[2]), y = parseFloat(m[3]); let best = null, bd = Infinity;
+    for (let p = bl.add(0x38).readPointer(), end = bl.add(0x3c).readPointer(); p.compare(end) < 0; p = p.add(4)) {
+      const e = p.readPointer(); if (e.isNull() || (nameOf(e) || '').indexOf(m[1]) < 0) continue;
+      const h = ext(e, HEALTH); if (h.isNull() || h.add(0x1c).readFloat() <= 0) continue;
+      const d = (e.add(0x54).readFloat() - x) ** 2 + (e.add(0x58).readFloat() - y) ** 2; if (d < bd) { bd = d; best = e; }
+    }
+    if (!best) return 'selbld: no living ' + m[1];
+    const ctl = selCtl(); if (ctl.isNull()) return 'selbld: current control is ' + currentControl();
+    select(ctl, best);
+    return 'selected ' + nameOf(best) + ' ' + best.add(0xa8).readU16() + ' at ' + [best.add(0x54).readFloat().toFixed(1), best.add(0x58).readFloat().toFixed(1)] + '; ' + openCard(ctl);
+  }
   // `selcastle`: select the castle (opens its build menu).
   if (cmd === 'selcastle') {
     const ctl = selCtl(); const c = castle();
