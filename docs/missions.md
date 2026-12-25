@@ -591,7 +591,7 @@ grass clearing 0x545cbc 14,066, scene 0x10013300 639, render 0x100134f0
 0x54305a / 0x54308b 5,370 each, PassageCost 4,445, the place finder
 0x685750 1,932, scene 0x10013300 828. `other` (steps outside every probed
 exe site and module function, none through gembase's one xRnd export) is
-almost all at load and is still to be split. `M2_RNG_LOG=1 m2 --headless --siege
+almost all at load and is still to be split. Round H probed the five other modules that read gembase's randomizer (ps.dll 9 functions, features.dll 14, app.dll 2, geometry.dll 2, Multiplayer.dll 1; pf.dll has its own LCG and audio.dll uses `xRnd::std`) on 12_trade_posts (pid 24896, `roundH-tp-24896`, 37 game minutes) [R]: of 1,155,608 steps only geometry 0x100077d0 drew (80); ps, features, app and Multiplayer drew none; `other` was 32,962, 32,694 of them in the load quant, so the load draws come from none of these modules' functions either. `M2_RNG_LOG=1 m2 --headless --siege
 DIR` prints the port's draws by source line (`m2_sim::num::draw_sites`).
 Recording `rng-single_03-54328-rng.jsonl` (not committed).
 
