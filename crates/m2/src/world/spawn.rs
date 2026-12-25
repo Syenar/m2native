@@ -286,6 +286,7 @@ impl World {
             max_hp: d.max_health,
             fighter: Fighter::new(&d),
             gold: 0.0,
+            tax_gold: 0.0,
             tags: Vec::new(),
             level: 1,
             upgrade: Some(0),

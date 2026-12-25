@@ -88,7 +88,7 @@ impl TargetWorld for View<'_> {
         self.w.ents.get(&e).is_some_and(|e| e.has_class(class))
     }
     fn has_gold(&self, e: Id) -> bool {
-        self.w.ents.get(&e).is_some_and(|e| e.gold > 0.0)
+        self.w.purse(e).iter().flatten().any(|g| *g > 0.0)
     }
     fn same_kingdom(&self, a: Id, b: Id) -> bool {
         let k = |x: Id| self.w.ents.get(&x).and_then(|e| e.kingdom);
@@ -213,9 +213,7 @@ pub fn complete_explore(w: &mut World, hero: Id, flag: Id) -> bool {
     let Some(pay) = ex.complete() else { return false };
     f.completed = true;
     let (k, pos) = (f.kingdom, f.pos);
-    if let Some(h) = w.ents.get_mut(&hero) {
-        h.gold += pay;
-    }
+    w.give_money(hero, pay);
     let r = w.target_set.explore_flag_fog_radius;
     if let Some(fog) = w.fog.as_mut() {
         fog.explore(k, pos.x, pos.y, r);
@@ -243,10 +241,8 @@ pub fn flags_new_day(w: &mut World) {
                 let mut info = info_of(&f);
                 let tick = flags::protect_day_tick(&mut info, heroes.len());
                 if let Some(share) = tick.share {
-                    for h in &heroes {
-                        if let Some(h) = w.ents.get_mut(h) {
-                            h.gold += share;
-                        }
+                    for &h in &heroes {
+                        w.give_money(h, share);
                     }
                 }
                 w.flags[i].reward = info.prize;

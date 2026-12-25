@@ -1363,7 +1363,17 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
     // The castle keeps the kingdom's treasury: its panel shows that sum
     // (the real game's castle reads the treasury, 6900 when the top bar
     // did).
-    let held = if e.has_class("castle") && e.kingdom.is_some() { w.treasury(e.kingdom) } else { e.gold };
+    // A unit's box shows both cards, tax + personal (0x5d414c..0x5d4186
+    // sums card +0x44 and card +0x48; 0x5d4641 prints it; REA
+    // read_function_instructions
+    // ev_9a5d1baa6f236cd898c3523f4e3c7a61de80c20f2868a30bb18f7f82dac92c9e).
+    let held = if e.has_class("castle") && e.kingdom.is_some() {
+        w.treasury(e.kingdom)
+    } else if e.is_unit() {
+        m2_sim::num::st(e.tax_gold as f64 + e.gold as f64)
+    } else {
+        e.gold
+    };
     // 0x5d7c30: the money held, then `<green>+N</green>` with the
     // building's daily income (TreasuresGenerator 0x724bd0(0): per_day
     // with the kingdom's bonus, 0x724ab0) when above zero (the real

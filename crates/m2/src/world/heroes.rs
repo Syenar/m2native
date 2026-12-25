@@ -427,9 +427,7 @@ impl World {
         // GiveMoney 0x718280 (skipped by the game for one extender index
         // value, 8, [U]).
         let gold = lt::gold(&mut self.rng, c.chest_gold);
-        if let Some(h) = self.ents.get_mut(&hero) {
-            h.gold = st(h.gold as f64 + gold as f64);
-        }
+        self.give_money(hero, gold);
         if let Some(at) = at {
             self.events.push(Event::LootFx { name: CHEST_GOLD_FX, at });
         }

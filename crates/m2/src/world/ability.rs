@@ -343,14 +343,15 @@ impl World {
     /// The steal 0x4d2fd0: the victim's purse goes to the thief whole.
     /// Returns the amount (0 steals nothing and voices nothing).
     pub fn steal(&mut self, thief: Id, victim: Id) -> f32 {
-        let Some(v) = self.ents.get_mut(&victim) else { return 0.0 };
-        let total = std::mem::take(&mut v.gold);
+        // Both cards of a unit (tax then personal), or the building's
+        // accounts; the thief gets it through GiveMoney (half to each card).
+        let p = self.purse(victim);
+        let total = p.iter().flatten().fold(0.0f32, |s, g| st(s as f64 + *g as f64));
         if total <= 0.0 {
             return 0.0;
         }
-        if let Some(t) = self.ents.get_mut(&thief) {
-            t.gold = st(t.gold as f64 + total as f64);
-        }
+        self.debit_purse(victim, p.map(|g| g.map_or(0.0, |g| -g)));
+        self.give_money(thief, total);
         self.events.push(super::Event::Ask { unit: thief, event: "theft" });
         total
     }

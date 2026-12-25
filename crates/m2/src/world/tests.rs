@@ -530,14 +530,14 @@ fn install_attack_flag_pays_the_heroes_present() {
     // A hero far away gets nothing.
     let far = w.spawn_unit_at("hero_warrior", near_spot(&w, V2::new(pos.x + 60.0, pos.y), 5.0), Some(k), None).unwrap();
     assert!(nav::dist(w.ents[&far].pos, pos) > w.target_set.radius_present_prize);
-    let (ga, gb, gf) = (w.ents[&a].gold, w.ents[&b].gold, w.ents[&far].gold);
+    let (ga, gb, gf) = (held(&w, a), held(&w, b), held(&w, far));
     w.ents.get_mut(&enemy).unwrap().gold = 0.0;
     w.kill(enemy, Some(a));
     assert!(w.flags.is_empty());
     assert!(w.events.iter().any(|e| matches!(e, Event::FlagGone(x) if *x == f)));
-    assert_eq!(w.ents[&a].gold, ga + 125.0);
-    assert_eq!(w.ents[&b].gold, gb + 125.0);
-    assert_eq!(w.ents[&far].gold, gf);
+    assert_eq!(held(&w, a), ga + 125.0);
+    assert_eq!(held(&w, b), gb + 125.0);
+    assert_eq!(held(&w, far), gf);
 }
 
 /// A hero picks the attack flag over roaming: ChooseBest scores the bounty
@@ -617,7 +617,7 @@ fn install_heroes_explore_a_flag() {
     w.run_tick(&frame(1, &[Command::Flag { kind: 3, x: spot.x, y: spot.y, target: None, reward: 500.0 }]));
     assert_eq!(w.flags.len(), 1, "explore flag placed on explored land");
     let f = w.flags[0].id;
-    let before = w.ents[&hero].gold;
+    let before = held(&w, hero);
     let mut done = false;
     for _ in 0..30_000 {
         w.quant(TICK_MS);
@@ -627,8 +627,8 @@ fn install_heroes_explore_a_flag() {
         }
     }
     assert!(done, "the flag was never explored");
-    assert!(w.events.iter().any(|e| matches!(e, Event::FlagGone(x) if *x == f)) || w.ents[&hero].gold >= before + 500.0);
-    let paid: Vec<Id> = w.ents.values().filter(|e| e.has_class("hero") && e.gold >= 500.0).map(|e| e.id).collect();
+    assert!(w.events.iter().any(|e| matches!(e, Event::FlagGone(x) if *x == f)) || held(&w, hero) >= before + 500.0);
+    let paid: Vec<Id> = w.ents.values().filter(|e| e.has_class("hero") && e.gold + e.tax_gold >= 500.0).map(|e| e.id).collect();
     assert!(!paid.is_empty(), "nobody took the prize");
 }
 
@@ -649,14 +649,14 @@ fn install_protect_flag_pays_by_the_day() {
     assert_eq!(days, w.target_set.protect_flag_active_period);
     let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, gpos, 10.0), Some(k), None).unwrap();
     // Day ticks straight from the handler (the day length is minutes).
-    let g0 = w.ents[&hero].gold;
+    let g0 = held(&w, hero);
     assert!(quest::present_heroes(&w, guild, 3).contains(&hero), "the hero guards the guild");
     quest::flags_new_day(&mut w);
     let per = 500 / days;
     {
         let n = quest::present_heroes(&w, guild, 3).len() as f32;
-        assert!(w.ents[&hero].gold - g0 > 0.0);
-        assert_eq!(w.ents[&hero].gold, g0 + m2_sim::num::st(per as f64 / n as f64));
+        assert!(held(&w, hero) - g0 > 0.0);
+        assert_eq!(held(&w, hero), g0 + m2_sim::num::st(per as f64 / n as f64));
         assert_eq!(w.flags[0].reward, (500 - per) as f32);
     }
     assert_eq!(w.flags[0].days, days - 1);
@@ -1285,16 +1285,16 @@ fn install_rogue_steals() {
     // grave and loses its whole purse to the death prize).
     let rat = w.spawn_unit_at("undead_skeleton", near_spot(&w, V2::new(rp.x + 6.0, rp.y), 3.0), Some(foe), None).expect("a skeleton");
     w.ents.get_mut(&rat).unwrap().gold = 120.0;
-    let g_kill = w.ents[&rogue].gold;
+    let g_kill = held(&w, rogue);
     w.kill(rat, None);
     // The death prize (0x43a220): the rogue, a hero at war within 17 m,
     // takes 80 %; the corpse (grave_monster) keeps 20 %.
     assert!(w.ents[&rat].def.grave_name);
     assert!(!w.ents[&rat].alive && (w.ents[&rat].gold - 24.0).abs() < 1e-4, "corpse keeps {}", w.ents[&rat].gold);
-    assert!((w.ents[&rogue].gold - (g_kill + 96.0)).abs() < 1e-4);
+    assert!((held(&w, rogue) - (g_kill + 96.0)).abs() < 1e-4);
     let kept = w.ents[&rat].gold;
     assert_eq!(ability::theft_target(&w, rogue), Some(rat));
-    let g0 = w.ents[&rogue].gold;
+    let g0 = held(&w, rogue);
     let mut stole = false;
     let mut asked = false;
     for _ in 0..(20_000 / TICK_MS) {
@@ -1306,7 +1306,7 @@ fn install_rogue_steals() {
         }
     }
     assert!(stole, "no theft");
-    assert_eq!(w.ents[&rogue].gold, g0 + kept);
+    assert_eq!(held(&w, rogue), g0 + kept);
     assert!(asked, "the rogue voices the theft");
 }
 
@@ -1958,16 +1958,16 @@ fn install_caravan_pays_its_distance_money() {
     let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).unwrap();
     let cpos = w.ents[&castle].pos;
     let at = free_spot(&mut w, "market", cpos).unwrap_or(cpos);
-    let Some(c) = w.spawn_unit_at("mks_caravan", at, Some(k), None) else { return };
+    let Some(c) = w.spawn_unit_at("caravan", at, Some(k), None) else { return };
     let d = {
         let p = w.ents[&c].pos;
         (((cpos.x - p.x) as f64).powi(2) + ((cpos.y - p.y) as f64).powi(2)).sqrt() as f32
     };
     let want = m2_game::behaviour::data::caravan_income(&w.heroes.c.caravans, d);
     assert!(want > 0.0, "{d}");
-    let g0 = w.ents[&c].gold;
+    let g0 = w.ents[&c].tax_gold;
     assert_eq!(w.caravan_income(c), want);
-    assert_eq!(w.ents[&c].gold, g0 + want);
+    assert_eq!(w.ents[&c].tax_gold, g0 + want);
     let before = w.treasury(Some(k));
     for _ in 0..(120_000 / TICK_MS) {
         w.quant(TICK_MS);
@@ -2686,6 +2686,43 @@ fn install_randomize_moves_pick_game_places() {
     assert_eq!(ok, 16);
 }
 
+/// GiveMoney 0x718280 halves between a hero's two cards; a rest in its
+/// guild (GoSafetyBuilding slot 5 0x514340 -> 0x4291d0) leaves the tax card
+/// in the guild's tax account (the guild accepts `hero_warrior`), a taxer's
+/// card goes into the castle's machine and so the treasury, and a building
+/// that does not accept the card's class (the castle for a hero) takes
+/// nothing.
+#[test]
+fn install_rest_pays_the_tax_card() {
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let guild = w.ents.values().find(|e| e.def.name == "guild_warrior" && e.kingdom == Some(k)).map(|e| e.id).expect("a guild");
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let gp = w.ents[&guild].pos;
+    let hero = w.spawn_unit_at("hero_warrior", near_spot(&w, gp, 8.0), Some(k), Some(guild)).unwrap();
+    let (g0, t0) = (w.ents[&hero].gold, w.ents[&hero].tax_gold);
+    assert!(w.give_money(hero, 101.0));
+    assert_eq!((w.ents[&hero].gold, w.ents[&hero].tax_gold), (g0 + 50.5, t0 + 50.5));
+    assert_eq!(super::ai::pay_tax_card(&mut w, hero, castle), 0.0, "the castle takes no hero card");
+    let b0 = w.ents[&guild].gold;
+    let paid = super::ai::pay_tax_card(&mut w, hero, guild);
+    assert_eq!(paid, t0 + 50.5);
+    assert_eq!(w.ents[&hero].tax_gold, 0.0);
+    assert_eq!(w.ents[&guild].gold, b0 + paid);
+    assert_eq!(w.ents[&hero].gold, g0 + 50.5, "the personal card stays");
+    let tx = w.spawn_unit_at("taxer", near_spot(&w, w.ents[&castle].pos, 8.0), Some(k), None).unwrap();
+    w.ents.get_mut(&tx).unwrap().tax_gold = 40.0;
+    let before = w.treasury(Some(k));
+    assert_eq!(super::ai::pay_tax_card(&mut w, tx, castle), 40.0);
+    assert_eq!(w.treasury(Some(k)), before + 40.0);
+}
+
+/// Both cash cards of a unit (tax + personal): what GiveMoney fills.
+fn held(w: &World, id: Id) -> f32 {
+    w.ents[&id].gold + w.ents[&id].tax_gold
+}
+
 /// The death prize 0x43a220: heroes at war within `m2Radius_PresentPrize`
 /// share 80 % of a skeleton's purse, the corpse keeps 20 % (grave_monster);
 /// a hero further away gets nothing, and with no hero near nothing is
@@ -2704,21 +2741,21 @@ fn death_prize_shares_80_percent_among_near_heroes() {
     let b = w.spawn_unit_at("hero_warrior", near_spot(&w, pos, 6.0), Some(k), None).unwrap();
     let far = w.spawn_unit_at("hero_warrior", near_spot(&w, V2::new(pos.x + 60.0, pos.y), 5.0), Some(k), None).unwrap();
     assert!(nav::dist(w.ents[&far].pos, pos) > w.target_set.radius_present_prize);
-    let (ga, gb, gf) = (w.ents[&a].gold, w.ents[&b].gold, w.ents[&far].gold);
+    let (ga, gb, gf) = (held(&w, a), held(&w, b), held(&w, far));
     w.ents.get_mut(&rat).unwrap().gold = 100.0;
     w.kill(rat, Some(a));
     assert!((w.ents[&rat].gold - 20.0).abs() < 1e-4, "corpse keeps {}", w.ents[&rat].gold);
-    assert!((w.ents[&a].gold - (ga + 40.0)).abs() < 1e-4);
-    assert!((w.ents[&b].gold - (gb + 40.0)).abs() < 1e-4);
-    assert_eq!(w.ents[&far].gold, gf);
+    assert!((held(&w, a) - (ga + 40.0)).abs() < 1e-4);
+    assert!((held(&w, b) - (gb + 40.0)).abs() < 1e-4);
+    assert_eq!(held(&w, far), gf);
     // A rat has no grave: the heroes take the whole purse.
     let rat2 = w.spawn_unit_at("beast_rat", near_spot(&w, pos, 3.0), Some(foe), None).unwrap();
     assert!(!w.ents[&rat2].def.grave_name);
     w.ents.get_mut(&rat2).unwrap().gold = 100.0;
-    let ga = w.ents[&a].gold;
+    let ga = held(&w, a);
     w.kill(rat2, None);
     assert_eq!(w.ents[&rat2].gold, 0.0);
-    assert!(w.ents[&a].gold > ga);
+    assert!(held(&w, a) > ga);
     // Nobody near: the purse stays whole.
     let lone = w.spawn_unit_at("beast_rat", near_spot(&w, V2::new(pos.x + 120.0, pos.y), 5.0), Some(foe), None).unwrap();
     assert!(quest::present_heroes(&w, lone, 1).is_empty());

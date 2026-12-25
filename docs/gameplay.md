@@ -3459,7 +3459,7 @@ ev_06d1bc92986affbfb808a104226a124e7c8a3ab7a15e3c8f639cfb6a5f5cbf2d 0x565270):
 
 How gold moves in Majesty 2, traced from Majesty2.exe. Conventions as in docs/simulation.md: **[O]** observed in the disassembly or shipped data (with address), **[I]** inferred, **[U]** unknown. Amounts are `Game::TreasureKeeper` f32 values; every Set/Add rounds to f32 and intermediates of one expression stay in x87 registers. Code: `m2_game::economy`.
 
-The money cycle in one paragraph [O]: the kingdom treasury pays for buildings, hires and services (§7.2); shop sales other than hires credit the selling building's tax account; heroes earn gold from kills, loot and caravans through `Unit::GiveMoney` 0x718280, half to each cash card (§7.3, §7.4); a tax collector empties building tax accounts above `min_collect_money` and pays its card into a castle or guard tower once it holds `min_duty_money`, which lands in the treasury (§7.3); buildings with a TreasuresGenerator add their per-day income to their cash machine, the castle's straight into the treasury (§7.4). Heroes never pay duty themselves in this build (§7.3).
+The money cycle in one paragraph [O]: the kingdom treasury pays for buildings, hires and services (§7.2); shop sales other than hires credit the selling building's tax account; heroes earn gold from kills, loot and caravans through `Unit::GiveMoney` 0x718280, half to each cash card (§7.3, §7.4); a tax collector empties building tax accounts above `min_collect_money` and pays its card into a castle or guard tower once it holds `min_duty_money`, which lands in the treasury (§7.3); buildings with a TreasuresGenerator add their per-day income to their cash machine, the castle's straight into the treasury (§7.4). Heroes never start PayDuty, but every GoSafetyBuilding rest leaves the unit's tax card in the building's machine, so heroes' tax halves reach their guilds and taxers carry them to the castle (§7.3.1).
 
 ### 7.1 Treasure keepers (`Game::TreasureKeeper`, vtable 0x88ccc8)
 
@@ -3557,10 +3557,35 @@ Data shapes, counts and known values are checked by the install tests in each mo
 4. When the taxer's tax card holds at least `min_duty_money` it pays the whole card into a
    castle or guard tower; their `CastleCashMachine` feeds the kingdom treasury keeper (PayDuty) [O].
 5. Caravans pay their tax card at a market, else the castle, and are removed [O].
-6. **Heroes never pay duty in this build** [O]: HeroBehaviour 0x4e6190 starts PayDutyTask with
+6. **Heroes never start PayDuty in this build** [O]: HeroBehaviour 0x4e6190 starts PayDutyTask with
    null static params (`push 0` at 0x4e61b1); the target search then has an empty building-class
-   list, so no building qualifies. The hero's tax half accumulates and is only moved by other code
-   (death, theft, upgrade). Their `SatietyBarrier` is still read (0x516620) but never leads anywhere.
+   list, so no building qualifies. Their `SatietyBarrier` is still read (0x516620) but never leads
+   anywhere.
+7. **Every rest pays the tax card** [O]: GoSafetyBuildingMovement slot 5 0x514340 (normal mode;
+   REA read_function_instructions ev_98f41645ce0d75bf8ffb15e57c3369926816d8502b7ec2009f6d519304718d4c)
+   and UndergoTreatmentMovement slot 5 0x4299a0 (vtable 0x883cac, xrefs
+   ev_b481eaaf05fdb84e2375fa6676d5258e1bbaa892fe01eef412e3dfffd942f35e) call 0x4f2530, then the
+   PayDuty transfer 0x4291d0, then the rest purchase 0x5826b0. So a hero resting in its guild leaves
+   its whole tax card in the guild's tax account: guild machines accept their hero class
+   (`AcceptableCards {Tax "citizen_taxer" "hero_warrior"}`), and hero tax cards have
+   `CanGetFromCard`. Taxers carry that account to the castle. A taxer resting in the castle or a
+   guard tower pays whatever it carries, an empty card included. tr-32476 recorded 66 castle
+   put_cards in 926 s: 21 of 0, 16 between 30 and 90, and 29 of 100 or more. Only PayDuty, at
+   `min_duty_money` 100, explains the last group. The 16 small ones are [U]: neither the taxer
+   (it collects whole accounts of 100 or more) nor caravans (the port saw none) account for them.
+   The rest purchase 0x5826b0 applies below 95 % health. It buys the first rest the personal card
+   (0x718080) affords from commodity list 8, and the order (0x582b90 with the buyer) credits the
+   seller's tax account. Port (`ai::inside`, `ai::pay_tax_card`, `ai::buy_rest`): both run when the
+   unit enters [I: the game runs them in slot 5]. The rest comes from the building's own enabled
+   list [I], and healing comes from the stay.
+   The port keeps the two cards as `Ent::tax_gold` and `Ent::gold` (STATE_VERSION 32):
+   - GiveMoney (`World::give_money`) splits as 0x718280.
+   - The death takes and the steal read both cards (`World::purse`).
+   - CollectDuty fills the tax card.
+   - Shops charge the personal card.
+   - The entity card shows PersonalMoney / TaxMoney from the two.
+   - The selection panel's gold box shows their sum: 0x5d3f30 adds card +0x44 and card +0x48
+     at 0x5d414c..0x5d4186 and prints the sum at 0x5d4641 [O]. It is not the personal card alone.
 
 #### 7.3.2 Unit extender (`Game::Unit`, 0x60 bytes, ctor 0x716590)
 
@@ -3915,7 +3940,7 @@ to it. FX "loot_coin" at "head_fx_point"; true. 0x7185b0 gives a keeper's money.
 - [I] With shipped values a dead monster leaves 20% on its cards and gives
   80%; a castle's death gives its whole kingdom treasury (pct 0).
 - Port: `World::death_prize` (called from `kill` unless an attack flag paid),
-  one purse per entity (`Ent::gold`), the def's `grave_name` flag; it had
+  the unit's two cards (`World::purse`: `Ent::tax_gold` then `Ent::gold`), the def's `grave_name` flag; it had
   given the killing hero the whole purse and left nothing on hero-killed
   corpses, so rogues never found a Theft target [R quest-tp-27504: 54 game
   Theft picks, all on corpses; 0 in the port before].
