@@ -41,6 +41,8 @@ pub enum Line {
     /// The port only: the synced generator [state, counter] each quant
     /// with a hit or a new entity.
     Rng { t: i64, rng: [u32; 2] },
+    /// The player's treasury every 5 s (tools/oracle/record_gold.js).
+    Gold { t: i64, g: f32 },
 }
 
 fn r1(v: f32) -> f32 {
@@ -71,6 +73,23 @@ pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
     // `M2_SIEGE_KILL=raw@seconds`: kill every unit or building of that
     // def at that game time (an experiment, not a recording input).
     let kill = std::env::var("M2_SIEGE_KILL").ok().and_then(|s| s.split_once('@').map(|(r, t)| (r.to_owned(), t.parse::<f64>().unwrap_or(0.0) as i64 * 1000)));
+    // `M2_SIEGE_SPAWN="raw n x y; ..."` at 2 s: units for the player, as
+    // exec.js `spawnat raw player n x y` (SpawnCrowdUserAction 0x560610,
+    // apply 0x5622c0) puts them, for an experiment with heroes.
+    let spawns: Vec<(String, u32, m2_sim::loco::V2)> = std::env::var("M2_SIEGE_SPAWN")
+        .ok()
+        .map(|s| {
+            s.split(';')
+                .filter_map(|p| {
+                    let f: Vec<&str> = p.split_whitespace().collect();
+                    (f.len() == 4).then(|| (f[0].to_owned(), f[1].parse().unwrap_or(1), m2_sim::loco::V2::new(f[2].parse().unwrap_or(0.0), f[3].parse().unwrap_or(0.0))))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // `M2_KINGDOM_AI=<delay>`: the game's own Kingdom Bot plays the player
+    // (as `m2KingdomAI <delay>` in the game; crate::kingdom_bot).
+    let mut kbot = crate::kingdom_bot::KingdomBot::from_env();
     let mut sites: BTreeMap<String, u64> = BTreeMap::new();
     if rng_log {
         eprintln!("rng load c={} s={}", w.rng.counter, w.rng.state);
@@ -90,6 +109,23 @@ pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
         }
         if w.mission.messages_open() > 0 || !w.script.boxes.is_empty() {
             w.command(&Command::CloseMessage);
+        }
+        if w.now() < 2000 && w.now() + world::TICK_MS as i64 >= 2000 {
+            for (raw, n, at) in &spawns {
+                for _ in 0..*n {
+                    if w.spawn_unit_at(raw, *at, player, None).is_none() {
+                        eprintln!("siege spawn: no def {raw}");
+                    }
+                }
+            }
+        }
+        if let Some(kb) = kbot.as_mut() {
+            for c in kb.quant(&mut w) {
+                if std::env::var_os("M2_SIEGE_DEBUG").is_some() {
+                    eprintln!("{:.1}s {c:?} (gold {:.0})", w.now() as f64 / 1000.0, w.treasury(w.player));
+                }
+                w.command(&c);
+            }
         }
         w.quant(world::TICK_MS);
         let t = w.now();
@@ -183,6 +219,7 @@ pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
         }
         if last_snap < 0 || t - last_snap >= 5000 {
             last_snap = t;
+            out.push(Line::Gold { t, g: r1(w.treasury(player)) });
             let mut u: Vec<_> = w
                 .ents
                 .values()

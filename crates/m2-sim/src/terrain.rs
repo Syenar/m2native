@@ -354,60 +354,133 @@ impl Field {
         Some([c(x0, self.off[0]), c(y0, self.off[1]), c(x1, self.off[0]), c(y1, self.off[1])])
     }
 
-    /// The landscape change of `xNetwork::OnLandscapeChanged` (0x100f8000,
-    /// applied by 0x100fa1c0 at the next query) for samples `r`: the owned
-    /// regions over them are taken out and the regions of the rectangle
-    /// they covered are inserted again, clipped to it. [I: 0x100fa1c0
-    /// re-runs the quadtree on power-of-two quads; the order and the cut of
-    /// the new regions are not traced, their costs are.] Returns the
-    /// number of regions inserted less those removed.
-    pub fn relandscape(&self, net: &mut Network, profiles: &[Profile], r: [i64; 4]) -> isize {
-        let hit = |a: [i64; 4], b: [i64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
-        let mut u = r;
-        let mut gone: Vec<usize> = Vec::new();
-        loop {
-            let mut grew = false;
-            for (i, o) in net.obstacles.iter().enumerate() {
-                if o.flags & 8 == 0 || o.verts.is_empty() || gone.contains(&i) {
+    /// `eHeightmap::PlainToNodeRound`: the sample corner nearest `v`
+    /// (as [`Field::rect_of`]).
+    fn node_round(&self, v: f32, o: f32) -> i64 {
+        ((w(v) + w(o)) / w(self.cell)).round() as i64
+    }
+
+    /// A sample corner in the world (`node * spacing - offset`, as
+    /// 0x100fa1c0 and 0x100f9ad0 compute it).
+    fn corner(&self, i: i64, o: f32) -> f32 {
+        st(w(st(i as f64 * w(self.cell))) - w(o))
+    }
+
+    /// The landscape change of `xNetwork::OnLandscapeChanged` (0x100f8000
+    /// queues world boxes on the network's +0xf8 list; 0x100fa1c0 applies
+    /// them first thing in the next query, 0x100faa90) [O, REA pseudocode
+    /// of 0x100fa1c0, 0x100f6860, 0x100f9b90, 0x100f9ad0]:
+    ///
+    /// 1. Each box's corners go to sample corners (PlainToNodeRound); with
+    ///    `n` the larger side, `size` is the power of two at or above it
+    ///    and the box gives the aligned quad of that size at its first
+    ///    corner, plus the quads to its right, above and diagonal when the
+    ///    box reaches `size` past the quad's origin on that axis.
+    /// 2. Quads another contains are dropped (0x100f6860). Every owned
+    ///    region (flag 8) whose box overlaps a quad (strictly) without
+    ///    lying inside it adds its own square: its sample rectangle's larger
+    ///    side `n` (at least 1) at the corner aligned to `n`; the first
+    ///    overlapping quad decides, and the list grows as it goes. Then
+    ///    contained quads are dropped again.
+    /// 3. Every owned region overlapping a quad shrunk by `Vec2::ID`
+    ///    (1 m) on each side is taken out (0x100f7c80, which queues its
+    ///    blocks), in obstacle order.
+    /// 4. Each quad in list order is run through the quadtree
+    ///    (0x100f9b90, whose inserts go straight in, 0x100f9ad0 ->
+    ///    0x100f96f0, queuing no blocks); a quad of one cost throughout is
+    ///    one region.
+    ///
+    /// Regions near a quad's edge that the 1 m shrink misses stay and can
+    /// lie under new ones, as in the game. Returns the number of regions
+    /// inserted less those removed.
+    pub fn relandscape(&self, net: &mut Network, profiles: &[Profile], boxes: &[[f32; 4]]) -> isize {
+        let mut quads: Vec<[i64; 4]> = Vec::new();
+        for b in boxes {
+            let (ax, ay) = (self.node_round(b[0], self.off[0]), self.node_round(b[1], self.off[1]));
+            let (bx, by) = (self.node_round(b[2], self.off[0]), self.node_round(b[3], self.off[1]));
+            let n = (bx - ax).max(by - ay);
+            let mut lg = 0u32;
+            let mut k = n;
+            while k > 1 {
+                k >>= 1;
+                lg += 1;
+            }
+            let size = 1i64 << ((((n - 1) & n) != 0) as u32 + lg);
+            let (ox, oy) = (ax & !(size - 1), ay & !(size - 1));
+            let (right, up) = (size <= bx - ox, size <= by - oy);
+            quads.push([ox, oy, ox + size, oy + size]);
+            if right {
+                quads.push([ox + size, oy, ox + 2 * size, oy + size]);
+            }
+            if up {
+                quads.push([ox, oy + size, ox + size, oy + 2 * size]);
+            }
+            if right && up {
+                quads.push([ox + size, oy + size, ox + 2 * size, oy + 2 * size]);
+            }
+        }
+        let drop_contained = |q: &mut Vec<[i64; 4]>| {
+            for i in 0..q.len() {
+                if q[i][0] < 0 {
                     continue;
                 }
-                if let Some(q) = self.rect_of(&o.verts).filter(|&q| hit(q, u)) {
-                    gone.push(i);
-                    let n = [u[0].min(q[0]), u[1].min(q[1]), u[2].max(q[2]), u[3].max(q[3])];
-                    grew |= n != u;
-                    u = n;
+                for j in 0..q.len() {
+                    let (a, b) = (q[i], q[j]);
+                    if i != j && b[0] >= 0 && a[0] <= b[0] && a[1] <= b[1] && a[2] >= b[2] && a[3] >= b[3] {
+                        q[j][0] = -1;
+                    }
                 }
             }
-            if !grew {
-                break;
-            }
-        }
-        for &i in &gone {
-            net.remove_obstacle(i);
-        }
-        let mut n = -(gone.len() as isize);
-        // The aligned power-of-two quads over the rectangle; a quad of one
-        // cost throughout is one region.
-        let size = ((u[2] - u[0]).max(u[3] - u[1]).max(1) as u64).next_power_of_two() as i64;
-        let mut found = Vec::new();
-        for qy in (u[1].div_euclid(size)..=(u[3] - 1).div_euclid(size)).map(|k| k * size) {
-            for qx in (u[0].div_euclid(size)..=(u[2] - 1).div_euclid(size)).map(|k| k * size) {
-                let quad = [qx, qy, qx + size, qy + size];
-                let mut out = [0.0; 8];
-                let start = found.len();
-                if self.quad(quad, profiles, &mut out, &mut |r, c| found.push((r, c))) {
-                    found.truncate(start);
-                    found.push((quad, out));
+            q.retain(|r| r[0] >= 0);
+        };
+        let world = |f: &Field, q: [i64; 4]| [f.corner(q[0], f.off[0]), f.corner(q[1], f.off[1]), f.corner(q[2], f.off[0]), f.corner(q[3], f.off[1])];
+        let owned = |o: &crate::pnet::Obstacle| o.flags & 8 != 0 && !o.verts.is_empty();
+        drop_contained(&mut quads);
+        for o in net.obstacles.iter().filter(|o| owned(o)) {
+            let b = o.bbox;
+            let mut k = 0;
+            while k < quads.len() {
+                let q = world(self, quads[k]);
+                if b[0] < q[2] && q[0] < b[2] && b[1] < q[3] && q[1] < b[3] {
+                    let inside = !(b[0] < q[0] || b[1] < q[1] || q[2] < b[2] || q[3] < b[3]);
+                    if !inside {
+                        let (rx0, ry0) = (self.node_round(b[0], self.off[0]), self.node_round(b[1], self.off[1]));
+                        let (rx1, ry1) = (self.node_round(b[2], self.off[0]), self.node_round(b[3], self.off[1]));
+                        let n = (rx1 - rx0).max(ry1 - ry0).max(1);
+                        let (ox, oy) = (rx0 & !(n - 1), ry0 & !(n - 1));
+                        quads.push([ox, oy, ox + n, oy + n]);
+                    }
+                    break;
                 }
+                k += 1;
             }
         }
-        for (q, c) in found {
-            if !hit(q, u) {
+        drop_contained(&mut quads);
+        let mut n = 0isize;
+        for i in 0..net.obstacles.len() {
+            if !owned(&net.obstacles[i]) {
                 continue;
             }
-            let q = [q[0].max(u[0]), q[1].max(u[1]), q[2].min(u[2]), q[3].min(u[3])];
-            if net.insert_obstacle(&self.region_box(q, net.inflate), &c, true).is_some() {
-                n += 1;
+            let b = net.obstacles[i].bbox;
+            let hit = quads.iter().any(|&q| {
+                let q = world(self, q);
+                st(w(q[0]) + 1.0) <= b[2] && b[0] <= st(w(q[2]) - 1.0) && st(w(q[1]) + 1.0) <= b[3] && b[1] <= st(w(q[3]) - 1.0)
+            });
+            if hit {
+                net.remove_obstacle(i);
+                n -= 1;
+            }
+        }
+        for q in quads {
+            let mut out = [0.0; 8];
+            let mut found = Vec::new();
+            if self.quad(q, profiles, &mut out, &mut |r, c| found.push((r, c))) {
+                found.push((q, out));
+            }
+            for (r, c) in found {
+                if net.insert_shape(&self.region_box(r, net.inflate), &c, true).is_some() {
+                    n += 1;
+                }
             }
         }
         n
@@ -487,7 +560,10 @@ mod tests {
         assert!(!changed.is_empty());
         let i = (16.0 / cell) as usize * n + (16.0 / cell) as usize;
         assert_eq!(f.cells[i].height_cm, 100, "inside the box");
-        f.relandscape(&mut net, &p, f.normals_reach(r.unwrap()));
+        // The changed samples and 3 more around them, as a world box.
+        let q = f.normals_reach(r.unwrap());
+        let wb = [q[0] as f32 * cell - 1.0, q[1] as f32 * cell - 1.0, q[2] as f32 * cell + 1.0, q[3] as f32 * cell + 1.0];
+        f.relandscape(&mut net, &p, &[wb]);
         net.apply_pending(&mut Lcg::new(2));
         let mut fresh = vec![1.0; n * n];
         for (q, c) in f.regions(f.root(), &p) {

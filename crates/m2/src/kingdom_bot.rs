@@ -167,6 +167,9 @@ impl KingdomAiWorld for Bind<'_> {
         let Some(i) = kai::pick_build_item(&items, &counts, rng, |i| self.site_for(k, &raws[i]).is_some()) else { return false };
         let raw = raws[i].clone();
         // The build check 0x603330 == 2: the castle offers it now.
+        if std::env::var_os("M2_SIEGE_DEBUG").is_some() {
+            eprintln!("  pick {raw} of {raws:?} counts {counts:?} offer {:?}", self.w.build_offer(castle.0, &raw));
+        }
         if self.w.build_offer(castle.0, &raw).offer != Offer::Active {
             return false;
         }
