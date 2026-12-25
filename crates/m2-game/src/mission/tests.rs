@@ -472,3 +472,36 @@ fn install_every_mission_parses() {
         refs.0
     );
 }
+
+/// A thread waiting inside an `if` and a `while` body reports its index
+/// path, and a thread resumed at that path goes on from there.
+#[test]
+fn thread_paths_inside_if_and_while() {
+    let src = r##"{"helper/triggers"
+        {"t" {condition {"Mission start"}} {actions
+            {"Log" {properties {text a}}}
+            {"if" {condition {"Mission start"}} {"Log" {properties {text b}}} {"delay" 5} {"Log" {properties {text c}}}}
+            {"while" {condition {"Flag" {properties {name loop}}}} {"delay" 2} {"Log" {properties {text d}}}}
+            {"Log" {properties {text e}}}
+        }}
+    }"##;
+    let (mut m, mut w) = (Mission::new(script(src)), Flags::default());
+    w.set.push("loop".into());
+    m.quant(&mut w, 0);
+    assert_eq!(w.log, ["a", "b"]);
+    let p = m.thread_paths();
+    assert_eq!(p[0].1, Some(vec![1, 1]), "{p:?}");
+    run(&mut m, &mut w, 50, 5_000);
+    assert_eq!(w.log, ["a", "b", "c"]);
+    assert_eq!(m.thread_paths()[0].1, Some(vec![2, 0]));
+    // A new mission resumed in the while body's delay.
+    let s = script(src);
+    let cmds = std::sync::Arc::new(s.triggers[0].actions.clone());
+    let (mut m2, mut w2) = (Mission::new(s), Flags::default());
+    w2.set.push("loop".into());
+    assert!(m2.resume_path(cmds, "t".into(), &[2, 0], 1_000, false));
+    assert_eq!(m2.thread_paths().last().unwrap().1, Some(vec![2, 0]));
+    w2.set.clear();
+    run(&mut m2, &mut w2, 1_000, 1_500);
+    assert!(w2.log.ends_with(&["d".to_string(), "e".to_string()]), "{:?}", w2.log);
+}

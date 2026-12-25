@@ -16,10 +16,18 @@ const OFF = -32000;
 
 // Launcher: the main thread sleeps at 0x40e605 until the launcher sets
 // done (+0xc); +0x10 is the chosen game (0 = Majesty 2), +0xd is cancel.
+// Another game: write its index to <tmp>/m2oracle-<pid>-game.txt before
+// loading this script (the expansions' order in the launcher list is not
+// checked).
+let GAME = 0;
+try {
+  const g = parseInt(File.readAllText((Process.getTmpDir ? Process.getTmpDir() : '.') + '/m2oracle-' + Process.id + '-game.txt').trim(), 10);
+  if (g >= 0) GAME = g;
+} catch (e) { }
 Interceptor.attach(ptr(0x87c118).readPointer(), { onEnter() {
   if (!this.returnAddress.equals(ptr(0x40e609))) return;
   const s = this.context.esi;
-  s.add(0x10).writeU32(0); s.add(0xd).writeU8(0); s.add(0xc).writeU8(1);
+  s.add(0x10).writeU32(GAME); s.add(0xd).writeU8(0); s.add(0xc).writeU8(1);
 } });
 
 const findW = nf('FindWindowW', 'pointer', ['pointer', 'pointer']);

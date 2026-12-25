@@ -805,52 +805,90 @@ fn read_threads(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) -> Vec<
         let t = ThreadNode::parse(tn);
         let s = t.suspended();
         let deep = t.evals.last().cloned().unwrap_or_default();
+        // The data stack fits the command: a box's message, a delay's length.
+        let fits = |c: &Cmd| match c {
+            Cmd::Action(a) => a.props.str("message").is_some_and(|m| t.strings.get(1).is_some_and(|d| d.eq_ignore_ascii_case(&m))),
+            Cmd::Delay(d) | Cmd::DelayDays(d) => t.ints.last().is_some_and(|v| v == d),
+            _ => false,
+        };
         let matches = |cmds: &Vec<Cmd>| -> Option<usize> {
             let at: Vec<usize> = cmds.iter().enumerate().filter(|(_, c)| suspends(c)).map(|(i, _)| i).collect();
             if s == 0 || at.len() < s {
                 return None;
             }
             let i = at[at.len() - s];
-            let ok = match &cmds[i] {
-                Cmd::Action(a) => a.props.str("message").is_some_and(|m| t.strings.get(1).is_some_and(|d| d.eq_ignore_ascii_case(&m))),
-                Cmd::Delay(d) | Cmd::DelayDays(d) => t.ints.last().is_some_and(|v| v == d),
-                _ => false,
-            };
-            ok.then_some(i)
+            fits(&cmds[i]).then_some(i)
         };
-        let found: Vec<(usize, usize)> = lists.iter().enumerate().filter_map(|(li, l)| matches(l.1).map(|i| (li, i))).collect();
-        let pick = found.iter().find(|(li, _)| lists[*li].2).or(found.first()).copied();
-        let Some((li, i)) = pick else {
+        // By the atom numbers (orignodes.rs): the root frame names the
+        // trigger, the deepest frame the command, also inside `if` /
+        // `while` bodies.
+        let by_ids = (|| {
+            let root = *t.evals.first()?.first()? as u32;
+            let ti = super::orignodes::trigger_roots(&script).iter().position(|r| *r == Some(root))?;
+            let cmds = &script.triggers[ti].actions;
+            let ids = super::orignodes::command_ids(root, cmds)?;
+            let path = super::orignodes::find_path(cmds, &ids, *deep.first()? as u32)?;
+            let mut list: &[Cmd] = cmds;
+            for &i in &path[..path.len() - 1] {
+                list = match &list[i] {
+                    Cmd::If { body, .. } | Cmd::While { body, .. } => body,
+                    _ => return None,
+                };
+            }
+            let c = &list[*path.last()?];
+            (suspends(c) && fits(c)).then_some((ti, path))
+        })();
+        let pick = by_ids.or_else(|| {
+            let found: Vec<(usize, usize)> = lists.iter().enumerate().filter_map(|(li, l)| matches(l.1).map(|i| (li, i))).collect();
+            found.iter().find(|(li, _)| lists[*li].2).or(found.first()).copied().map(|(li, i)| (li, vec![i]))
+        });
+        let Some((li, path)) = pick else {
             notes.push(format!("script thread {k} (frames {:?}) matches no action list: not restored", t.evals.iter().map(|e| e[0] as i64).collect::<Vec<_>>()));
             continue;
         };
         let (owner, cmds) = (lists[li].0.clone(), Arc::new(lists[li].1.clone()));
+        let mut list: &[Cmd] = &cmds;
+        for &j in &path[..path.len() - 1] {
+            if let Cmd::If { body, .. } | Cmd::While { body, .. } = &list[j] {
+                list = body;
+            }
+        }
+        let i = *path.last().unwrap();
+        let resume = |w: &mut World, until: i64, waiting: bool| {
+            if path.len() == 1 {
+                w.mission.resume(cmds.clone(), owner.clone(), i + 1, until, waiting);
+            } else {
+                w.mission.resume_path(cmds.clone(), owner.clone(), &path, until, waiting);
+            }
+        };
         // The state of the suspending command (the frame's fifth value).
         let state = deep.get(4).copied().unwrap_or(0.0);
-        match &cmds[i] {
+        match &list[i] {
             Cmd::Action(a) => {
                 let title = a.props.str("title").unwrap_or_default();
                 let msg = a.props.str("message").unwrap_or_default();
                 let pic = a.props.str("picture").unwrap_or_default();
                 w.script.boxes.push((title, msg, pic));
-                w.mission.resume(cmds.clone(), owner.clone(), i + 1, now, true);
+                resume(w, now, true);
             }
             Cmd::DelayDays(d) => {
                 // State = days already counted [S: 1 of 2 two days after it
                 // started]; the rest end on day changes from the next one.
                 let left = (*d as i64 - state.max(0.0) as i64).max(1);
                 let until = w.days.deadline + (left - 1) * (super::LONG_DAY as f64 * 1000.0) as i64;
-                w.mission.resume(cmds.clone(), owner.clone(), i + 1, until, false);
+                resume(w, until, false);
             }
             Cmd::Delay(d) => {
                 // State = seconds already waited [S: `delay 90` at 17.528 in
                 // a game quick save].
                 let left = (*d as f64 - state.max(0.0)).max(0.0);
-                w.mission.resume(cmds.clone(), owner.clone(), i + 1, now + (left * 1000.0).round() as i64, false);
+                resume(w, now + (left * 1000.0).round() as i64, false);
             }
             _ => {}
         }
-        if let Some(sp) = spans.get(k) {
+        // A template thread stands in for later ones of its list only at
+        // the top level.
+        if let (Some(sp), 1) = (spans.get(k), path.len()) {
             out.push(SavedThread { owner, index: i, text: save.texts[2][sp.start..=sp.end].to_vec() });
         }
     }

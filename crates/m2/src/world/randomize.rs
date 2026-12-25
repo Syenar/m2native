@@ -244,8 +244,10 @@ pub const DRAGGED: [&str; 21] = [
     "goblin_barrel_brk",
 ];
 
-/// One zone the randomizer moved: centres with z (a zone loaded from the
-/// `.mi` has z 0 [I]; a placed one the land altitude).
+/// One zone the randomizer moved: centres with z, the land altitude under
+/// them (ePointed::OnPosition 0x100e06e0, called on a position load and on
+/// every move, sets z to `LandAltitude` (x, y) unless the scene mode
+/// 0x101b1824 is 2 [O, scene.dll]).
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct ZoneMove {
     pub id: String,
@@ -258,8 +260,12 @@ fn dist3(a: [f32; 3], b: [f32; 3]) -> f64 {
     (d(0) * d(0) + d(1) * d(1) + d(2) * d(2)).sqrt()
 }
 
-/// A circle overlaps a polygon: its centre inside, or an edge nearer than
-/// the radius [I: the `Intersecting` virtual intersector 0x41d170 not read].
+/// A circle overlaps a polygon: 0x41d170 dispatches on the two shapes'
+/// types to geometry.dll's `Intersecting(ePolygon2, eSphereGeneric<Vec2>)`
+/// (0x10019540): the distance from the centre to the polygon (0x1001e2c0:
+/// the nearest vertex or edge by a feature walk; to an edge the signed line
+/// distance, so negative inside a convex polygon) at most the circle's
+/// radius plus the polygon's own (+0; 0 for the `.mi` polygons [I]) [O].
 pub fn circle_hits_poly(c: V2, r: f32, poly: &[V2]) -> bool {
     let n = poly.len();
     let mut inside = false;
@@ -272,7 +278,7 @@ pub fn circle_hits_poly(c: V2, r: f32, poly: &[V2]) -> bool {
         let l2 = ex * ex + ey * ey;
         let t = if l2 > 0.0 { (((c.x - a.x) * ex + (c.y - a.y) * ey) / l2).clamp(0.0, 1.0) } else { 0.0 };
         let (px, py) = (a.x + ex * t - c.x, a.y + ey * t - c.y);
-        if px * px + py * py < r * r {
+        if px * px + py * py <= r * r {
             return true;
         }
     }
@@ -280,18 +286,21 @@ pub fn circle_hits_poly(c: V2, r: f32, poly: &[V2]) -> bool {
 }
 
 impl World {
-    /// A zone's centre with z: as the randomizer last moved it, else z 0.
+    /// A zone's centre with z (the land altitude there, see [`ZoneMove`]).
     fn zone_at(&self, id: &str) -> Option<[f32; 3]> {
         if let Some(m) = self.rnd_zone_moves.iter().rev().find(|m| m.id == id) {
             return Some(m.to);
         }
-        self.zones.get(id).map(|z| [z.center.x, z.center.y, 0.0])
+        self.zones.get(id).map(|z| [z.center.x, z.center.y, self.ground(z.center)])
     }
 
     /// 0x41c110.
     fn randomize_zones(&mut self) {
         let Some(pk) = self.player else { return };
-        // 0x63ea50: the kingdom's castle [I: the first by id].
+        // 0x63ea50: the first castle of the kingdom in the EntityNationality
+        // registry (static info 0xacad98, list +0x38..+0x3c, in the order
+        // entities registered) [O]; the port takes the first by id, the map
+        // load order [I: the same for one castle a kingdom].
         let Some(castle) = self.ents.values().find(|e| e.alive && e.kingdom == Some(pk) && e.has_class("castle")).map(|e| (e.id, [e.pos.x, e.pos.y, e.z])) else { return };
         let order = self.zone_order.clone();
         for id in &order {
