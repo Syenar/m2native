@@ -45,7 +45,7 @@ impl World {
     /// Unit-upgrade commodities of any shop whose base is `base` (0x4494b0).
     fn upgrades_for<'a>(&'a self, base: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
         self.shops.shops.iter().filter(|s| self.version_ok(s.version)).flat_map(|s| s.list(CommodityType::UnitUpgrade)).filter_map(move |c| match &c.kind {
-            CommodityKind::UnitUpgrade { base_entity, target_entity } if self.version_ok(c.version) && base_entity.eq_ignore_ascii_case(base) => Some((c.name.as_str(), target_entity.as_str())),
+            CommodityKind::UnitUpgrade { base_entity, target_entity } if self.commodity_ok(c) && base_entity.eq_ignore_ascii_case(base) => Some((c.name.as_str(), target_entity.as_str())),
             _ => None,
         })
     }
@@ -56,7 +56,7 @@ impl World {
         self.ents.values().filter(|b| b.kind == Kind::Building && b.alive && !b.in_build && b.kingdom == Some(k)).find_map(|b| {
             let shop = self.shops.by_entity(&b.def.name).filter(|s| self.version_ok(s.version))?;
             shop.list(CommodityType::UnitUpgrade).iter().find_map(|c| match &c.kind {
-                CommodityKind::UnitUpgrade { base_entity, target_entity } if self.version_ok(c.version) && c.name.eq_ignore_ascii_case(name) && base_entity.eq_ignore_ascii_case(base) => Some((b.id, target_entity.clone())),
+                CommodityKind::UnitUpgrade { base_entity, target_entity } if self.commodity_ok(c) && c.name.eq_ignore_ascii_case(name) && base_entity.eq_ignore_ascii_case(base) => Some((b.id, target_entity.clone())),
                 _ => None,
             })
         })
@@ -177,7 +177,7 @@ impl World {
     /// price (0x621160 reads price list 4, entry 0).
     fn temp_commodity(&self, building: Id) -> Option<(String, f32, f32)> {
         let b = self.ents.get(&building)?;
-        let c = self.shops.by_entity(&b.def.name).filter(|s| self.version_ok(s.version))?.list(CommodityType::TemporaryAction).first().filter(|c| self.version_ok(c.version))?;
+        let c = self.shops.by_entity(&b.def.name).filter(|s| self.version_ok(s.version))?.list(CommodityType::TemporaryAction).first().filter(|c| self.commodity_ok(c))?;
         let CommodityKind::TemporaryAction { action, work_time, .. } = &c.kind else { return None };
         Some((action.clone(), work_time.unwrap_or(0.0), c.money()))
     }

@@ -190,7 +190,23 @@ impl World {
             let (name, level) = split_level(s);
             self.owned(k, name).any(|e| !e.in_build && level.is_none_or(|l| e.upgrade.unwrap_or(0) + 1 >= l))
         };
-        p.buildings.iter().all(built) && p.inventions.iter().all(|i| self.invented(k, i))
+        p.buildings.iter().all(built) && p.inventions.iter().all(|i| self.invented(k, i)) && self.quest_allows(p)
+    }
+
+    /// CommodityQuestHelper::IsAllowed (0x43d420): a mission's `quest_helper`
+    /// quest must be won (state +0xc == 1); one the script lacks fails
+    /// ("can not find quest"); none, empty or " " passes [O].
+    pub fn quest_allows(&self, p: &Prerequisites) -> bool {
+        match p.quest.as_deref() {
+            None | Some("") | Some(" ") => true,
+            Some(q) => self.mission.quest_state(q) == Some(m2_game::mission::QuestState::Victory),
+        }
+    }
+
+    /// 0x58c8b0, a commodity's own visibility: its `is_enabled` (set by the
+    /// mission file, [`m2_game::economy::trading::Shops::apply_mission`]) and its version [O].
+    pub fn commodity_ok(&self, c: &Commodity) -> bool {
+        c.enabled && self.version_ok(c.version)
     }
 
     /// 0x486aa0 (from the commodity checks 0x4cf230, 0x440f90, 0x444c50;
@@ -235,7 +251,7 @@ impl World {
             }
             for c in sold {
                 let CommodityKind::Building { max_upgrade, prerequisites, upgrade_prerequisites, .. } = &c.kind else { continue };
-                let shown = self.version_ok(c.version) && micropayment_shown(name) && self.prereq_reachable_at(prerequisites, depth + 1);
+                let shown = self.commodity_ok(c) && micropayment_shown(name) && self.prereq_reachable_at(prerequisites, depth + 1);
                 let limit = self.script.upgrade_limits.get(&name.to_ascii_lowercase()).copied().unwrap_or(i64::MAX);
                 if !shown || max_upgrade.is_some_and(|m| m < l) || limit < l {
                     return false;
@@ -269,14 +285,14 @@ impl World {
                 .iter()
                 .filter(|c| matches!(&c.kind, CommodityKind::Invention { invention, .. } if invention.eq_ignore_ascii_case(inv)))
                 .take(4)
-                .all(|c| self.version_ok(c.version))
+                .all(|c| self.commodity_ok(c))
         })
     }
 
     pub(crate) fn seller_commodity(&self, seller: Id, t: CommodityType, f: impl Fn(&Commodity) -> bool) -> Option<&Commodity> {
         let s = self.ents.get(&seller)?;
         let shop = self.shops.by_entity(&s.def.name).filter(|sh| self.version_ok(sh.version))?;
-        shop.list(t).iter().find(|c| self.version_ok(c.version) && f(c))
+        shop.list(t).iter().find(|c| self.commodity_ok(c) && f(c))
     }
 
     /// 0x40afa0: a version of an expansion (1..=3) shows only in that

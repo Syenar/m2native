@@ -990,7 +990,11 @@ impl World {
         let hero_factors = m2_game::targets::data::load_hero_factors(&vfs).unwrap_or_default();
         let monster_factors = m2_game::targets::data::load_monster_factors(&vfs).unwrap_or_default();
         let globals = ProgramDb::load(&vfs).map_err(|e| anyhow::anyhow!("spawn programs: {e:?}"))?;
-        let shops = Shops::load(&vfs).unwrap_or_default();
+        let mut shops = Shops::load(&vfs).unwrap_or_default();
+        // The mission's own trading settings over shops.set (0x44c410).
+        for n in docs.iter().flat_map(|d| d.nodes()).filter(|n| n.name.eq_ignore_ascii_case("shops")) {
+            shops.apply_mission(n);
+        }
         let name_table = std::rc::Rc::new(names::NameTable::load(&vfs, &shops));
         let player = kingdoms.list.iter().position(|k| k.human);
         let script = m2_game::mission::MissionScript::parse(trigger_node.as_ref(), quest_node.as_ref()).map_err(|e| anyhow::anyhow!("mission script: {e}"))?;

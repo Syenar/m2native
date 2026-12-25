@@ -368,6 +368,39 @@ fn free_spot(w: &mut World, raw: &str, p: V2) -> Option<V2> {
 /// Buying a building at the castle: the button states follow the
 /// treasury, the price leaves it, the building stands at a tenth of its
 /// health under construction and the castle's peasants build it up.
+/// 12_tradepost's own trading settings over shops.set: its castle sells
+/// no mage guild (`is_enabled {value 0}`), does sell the tavern and the
+/// rogue guild (`{value}`), as the real castle's list held them [R, round
+/// G], and offers the trade post only once quest supportcaravan is won
+/// (`quest_helper`, 0x43d420); the warrior guild stops at level 2
+/// (`max_upgrade {value 2}`).
+#[test]
+fn install_12_tradepost_mission_shop() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/12_trade_posts", 0.0, 1).expect("12_trade_posts loads");
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).expect("castle");
+    w.kingdoms.list[k].add(Treasure::Money, 50000.0).unwrap();
+    assert_eq!(w.build_offer(castle, "guild_mage").offer, build::Offer::Hidden);
+    assert_eq!(w.build_offer(castle, "tavern").offer, build::Offer::Active);
+    assert_eq!(w.build_offer(castle, "guild_rogue").offer, build::Offer::Active);
+    let cpos = w.ents[&castle].pos;
+    let at = free_spot(&mut w, "market", cpos).expect("room for a market");
+    w.run_tick(&frame(1, &[Command::Build { seller: castle, raw: "market".into(), x: at.x, y: at.y, fx: 1.0, fy: 0.0 }]));
+    let m = w.owned(k, "market").next().expect("the market stands").id;
+    let e = w.ents.get_mut(&m).unwrap();
+    e.in_build = false;
+    e.site = None;
+    // The market (`market_1`) is there; the quest is not won.
+    assert_eq!(w.build_offer(castle, "tradepost").offer, build::Offer::Inactive);
+    let q = w.mission.script.quest("supportcaravan").expect("quest supportcaravan");
+    w.mission.quests[q].state = m2_game::mission::QuestState::Victory;
+    assert_eq!(w.build_offer(castle, "tradepost").offer, build::Offer::Active);
+    let CommodityKind::Building { max_upgrade, .. } = &w.shops.by_name("castle").unwrap().find(CommodityType::Buildings, "guild_warrior").unwrap().kind else { panic!() };
+    assert_eq!(*max_upgrade, Some(2));
+}
+
 #[test]
 fn install_buy_and_build_a_market() {
     let Some(mut w) = single_01(3) else { return };

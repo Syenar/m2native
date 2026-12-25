@@ -270,12 +270,10 @@ function special(cmd) {
   // 0x413300), which pays and raises level +0x208 when 0x53bc70 answers 0
   // (1: no slot left, 5 and others: a prerequisite), the descriptor
   // reference dropped and UserAction's dtor (import 0x87c8b4). The ctor
-  // must end in RET 4 (C2 04 00 at 0x635bc4, the last bytes of its range
-  // 0x635a70-0x635bc6); the command checks that first. Prints the Upgrades
+  // takes `this` in ECX and the building at [ESP+4], returns `this` and
+  // ends in RET 4 [O, REA read_function_instructions 0x635a70]. Prints the Upgrades
   // level (+0x208) before and after.
   if ((m = /^upgrade\s+(\S+)$/.exec(cmd))) {
-    const ep = ptr(0x635bc4);
-    if (ep.readU8() !== 0xc2 || ep.add(1).readU16() !== 4) return 'upgrade: 0x635bc4 is not RET 4, not calling';
     const ctor = new NativeFunction(ptr(0x635a70), 'pointer', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
     const apply = new NativeFunction(ptr(0x87c84c).readPointer(), 'void', ['pointer'], 'mscdecl', { exceptions: 'propagate' });
     const dtor = new NativeFunction(ptr(0x87c8b4).readPointer(), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' });
@@ -309,7 +307,9 @@ function special(cmd) {
   }
   // `spawnat RAW KINGDOM N X Y`: m2SpawnCrowd at a chosen point. The
   // console's SpawnCrowdUserAction ctor 0x560610 (thiscall: std::string*
-  // raw, std::string* kingdom name, count; RET 0xC at 0x5606be, checked)
+  // raw, std::string* kingdom name, count; both strings copied by the
+  // std::string copy ctor import 0x87c584; RET 0xC [O, REA
+  // read_function_instructions 0x560610])
   // puts the point under the cursor (ScreenToWorld) at +0x3c..+0x44; it is
   // overwritten before Game::ApplyUserAction, whose apply 0x5622c0 spawns
   // there (the ground height from LandAltitude; with N > 1 each one is
@@ -319,8 +319,6 @@ function special(cmd) {
   // puts a player unit in zone `nearport` (circle r 20), which wins quest
   // visitport and launches supportcaravan.
   if ((m = /^spawnat\s+(\S+)\s+(\S+)\s+(\d+)\s+(-?[\d.]+)\s+(-?[\d.]+)$/.exec(cmd))) {
-    const ep = ptr(0x5606be);
-    if (ep.readU8() !== 0xc2 || ep.add(1).readU16() !== 0xc) return 'spawnat: 0x5606be is not RET 0xC, not calling';
     let stage = 'ctor';
     try {
       const raw = Memory.alloc(0x1c), kn = Memory.alloc(0x1c);
