@@ -195,9 +195,11 @@ impl World {
     /// The prerequisite chain of 0x4ce5c0 the world can answer. A
     /// `buildings` entry `name_N` needs a finished `name` at level N (level
     /// 1 is the building as bought) [I: the helper is called through a
-    /// vtable, 0x43f030]; inventions are looked up in [`World::invented`]
-    /// (research, `world::magic`, fills it).
-    pub fn prerequisites_met(&self, k: usize, p: &Prerequisites) -> bool {
+    /// vtable, 0x43f030]; an invention (0x43e420 -> 0x644840) is asked of
+    /// the seller's own Laboratory ([`World::invented_at`]) [O]; without a
+    /// seller (the autoplay's planner) of the kingdom's record [I: the
+    /// game warns and refuses a NULL building for a non-global one].
+    pub fn prerequisites_met(&self, k: usize, at: Option<Id>, p: &Prerequisites) -> bool {
         if p.gold.is_some_and(|g| self.treasury(Some(k)) < g) {
             return false;
         }
@@ -208,7 +210,10 @@ impl World {
             let (name, level) = split_level(s);
             self.owned(k, name).any(|e| !e.in_build && level.is_none_or(|l| e.upgrade.unwrap_or(0) + 1 >= l))
         };
-        p.buildings.iter().all(built) && p.inventions.iter().all(|i| self.invented(k, i)) && self.quest_allows(p)
+        p.buildings.iter().all(built) && p.inventions.iter().all(|i| match at {
+                Some(b) => self.invented_at(b, i),
+                None => self.invented(k, i),
+            }) && self.quest_allows(p)
     }
 
     /// CommodityQuestHelper::IsAllowed (0x43d420): a mission's `quest_helper`
@@ -357,7 +362,7 @@ impl World {
         }
         let cost = self.building_price(k, c);
         let room = max_count.is_none_or(|m| (self.owned(k, raw).count() as i64) < m);
-        OfferState::of(self.treasury(Some(k)) >= cost && room && self.prerequisites_met(k, prerequisites), cost)
+        OfferState::of(self.treasury(Some(k)) >= cost && room && self.prerequisites_met(k, Some(seller), prerequisites), cost)
     }
 
     /// The building can stand at `pos`: dry walkable land clear of other
@@ -437,7 +442,7 @@ impl World {
             }
             _ => None,
         });
-        let ok = !e.in_build && self.treasury(Some(k)) >= cost && pre.is_none_or(|p| self.prerequisites_met(k, &p));
+        let ok = !e.in_build && self.treasury(Some(k)) >= cost && pre.is_none_or(|p| self.prerequisites_met(k, Some(e.id), &p));
         OfferState::of(ok, cost)
     }
 
@@ -497,7 +502,7 @@ impl World {
         let price = c.money();
         let have = self.ents.values().filter(|e| e.alive && e.home == Some(guild) && e.def.name.eq_ignore_ascii_case(raw)).count() + g.hire.iter().filter(|o| o.name.eq_ignore_ascii_case(raw)).count();
         let room = g.hire.len() < MAX_QUEUE && max_count.is_none_or(|m| (have as i64) < m);
-        let extra = buildings.as_ref().is_none_or(|b| self.prerequisites_met(k, &Prerequisites { buildings: vec![b.clone()], ..Default::default() }));
+        let extra = buildings.as_ref().is_none_or(|b| self.prerequisites_met(k, None, &Prerequisites { buildings: vec![b.clone()], ..Default::default() }));
         OfferState::of(!g.in_build && room && extra && self.treasury(Some(k)) >= price, price)
     }
 

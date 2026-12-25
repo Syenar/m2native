@@ -488,13 +488,15 @@ impl MissionWorld for Adapter<'_> {
             }
             // SC_InventionExist{Raw,Tag} (0x6f17e0 / 0x6f18c0, functor
             // 0x6f1bd0): some matching building of the kingdom has the
-            // invention [O]; the port keeps inventions per kingdom.
+            // invention in its own lab [O].
             "invention exist" => {
                 let Some(k) = p.str("kingdom").and_then(|k| self.kingdom(&k)) else { return Some(false) };
                 let inv = p.str("invention").unwrap_or_default();
                 let inv = inv.trim();
-                let has = w.invented(k, inv) || w.invented(k, &inv.replace(' ', "_"));
-                has && self.targets(p, _subject).iter().filter_map(|id| w.ents.get(id)).any(|e| e.alive && e.kind == Kind::Building && e.kingdom == Some(k))
+                self.targets(p, _subject)
+                    .iter()
+                    .filter_map(|id| w.ents.get(id))
+                    .any(|e| e.alive && e.kind == Kind::Building && e.kingdom == Some(k) && (w.invented_at(e.id, inv) || w.invented_at(e.id, &inv.replace(' ', "_"))))
             }
             // SC_PalyerSpellCasted (0x703f00..0x704180): the last spell cast
             // (event 0x6ddd29) is this one; never reset [O].

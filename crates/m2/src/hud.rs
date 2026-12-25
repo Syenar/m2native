@@ -1538,10 +1538,10 @@ pub fn control_state(w: &World, owner: Id, c: &ControlDef) -> OfferState {
 }
 
 /// A BuildSpellAction button still researching its spell: it has
-/// userdata and the owner's kingdom has not invented it.
+/// userdata and the owner building's lab has not invented it (0x644570).
 fn spell_research(w: &World, owner: Id, userdata: &str) -> bool {
     let u = userdata.trim();
-    !u.is_empty() && !w.ents.get(&owner).and_then(|e| e.kingdom).is_some_and(|k| w.invented(k, u))
+    !u.is_empty() && !w.invented_at(owner, u)
 }
 
 /// The flag type a `CreateFlagAction` button makes, by its name.
@@ -2002,7 +2002,7 @@ mod unit_upgrade_tests {
         hud.update(&w, Some(guild));
         let spell = |hud: &Hud| hud.menu.controls.iter().position(|c| c.action.as_deref() == Some("BuildSpellAction")).unwrap();
         assert_eq!(hud.menu.controls[spell(&hud)].userdata, "magic_call_to_arms");
-        w.inventions.entry(k).or_default().insert("magic_call_to_arms".into());
+        w.invent_at(guild, "magic_call_to_arms");
         hud.menu.owner = None;
         hud.update(&w, Some(guild));
         let i = spell(&hud);

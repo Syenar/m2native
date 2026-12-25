@@ -771,7 +771,9 @@ fn install_spells_load() {
 }
 
 /// Research at the warrior guild: the price is paid at once, the
-/// invention is done after its time and then counts for the kingdom.
+/// invention is done after its time and then counts for that guild's own
+/// lab (and the kingdom's record); a second warrior guild still offers it
+/// (IsInvented 0x644570 on the building's lab) [O].
 #[test]
 fn install_research_at_a_guild() {
     let Some(mut w) = single_01(3) else { return };
@@ -795,6 +797,12 @@ fn install_research_at_a_guild() {
     assert!((14_500..16_000).contains(&(w.now() - t0)), "{}", w.now() - t0);
     assert_eq!(w.invent_offer(guild, "magic_call_to_arms").offer, build::Offer::Hidden);
     assert!(w.magic.labs.is_empty());
+    assert!(w.invented_at(guild, "magic_call_to_arms"));
+    let c = w.ents[&guild].pos;
+    let other = w.spawn_building_at("guild_warrior", m2_sim::loco::V2::new(c.x + 25.0, c.y), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+    assert!(!w.invented_at(other, "magic_call_to_arms"));
+    assert_eq!(w.invent_offer(other, "magic_call_to_arms").offer, build::Offer::Active);
+    assert!(w.invent_available(other, "magic_call_to_arms") && !w.invent_available(guild, "magic_call_to_arms"));
 }
 
 /// Research against a real-game recording (`tools/oracle/record_research.js`):
@@ -1038,7 +1046,11 @@ fn install_hero_buys_a_better_sword() {
     let hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).expect("a warrior");
     w.ents.get_mut(&hero).unwrap().gold = 1000.0;
     assert_eq!(w.purchase_offer(hero, s), None, "nothing researched yet");
+    // The kingdom's record alone does not stock the smithy: its own lab
+    // must have it (0x43e420 -> 0x644840 on the seller) [O].
     w.invent(k, "swords_1");
+    assert_eq!(w.purchase_offer(hero, s), None, "another lab's research");
+    w.invent_at(s, "swords_1");
     let (item, price) = w.purchase_offer(hero, s).expect("a sword to buy");
     assert_eq!(item, super::items::Purchase::Item(Item::Weapon("hero_warrior_sword_02".into())));
     let sword = w.defs.decour.weapon("hero_warrior_sword_02").unwrap().clone();
@@ -1059,7 +1071,7 @@ fn install_hero_buys_a_better_sword() {
     let saved = w.state().expect("save");
     let b = World::restore(w.vfs.clone(), 0.0, &saved).expect("load");
     assert_eq!(b.ents[&hero].fighter.items, w.ents[&hero].fighter.items);
-    assert!(b.invented(k, "swords_1"));
+    assert!(b.invented(k, "swords_1") && b.invented_at(s, "swords_1"));
     assert_eq!(b.state().unwrap(), saved);
 }
 

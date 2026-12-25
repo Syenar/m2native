@@ -36,7 +36,7 @@ use super::defs::{DefData, Defs};
 use super::{fight, fog, Ent, Id, World};
 
 /// Version of the state layout; a save of another version is refused.
-pub const STATE_VERSION: u32 = 30;
+pub const STATE_VERSION: u32 = 31;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -87,6 +87,7 @@ struct StateOut<'a> {
     fog: &'a Option<fog::WorldFog>,
     flags: &'a Vec<super::build::Flag>,
     inventions: &'a BTreeMap<usize, std::collections::BTreeSet<String>>,
+    lab_inventions: &'a BTreeMap<Id, Vec<String>>,
     /// The path network once buildings were raised or destroyed in play
     /// (None: as the map load builds it).
     nav: Option<&'a m2_sim::pnet::Network>,
@@ -135,6 +136,7 @@ struct StateIn {
     fog: Option<fog::WorldFog>,
     flags: Vec<super::build::Flag>,
     inventions: BTreeMap<usize, std::collections::BTreeSet<String>>,
+    lab_inventions: BTreeMap<Id, Vec<String>>,
     nav: Option<m2_sim::pnet::Network>,
     nav_shadow: Vec<super::nav::Shadow>,
     nav_areas: Option<BTreeMap<u32, Vec<m2_sim::loco::V2>>>,
@@ -193,6 +195,7 @@ impl World {
             fog: &self.fog,
             flags: &self.flags,
             inventions: &self.inventions,
+            lab_inventions: &self.lab_inventions,
             nav: if self.nav.edited { self.nav.net.as_ref() } else { None },
             nav_shadow: if self.nav.edited { &self.nav.shadow } else { &[] },
             nav_areas: if self.nav.edited { Some(&self.nav.areas) } else { None },
@@ -262,6 +265,7 @@ impl World {
         self.fog = s.fog;
         self.flags = s.flags;
         self.inventions = s.inventions;
+        self.lab_inventions = s.lab_inventions;
         if let Some(net) = s.nav {
             self.nav.obstacles = net.obstacles.iter().filter(|o| !o.verts.is_empty()).count();
             self.nav.net = Some(net);

@@ -456,8 +456,8 @@ fn read_items(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) {
     }
 }
 
-/// Research done: each building's `laboratory {inventedinvention N}` counts
-/// for its kingdom.
+/// Research done: each building's `laboratory {inventedinvention N}` is
+/// that building's lab list (and its kingdom's record).
 /// `spawner_extender {spawn_progs} {global_spawn_progs} {sp_executor NAME
 /// CLASS ...} {sp_global_executor NAME CLASS ...}` (Store 0x688d40): per
 /// executor `spawned_entities {smart_cont {entity_id X}...}` and, for
@@ -692,10 +692,12 @@ fn read_music(w: &mut World, save: &OrigSave) {
 fn read_research(w: &mut World, save: &OrigSave) {
     for x in save.mission.nodes().filter(|n| n.name == "extenders") {
         let (Some(id), Some(lab)) = (x.value(0).and_then(Value::as_i64), quoted(x, "laboratory")) else { continue };
-        let Some(k) = w.ents.get(&(id as Id)).and_then(|e| e.kingdom) else { continue };
+        if !w.ents.contains_key(&(id as Id)) {
+            continue;
+        }
         for i in lab.children().filter(|c| c.name.eq_ignore_ascii_case("inventedinvention")) {
             if let Some(name) = i.value(0).and_then(Value::as_str) {
-                w.invent(k, name);
+                w.invent_at(id as Id, name);
             }
         }
     }

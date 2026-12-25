@@ -171,6 +171,16 @@ fn item_text(owner: Id, it: &Item) -> String {
     }
 }
 
+/// A building's `"laboratory"` block (Laboratory store: one
+/// `{inventedinvention "X"}` per invented entry, in order) [O, save1].
+fn laboratory_text(list: &[String]) -> String {
+    let mut s = "{\"laboratory\"".to_string();
+    for i in list {
+        s += &format!("\r\n\t\t{{inventedinvention {}}}", q(i));
+    }
+    s + "\r\n\t}"
+}
+
 fn allitems_text(owner: Id, items: &[Item]) -> String {
     let mut s = String::from("{allitems");
     for it in items {
@@ -556,6 +566,21 @@ impl World {
                 None => ed.append_child(x, format!("\t{{\"m2inventory\"\r\n\t\t{}\r\n\t}}\r\n", allitems_text(e.id, &e.fighter.items))),
             }
         }
+        // The building's own Laboratory list (`laboratory {inventedinvention
+        // X}`, the lab's +0x24 vector in research order) [O, save1].
+        if e.kind == Kind::Building {
+            let mine = self.lab_inventions.get(&e.id).map(Vec::as_slice).unwrap_or(&[]);
+            match x.child("laboratory") {
+                Some(l) => {
+                    let old: Vec<&str> = l.children.iter().filter(|c| c.head.eq_ignore_ascii_case("inventedinvention")).filter_map(|c| c.values.first().map(|v| v.trim_matches('"'))).collect();
+                    if old.len() != mine.len() || old.iter().zip(mine).any(|(a, b)| !a.eq_ignore_ascii_case(b)) {
+                        ed.replace(l, laboratory_text(mine));
+                    }
+                }
+                None if !mine.is_empty() => ed.append_child(x, format!("\t{}\r\n", laboratory_text(mine))),
+                None => {}
+            }
+        }
         if let Some(d) = x.child("ideath") {
             if let Some(a) = d.child("is_alive") {
                 ed.replace(a, format!("{{is_alive {}}}", e.alive as u8));
@@ -639,6 +664,9 @@ impl World {
             }
         } else {
             s += &format!("\t{{\"building\"\r\n\t\t{{in_build {}}}\r\n\t}}\r\n", e.in_build as u8);
+            if let Some(l) = self.lab_inventions.get(&e.id).filter(|l| !l.is_empty()) {
+                s += &format!("\t{}\r\n", laboratory_text(l));
+            }
         }
         s += "}";
         s
@@ -1296,6 +1324,11 @@ mod tests {
             for _ in 0..100 {
                 w.quant(super::super::TICK_MS);
             }
+            // A research done in m2: a lab list that grew, and one new.
+            let own: Vec<Id> = w.ents.values().filter(|e| e.alive && e.kind == Kind::Building && e.kingdom == w.player).map(|e| e.id).collect();
+            for b in own.iter().take(2) {
+                w.invent_at(*b, "health potion");
+            }
             let stats = w.stats.kingdoms.clone();
             let x = Extra { name: "t".into(), method: 2, systime: [2026, 1, 1, 0, 0, 0], camera: Some([1.0, 2.0, 40.0, 0.5]), stats: &stats, sshot: m2_origsave::sshot::write(&vec![0; 256 * 256 * 4]) };
             let wr = w.to_original(&l.template, &x);
@@ -1303,6 +1336,8 @@ mod tests {
             m2_origsave::write_save(&out, &key, &wr.files).unwrap();
             let back = OrigSave::open(&out, &key).unwrap();
             let l2 = World::from_original(vfs.clone(), &back, 0.0, 7).unwrap();
+            assert_eq!(l2.world.lab_inventions, w.lab_inventions, "{dir}: laboratory lists");
+            assert!(!w.lab_inventions.is_empty());
             let (a, b) = (summary(&w), summary(&l2.world));
             let diff: Vec<_> = a.iter().filter(|x| !b.contains(x)).chain(b.iter().filter(|x| !a.contains(x))).collect();
             assert!(diff.is_empty(), "{dir}: differs: {diff:#?}");

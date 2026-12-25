@@ -433,7 +433,7 @@ fn prerequisite_goals(w: &World, k: usize, goals: &mut Vec<Goal>) {
         let Goal::Build { raw, .. } = g else { continue };
         for c in shop.list(CommodityType::Buildings) {
             let CommodityKind::Building { entity, prerequisites, .. } = &c.kind else { continue };
-            if !entity.eq_ignore_ascii_case(raw) || w.prerequisites_met(k, prerequisites) {
+            if !entity.eq_ignore_ascii_case(raw) || w.prerequisites_met(k, Some(castle.id), prerequisites) {
                 continue;
             }
             for b in &prerequisites.buildings {
@@ -995,6 +995,12 @@ fn assist(w: &mut World, log: &mut Vec<String>) {
                 if !w.invented(k, &i) {
                     w.invent(k, &i.replace(' ', "_"));
                     w.invent(k, &i);
+                    // Every own building's lab, as the shops ask theirs.
+                    let own: Vec<Id> = w.ents.values().filter(|e| e.alive && e.kind == Kind::Building && e.kingdom == Some(k)).map(|e| e.id).collect();
+                    for b in own {
+                        w.invent_at(b, &i.replace(' ', "_"));
+                        w.invent_at(b, &i);
+                    }
                 }
             }
             _ => {}

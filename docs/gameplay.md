@@ -3253,11 +3253,30 @@ REA evidence (Majesty2.exe, sha256 7665583…fb757):
   the treasury, parents invented, `Building Level <= upgrade + 1`). The
   price (`Cost money`) is paid at the order [I]; the front of the
   building's queue steps by Inventor 0x478300 [O E7] each quant and, at 1,
-  the invention counts for the kingdom (Laboratory quant 0x642b50 [O E7],
-  event 0x6ad168): it goes into `World::inventions` through
-  `World::invent`, the one set that unlocks spells, shop items (§7.5) and
-  `{invention}` prerequisites. [I] Inventions are per kingdom, not per
-  laboratory; a destroyed building's queue is dropped.
+  the invention is done (Laboratory quant 0x642b50 [O E7], event
+  0x6ad168). Inventions are **per laboratory** [O, REA instructions
+  ev_e3ede3cbe7d923a792aac8d2fad57eaf3aca6223ca1cbe17d5b836c0333e87ef]:
+  IsInvented 0x644570 reads the invention's global byte (+0x44, 0x644140)
+  and, for a non-global one, asks the building's own Laboratory (building
+  +0xa0 extender at index 0x54bae0) through 0x641f70 (its +0x24..+0x28
+  list); only a global one is the kingdom's (0x477f90). In-research
+  0x644200 is per lab the same way (0x641e20 on lab +0x34). The shipped
+  graphml has no global inventions, so every warrior guild researches its
+  own warrior_imp_attack and every smithy its own Swords_1; a shop item's
+  `{invention}` prerequisite is asked of the seller's lab (0x43e420 ->
+  0x644840), CanInvent 0x642170 and the bot's list filter 0x644990 check
+  the parents in the same lab, and SC_InventionExist (0x6f1bd0) asks each
+  matching building. Port: `World::lab_inventions` (building -> list in
+  research order, saved, STATE_VERSION 31, hashed; a save's `laboratory
+  {inventedinvention X}` maps to it both ways), `invented_at` / `invent_at`;
+  `World::inventions` stays the kingdom's record (every invention any of
+  its labs finished: the SpellBook's gain on 0x6ad168, the planner) [I: a
+  spell stays known after its building falls]. A destroyed building's
+  queue and lab list are dropped [I]. 0x644990 also differs from
+  CanInvent at the building's own level: `level == upgrade + 1` passes
+  only while the building is not upgrading (0x544400 at 0x644a8e) [O, REA
+  instructions ev_53590bfd486fe93e0f5329e308f9625a0f3c532bb234814857ffd70087cda1f7]
+  (`World::invent_available`).
 * Recorded (`tools/oracle/record_research.js`, pid 47992, single_01, orders
   built with the InventUserAction ctor 0x634d20(entity id, invention, kd
   id) and applied through Game::ApplyUserAction; the UI path 0x5aeea0 and
@@ -4065,9 +4084,10 @@ call on Majesty2.exe (sha256 76655838…).
   the worn Armour, add the new one, notify 0x58 and 0x59. (`items::equip`; the world has no
   enchants.)
 - **Research gate**: every shipped weapon, armour and potion offer needs an invention
-  (`{invention swords_1}`...). `World::inventions` (per kingdom, saved) answers
-  `prerequisites_met`; research itself belongs to the research module and fills it through
-  `World::invent`. [I: the integration point]
+  (`{invention swords_1}`...), asked of the selling building's own lab (0x43e420 ->
+  0x644840 -> IsInvented 0x644570) [O]: `prerequisites_met(k, Some(shop), ..)` reads
+  `World::lab_inventions` (§6.19); a smithy that has not researched Swords_1 itself sells no
+  sword even when another smithy of the kingdom has.
 
 #### 7.5.4 Potions
 - HealthPotion use 0x6506e0 [O ev_efbf4435f155e02c561268277c7f551afe1821fae31e6700920e213dd457c01a]:

@@ -661,9 +661,17 @@ pub struct World {
     pub fog: Option<fog::WorldFog>,
     /// Bounty flags.
     pub flags: Vec<build::Flag>,
-    /// Researched inventions per kingdom (shop prerequisites
-    /// `{invention X}`); research fills it.
+    /// Every invention a kingdom has researched in any of its labs, and
+    /// the global ones (none shipped): what the kingdom's SpellBook gains
+    /// on the research event (0x6ad168 -> 0x4dd4a0) and what the planner
+    /// asks [I]. Shop and research checks use [`World::lab_inventions`].
     pub inventions: BTreeMap<usize, BTreeSet<String>>,
+    /// Each building's Laboratory (building +0xa0 extender, index
+    /// 0x54bae0): its invented list (+0x24..+0x28, `laboratory
+    /// {inventedinvention X}` in a save) in research order. A non-global
+    /// invention counts only for the building that researched it
+    /// (IsInvented 0x644570 -> 0x641f70 on that lab) [O].
+    pub lab_inventions: BTreeMap<Id, Vec<String>>,
     /// Global hero allure factors (`/set/ai_hero_allure_factors.set`).
     pub hero_factors: m2_game::targets::allure::HeroAllureFactors,
     /// Global monster allure factors (`/set/ai_hero_monster_allure_factors.set`).
@@ -1146,6 +1154,7 @@ impl World {
             fog,
             flags: Vec::new(),
             inventions: BTreeMap::new(),
+            lab_inventions: BTreeMap::new(),
             hero_factors,
             monster_factors,
             target_set,
@@ -1909,6 +1918,10 @@ impl World {
         }
         for (k, l) in &self.inventions {
             h.u32(*k as u32);
+            h.u32(l.len() as u32);
+        }
+        for (b, l) in &self.lab_inventions {
+            h.u32(*b);
             h.u32(l.len() as u32);
         }
         for (b, q) in &self.magic.labs {

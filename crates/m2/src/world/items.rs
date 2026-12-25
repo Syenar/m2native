@@ -30,15 +30,47 @@ pub(super) const T_POTION_MANA: usize = 9;
 pub(super) const T_POTION_HEALTH: usize = 10;
 
 impl World {
-    /// Has kingdom `k` researched `name`?
+    /// Has kingdom `k` researched `name` in any lab (or as a global
+    /// invention)? The SpellBook's view; shop and research checks ask
+    /// [`World::invented_at`].
     pub fn invented(&self, k: usize, name: &str) -> bool {
         self.inventions.get(&k).is_some_and(|s| s.iter().any(|i| i.eq_ignore_ascii_case(name)))
     }
 
-    /// Mark `name` researched for kingdom `k` (finished research,
-    /// `world::magic`, calls it).
+    /// Mark `name` researched for kingdom `k` only (its record, not a lab).
     pub fn invent(&mut self, k: usize, name: &str) {
         self.inventions.entry(k).or_default().insert(name.to_ascii_lowercase());
+    }
+
+    /// Is `name` a global invention (+0x44, 0x644140)? None are shipped.
+    pub fn invention_global(&self, name: &str) -> bool {
+        self.invention_db.find(name).is_some_and(|i| self.invention_db.items[i].global)
+    }
+
+    /// IsInvented 0x644570 for `name` at `building` [O]: a global invention
+    /// in the building's kingdom (0x477f90), any other in the building's
+    /// own Laboratory (0x641f70).
+    pub fn invented_at(&self, building: Id, name: &str) -> bool {
+        if self.invention_global(name) {
+            return self.ents.get(&building).and_then(|e| e.kingdom).is_some_and(|k| self.invented(k, name));
+        }
+        self.lab_inventions.get(&building).is_some_and(|l| l.iter().any(|i| i.eq_ignore_ascii_case(name)))
+    }
+
+    /// A research of `name` finished at `building` (Invent 0x644ec0): the
+    /// lab's list (a global invention the kingdom's) and the kingdom's
+    /// record.
+    pub fn invent_at(&mut self, building: Id, name: &str) {
+        let k = self.ents.get(&building).and_then(|e| e.kingdom);
+        if !self.invention_global(name) {
+            let l = self.lab_inventions.entry(building).or_default();
+            if !l.iter().any(|i| i.eq_ignore_ascii_case(name)) {
+                l.push(name.to_owned());
+            }
+        }
+        if let Some(k) = k {
+            self.invent(k, name);
+        }
     }
 
     /// Recompute an entity's item cache block after its items changed and
@@ -173,7 +205,7 @@ impl World {
                         .list(CommodityType::Armour)
                         .iter()
                         .filter_map(|c| match &c.kind {
-                            CommodityKind::Armour { armour, prerequisites } if self.prerequisites_met(k, prerequisites) => {
+                            CommodityKind::Armour { armour, prerequisites } if self.prerequisites_met(k, Some(shop), prerequisites) => {
                                 let (class, grade) = armour.rsplit_once('/')?;
                                 let grade: i32 = grade.trim().parse().ok()?;
                                 if !class.eq_ignore_ascii_case(&e.def.name) {
@@ -195,7 +227,7 @@ impl World {
                         .list(CommodityType::Weapon)
                         .iter()
                         .filter_map(|c| match &c.kind {
-                            CommodityKind::Weapon { weapon, prerequisites } if self.prerequisites_met(k, prerequisites) => {
+                            CommodityKind::Weapon { weapon, prerequisites } if self.prerequisites_met(k, Some(shop), prerequisites) => {
                                 let name = weapon.rsplit('/').next()?;
                                 if !d.can_use(&e.def.name, name) {
                                     return None;
@@ -216,7 +248,7 @@ impl World {
                 // the action's `Units` name the hero).
                 T_ACTION => {
                     let hit = list.list(CommodityType::Actions).iter().find_map(|c| match &c.kind {
-                        CommodityKind::Action { action, prerequisites } if self.prerequisites_met(k, prerequisites) && c.money() <= gold => {
+                        CommodityKind::Action { action, prerequisites } if self.prerequisites_met(k, Some(shop), prerequisites) && c.money() <= gold => {
                             let i = e.def.actions.iter().position(|a| a.name.eq_ignore_ascii_case(action))?;
                             (!e.fighter.active.get(i).copied().unwrap_or(true)).then(|| (Purchase::Action(action.clone()), c.money()))
                         }
@@ -230,7 +262,7 @@ impl World {
                 // carry yet (Artefact +0x114 against the offer's name).
                 T_ARTEFACT => {
                     let hit = list.list(CommodityType::Artefact).iter().find_map(|c| match &c.kind {
-                        CommodityKind::Artefact { artefact, prerequisites } if self.prerequisites_met(k, prerequisites) && c.money() <= gold => {
+                        CommodityKind::Artefact { artefact, prerequisites } if self.prerequisites_met(k, Some(shop), prerequisites) && c.money() <= gold => {
                             let carried = e.fighter.items.iter().any(|i| matches!(i, Item::Artefact { name, .. } if name.eq_ignore_ascii_case(artefact)));
                             let it = self.defs.perk_items.item(artefact).filter(|i| matches!(i, Item::Artefact { .. }))?;
                             (!carried).then(|| (Purchase::Item(it), c.money()))
@@ -245,7 +277,7 @@ impl World {
                 // gate 0x431990), the first affordable one not carried.
                 T_ENCHANT_HELP..=T_ENCHANT_STATIC => {
                     let hit = list.list(CommodityType::Enchant).iter().find_map(|c| match &c.kind {
-                        CommodityKind::Enchant { enchant, prerequisites } if self.prerequisites_met(k, prerequisites) && c.money() <= gold => {
+                        CommodityKind::Enchant { enchant, prerequisites } if self.prerequisites_met(k, Some(shop), prerequisites) && c.money() <= gold => {
                             let carried = e.fighter.items.iter().any(|i| matches!(i, Item::Enchant { name, .. } if name.eq_ignore_ascii_case(enchant)));
                             let it = self.defs.perk_items.item(enchant).filter(|i| matches!(i, Item::Enchant { .. }))?;
                             (!carried).then(|| (Purchase::Item(it), c.money()))
@@ -261,7 +293,7 @@ impl World {
                 T_ELIXIR_FIRST..=T_ELIXIR_LAST => {
                     let want = (t - T_ELIXIR_FIRST) as u8;
                     let hit = list.list(CommodityType::Elixir).iter().find_map(|c| match &c.kind {
-                        CommodityKind::Elixir { elixir, prerequisites } if self.prerequisites_met(k, prerequisites) && c.money() <= gold => {
+                        CommodityKind::Elixir { elixir, prerequisites } if self.prerequisites_met(k, Some(shop), prerequisites) && c.money() <= gold => {
                             let it = self.defs.perk_items.item(elixir)?;
                             matches!(it, Item::Elixir { kind, .. } if kind == want).then(|| (Purchase::Item(it), c.money()))
                         }
@@ -274,7 +306,7 @@ impl World {
                 T_POTION_MANA | T_POTION_HEALTH => {
                     let want = if t == T_POTION_HEALTH { BottleKind::HealthPotion } else { BottleKind::ManaPotion };
                     let hit = list.list(CommodityType::Potions).iter().find_map(|c| match &c.kind {
-                        CommodityKind::Potion { bottle, prerequisites } if self.prerequisites_met(k, prerequisites) && c.money() <= gold => {
+                        CommodityKind::Potion { bottle, prerequisites } if self.prerequisites_met(k, Some(shop), prerequisites) && c.money() <= gold => {
                             let b = self.defs.bottles.get(bottle).filter(|b| b.kind == want)?;
                             Some((Purchase::Item(Item::Bottle { kind: b.kind, name: b.name.clone(), effect: b.effect, cost: b.cost }), c.money()))
                         }

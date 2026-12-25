@@ -71,8 +71,16 @@ fn d2(a: V2, b: V2) -> f32 {
 impl World {
     // ------------------------------------------------------------ research
 
-    fn in_research(&self, k: usize, name: &str) -> bool {
-        self.magic.labs.iter().any(|(b, q)| self.ents.get(b).is_some_and(|e| e.kingdom == Some(k)) && q.iter().any(|r| r.invention.eq_ignore_ascii_case(name)))
+    /// In research (0x644200) [O]: a global invention in any lab of the
+    /// kingdom's (the Inventions SE queue), any other in `building`'s own
+    /// queue (0x641e20 on its lab).
+    fn in_research_at(&self, building: Id, name: &str) -> bool {
+        let queued = |b: &Id| self.magic.labs.get(b).is_some_and(|q| q.iter().any(|r| r.invention.eq_ignore_ascii_case(name)));
+        if self.invention_global(name) {
+            let k = self.ents.get(&building).and_then(|e| e.kingdom);
+            return self.magic.labs.keys().any(|b| self.ents.get(b).is_some_and(|e| e.kingdom == k) && queued(b));
+        }
+        queued(&building)
     }
 
     /// CheckInventionAction for `name` at `building`: hidden unless the
@@ -85,13 +93,13 @@ impl World {
         let Some(k) = b.kingdom else { return OfferState::HIDDEN };
         let sold = self.seller_commodity(building, CommodityType::Inventions, |c| matches!(&c.kind, CommodityKind::Invention { invention, .. } if invention.eq_ignore_ascii_case(name)));
         let Some(i) = self.invention_db.find(name) else { return OfferState::HIDDEN };
-        if sold.is_none() || self.invented(k, name) {
+        if sold.is_none() || self.invented_at(building, name) {
             return OfferState::HIDDEN;
         }
         let info = &self.invention_db.items[i];
-        let parents = self.invention_db.parents[i].iter().all(|&p| self.invented(k, &self.invention_db.items[p].name));
+        let parents = self.invention_db.parents[i].iter().all(|&p| self.invented_at(building, &self.invention_db.items[p].name));
         let level = info.building_level as i64 <= b.upgrade.unwrap_or(0) + 1;
-        let ok = !b.in_build && !self.in_research(k, name) && self.treasury(Some(k)) >= info.price && parents && level;
+        let ok = !b.in_build && !self.in_research_at(building, name) && self.treasury(Some(k)) >= info.price && parents && level;
         OfferState { offer: if ok { Offer::Active } else { Offer::Inactive }, cost: Some(info.price) }
     }
 
@@ -101,15 +109,26 @@ impl World {
     /// invention list (0x58bfe0(3, 1) -> 0x58a000) keeps only the
     /// commodities whose CommodityInvention vt+0x30 (0x444ef0) passes this,
     /// and the Kingdom Bot's research step draws from that list [O].
+    /// Unlike CanInvent, an invention of the building's current level
+    /// (`level == upgrade + 1`) waits while the building is upgrading
+    /// (0x544400: in_build with an upgrade index above 0; 0x644a8e) [O,
+    /// REA instructions ev_53590bfd…].
     pub fn invent_available(&self, building: Id, name: &str) -> bool {
         let Some(b) = self.ents.get(&building).filter(|b| b.alive) else { return false };
-        let Some(k) = b.kingdom else { return false };
+        if b.kingdom.is_none() {
+            return false;
+        }
         let Some(i) = self.invention_db.find(name) else { return false };
-        if self.invented(k, name) || self.in_research(k, name) {
+        if self.invented_at(building, name) || self.in_research_at(building, name) {
             return false;
         }
         let info = &self.invention_db.items[i];
-        self.invention_db.parents[i].iter().all(|&p| self.invented(k, &self.invention_db.items[p].name)) && info.building_level as i64 <= b.upgrade.unwrap_or(0) + 1
+        if !self.invention_db.parents[i].iter().all(|&p| self.invented_at(building, &self.invention_db.items[p].name)) {
+            return false;
+        }
+        let (level, next) = (info.building_level as i64, b.upgrade.unwrap_or(0) + 1);
+        let upgrading = b.in_build && b.upgrade.unwrap_or(0) > 0;
+        level < next || level == next && !upgrading
     }
 
     /// InventAction: pay the price and queue the research at the building.
@@ -129,9 +148,14 @@ impl World {
     }
 
     /// The research quant (Laboratory 0x642b50): the front of every queue
-    /// steps; done inventions count for the building's kingdom. A queue of
-    /// a destroyed building is dropped [I].
+    /// steps; a done invention goes to the building's own lab list and the
+    /// kingdom's record. A queue or lab list of a destroyed building is
+    /// dropped [I].
     pub(super) fn research(&mut self, delta: f32) {
+        if !self.lab_inventions.is_empty() {
+            let ents = &self.ents;
+            self.lab_inventions.retain(|b, _| ents.get(b).is_some_and(|e| e.alive));
+        }
         let ids: Vec<Id> = self.magic.labs.keys().copied().collect();
         for b in ids {
             let k = match self.ents.get(&b) {
@@ -155,10 +179,8 @@ impl World {
             if q.is_empty() {
                 self.magic.labs.remove(&b);
             }
-            // One set of inventions drives spells, shop items and
-            // prerequisites (`World::invent`, `world::items`).
-            if let Some(k) = k {
-                self.invent(k, &done.invention);
+            if k.is_some() {
+                self.invent_at(b, &done.invention);
             }
             self.events.push(Event::Invented { name: done.invention, building: b });
         }
