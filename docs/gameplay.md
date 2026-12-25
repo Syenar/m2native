@@ -4044,6 +4044,12 @@ call on Majesty2.exe (sha256 76655838…).
 - **Payment**: the hero's purse pays, the seller building's cash machine account 0 (the
   world's building `gold`) receives the same price (§7.2.3). [O §7.2.3] The production time
   of the order ("Production time") is not modelled: the item arrives when the visit ends [I].
+  A visit buys again after each delivery: every order callback (0x580e30, 0x581130,
+  0x5824a0, 0x583250, 0x583ad0, 0x5842d0, 0x5848f0, 0x585290, 0x585ac0) sends the hero
+  notify 0x59, PurchaseTask's OnNotify 0x518fe0 answers it with 0x4c5230 (choose 0x4fbf00
+  and order 0x4fb9a0 again), and IsDone 0x4c5050 waits for the 7 s deadline and a choice
+  that found nothing [O]; the port buys until the choice finds nothing (it bought one item
+  per visit).
 - **Delivery** BuyWeaponOrderCallback complete 0x580e30
   [O ev_970f7f4ff092b6195139e63478f187e03b2f6235dc211e7495e9fd0b29b1dfde; ctor 0x580bf0
   ev_f2aabc489126ec9b72f5fc1e3758c1bde1e3bfa359aad7897e0f35c792e4277a]: remove the worn

@@ -22,6 +22,12 @@
 //       afterwards: the keeper calls are mostly virtual, vt+0x10); ctx = the
 //       context hooks below active on this thread, innermost last
 //   {ev:"treasury", t, k, m}    every kingdom seen by Add/Set, every 5 s
+//   {ev:"pay", t, p0, p1, c, r0, r1, ok, ret, ctx}
+//       Keeper Pay 0x4b1280 (thiscall on the payer keeper; [esp+4] cost
+//       keeper, [esp+8] receiver keeper or null): money +4 of the payer
+//       before / after (p0, p1), of the cost (c) and of the receiver
+//       before / after (r0, r1, null without one); hero purchases, rests
+//       and building payments pass here (who pays a shop how much)
 // Context hooks (source of a treasury change, by the function on the
 // stack): bot steps build 0x673e00, research 0x673120, resurrect 0x672de0,
 // hire 0x673c10, upgrade 0x6732f0, flag 0x674970, spell 0x6745c0, party
@@ -103,6 +109,18 @@ function goldHook(a, op) {
     onLeave() { try { this.rec.m1 = this.k.add(4).readFloat(); } catch (x) { /* skip */ } log(this.rec); },
   });
 }
+Interceptor.attach(at(0x4b1280), {
+  onEnter() {
+    const sp = this.context.esp;
+    this.p = this.context.ecx;
+    this.r = sp.add(8).readPointer();
+    const m = (q) => { try { return q.isNull() ? null : q.add(4).readFloat(); } catch (x) { return null; } };
+    this.m = m;
+    this.rec = { ev: 'pay', t: now(), p0: m(this.p), c: m(sp.add(4).readPointer()), r0: m(this.r),
+      ret: '0x' + this.returnAddress.toString(16), ctx: (ctxStack[Process.getCurrentThreadId()] || []).slice() };
+  },
+  onLeave(ret) { const r = this.rec; r.ok = ret.toInt32() & 0xff; r.p1 = this.m(this.p); r.r1 = this.m(this.r); log(r); },
+});
 goldHook(0x6563a0, 'add');
 goldHook(0x656320, 'set');
 let lastSample = -1;

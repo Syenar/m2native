@@ -34,6 +34,11 @@ other windows.
      entity moves 0x41b1c0, the place picks 0x411cc0, the zone pass's castle
      0x63ea50, no-build tests 0x41d170 and zone moves 0x41b6d0 (centre
      before and after, trees deleted) in `m2oracle-<pid>-randomizer.jsonl`.
+   * `record_spellbook.js` (before `startmission.js`): every kingdom
+     SpellBook read (0x4dd6c0), add (0x4dd3d0, with the spell-table lookup
+     0x4ddda0 result and the caller), research add (0x4dd4a0), removal
+     (0x4dd5f0) and default ctor (0x4dd2b0) in
+     `m2oracle-<pid>-spellbook.jsonl`.
    * `record_copyspawn.js` (with `record_randomizer.js`, before
      `startmission.js`): inside the copies pass 0x41b3f0 only, logs in order
      the place picks, the eSpawn of each copy, its grass clearing 0x545980,

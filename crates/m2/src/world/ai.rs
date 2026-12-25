@@ -819,7 +819,22 @@ fn settle(w: &mut World, id: Id, purpose: Purpose, b: Id) {
             }
         }
         Purpose::Purchase => {
-            w.buy(id, b);
+            // PurchaseMovement OnEnter 0x4c52f0 buys once (0x4fbf00 choice,
+            // 0x4fb9a0 order); every order callback (0x580e30, 0x581130,
+            // 0x5824a0, 0x583250, 0x583ad0, 0x5842d0, 0x5848f0, 0x585290,
+            // 0x585ac0) sends the hero notify 0x59 on delivery, and
+            // PurchaseTask's OnNotify 0x518fe0 answers 0x59 with 0x4c5230:
+            // choose and order again, marking the visit complete only when
+            // nothing more is bought (IsDone 0x4c5050) [O]. So a visit buys
+            // until the needs or the purse run out; the port bought one item
+            // per visit (12_trade_posts bot run: 73 buys, ~3,800 gold, its
+            // heroes holding ~23,000). Orders arrive at once here (no
+            // production time [I]). The bound is the port's guard.
+            for _ in 0..64 {
+                if w.buy(id, b).is_none() {
+                    break;
+                }
+            }
         }
         Purpose::Treatment => {
             if let Some(e) = w.ents.get_mut(&id) {
