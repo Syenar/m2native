@@ -1769,6 +1769,43 @@ impl World {
         (now - phase).div_euclid(period) != (prev - phase).div_euclid(period)
     }
 
+    /// The death prize 0x43a220 [O, gameplay.md 7.4.5]: nothing for a
+    /// guard tower or without a recipient (0x5975e0: living heroes at war
+    /// with the dead, outside buildings, within `m2Radius_PresentPrize`);
+    /// else the dead loses `(100 - pct)%` of its gold (pct 20 for a unit
+    /// with a `grave_name`, else 0; 0x4e30b0, 0x597000 / 0x5970f0) and
+    /// each recipient gets `f32(total / n)` (0x597280). The rest stays on
+    /// the corpse, where a rogue's Theft finds it. [R quest-tp-27504: 54
+    /// game Theft picks, all on corpses; the port had given the killer the
+    /// whole purse and offered none.]
+    pub(crate) fn death_prize(&mut self, id: Id) {
+        use m2_game::economy::rewards as rw;
+        let Some(e) = self.ents.get(&id) else { return };
+        let building = e.kind == Kind::Building;
+        if building && e.has_class("tower_guard") {
+            return;
+        }
+        let recipients = quest::present_heroes(self, id, 1);
+        if recipients.is_empty() {
+            return;
+        }
+        let pct = rw::percent_kept_on_death(building, e.def.grave_name, self.target_set.percent_treasures_for_die);
+        let x = rw::taken_part(pct, e.gold);
+        let total = m2_sim::num::st(x);
+        if let Some(e) = self.ents.get_mut(&id) {
+            e.gold = m2_sim::num::st(e.gold as f64 + m2_sim::num::st(-x) as f64);
+        }
+        if !(total > 0.0) {
+            return;
+        }
+        let share = m2_sim::num::st(total as f64 / recipients.len() as f64);
+        for h in recipients {
+            if let Some(h) = self.ents.get_mut(&h) {
+                h.gold += share;
+            }
+        }
+    }
+
     /// Kill an entity (health reached 0).
     pub fn kill(&mut self, id: Id, killer: Option<Id>) {
         let now = self.now();
@@ -1801,20 +1838,17 @@ impl World {
         let obs = std::mem::take(&mut e.obstacles);
         self.events.push(Event::Died(id));
         self.events.push(Event::Killed { victim: id, killer });
-        // The flags pay before the killer loots: the attack pool takes the
-        // target's gold with it (0x5984e0).
+        // Prize 0x43a220 (after the inventory drop): an attack flag with
+        // entries pays instead (0x5984e0, `flag_target_died`), else the
+        // death prize below.
+        let flagged = self.flags.iter().any(|f| f.target == Some(id) && f.kind == m2_game::targets::flags::FlagKind::Attack);
         self.flag_target_died(id);
         for f in &mut self.flags {
             f.heroes.retain(|&h| h != id);
         }
-        // [I] A unit killed by no hero keeps its purse on the corpse, where
-        // a rogue's Theft can take it (0x521160 takes dead units, 0x4d2fd0
-        // empties their cash cards).
-        let hero_kill = killer.and_then(|k| self.ents.get(&k)).is_some_and(|k| k.has_class("hero"));
-        let loot = match self.ents.get_mut(&id) {
-            Some(e) if hero_kill || building => std::mem::take(&mut e.gold),
-            _ => 0.0,
-        };
+        if !flagged {
+            self.death_prize(id);
+        }
         if building {
             // Destroyed (BuildingDeath vt 0x8988d0, handler 0x547eb0): its
             // obstacle zones are switched off and taken out of the path
@@ -1825,11 +1859,6 @@ impl World {
             let inside: Vec<Id> = self.ents.values().filter(|u| u.inside == Some(id)).map(|u| u.id).collect();
             for u in inside {
                 ai::leave(self, u);
-            }
-        }
-        if let Some(k) = killer.and_then(|k| self.ents.get_mut(&k)) {
-            if k.has_class("hero") {
-                k.gold += loot;
             }
         }
     }

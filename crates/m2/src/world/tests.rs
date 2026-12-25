@@ -1269,10 +1269,18 @@ fn install_rogue_steals() {
     let c = w.ents[&guild].pos;
     let rogue = w.spawn_unit_at("hero_rogue", near_spot(&w, c, 12.0), Some(k), Some(guild)).expect("a rogue");
     let rp = w.ents[&rogue].pos;
-    let rat = w.spawn_unit_at("beast_rat", near_spot(&w, V2::new(rp.x + 6.0, rp.y), 3.0), Some(foe), None).expect("a rat");
+    // A skeleton: its grave_monster keeps 20 % on the corpse (a rat has no
+    // grave and loses its whole purse to the death prize).
+    let rat = w.spawn_unit_at("undead_skeleton", near_spot(&w, V2::new(rp.x + 6.0, rp.y), 3.0), Some(foe), None).expect("a skeleton");
     w.ents.get_mut(&rat).unwrap().gold = 120.0;
+    let g_kill = w.ents[&rogue].gold;
     w.kill(rat, None);
-    assert!(!w.ents[&rat].alive && w.ents[&rat].gold == 120.0);
+    // The death prize (0x43a220): the rogue, a hero at war within 17 m,
+    // takes 80 %; the corpse (grave_monster) keeps 20 %.
+    assert!(w.ents[&rat].def.grave_name);
+    assert!(!w.ents[&rat].alive && (w.ents[&rat].gold - 24.0).abs() < 1e-4, "corpse keeps {}", w.ents[&rat].gold);
+    assert!((w.ents[&rogue].gold - (g_kill + 96.0)).abs() < 1e-4);
+    let kept = w.ents[&rat].gold;
     assert_eq!(ability::theft_target(&w, rogue), Some(rat));
     let g0 = w.ents[&rogue].gold;
     let mut stole = false;
@@ -1286,7 +1294,7 @@ fn install_rogue_steals() {
         }
     }
     assert!(stole, "no theft");
-    assert_eq!(w.ents[&rogue].gold, g0 + 120.0);
+    assert_eq!(w.ents[&rogue].gold, g0 + kept);
     assert!(asked, "the rogue voices the theft");
 }
 
@@ -2599,4 +2607,45 @@ fn install_randomize_moves_pick_game_places() {
         w.ents.get_mut(&id).unwrap().pos = V2::new(to[0], to[1]);
     }
     assert_eq!(ok, 16);
+}
+
+/// The death prize 0x43a220: heroes at war within `m2Radius_PresentPrize`
+/// share 80 % of a skeleton's purse, the corpse keeps 20 % (grave_monster);
+/// a hero further away gets nothing, and with no hero near nothing is
+/// taken.
+#[test]
+fn death_prize_shares_80_percent_among_near_heroes() {
+    let Some(mut w) = single_01(9) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let foe = enemy_kingdom(&w, k);
+    quiet(&mut w);
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let rat = w.spawn_unit_at("undead_skeleton", near_spot(&w, c, 30.0), Some(foe), None).unwrap();
+    let pos = w.ents[&rat].pos;
+    let a = w.spawn_unit_at("hero_warrior", near_spot(&w, pos, 4.0), Some(k), None).unwrap();
+    let b = w.spawn_unit_at("hero_warrior", near_spot(&w, pos, 6.0), Some(k), None).unwrap();
+    let far = w.spawn_unit_at("hero_warrior", near_spot(&w, V2::new(pos.x + 60.0, pos.y), 5.0), Some(k), None).unwrap();
+    assert!(nav::dist(w.ents[&far].pos, pos) > w.target_set.radius_present_prize);
+    let (ga, gb, gf) = (w.ents[&a].gold, w.ents[&b].gold, w.ents[&far].gold);
+    w.ents.get_mut(&rat).unwrap().gold = 100.0;
+    w.kill(rat, Some(a));
+    assert!((w.ents[&rat].gold - 20.0).abs() < 1e-4, "corpse keeps {}", w.ents[&rat].gold);
+    assert!((w.ents[&a].gold - (ga + 40.0)).abs() < 1e-4);
+    assert!((w.ents[&b].gold - (gb + 40.0)).abs() < 1e-4);
+    assert_eq!(w.ents[&far].gold, gf);
+    // A rat has no grave: the heroes take the whole purse.
+    let rat2 = w.spawn_unit_at("beast_rat", near_spot(&w, pos, 3.0), Some(foe), None).unwrap();
+    assert!(!w.ents[&rat2].def.grave_name);
+    w.ents.get_mut(&rat2).unwrap().gold = 100.0;
+    let ga = w.ents[&a].gold;
+    w.kill(rat2, None);
+    assert_eq!(w.ents[&rat2].gold, 0.0);
+    assert!(w.ents[&a].gold > ga);
+    // Nobody near: the purse stays whole.
+    let lone = w.spawn_unit_at("beast_rat", near_spot(&w, V2::new(pos.x + 120.0, pos.y), 5.0), Some(foe), None).unwrap();
+    assert!(quest::present_heroes(&w, lone, 1).is_empty());
+    w.ents.get_mut(&lone).unwrap().gold = 100.0;
+    w.kill(lone, None);
+    assert_eq!(w.ents[&lone].gold, 100.0);
 }

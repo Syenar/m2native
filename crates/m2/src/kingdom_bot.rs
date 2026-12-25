@@ -291,17 +291,7 @@ impl KingdomAiWorld for Bind<'_> {
             }
             None => slot,
         };
-        // The per-kingdom entity registry (scene extender 0xb41cfc): a map
-        // from kingdom to its entities (0x4d9b20 / 0x466320 look a kingdom
-        // up; 0x674060 walks the map and each kingdom's list), so only
-        // entities with a nationality take part; a neutral chest is never
-        // a target [O]. Kingdom order is the map's key order, kingdom index
-        // here, and each list's order id order [I]. The game's first attack
-        // flag went on an undead_skeleton, the port's had gone on a chest
-        // (quest-tp-27504) [R].
-        let mut ents: Vec<(usize, Id)> = self.w.ents.values().filter(|e| e.alive).filter_map(|e| e.kingdom.map(|k| (k, e.id))).collect();
-        ents.sort_unstable();
-        let ents: Vec<Id> = ents.into_iter().map(|(_, id)| id).collect();
+        let ents = unit_observer(self.w);
         let target = match kind {
             kai::FlagKind::Attack => kai::attack_flag_target(&ents, |e| if crate::world::ai::at_war(self.w, Some(k), self.w.ents[&e].kingdom) { 1 } else { 0 }, |e| !self.w.fog.as_ref().is_some_and(|f| f.fogged(k, self.w.ents[&e].pos.x, self.w.ents[&e].pos.y))),
             kai::FlagKind::Defence => kai::defence_flag_target(&ents, |e| if self.w.ents[&e].kingdom == Some(k) { 3 } else { 0 }),
@@ -352,6 +342,22 @@ impl KingdomAiWorld for Bind<'_> {
         self.out.push(Command::ApproveParty { tavern: id, ok: true });
         PartyStep::Finished
     }
+}
+
+/// The unit_observer (scene extender 0xb41cfc) as the flag cases walk it:
+/// a map from the kingdom's name string (0x466320 compares names) to that
+/// kingdom's units (vector +0xc..+0x10); 0x674060 / 0x674320 walk the map
+/// in key order and each list in turn. Buildings are in the separate
+/// building_observer (0xacad98), so they are never flag targets, nor is
+/// anything without a nationality [O, gameplay.md 4.3 sensor visors]. Each
+/// list's order is unit id order [I]. The game's first attack flag went on
+/// an undead_skeleton and its first protect flag on a taxer, where the
+/// port's had gone on a lair and a peasant house (quest-tp-27504) [R].
+pub fn unit_observer(w: &World) -> Vec<Id> {
+    let name = |k: usize| w.kingdoms.list.get(k).map_or("", |kd| kd.name.as_str());
+    let mut ents: Vec<(&str, Id)> = w.ents.values().filter(|e| e.alive && e.is_unit()).filter_map(|e| e.kingdom.map(|k| (name(k), e.id))).collect();
+    ents.sort_unstable();
+    ents.into_iter().map(|(_, id)| id).collect()
 }
 
 fn unit(x: f32, y: f32) -> (f32, f32) {
@@ -412,6 +418,26 @@ mod tests {
         run(&mut w, &mut built);
         eprintln!("after supportcaravan: {built:?}");
         assert!(built.iter().any(|r| r.starts_with("tradepost")));
+    }
+
+    /// The flag cases' entity walk (0x674060 / 0x674320 over 0xb41cfc):
+    /// units only, kingdoms by name.
+    #[test]
+    fn install_kingdom_bot_flags_walk_units_by_kingdom_name() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut w = World::load(Arc::new(vfs), "map/campaign_01/12_trade_posts", 0.0, 1).unwrap();
+        for _ in 0..(30 * 1000 / crate::world::TICK_MS) {
+            w.quant(crate::world::TICK_MS);
+        }
+        let ents = unit_observer(&w);
+        assert!(!ents.is_empty());
+        assert!(ents.iter().all(|id| w.ents[id].is_unit() && w.ents[id].kingdom.is_some()));
+        let names: Vec<&str> = ents.iter().map(|id| w.kingdoms.list[w.ents[id].kingdom.unwrap()].name.as_str()).collect();
+        assert!(names.windows(2).all(|p| p[0] <= p[1]), "{names:?}");
+        // The game's first protect flag went on a unit (a taxer), not the castle.
+        let k = w.player.unwrap();
+        let first_own = ents.iter().find(|id| w.ents[id].kingdom == Some(k)).unwrap();
+        assert!(w.ents[first_own].is_unit());
     }
 }
 

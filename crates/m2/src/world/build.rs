@@ -776,7 +776,7 @@ impl World {
             };
             let recipients = super::quest::present_heroes(self, id, 1);
             let tower_guard = self.ents.get(&id).is_some_and(|e| e.has_class("tower_guard"));
-            let pct = self.ents.get(&id).map_or(0.0, |e| if e.has_class("hero") { self.target_set.percent_treasures_for_die } else { 0.0 });
+            let pct = self.ents.get(&id).map_or(0.0, |e| if e.def.grave_name { self.target_set.percent_treasures_for_die } else { 0.0 });
             let building = self.ents.get(&id).is_some_and(|e| e.kind == Kind::Building);
             let gold = self.ents.get(&id).map_or(0.0, |e| e.gold);
             // 0x597000 (unit purse, with the grave percentage) or 0x5970f0

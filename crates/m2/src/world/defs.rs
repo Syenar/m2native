@@ -143,6 +143,10 @@ pub struct DefData {
     pub grave: bool,
     /// How long a dead unit stays in the world (ms): see [`corpse_ms`].
     pub corpse_ms: i64,
+    /// `IDeath.UnitDeath` names a `grave_name` (+0x50): such a unit keeps
+    /// `m2Economics_PercentTreasuresForDie` of its purse when it dies
+    /// (0x4e30b0) [O].
+    pub grave_name: bool,
     /// `{".black_out" {time T}}` (Game::BlackOut, reader 0x50ba30, getter
     /// 0x50d420), in ms: how long AttackEntity waits after its pursuit ran
     /// out of time before it ends (0x50c790 → 0x420760) [O].
@@ -555,6 +559,7 @@ impl Defs {
             parts_builder: def.component("parts_builder").is_some(),
             grave: def.component("grave_extender").is_some(),
             corpse_ms,
+            grave_name: def.component("IDeath.UnitDeath").and_then(|d| d.child("grave_name")).and_then(|c| c.value(0)).and_then(Value::as_str).is_some_and(|s| !s.is_empty()),
             black_out_ms: def.component(".black_out").and_then(|n| m2_game::sdl::f32_of(n, "time")).map(|t| (t * 1000.0) as i64),
             guard_point: def.component("guard_point").map(|n| {
                 let f = |k: &str| n.child(k).and_then(|c| c.value(0)).and_then(Value::as_f64).map(|v| v as f32);

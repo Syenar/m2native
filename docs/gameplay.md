@@ -1261,7 +1261,8 @@ The "1" reactions are task-own functions that return 1: 0x7e1980 (BuffEntity, He
   flight is the fitted ballistic throw above; a perk with an
   `Imunity2Specials` block refuses a taunt (the bearman's two recorded
   refusals, run 31532 [R]); a unit
-  killed by no hero keeps its purse on the corpse for a rogue; corpse theft
+  dying unit keeps what the death prize (7.4.5) leaves on the corpse for a
+  rogue (20 % for a unit with a `grave_name`, all of it when no hero is near); corpse theft
   uses "dead unit still in the world" for Death state 4; the enemy code of the
   sensor lists follows the world's war table (scripts change it).
 
@@ -2527,9 +2528,11 @@ Tags: [O] observed in decompile/asm (address given),
   < 100 -> 100; kept if 2r <= gold <= 5r; else gold <= 4000 ? gold*0.5 : 2000; a changed value goes
   through ChangeFlagDefCostUserAction 0x656410(type, value) before the target search, so the
   kingdom's `defflagcosts[type]` keeps it (all maps start at 0, so the first flag sets 100). Attack target: first
-  entity of registry 0xb41cfc (a map keyed by the kingdom's name string, 0x466320, to that kingdom's entity list;
-  only entities with a nationality are in it, so no chest or tree) with relation 1 or failing the fog test (vt+0x68); defence: first own
-  entity; explore: random point. Random point 0x6725f0: two draws, `x = trunc((u1-0.5)*trunc(W))`,
+  entity of the unit_observer 0xb41cfc (a map keyed by the kingdom's name string, 0x466320, to that kingdom's unit list;
+  the same lists the sensor visors read, 4.3; buildings are in the building_observer 0xacad98, so no building, chest or tree
+  is a flag target) with relation 1 or failing the fog test (vt+0x68); defence: first own
+  unit; explore: random point. [R quest-tp-27504: the game's first protect flag went on a taxer, its first attack flag on an
+  undead_skeleton; the port now picks the same two.] Random point 0x6725f0: two draws, `x = trunc((u1-0.5)*trunc(W))`,
   `y = trunc((u2-0.5)*trunc(H))`, centred on 0 (not on the clipper centre).
 - [O] Spell 0x6745c0: draw over the local kingdom's spells; unit target, or two more draws for an area
   spell. Relation codes [O]: the relation enum is read by 0x556760: `neutral` 0, `enemy` 1, `ally` 2, `same` 3 (MCP procedure_pseudo_code ev_710548070539691e5dffeeb6fdb627193ee9984f87dc906f0bbc8690a5c38200).
@@ -3824,6 +3827,17 @@ to it. FX "loot_coin" at "head_fx_point"; true. 0x7185b0 gives a keeper's money.
   total = sum for a guard tower, else `f32(building + f32(unit + sum))`.
 - [I] With shipped values a dead monster leaves 20% on its cards and gives
   80%; a castle's death gives its whole kingdom treasury (pct 0).
+- Port: `World::death_prize` (called from `kill` unless an attack flag paid),
+  one purse per entity (`Ent::gold`), the def's `grave_name` flag; it had
+  given the killing hero the whole purse and left nothing on hero-killed
+  corpses, so rogues never found a Theft target [R quest-tp-27504: 54 game
+  Theft picks, all on corpses; 0 in the port before].
+- [O] SpawnCrowdUserAction apply 0x5622c0 (console `m2SpawnCrowd`): kingdom
+  by name (else "Kingdom ... not exist."), count > 0, per unit the stored
+  position with, for a count above 1, two synced draws `x += (r>>8)%2500 *
+  0.01 - 12.5`, then y alike; LandAltitude; spawn (manager 0); kingdom set
+  through 0x65c980. It makes no items, so the 2 potions of a console-spawned
+  hunter come from elsewhere [U].
 
 #### 7.4.6 Chests, upgrades, prime cost
 
