@@ -312,14 +312,21 @@ numbers beside the game's [R]:
   build check 0x603330 asks only for a living seller, 0x43b6e0, with a shop
   list, 0x58a880 [O]); fixed in `World::build_offer`. With the fix the
   port's bot has a guild at 70 s (game 16 s).
-* Still different: the port's heroes die much sooner than the game's (the
-  game's first hunters lived 300-600 s, recovering health between fights;
-  the port's hunters fight L5 skeletons to the death within 40 s, never
-  breaking off at low health). The fear/health reflex and the heroes' rest
-  are the next thing to compare.
+* Heroes broke off in the game, not in the port: the game's heroes leave a
+  fight at 14-40 % health (HealthReflex 0x4ef9e0, 35 % for hunters), walk
+  home and are back to full health within about 10 s. The port's entered
+  safety mode too, but the next hit made them turn on the attacker: the port
+  let the behaviour react to every hit, while the game first asks the
+  current task (vt19), and GoSafetyBuildingFearTask (0x511af0) and
+  GoHomeTask (0x510fb0) always keep running [O]. Fixed in
+  `UnitEnv::handles_react`. The port's heroes with the Kingdom Bot now
+  live 100-500 s (the game's 100-600 s), and the fair bot holds single_03
+  for 2099 s instead of 1370 s (still a loss).
+* Still different: with the Kingdom Bot the port's castle stands after 16
+  minutes on three seeds; the game's fell at 930 s (one run).
 
-The fair bot's single_03 and 14_ratking results do not change with the fix
-(it upgrades the castle only after four heroes). 14_ratking is a bot limit:
+The upgrading-seller fix does not change the fair bot's single_03 and
+14_ratking results (it upgrades the castle only after four heroes). 14_ratking is a bot limit:
 the boss_ratman_king raids the castle zone every ~47 s for as long as no
 neutral cheese_trap exists, and the bot never builds one.
 

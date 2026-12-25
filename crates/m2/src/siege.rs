@@ -129,6 +129,13 @@ pub fn play(vfs: Arc<Vfs>, dir: &str, seed: u32, ms: i64) -> Result<Vec<Line>> {
         }
         w.quant(world::TICK_MS);
         let t = w.now();
+        if std::env::var_os("M2_REFLEX_DEBUG").is_some() {
+            for e in w.ents.values().filter(|e| e.alive && e.def.name.starts_with("hero_")) {
+                if let Some(u) = e.unit.as_ref().filter(|u| u.behaviour.as_ref().is_some_and(|b| b.is_safety_mode)) {
+                    eprintln!("safe {t} {} {} ({:.2},{:.2}) hp {:.1} task {:?} target {:?} fight {} body {:?}", e.id, e.def.name, e.pos.x, e.pos.y, e.hp, u.task.as_ref().map(|t| t.kind), u.task.as_ref().and_then(|t| t.target), u.task.as_ref().is_some_and(|t| t.fight.is_some()), u.task.as_ref().map(|t| format!("{:?}", t.body).chars().take(120).collect::<String>()));
+                }
+            }
+        }
         if rng_log && w.rng.counter != rng_c {
             eprintln!("rng t={t} c={} +{}", w.rng.counter, w.rng.counter.wrapping_sub(rng_c));
             rng_c = w.rng.counter;
