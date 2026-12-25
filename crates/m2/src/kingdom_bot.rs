@@ -379,6 +379,11 @@ mod tests {
             for _ in 0..(10 * 60 * 1000 / crate::world::TICK_MS) {
                 for c in bot.quant(w) {
                     if let Command::Build { raw, .. } | Command::BotPlace { raw, .. } = &c {
+                        // The trade post's quest_helper: never before
+                        // supportcaravan is won (the port's own heroes can
+                        // win it: a hunter reached nearport at 170 s).
+                        let won = w.mission.script.quest("supportcaravan").is_some_and(|q| w.mission.quests[q].state == m2_game::mission::QuestState::Victory);
+                        assert!(won || !raw.starts_with("tradepost"), "trade post picked at {} ms before supportcaravan", w.now());
                         built.push(raw.clone());
                     }
                     w.command(&c);
@@ -391,7 +396,7 @@ mod tests {
         // The finder's deliveries became buildings of the bot's kingdom.
         eprintln!("own buildings {own0} -> {}", own(&w));
         assert!(own(&w) > own0);
-        assert!(!built.is_empty() && !built.iter().any(|r| r.starts_with("tradepost")));
+        assert!(!built.is_empty());
         let q = w.mission.script.quest("supportcaravan").unwrap();
         w.mission.quests[q].state = m2_game::mission::QuestState::Victory;
         built.clear();

@@ -34,6 +34,11 @@ pub struct DefData {
     pub hero: bool,
     /// Has a `"Name"` extender (NameExtender: personal names, `names`).
     pub name_ext: bool,
+    /// The `defaults` effects of its `FXAttachment` extender. Each takes one
+    /// synced draw (its variant, 0x71bcc0 -> 0x71be88) when the extender
+    /// starts on the entity's creation (0x71c000 notify 7) [O, R copyspawn
+    /// run 18252: logovo_serpent's two make two, logovo_wolf none].
+    pub fx_defaults: u32,
     /// The def's `Level` block.
     pub level: Level,
     /// The `ActionManager` actions, resolved in unit_actions.xml, then the
@@ -481,6 +486,7 @@ impl Defs {
             rpg: def.rpg.clone(),
             hero,
             name_ext: def.component("Name").is_some(),
+            fx_defaults: def.components("FXAttachment").flat_map(|n| n.children()).filter(|c| c.name.eq_ignore_ascii_case("defaults")).count() as u32,
             level,
             actions,
             mana: def.component("Mana").is_some(),
