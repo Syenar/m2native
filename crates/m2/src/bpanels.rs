@@ -401,12 +401,15 @@ impl BuildingPanels {
     }
 
     /// `LIST_sitizens` and its container (0x5d6520): one row per
-    /// `citizen_info` of the building's `.citizen_options`, its icon, the
+    /// `citizen_info` of the building's `.citizen_options` (then the
+    /// visitors row, see `citizen_rows`), its icon, the
     /// hint `name{<localize>}` and the count of the kingdom's living units
     /// of its types (0x711330 over the kingdom statistic); an enemy
     /// building shows no counts, and skips the `hide_for_enemies` rows.
     fn fill_citizens(&mut self, win: &mut Window, gui: &Gui, vfs: &Vfs, w: &World, sel: Option<Id>) {
-        let e = sel.and_then(|id| w.ents.get(&id)).filter(|e| e.alive && !e.def.citizens.is_empty());
+        // 0x5d7c30 runs it for every building: the container shows, the
+        // rows are what `citizen_rows` finds.
+        let e = sel.and_then(|id| w.ents.get(&id)).filter(|e| e.alive && e.kind == Kind::Building);
         if let Some(c) = win.root.find_mut("inventory_sitizens_container") {
             c.props.set("visible", Value::Bool(e.is_some()));
         }
@@ -553,10 +556,18 @@ impl BuildingPanels {
 }
 
 /// The citizen rows of building `id`: (icon, localize, count or none).
+/// After the `.citizen_options` rows 0x5d6520 adds, for a building of
+/// the player's with a Home extender (index 0x429310, `ui_modes.xml`
+/// `b_visitors`, 1 unless a raw says otherwise: none does), an
+/// `IMG_VISITORS` row `name{#uiCardVisitors}` with the number of units
+/// inside (the Home's +0x18 vector). The real castle's panel shows it as
+/// the fourth slot [R]. [gap] the hall of lords' `img_tenants` row, a
+/// seller's hired units and a lair's `SpawnedEntitiesInfoList` rows.
 pub fn citizen_rows(w: &World, id: Id, enemy: bool) -> Vec<(String, String, Option<usize>)> {
     let Some(e) = w.ents.get(&id) else { return Vec::new() };
     let k = e.kingdom;
-    e.def
+    let mut rows: Vec<(String, String, Option<usize>)> = e
+        .def
         .citizens
         .iter()
         .filter(|c| !(enemy && c.hide_for_enemies))
@@ -564,7 +575,12 @@ pub fn citizen_rows(w: &World, id: Id, enemy: bool) -> Vec<(String, String, Opti
             let n = (!enemy).then(|| w.ents.values().filter(|u| u.alive && u.kind == Kind::Unit && u.kingdom == k && c.entities.iter().any(|r| r.eq_ignore_ascii_case(&u.def.name))).count());
             (c.icon.clone(), c.localize.clone(), n)
         })
-        .collect()
+        .collect();
+    if !enemy && e.def.home {
+        let n = w.ents.values().filter(|u| u.alive && u.inside == Some(id)).count();
+        rows.push(("IMG_VISITORS".into(), "#uiCardVisitors".into(), Some(n)));
+    }
+    rows
 }
 
 /// A production entry's icon (the request's texture, +0x1c): the hero's
@@ -601,8 +617,10 @@ mod tests {
         let Some((gui, vfs, w)) = world() else { return };
         let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == w.player).unwrap().id;
         let rows = citizen_rows(&w, castle, false);
-        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows.len(), 4, "{rows:?}");
         assert_eq!(rows[0].0, "IMG_peasant_male");
+        assert_eq!(rows[3].0, "IMG_VISITORS");
+        assert!(crate::panels::has_texture(&gui, "IMG_VISITORS"));
         assert!(rows.iter().all(|r| r.2.is_some()));
         // Filled into the layout's list.
         let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
@@ -610,7 +628,7 @@ mod tests {
         let mut p = BuildingPanels::default();
         p.update(&mut win, &gui, &vfs, &w, Some(castle));
         let list = win.root.find("LIST_sitizens").unwrap();
-        assert_eq!(list.children.iter().filter(|c| c.name.strip_prefix("item").is_some_and(|n| n.parse::<usize>().is_ok())).count(), 3);
+        assert_eq!(list.children.iter().filter(|c| c.name.strip_prefix("item").is_some_and(|n| n.parse::<usize>().is_ok())).count(), 4);
     }
 
     #[test]

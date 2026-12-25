@@ -38,6 +38,8 @@ const selCtl = new NativeFunction(ptr(0x574a50), 'pointer', [], 'mscdecl', { exc
 // control: its caller 0x6241d0 does `call 0x574a50; lea ecx,[eax+0x108];
 // push entity; call 0x6287a0` (RET 4) [O, REA assembly]. Round E passed the
 // control itself and faulted at 0x96d4.
+// GameWorkspace vfunc +0xc4 (0x63aa00), thiscall with one byte argument.
+const wsRecompute = new NativeFunction(ptr(0x63aa00), 'void', ['pointer', 'uint8'], 'thiscall', { exceptions: 'propagate' });
 const selectRaw = new NativeFunction(ptr(0x6287a0), 'void', ['pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' });
 const select = (ctl, e) => selectRaw(ctl.add(0x108), e);
 // What a left click does after picking (keyup 0x576220) [O, REA assembly]:
@@ -209,6 +211,13 @@ function special(cmd) {
   // drop the card event; `wsclear` sets it to 0 (a test only: the game
   // sets it from 0x63aa00 = vfunc +0xc4, as `a window covers the game`,
   // 0x63b1c0) [O: r10].
+  // `wsinput`: what the workspace's own input handlers do with an event no
+  // window took: OnMouse 0x63ae80, OnScroll 0x63ad50 and the gamepad case of
+  // HandleEvent 0x63abc0 all call vfunc +0xc4 = 0x63aa00(taken), which sets
+  // d1 = taken || 0x63b1c0() (a stack top exists and GAME_WINDOW is not it)
+  // [O exe decompile-all]. So the real OK click does not clear d1: the next
+  // mouse move or click on the world does, once GAME_MSG is popped.
+  if (cmd === 'wsinput') { const w = ptr(0xacfc34).readPointer(); wsRecompute(w, 0); return 'wsinput d1=' + w.add(0xd1).readU8(); }
   if (cmd === 'wsflag' || cmd === 'wsclear') { const w = ptr(0xacfc34).readPointer(); if (cmd === 'wsclear') w.add(0xd1).writeU8(0); return cmd + ' d1=' + w.add(0xd1).readU8(); }
   if (cmd === 'card') { const ctl = selCtl(); return ctl.isNull() ? 'card: current control is ' + currentControl() : openCard(ctl); }
   // `okbox`: press OK on the shown message box (0x5de200).

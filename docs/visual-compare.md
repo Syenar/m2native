@@ -511,3 +511,43 @@ A hidden copy (pid 49916) ran this round. Its recordings were moved to
   the map edge.
 * **Options** [O]: `event 0x6ad02b` closes the window and puts the state
   back to GameStateLevel, with GAME_WINDOW on top again.
+
+### Round 10 follow-up (static)
+
+* **The +0xd1 card gate** [O exe decompile-all]: the OK click does not
+  clear it. Only the workspace's own input handlers call 0x63aa00: OnMouse
+  0x63ae80, OnScroll 0x63ad50 and the gamepad case of HandleEvent 0x63abc0.
+  Each first offers the event to the windows (0x787b20) and then calls
+  0x63aa00(taken), so the first mouse event on the world after GAME_MSG is
+  popped sets +0xd1 to 0. Frida's `okbox` makes no mouse event, so the flag
+  stayed 1. exec `wsinput` makes the same 0x63aa00(0) call.
+* **Darker panel** [R]: the port's shot still had a box open (the
+  plan-of-attack message after the one closed at 38 s). GAME_MSG's root is
+  a full-screen `BG_WHITE` tinted `TRANS50DARK`, so every pixel outside the
+  box was at half (none above 127 in the shot). The ratios port/real for
+  the portrait, the frame, the icons and the health bar are all 0.50. The
+  next port shot must close both boxes.
+* **Ribbon** [R]: 0x5d8690 sets `PANEL_banner_color` (the
+  `M2_INFOPANEL_STRIPE` strip) to the selection's kingdom colour, written
+  `0x%x` (0x63cb50 → 0x63cb00, the format at 0x8ac654, the kingdom's
+  +0xf4), or WHITE without a kingdom. The player's 0xff6cabff turns the
+  port's undimmed grey (58, 58, 58) into (24, 39, 58), the real blue. The
+  port now sets it.
+* **Fourth slot** [O]: after the `.citizen_options` rows, 0x5d6520 adds
+  rows by `ui_modes.xml` flags (defaults at 0x9afabc: seller 0, the others
+  1). For the castle that is the visitors row: `IMG_VISITORS`,
+  `name{#uiCardVisitors}`, and the number of units in the Home extender
+  (index 0x429310). That is the chest with 5. The port now adds it for any
+  building of the player's with a Home. It also shows the citizens
+  container for every building, as 0x5d7c30 calls 0x5d6520 for all of
+  them. Still missing: the seller's hired-unit rows, the hall of lords'
+  `img_tenants` row and a lair's `SpawnedEntitiesInfoList` rows.
+* **Camera keys** [R]: the recorded ramp (Right held, yaw 0.3109) is
+  matched by the port's `scroll_keys`. Each update moves by the old speed
+  × dt along the unit right axis, and the speed then grows by 0.04 dt up
+  to 1. The "2 m per update" was the y part of a Right move (right =
+  (0.952, −0.306)), and x went back to 124.961 before every move. That is
+  0x4cbfb0's order: keys (0x4cb950), then eCameraControl::Update clamps.
+  The port does the same in `update`. Test
+  `key_scroll_matches_the_recorded_ramp` replays five recorded updates to
+  within 2 mm.

@@ -214,6 +214,12 @@ other windows.
     such as the card's 0x6ad0e2, while that is GAME_WINDOW. The options
     window closes with `event 0x6ad02b` (0x60ff70 → 0x60db30: pops the
     window, then sends evBack 0x6c5693); evBack alone leaves the window up.
+    After `okbox`, run `wsinput`: GameWorkspace+0xd1 (cards dropped while
+    set) is recomputed only by the workspace's input handlers (OnMouse
+    0x63ae80, OnScroll 0x63ad50, gamepad 0x63abc0 → 0x63aa00), so in the
+    real game the first mouse event after the OK click clears it; `wsinput`
+    makes that call with `not taken by a window`. `wsflag` reads the flag,
+    `wsclear` zeroes it (a test only).
     `click`/`key` (posted messages) and `callv` stay for reference; they do
     not work. `select` still faults (selection control 0x574a50).
   * `closebox.js` marks the script's message box atom closed (0x6ea810);

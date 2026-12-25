@@ -1254,6 +1254,10 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
         win.set_var(k, x);
     };
     if let Some(f) = flag {
+        // 0x43cb10 gives a flag (type 0x10) a blank KingdomDescriptor:
+        // 0x63cb50 finds no kingdom and answers WHITE [I: the flag's
+        // type code was read, not run].
+        v(win, "PANEL_banner_color", Value::Str("WHITE".into()));
         v(win, "select_obj_name", Value::Str(flag_name(f.kind).into()));
         v(win, "select_obj_hp_text", Value::Str(String::new()));
         v(win, "select_obj_hp_pbar_value", Value::Int(100));
@@ -1270,6 +1274,13 @@ fn fill_selection(win: &mut Window, w: &World, sel: Option<Id>) {
         return;
     }
     let Some(e) = e else { return };
+    // 0x5d8690: `PANEL_banner_color` (the M2_INFOPANEL_STRIPE ribbon) is
+    // the selection's kingdom colour written "0x%x" (0x63cb50 → 0x63cb00,
+    // format at 0x8ac654, the kingdom's +0xf4), WHITE without a kingdom.
+    // The player's 0xff6cabff turns the grey stripe (58, 58, 58) into the
+    // real castle's (24, 39, 58) [R].
+    let banner = e.kingdom.and_then(|k| w.kingdoms.list.get(k)).map_or_else(|| "WHITE".to_owned(), |k| format!("0x{:x}", k.color));
+    v(win, "PANEL_banner_color", Value::Str(banner));
     v(win, "select_obj_name", Value::Str(pretty(&e.def.name)));
     v(win, "select_obj_img", Value::Str(format!("IMG_{}", e.def.name)));
     v(win, "select_obj_hp_panel_visible", Value::Bool(true));
@@ -1592,6 +1603,23 @@ mod tests {
         assert!(wx.abs() < 2.0 && (-80.0..-50.0).contains(&wy), "({wx}, {wy})");
         let (acts, over) = press(&mut hud, 640, 300);
         assert!(!over && acts.is_empty());
+    }
+
+    /// The selection's ribbon takes its kingdom's colour (0x5d8690).
+    #[test]
+    fn install_selection_banner_is_the_kingdom_colour() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 720);
+        let vfs = std::sync::Arc::new(vfs);
+        let w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == w.player).unwrap();
+        let color = w.kingdoms.list[castle.kingdom.unwrap()].color;
+        fill_selection(&mut win, &w, Some(castle.id));
+        let c = win.root.find("PANEL_banner").unwrap();
+        assert_eq!(c.props.str("color"), format!("0x{color:x}"));
+        assert_eq!(gui.skin.color(&c.props.str("color")), Some(color));
     }
 
     /// The result screen plays the win or lose movie full screen under the
