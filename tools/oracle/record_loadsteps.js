@@ -38,15 +38,16 @@ const fmt = (p) => {
 };
 const le = (p) => { const v = p.toUInt32(); return [0, 8, 16, 24].map((s) => ('0' + ((v >>> s) & 0xff).toString(16)).slice(-2)).join(' '); };
 
-// The instruction that holds `target` as its disp32 at `at`, if it loads it.
+// The instruction that loads `target` as a dword at `at` (its disp32):
+// only `A1 disp32` (mov eax, [disp32]) and `8B modrm disp32` with mod 00,
+// rm 101 (mov r32, [disp32]). Round 14's first version also took any
+// `mov` whose operands named the address and the game exited while the
+// probes went in (pid 26780), so the match is now by bytes.
 function readerAt(at, target) {
-  for (const back of [2, 1]) {
-    const start = at.sub(back);
-    try {
-      const ins = Instruction.parse(start);
-      if (ins.mnemonic === 'mov' && ins.size >= 5 && start.add(ins.size).compare(at.add(4)) === 0 && ins.opStr.indexOf(target.toString()) >= 0) return start;
-    } catch (e) { /* not an instruction start */ }
-  }
+  const b1 = at.sub(1).readU8();
+  if (b1 === 0xa1) return at.sub(1);
+  const op = at.sub(2).readU8();
+  if (op === 0x8b && (b1 & 0xc7) === 0x05) return at.sub(2);
   return null;
 }
 
@@ -74,9 +75,18 @@ function settle() {
   if (dc > 0x1000000) { out.write(JSON.stringify({ ev: 'reset', t: now(), from: lastC, c }) + '\n'); lastC = c; return; }
   if (dc) { d[last] = (d[last] || 0) + dc; lastC = c; }
 }
+// The candidates go to the file before any probe goes in, then each probe
+// is logged as it goes in, so a crash shows where.
+out.write(JSON.stringify({ ev: 'candidates', n: readers.length, by, at: readers.map(fmt) }) + '\n');
+out.flush();
 const bad = [];
-for (const at of readers) {
+// Set <tmp>/m2oracle-<pid>-loadsteps-scan.txt to scan without probing.
+let scanOnly = false;
+try { scanOnly = File.readAllText(dir + '/m2oracle-' + Process.id + '-loadsteps-scan.txt').trim() === '1'; } catch (e) { /* probe */ }
+for (const at of scanOnly ? [] : readers) {
   const site = fmt(at);
+  out.write(JSON.stringify({ ev: 'attach', site }) + '\n');
+  out.flush();
   try { Interceptor.attach(at, function () { settle(); last = site; }); } catch (e) { bad.push(site + ':' + e); }
 }
 const nq = Process.getModuleByName('scene.dll').getExportByName('?NextQuant@eQuantControl@xScene@@QAEXXZ');
