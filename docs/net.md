@@ -297,7 +297,10 @@ and resends it after every change; its GameInfo (name, map, players/places,
 password) is withdrawn once the game is launched. Start sets the launch
 seed; every machine loads the mission ("Waiting for rival Kings",
 `#uiLoadWait4Players`) and sends `Loaded`; when all have, the host starts the
-session (START carries the setup). The build string is `m2native <version>
+session (START carries the setup). A thread keeps polling the network while
+the mission loads and its scene is uploaded to the GPU (`MpNet::polling_while`): a load lasts many seconds on a
+busy machine, and unpolled, each side's silence outlasted the member and link
+timeouts, so the players dropped each other before the start. The build string is `m2native <version>
 state <STATE_VERSION>`.
 
 **The game.** `World::start_mp` maps slots to places; World.player is the

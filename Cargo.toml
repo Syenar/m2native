@@ -33,7 +33,7 @@ m2-def = { path = "crates/m2-def" }
 m2-sim = { path = "crates/m2-sim" }
 m2-game = { path = "crates/m2-game" }
 m2-net = { path = "crates/m2-net" }
-m2-launch = { path = "crates/m2-launch" }
+m2-launch = { path = "crates/m2-launch", default-features = false }
 m2-render = { path = "crates/m2-render" }
 m2-fx = { path = "crates/m2-fx" }
 m2-audio = { path = "crates/m2-audio" }

@@ -1213,7 +1213,7 @@ impl App {
             Launch::Save(e) if e.orig => Game::load_orig(self.vfs.clone(), &self.gui, &e.dir, self.opts.seed, (w, h)),
             Launch::Save(e) => self.store.read_state(e).and_then(|st| Game::load_save(self.vfs.clone(), &self.gui, &st, &e.info, (w, h))),
             Launch::Multiplayer { setup, seed, slot } => match self.mp_net.take() {
-                Some(net) => Game::load_mp(self.vfs.clone(), &self.gui, setup, *seed, *slot, (w, h)).map(|mut g| {
+                Some(mut net) => crate::mpnet::MpNet::polling_while(&mut [&mut net], || Game::load_mp(self.vfs.clone(), &self.gui, setup, *seed, *slot, (w, h))).map(|mut g| {
                     g.start_mp(&self.gui, net);
                     g
                 }),
@@ -1227,9 +1227,15 @@ impl App {
             }
         }
         match loaded {
-            Ok(game) => {
+            Ok(mut game) => {
                 apply_texture_quality(&self.vfs, &self.settings);
-                let mut r = Renderer::new(g.device.clone(), g.queue.clone(), &game.scene);
+                // The upload takes seconds too: the network stays polled.
+                let scene = &game.scene;
+                let new = || Renderer::new(g.device.clone(), g.queue.clone(), scene);
+                let mut r = match game.mp.as_mut() {
+                    Some(net) => crate::mpnet::MpNet::polling_while(&mut [net], new),
+                    None => new(),
+                };
                 apply_shadows(&mut r, &self.settings);
                 if let Some((img, _)) = &game.hud.minimap {
                     g.painter.update_image("minimap", img);

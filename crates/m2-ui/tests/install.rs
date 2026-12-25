@@ -227,3 +227,41 @@ fn an_overflowing_system_scroll_list_shows_and_drives_its_bar() {
     let b = gui.list_bar(&vfs, &c).unwrap();
     assert_eq!(win.list_scroll("LIST_Resolution") as i32, b.step_from(20 + 1 - rows as i32 / 2, -1));
 }
+
+/// LIST_magic (HORIZONTAL, 13 columns of one) with more spells than
+/// columns shows its prev / next Buttons beside it, `buttons_border` (−5)
+/// out (0x79f0d0, 0x7a25a0, 0x7a5150), switched by the view (0x79ec50), and
+/// a click on next shows the next column (ActionScrollToNextItem).
+#[test]
+fn a_horizontal_list_scrolls_by_its_buttons() {
+    let Some(g) = game() else { return };
+    let vfs = Vfs::mount_install(&g, Edition::Base).unwrap();
+    let mut gui = Gui::load(&vfs).unwrap();
+    let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+    let items = vec![m2_ui::ListItem::default(); 15];
+    assert!(win.fill_list(&gui, &vfs, "LIST_magic", &items, None, None));
+    win.layout(1024, 768);
+    let c = win.root.find("LIST_magic").unwrap().clone();
+    let geo = win.list_geometry(&gui, &vfs, "LIST_magic").unwrap();
+    assert_eq!((geo.cols, geo.rows, geo.col_major), (13, 1, true));
+    let b = gui.list_buttons(&vfs, &c).expect("buttons shown");
+    assert_eq!(b.on, [false, true]);
+    assert_eq!(b.textures[0][0], "M2_SCROLL_HS_BUTTON_LEFT_N");
+    let w = 13 * geo.px - c.props.int("item_border");
+    assert_eq!((b.prev.x + b.prev.w, b.next.x), (c.client.x - 5, c.client.x + w + 5));
+    // A disabled button takes the press but does nothing.
+    let (x, y) = (b.prev.x + 1, b.prev.y + 1);
+    assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Down { x, y, button: MouseButton::Left }));
+    assert!(!gui.scroll_bar_input(&vfs, &mut win, Input::Up { x, y, button: MouseButton::Left }));
+    assert_eq!(win.list_scroll("LIST_magic"), 0);
+    let (x, y) = (b.next.x + 1, b.next.y + 1);
+    assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Down { x, y, button: MouseButton::Left }));
+    assert!(gui.scroll_bar_input(&vfs, &mut win, Input::Up { x, y, button: MouseButton::Left }));
+    assert_eq!(win.list_scroll("LIST_magic"), 1);
+    let c = win.root.find("LIST_magic").unwrap();
+    assert!(!c.find("item0").unwrap().visible() && c.find("item13").unwrap().visible());
+    assert_eq!(gui.list_buttons(&vfs, c).unwrap().on, [true, true]);
+    // Thirteen or fewer spells: no buttons.
+    assert!(win.fill_list(&gui, &vfs, "LIST_magic", &items[..13], None, None));
+    assert!(gui.list_buttons(&vfs, win.root.find("LIST_magic").unwrap()).is_none());
+}

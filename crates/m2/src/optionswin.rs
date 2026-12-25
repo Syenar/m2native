@@ -87,8 +87,10 @@ const CHECKS: [(&str, &str, bool); 9] = [
     ("ToggleCheckUpdate_CHECKBOX", "game_specific/check_update", false),
 ];
 
-/// The resolution rows (0x60f3b0): modes at least 1024 wide, each once,
-/// largest first, as `WxH\t(a:b)` with 8:5 as 16:10 and 5:4 as 10:8.
+/// The resolution rows (0x60f3b0, texts made by 0x660550): modes at least
+/// 1024 wide, each once, largest first, as `WxH\t(a:b)` with b the first of
+/// 1..25 that makes W·b a multiple of H, 8:5 as 16:10 and 5:4 as 10:8; a
+/// mode with none (1366x768) is `WxH\tTV`.
 pub fn resolution_rows(modes: &[(u32, u32)]) -> Vec<(String, String)> {
     let mut m: Vec<(u32, u32)> = modes.iter().copied().filter(|(w, _)| *w >= 1024).collect();
     m.sort();
@@ -97,12 +99,13 @@ pub fn resolution_rows(modes: &[(u32, u32)]) -> Vec<(String, String)> {
     m.into_iter()
         .map(|(w, h)| {
             let g = gcd(w, h).max(1);
-            let (a, b) = match (w / g, h / g) {
-                (8, 5) => (16, 10),
-                (5, 4) => (10, 8),
-                x => x,
+            let aspect = match (w / g, h / g) {
+                (_, b) if b > 25 => "TV".to_string(),
+                (8, 5) => "(16:10)".to_string(),
+                (5, 4) => "(10:8)".to_string(),
+                (a, b) => format!("({a}:{b})"),
             };
-            (format!("{w}x{h}"), format!("{w}x{h}\t({a}:{b})"))
+            (format!("{w}x{h}"), format!("{w}x{h}\t{aspect}"))
         })
         .collect()
 }
@@ -315,9 +318,9 @@ mod tests {
 
     #[test]
     fn resolutions_as_the_game_lists_them() {
-        let r = resolution_rows(&[(800, 600), (1280, 1024), (1920, 1080), (1680, 1050), (1920, 1080), (1024, 768)]);
+        let r = resolution_rows(&[(800, 600), (1280, 1024), (1920, 1080), (1680, 1050), (1920, 1080), (1024, 768), (1366, 768)]);
         let t: Vec<&str> = r.iter().map(|x| x.1.as_str()).collect();
-        assert_eq!(t, ["1920x1080\t(16:9)", "1680x1050\t(16:10)", "1280x1024\t(10:8)", "1024x768\t(4:3)"]);
+        assert_eq!(t, ["1920x1080\t(16:9)", "1680x1050\t(16:10)", "1366x768\tTV", "1280x1024\t(10:8)", "1024x768\t(4:3)"]);
         assert_eq!(r[0].0, "1920x1080");
     }
 

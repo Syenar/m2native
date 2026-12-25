@@ -43,10 +43,8 @@
 //! the row's flags only for a program's selection, kind 3, or when the
 //! property is off; the port's callers own the selection and no caller
 //! selects LIST_event_log / LIST_chat_log, the two lists that set it) [O].
-//! [gap] The prev/next buttons of VERTICAL / HORIZONTAL lists (only
-//! `LIST_magic` has textures for them) and their wheel
-//! (ActionMouseScrollItems, event 0x13 on those buttons, 0x79f0d0) are not
-//! made; [`Window::list_step`] is the step they would take.
+//! The prev/next buttons of VERTICAL / HORIZONTAL lists are
+//! [`Gui::list_buttons`]; they take [`Window::list_step`].
 
 use m2_vfs::Vfs;
 
@@ -113,7 +111,7 @@ pub fn has_bar(list: &Component) -> bool {
 /// one line (0x7a9320 calls the next-line step 0x7a8c60 `pos` times), and
 /// stepping stops once the lines left fit (0x79eea0, 0x79ef50) [O]. A
 /// cyclic list's `pos` is how far its items are rotated (0x7a6e50).
-fn first_shown(n: usize, geo: &ListGeometry, pos: i32) -> usize {
+pub(crate) fn first_shown(n: usize, geo: &ListGeometry, pos: i32) -> usize {
     if geo.cyclic {
         return if n == 0 { 0 } else { pos.max(0) as usize % n };
     }
@@ -123,7 +121,7 @@ fn first_shown(n: usize, geo: &ListGeometry, pos: i32) -> usize {
 
 /// The highest position of a list of `n` items (one past it for a cyclic
 /// list, whose position wraps).
-fn last_pos(n: usize, geo: &ListGeometry) -> i32 {
+pub(crate) fn last_pos(n: usize, geo: &ListGeometry) -> i32 {
     if geo.cyclic {
         return n.saturating_sub(1) as i32;
     }
@@ -215,7 +213,7 @@ impl ListGeometry {
         format!("{},{},{},{},{},{},{}", self.px, self.py, self.cols, self.rows, self.col_major as i32, self.inversed as i32, self.cyclic as i32)
     }
 
-    fn decode(s: &str) -> Option<ListGeometry> {
+    pub(crate) fn decode(s: &str) -> Option<ListGeometry> {
         let v: Vec<i32> = s.split(',').filter_map(|x| x.parse().ok()).collect();
         let [px, py, cols, rows, cm, inv, cyc] = v[..] else { return None };
         Some(ListGeometry { px, py, cols: cols.max(1) as usize, rows: rows.max(1) as usize, col_major: cm != 0, inversed: inv != 0, cyclic: cyc != 0 })
@@ -319,7 +317,8 @@ impl Window {
         let Some(row) = gui.template(vfs, &list.props.str("template_name")) else { return false };
         let sel_tpl = gui.template(vfs, &list.props.str("template_selected"));
         let under = !list.props.str("template_place").eq_ignore_ascii_case("TOP");
-        let keep_all = has_bar(list) || geo.cyclic;
+        // Rows a bar, a step or a scroll button can bring into view are kept.
+        let keep_all = has_bar(list) || geo.cyclic || list.props.bool("show_scroll_buttons");
         let unit = geo.unit();
         let n = items.len();
         // The bar's size is in items (0x7a45c0), its steps in lines.
