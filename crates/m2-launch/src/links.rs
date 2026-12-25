@@ -192,6 +192,20 @@ fn launcher_path() -> Result<PathBuf> {
     Ok(fsutil::simplify(fs::canonicalize(&exe).unwrap_or(exe)))
 }
 
+/// Launch Services' registration tool.
+#[cfg(target_os = "macos")]
+const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+/// The `.app` bundle a program runs from (`X.app/Contents/MacOS/prog`).
+pub fn app_bundle(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let app = contents.parent()?;
+    let named = |p: &Path, n: &str| p.file_name().is_some_and(|f| f == n);
+    let is_app = app.extension().is_some_and(|e| e.eq_ignore_ascii_case("app"));
+    (named(macos, "MacOS") && named(contents, "Contents") && is_app).then(|| app.to_path_buf())
+}
+
 /// Make the system open `m2native://` links with this `m2launch` (per user).
 pub fn register_links() -> Result<String> {
     let exe = launcher_path()?;
@@ -204,10 +218,18 @@ pub fn register_links() -> Result<String> {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = exe;
-        bail!(
-            "on macOS, links can only be registered by an app bundle (an Info.plist with CFBundleURLTypes); m2launch can't do that by itself yet"
-        )
+        // The bundle's Info.plist claims the scheme (CFBundleURLTypes), and
+        // Launch Services reads it when the app is first seen; lsregister -f
+        // makes it read it now. The link reaches the app as a Get URL event
+        // (crate::macurl), which only the launcher window listens for.
+        let Some(app) = app_bundle(&exe) else {
+            bail!("on macOS, links open through m2native.app (its Info.plist claims m2native://); start m2launch from the app bundle")
+        };
+        let ok = std::process::Command::new(LSREGISTER).arg("-f").arg(&app).status().is_ok_and(|s| s.success());
+        if !ok {
+            bail!("lsregister could not register {}", app.display());
+        }
+        Ok(format!("m2native:// links now open with {}", app.display()))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -276,7 +298,7 @@ pub fn unregister_links() -> Result<String> {
     }
     #[cfg(target_os = "macos")]
     {
-        Ok("nothing to do on macOS".to_string())
+        Ok("nothing to do on macOS: the app bundle claims m2native:// links while it is installed; delete m2native.app to stop that".to_string())
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -293,6 +315,20 @@ pub fn unregister_links() -> Result<String> {
     #[cfg(not(any(windows, unix)))]
     {
         bail!("registering links is not supported on this system")
+    }
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::app_bundle;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn the_app_bundle_of_a_program() {
+        assert_eq!(app_bundle(Path::new("/Applications/m2native.app/Contents/MacOS/m2launch")), Some(PathBuf::from("/Applications/m2native.app")));
+        assert_eq!(app_bundle(Path::new("/Applications/m2native.app/Contents/Resources/m2launch")), None);
+        assert_eq!(app_bundle(Path::new("/opt/m2native/Contents/MacOS/m2launch")), None);
+        assert_eq!(app_bundle(Path::new("m2launch")), None);
     }
 }
 

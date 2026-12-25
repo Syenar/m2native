@@ -262,9 +262,15 @@ smoke test unpacks the zip, verifies the signature and runs the bundled
 The tar.gz stays the archive release installs update from. The updater
 matches `m2native-<target>.tar.gz` exactly, and the bundle has no manifest,
 so the updater never touches the `.app`; a newer one is downloaded instead.
-Not done yet: `m2native://` links through the bundle (macOS hands them over
-as an Apple Event, which winit does not expose), and signing with a
-Developer ID.
+The Info.plist claims the `m2native` URL scheme (`CFBundleURLTypes`).
+macOS hands a link to the app as a Get URL Apple Event, not on the command
+line, so the launcher window installs a handler for it (`src/macurl.rs`,
+NSAppleEventManager through objc2). The handler goes in after winit creates
+the NSApplication and before it finishes launching, so the link that
+started the app arrives too. The link then goes through `open-link`'s code
+(sets the room, starts the game if it is beside m2launch) and the window
+shows what happened. This has not run on a Mac yet; it is type-checked for
+both macOS targets. Not done: signing with a Developer ID.
 
 ### What an install does
 
@@ -350,8 +356,12 @@ open-link`:
   (`$XDG_DATA_HOME` if set) with `MimeType=x-scheme-handler/m2native;`, made
   the default with `xdg-mime` and announced with `update-desktop-database`
   when they are installed.
-* macOS: not supported yet. URL schemes there are declared by an app bundle's
-  `Info.plist`; that comes with an `.app` package.
+* macOS: the scheme is declared by `m2native.app`'s `Info.plist`, which
+  Launch Services reads when it first sees the app. `register-links` run from
+  inside the bundle asks `lsregister -f` to read it now; run from anywhere
+  else it says to use the app. The link arrives as an Apple Event to the
+  launcher window (see "The macOS app"). Nothing to unregister: deleting the
+  app removes the claim.
 
 `unregister-links` removes only what register-links wrote (it checks the
 registry command and the desktop file are m2launch's).
