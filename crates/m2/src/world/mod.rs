@@ -274,6 +274,13 @@ pub enum Command {
     /// ActivateBuildSpellAction / ActivateMTowerAction: buy the building's
     /// temporary action (`unitup`).
     TempAction { building: Id },
+    /// ChangeFlagDefCostUserAction (execute 0x6572c0): the kingdom's
+    /// default reward for flags of `kind` (`defflagcosts[kind]`, kingdom
+    /// +0x4053c + 4 * kind) becomes `value`.
+    FlagCost { kind: u8, value: f32 },
+    /// The Kingdom Bot's normal build pick: a place search for `raw` around
+    /// `seller` whose result builds it (0x673e00 → 0x6852a0 → 0x4a0b30).
+    BotPlace { seller: Id, raw: String },
 }
 
 /// Little-endian reader of a command's bytes.
@@ -424,6 +431,15 @@ impl Command {
                 v.push(62);
                 v.extend_from_slice(&building.to_le_bytes());
             }
+            Command::FlagCost { kind, value } => {
+                v.extend([63, *kind]);
+                v.extend_from_slice(&value.to_le_bytes());
+            }
+            Command::BotPlace { seller, raw } => {
+                v.push(64);
+                v.extend_from_slice(&seller.to_le_bytes());
+                s(&mut v, raw);
+            }
         }
         v
     }
@@ -456,6 +472,8 @@ impl Command {
             60 => Command::CancelProduction { building: r.u32()?, index: r.u8()? },
             61 => Command::UpgradeUnit { hero: r.u32()?, upgrade: r.str()? },
             62 => Command::TempAction { building: r.u32()? },
+            63 => Command::FlagCost { kind: r.u8()?, value: r.f32()? },
+            64 => Command::BotPlace { seller: r.u32()?, raw: r.str()? },
             _ => return None,
         };
         r.end(c)
@@ -1359,6 +1377,16 @@ impl World {
             Command::TempAction { building } => {
                 self.buy_temp_action(*building);
             }
+            Command::FlagCost { kind, value } => {
+                if let Some(k) = self.player.and_then(|k| self.kingdoms.list.get_mut(k)) {
+                    if let Some(slot) = k.flag_costs.get_mut(*kind as usize) {
+                        *slot = *value;
+                    }
+                }
+            }
+            Command::BotPlace { seller, raw } => {
+                self.bot_place(*seller, raw);
+            }
             c => self.hero_command(c),
         }
     }
@@ -1509,6 +1537,16 @@ impl World {
             let mut sw = spawn::SpawnAdapter { w: self };
             finder.quant(&fs, &mut sw)
         };
+        if let Some(d) = delivery.as_ref().filter(|d| d.callback.index == build::BOT_PLACER) {
+            let (owner, raw, pos) = (d.callback.owner as Id, d.raw.clone(), d.pos);
+            self.rng = rng;
+            self.rng_std = rng_std;
+            self.finder = finder;
+            self.globals = globals;
+            self.locals = locals;
+            self.bot_place_found(owner, &raw, pos);
+            return;
+        }
         if let Some(d) = delivery {
             let owner = d.callback.owner;
             if let Some(mut sp) = self.ents.get_mut(&owner).and_then(|e| e.spawner.take()) {

@@ -284,6 +284,52 @@ stall there is the same kind of limit [R: recording
 `target/oracle-recordings/playthru-12_trade_posts-kingdomai-quests.jsonl`,
 not committed].
 
+## Bot or port: single_03 against the real game
+
+Three real single_03 runs (hidden copy, the usual Frida scripts plus
+record_siege.js and record_gold.js; recordings under
+`target/oracle-recordings/bal-single_03-*`, not committed) set the port's
+numbers beside the game's [R]:
+
+* Monster strength: every monster, lair and town unit has the same max
+  health at the same level (serpent L5 120, skeleton L5 60, zombie L10 120,
+  ogre L15 850, lairs 800-3000, castle 1500).
+* Income with no player action: the game's treasury goes 5000 -> 6500 in
+  900 s, the port's 5000 -> 6750.
+* Castle fall with no player action: game 909 s, port 714-1026 s over three
+  seeds.
+* Six heroes spawned from the console (`spawnat`, M2_SIEGE_SPAWN in the
+  port) have no guild: in the game they stand idle and leave the scene
+  together at about 466 s; in the port they fight and die. Homeless
+  console heroes are not what a player hires, so this run says nothing
+  about hired heroes.
+* The game's own Kingdom Bot (`m2KingdomAI 1`; the port's M2_KINGDOM_AI=1
+  in siege mode): the game's castle fell at 930 s after it lost all its
+  guilds; the bot itself loses single_03. In the port the same bot built
+  only a market in the first 230 s: an upgrading seller sold nothing. The
+  game sells from an upgrading castle (its castle upgraded at 10 s and sold
+  guild_rogue at 16 s and guild_hunter at 25 s while its health rose; the
+  build check 0x603330 asks only for a living seller, 0x43b6e0, with a shop
+  list, 0x58a880 [O]); fixed in `World::build_offer`. With the fix the
+  port's bot has a guild at 70 s (game 16 s).
+* Heroes broke off in the game, not in the port: the game's heroes leave a
+  fight at 14-40 % health (HealthReflex 0x4ef9e0, 35 % for hunters), walk
+  home and are back to full health within about 10 s. The port's entered
+  safety mode too, but the next hit made them turn on the attacker: the port
+  let the behaviour react to every hit, while the game first asks the
+  current task (vt19), and GoSafetyBuildingFearTask (0x511af0) and
+  GoHomeTask (0x510fb0) always keep running [O]. Fixed in
+  `UnitEnv::handles_react`. The port's heroes with the Kingdom Bot now
+  live 100-500 s (the game's 100-600 s), and the fair bot holds single_03
+  for 2099 s instead of 1370 s (still a loss).
+* Still different: with the Kingdom Bot the port's castle stands after 16
+  minutes on three seeds; the game's fell at 930 s (one run).
+
+The upgrading-seller fix does not change the fair bot's single_03 and
+14_ratking results (it upgrades the castle only after four heroes). 14_ratking is a bot limit:
+the boss_ratman_king raids the castle zone every ~47 s for as long as no
+neutral cheese_trap exists, and the bot never builds one.
+
 ## Not done
 
 * Trade-post markers (world::markers): a building put on one takes it

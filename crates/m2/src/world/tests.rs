@@ -19,6 +19,8 @@ fn commands_survive_encoding() {
         Command::Hire { guild: 3, raw: "hero_warrior".into() },
         Command::Flag { kind: 3, x: 4.0, y: 5.0, target: None, reward: 200.0 },
         Command::Flag { kind: 0, x: 4.0, y: 5.0, target: Some(12), reward: 200.0 },
+        Command::FlagCost { kind: 1, value: 250.0 },
+        Command::BotPlace { seller: 7, raw: "market".into() },
         Command::RaiseFlag { flag: 4, by: 100.0 },
         Command::DeleteFlag { flag: 4 },
         Command::Invent { building: 5, invention: "magic_lightning".into() },
@@ -2425,4 +2427,48 @@ fn randomize_zones_and_save() {
         assert_eq!(r.zones[id].center, z.center, "{id}");
     }
     assert_eq!(r.permits, w.permits);
+}
+
+/// RandomizeALL on 05_exp_03 from the synced generator's state the game had
+/// when it started the passes (round rnd-3120: state 65312081, counter
+/// 196091), against what the game did then [R record_randomizer.js].
+#[test]
+fn install_randomize_all_replays_05_exp_03() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_exp_03/05_exp_03", 0.0, 1).unwrap();
+    w.rng.state = 65312081;
+    w.rng.counter = 196091;
+    w.randomization = true;
+    let before: std::collections::BTreeMap<Id, (String, [f32; 3])> = w.ents.iter().map(|(i, e)| (*i, (e.def.name.clone(), [e.pos.x, e.pos.y, e.z]))).collect();
+    w.randomize_all();
+    let mut moved: Vec<(String, [f32; 3], [f32; 3])> = w
+        .ents
+        .iter()
+        .filter_map(|(i, e)| before.get(i).filter(|b| b.1[0] != e.pos.x || b.1[1] != e.pos.y).map(|b| (b.0.clone(), b.1, [e.pos.x, e.pos.y, e.z])))
+        .collect();
+    moved.sort_by(|a, b| a.0.cmp(&b.0));
+    for m in &moved {
+        eprintln!("moved {} {:?} -> {:?}", m.0, m.1, m.2);
+    }
+    for m in &w.rnd_zone_moves {
+        eprintln!("zone {} {:?} -> {:?}", m.id, m.from, m.to);
+    }
+    eprintln!("counter {} state {}", w.rng.counter, w.rng.state);
+    // The same 16 lairs moved and the same three zones (the others are
+    // `prohibited_zone`s), in the game's order. The draws part after the
+    // first copy: its first place (counter 196092..198028, out (146.56,
+    // -46.24)) is the game's to the draw, but spawning the copy takes 133
+    // draws where the game took 140, so the rest differ.
+    assert_eq!(moved.len(), 16);
+    let mut want = vec!["logovo_elemental_fire"];
+    want.extend(["logovo_imp"; 3]);
+    want.extend(["logovo_serpent"; 8]);
+    want.extend(["logovo_wolf"; 4]);
+    assert_eq!(moved.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), want);
+    assert_eq!(w.rnd_zone_moves.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["3@tradepost", "1@temple", "3@temple"]);
+    // Zone z is the ground there (the game: 3@tradepost 7.26, 1@temple
+    // 11.918, 3@temple 7.44).
+    for (m, z) in w.rnd_zone_moves.iter().zip([7.26f32, 11.918, 7.44]) {
+        assert!((m.from[2] - z).abs() < 0.1, "{} {:?}", m.id, m.from);
+    }
 }

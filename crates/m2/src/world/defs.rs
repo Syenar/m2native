@@ -23,6 +23,9 @@ pub struct DefData {
     /// Folder of the def (the model folder).
     pub dir: String,
     pub classes: Vec<String>,
+    /// The entity's `Flags` (e.g. `need_special_zone`, the eTag 0xabf2e0
+    /// the Kingdom Bot's build branch 0x673e00 tests in entity +0x28).
+    pub flags: Vec<String>,
     pub mover: Option<m2_def::FootMover>,
     pub max_health: f32,
     /// The `rpg_params.xml` row (None: no RPG module, e.g. most buildings).
@@ -159,6 +162,9 @@ pub struct DefData {
 impl DefData {
     pub fn has_class(&self, c: &str) -> bool {
         self.classes.iter().any(|x| x.eq_ignore_ascii_case(c))
+    }
+    pub fn has_flag(&self, f: &str) -> bool {
+        self.flags.iter().any(|x| x.eq_ignore_ascii_case(f))
     }
     pub fn is_building(&self) -> bool {
         self.has_class("building")
@@ -464,6 +470,12 @@ impl Defs {
             name: def.name.clone(),
             dir,
             classes: def.classes.clone(),
+            flags: def
+                .nodes
+                .iter()
+                .filter(|n| n.name.eq_ignore_ascii_case("flags"))
+                .flat_map(|n| n.values().filter_map(|v| v.as_str().map(str::to_string)))
+                .collect(),
             mover: def.mover,
             max_health,
             rpg: def.rpg.clone(),

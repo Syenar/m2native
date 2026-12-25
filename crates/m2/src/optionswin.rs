@@ -13,13 +13,17 @@
 //! `SLIDER_Gamma1` 0..10 = 1 + 0.1·s; `SLIDER_ShadowmapQuality` off ..
 //! highest; `SLIDER_TexturesQuality`, `SLIDER_TextureFiltering`,
 //! `SLIDER_FX_quality`, `SLIDER_LightsQuality`, `SLIDER_ModelQuality`;
-//! `COUNTER_Anisotropy`; `Refraction`, `ToggleGlow` (glow 0.5 / 0),
+//! `COUNTER_Anisotropy`; `COUNTER_Antialiasing` (Off + the device's
+//! sample counts, 0x660550 / 0x610050); `Refraction`, `ToggleGlow` (glow 0.5 / 0),
 //! `ToggleVsinc`, `GrassRender`; the sound sliders 0..10 = s·0.1 of
 //! `m2_audio/master`, `music`, `sfx`, `voice`, `interface`, `environment`;
 //! `COUNTER_HBarMode` (`#uiAllUnits`, `#uiUnitsMouseover`) =
 //! `healthbar_mode` all / over_cursors; `ToggleVideos` = not
 //! `startup_video`; `ToggleEmotions` = `show_emotions`; `ToggleHold` = not
-//! `auto_pause`; `ToggleCheckUpdate` = `check_update`. The hot-key page is
+//! `auto_pause`; `ToggleCheckUpdate` = `check_update`;
+//! `ToggleShopAutorisation` (hidden) = `skip_shop_autorisation`. The
+//! preset buttons stay down for the chosen preset (0x60ff20), and opening
+//! sets the preset to custom. The hot-key page is
 //! the game's fixed text (`#uiHKeys...`), followed here by the port's
 //! bindings as the profile keeps them.
 
@@ -75,7 +79,7 @@ const SLIDERS: [(&str, &str, SliderKind); 12] = [
 const AMBIENT: (&str, &str) = ("SLIDER_Ambient", "audio/m2_audio/environment");
 
 /// Checkboxes: (component, option path, inverted).
-const CHECKS: [(&str, &str, bool); 9] = [
+const CHECKS: [(&str, &str, bool); 10] = [
     ("ToggleWindowed_CHECKBOX", "video/screen/full_screen", true),
     ("ToggleVsinc_CHECKBOX", "video/screen/vertical_sync", false),
     ("Refraction_CHECKBOX", "video/refraction", false),
@@ -85,7 +89,38 @@ const CHECKS: [(&str, &str, bool); 9] = [
     ("ToggleEmotions_CHECKBOX", "game_specific/show_emotions", false),
     ("ToggleHold_CHECKBOX", "game_specific/auto_pause", true),
     ("ToggleCheckUpdate_CHECKBOX", "game_specific/check_update", false),
+    // Hidden by the layout (`b_visible` false), still filled (0x60f290).
+    ("ToggleShopAutorisation_CHECKBOX", "game_specific/skip_shop_autorisation", false),
 ];
+
+/// The preset buttons, low to high (0x9c0520 [O], order I).
+const PRESET_BUTTONS: [&str; 3] = ["but_detail_low", "but_detail_medium", "but_detail_high"];
+
+/// The antialiasing modes the counter offers after "Off": like the game,
+/// each multisample count from 2x the device supports (0x660550 builds the
+/// list at start-up with `MultiSampleSupported`, 0x610050 puts it in
+/// `counter_values`); here the counts of the wgpu device
+/// ([`m2_render::gpu::sample_counts`]), or 4x, which WebGPU guarantees,
+/// before a device exists.
+fn aa_modes() -> Vec<String> {
+    let counts = m2_render::gpu::sample_counts();
+    if counts.is_empty() { vec!["4x".to_owned()] } else { counts.iter().map(|n| format!("{n}x")).collect() }
+}
+
+/// The counter's value for `screen/antialiasing/mode` (0x60e9f0: none and
+/// nonmaskable show Off; a mode the device lacks shows Off too [I]).
+fn aa_value(mode: &str, modes: &[String]) -> String {
+    let m = mode.trim().trim_matches('"');
+    modes.iter().find(|a| a.eq_ignore_ascii_case(m)).cloned().unwrap_or_else(|| "#uiOptValueOff".to_owned())
+}
+
+/// The mode for the counter's value. The game stores the shown entry's
+/// index + 2 as the D3D type (0x60f500), which names the right mode only
+/// while the device's list has no gaps; the port stores the entry's own
+/// name [I].
+fn aa_mode(value: &str, modes: &[String]) -> String {
+    modes.iter().find(|a| a.eq_ignore_ascii_case(value.trim())).cloned().unwrap_or_else(|| "none".to_owned())
+}
 
 /// The resolution rows (0x60f3b0, texts made by 0x660550): modes at least
 /// 1024 wide, each once, largest first, as `WxH\t(a:b)` with b the first of
@@ -130,7 +165,12 @@ impl OptionsWin {
     pub fn new(vfs: &Vfs, cur: Settings, modes: &[(u32, u32)]) -> OptionsWin {
         // Without the monitor's modes (no window yet) the stored one is listed [I].
         let known: Vec<(u32, u32)> = if modes.is_empty() { cur.resolution().into_iter().collect() } else { modes.to_vec() };
-        OptionsWin { start: cur.clone(), cur, defaults: Settings::defaults(vfs), page: 0, modes: resolution_rows(&known), scroll: 0 }
+        // Opening sets the preset to custom (0x610050 → 0x60ff20(0)) [O];
+        // Cancel goes back to the stored one.
+        let start = cur.clone();
+        let mut cur = cur;
+        cur.set("video/video_preset", options::PRESET[0]);
+        OptionsWin { start, cur, defaults: Settings::defaults(vfs), page: 0, modes: resolution_rows(&known), scroll: 0 }
     }
 
     /// Put the options into the controls.
@@ -166,8 +206,21 @@ impl OptionsWin {
             c.props.set("counter_values", Value::Str("#uiOptValueOff,2x,4x,8x,16x".into()));
             c.props.set("value", Value::Str(if an == 0 { "#uiOptValueOff".into() } else { options::ANISOTROPY[an].into() }));
         }
+        if let Some(c) = win.root.find_mut("COUNTER_Antialiasing") {
+            let modes = aa_modes();
+            let vals: Vec<&str> = std::iter::once("#uiOptValueOff").chain(modes.iter().map(|m| m.as_str())).collect();
+            c.props.set("counter_values", Value::Str(vals.join(",")));
+            c.props.set("value", Value::Str(aa_value(&s.word("video/screen/antialiasing/mode"), &modes)));
+        }
         let hb = if s.bars_mode() == options::BarsMode::All { "#uiAllUnits" } else { "#uiUnitsMouseover" };
         set(win, "COUNTER_HBarMode", "value", Value::Str(hb.into()));
+        // The preset buttons (checkbox mode): only the chosen preset's is
+        // down (0x60ff20, preset 1..3) [O]; a slider change keeps it, as
+        // nothing but the preset buttons and opening sets `video_preset`.
+        let preset = options::enum_index(&s.word("video/video_preset"), &options::PRESET).unwrap_or(0);
+        for (i, b) in PRESET_BUTTONS.iter().enumerate() {
+            set(win, b, "checked", Value::Bool(preset == i + 1));
+        }
         // The resolution list, the current mode picked.
         let cur = s.resolution().map(|(w, h)| format!("{w}x{h}"));
         let items: Vec<ListItem> = self.modes.iter().map(|(_, t)| ListItem { captions: Vec::new(), textures: Vec::new(), vars: vec![("item_text".into(), Value::Str(t.replace('\t', "   ")))] }).collect();
@@ -196,7 +249,6 @@ impl OptionsWin {
                 SliderKind::Reversed(n) => s.set(path, n[((1 - v).max(0) as usize).min(n.len() - 1)]),
                 SliderKind::Scale(off, step) => s.set(path, format!("{}", off + v as f32 * step)),
             }
-            s.set("video/video_preset", "custom");
             return true;
         }
         if let Some((_, path, inv)) = CHECKS.iter().find(|(n, _, _)| *n == name) {
@@ -212,6 +264,10 @@ impl OptionsWin {
             "COUNTER_HBarMode" => {
                 let all = c.props.str("value").eq_ignore_ascii_case("#uiAllUnits");
                 s.set("game_specific/healthbar_mode", if all { "all" } else { "over_cursors" });
+                true
+            }
+            "COUNTER_Antialiasing" => {
+                s.set("video/screen/antialiasing/mode", aa_mode(&c.props.str("value"), &aa_modes()));
                 true
             }
             "COUNTER_Anisotropy" => {
@@ -325,6 +381,21 @@ mod tests {
     }
 
     #[test]
+    fn antialiasing_counter_values() {
+        let m: Vec<String> = ["2x", "4x", "8x"].map(String::from).to_vec();
+        assert_eq!(aa_value("none", &m), "#uiOptValueOff");
+        assert_eq!(aa_value("nonmaskable", &m), "#uiOptValueOff");
+        assert_eq!(aa_value("\"8x\"", &m), "8x");
+        assert_eq!(aa_value("16x", &m), "#uiOptValueOff");
+        assert_eq!(aa_mode("#uiOptValueOff", &m), "none");
+        assert_eq!(aa_mode("2x", &m), "2x");
+        // No device yet: 4x, which WebGPU guarantees.
+        if m2_render::gpu::sample_counts().is_empty() {
+            assert_eq!(aa_modes(), ["4x"]);
+        }
+    }
+
+    #[test]
     fn install_options_window_changes_and_cancels() {
         let Some(vfs) = m2_game::install::vfs() else { return };
         let gui = Gui::load(&vfs).unwrap();
@@ -365,6 +436,18 @@ mod tests {
         let a = click(&mut o, &mut win, c.x + c.w - 5, c.y + c.h / 2);
         let OptionsAct::Apply(cur) = a else { panic!("{a:?}") };
         assert_eq!(cur.bars_mode(), options::BarsMode::All);
+        // Opening made the preset custom; a preset button is the only one down.
+        assert_eq!(o.cur.word("video/video_preset"), "custom");
+        let r = win.root.find("but_opt_video").unwrap().client;
+        click(&mut o, &mut win, r.x + 5, r.y + 5);
+        for b in ["but_detail_high", "but_detail_low"] {
+            let r = win.root.find(b).unwrap().client;
+            click(&mut o, &mut win, r.x + 5, r.y + 5);
+        }
+        assert_eq!(o.cur.word("video/video_preset"), "low");
+        let down: Vec<bool> = PRESET_BUTTONS.iter().map(|b| win.root.find(b).unwrap().props.bool("checked")).collect();
+        assert_eq!(down, [true, false, false]);
+        assert_eq!(win.root.find("COUNTER_Antialiasing").unwrap().props.str("counter_values"), format!("#uiOptValueOff,{}", aa_modes().join(",")));
         // Cancel gives back what the window opened with.
         let r = win.root.find("but_cancel").unwrap().client;
         let a = click(&mut o, &mut win, r.x + 5, r.y + 5);

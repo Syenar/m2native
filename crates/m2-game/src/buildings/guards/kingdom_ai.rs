@@ -276,8 +276,9 @@ pub struct OwnBuildingCounts {
 /// What the pick needs to know about one buildable item's def.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BuildItemKind {
-    /// Def has the EntityClasses bit 0xabf2e0 (0x4c9270): it is placed
-    /// on a special map zone (temples, trade posts) [I].
+    /// The entity's flag mask (+0x28) has the eTag 0xabf2e0 (0x4c9270),
+    /// `need_special_zone` (static initialiser 0x85e610) [O]: the defs
+    /// with `{Flags "need_special_zone"}` (temple guilds, trade posts).
     pub needs_special_place: bool,
     /// Tag "market".
     pub market: bool,

@@ -28,7 +28,7 @@ struct Castle<'a> {
 }
 
 impl World {
-    fn sells_unit(&self, b: Id, raw: &str) -> bool {
+    pub(crate) fn sells_unit(&self, b: Id, raw: &str) -> bool {
         self.ents.get(&b).is_some_and(|e| e.alive && !e.in_build)
             && self.seller_commodity(b, CommodityType::Units, |c| matches!(&c.kind, CommodityKind::Unit { entity, .. } if entity.eq_ignore_ascii_case(raw))).is_some()
     }

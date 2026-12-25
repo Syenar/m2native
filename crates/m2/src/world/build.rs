@@ -93,7 +93,18 @@ pub fn split_level(s: &str) -> (&str, Option<i64>) {
 /// come for the map's buildings at load and for buildings put down in
 /// play.]
 pub fn flatten_under(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::Heightmap, e: &super::Ent) -> (Vec<(usize, i16)>, Option<[i64; 4]>) {
-    let Some([cx, cy, ex, ey]) = e.def.build_area else { return (Vec::new(), None) };
+    let (changed, r, _) = flatten_under_box(terrain, hm, e);
+    (changed, r)
+}
+
+/// [`flatten_under`] and the world box 0x54e8b0 then hands to
+/// `eLand::UpdateHeightmap` and `xNetwork::OnLandscapeChanged`: the
+/// `build_area` box with its half sizes x 1.5, as an axis-aligned box
+/// (`xGeometry::Construct` of the eObb2 [I: taken as the box of its
+/// corners]), widened on each side by 3 x 0.5 x `Vec2::ID` = 1.5 m
+/// (DAT_009b92f0 = 0.5 [O, REA read_bytes]).
+pub fn flatten_under_box(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::Heightmap, e: &super::Ent) -> (Vec<(usize, i16)>, Option<[i64; 4]>, Option<[f32; 4]>) {
+    let Some([cx, cy, ex, ey]) = e.def.build_area else { return (Vec::new(), None, None) };
     let l = (e.fwd.x * e.fwd.x + e.fwd.y * e.fwd.y).sqrt();
     let f = if l > 1e-6 { V2::new(e.fwd.x / l, e.fwd.y / l) } else { V2::new(1.0, 0.0) };
     let s = V2::new(-f.y, f.x);
@@ -104,7 +115,14 @@ pub fn flatten_under(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::
             cell.height = h;
         }
     }
-    (changed, r)
+    let (hx, hy) = (ex * 1.5, ey * 1.5);
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        let p = V2::new(c.x + f.x * hx * sx + s.x * hy * sy, c.y + f.y * hx * sx + s.y * hy * sy);
+        b = [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)];
+    }
+    let grow = 0.5f32 * 3.0;
+    (changed, r, Some([b[0] - grow, b[1] - grow, b[2] + grow, b[3] + grow]))
 }
 
 /// The grass manager's cell grid (xGrass::eManager: cell size +0x10, first
@@ -317,7 +335,13 @@ impl World {
 
     /// CheckBuildAvailableAction for building `raw` at `seller`.
     pub fn build_offer(&self, seller: Id, raw: &str) -> OfferState {
-        let Some(s) = self.ents.get(&seller).filter(|s| s.alive && !s.in_build) else { return OfferState::HIDDEN };
+        // 0x603330 asks only that the seller is alive (0x43b6e0), has a shop
+        // with a list (0x58a880) and the commodity passes (0x6018d0) [O]: an
+        // upgrading castle still sells (single_03 with the Kingdom Bot: the
+        // castle upgraded at 10 s and sold guild_rogue at 16 s and
+        // guild_hunter at 25 s while its health rose [R]). A building still
+        // going up for the first time sells nothing [I].
+        let Some(s) = self.ents.get(&seller).filter(|s| s.alive && !(s.in_build && s.upgrade.unwrap_or(0) == 0)) else { return OfferState::HIDDEN };
         let Some(k) = s.kingdom else { return OfferState::HIDDEN };
         let Some(c) = self.seller_commodity(seller, CommodityType::Buildings, |c| matches!(&c.kind, CommodityKind::Building { entity, .. } if entity.eq_ignore_ascii_case(raw))) else {
             return OfferState::HIDDEN;
@@ -562,19 +586,20 @@ impl World {
     /// changed.]
     pub fn flatten_ground(&mut self, id: Id) {
         let Some(e) = self.ents.get(&id) else { return };
-        let (changed, r) = flatten_under(&mut self.terrain, &mut self.heightmap, e);
+        let (changed, r, area) = flatten_under_box(&mut self.terrain, &mut self.heightmap, e);
         clear_grass(self.grass.as_ref(), e, &mut self.rng);
-        let Some(r) = r else { return };
+        let (Some(_), Some(area)) = (r, area) else { return };
         for (i, h) in changed {
             self.land.insert(i as u32, h);
         }
-        let reach = self.terrain.normals_reach(r);
+        // [I] The game queues the box and applies it at the network's next
+        // query (0x100faa90 -> 0x100fa1c0); here it is applied at once.
         if let Some(net) = &mut self.nav.net {
-            let d = self.terrain.relandscape(net, std::slice::from_ref(&self.nav_profile), reach);
+            let d = self.terrain.relandscape(net, std::slice::from_ref(&self.nav_profile), &[area]);
             self.nav.obstacles = (self.nav.obstacles as isize + d).max(0) as usize;
             self.nav.edited = true;
             for sh in &mut self.nav.shadow {
-                self.terrain.relandscape(&mut sh.net, std::slice::from_ref(&self.nav_profile), reach);
+                self.terrain.relandscape(&mut sh.net, std::slice::from_ref(&self.nav_profile), &[area]);
             }
         }
         self.cost_grid = self.terrain.cost_grid();
@@ -760,6 +785,55 @@ impl World {
         let gone: Vec<Id> = self.flags.iter().filter(|f| f.target == Some(id)).map(|f| f.id).collect();
         self.flags.retain(|f| f.target != Some(id));
         self.events.extend(gone.into_iter().map(super::Event::FlagGone));
+    }
+}
+
+/// The Kingdom Bot's placer as a place-finder callback (KingdomAI +0x18,
+/// vt 0x88bc44): an index no spawner executor list reaches.
+pub const BOT_PLACER: usize = usize::MAX;
+
+impl World {
+    /// The Kingdom Bot's normal build branch (0x673e00 → 0x6852a0): a place
+    /// search for `raw` around the seller (the castle's position, remoutness
+    /// 5, queue B with the std generator, no turn) whose delivery builds it
+    /// there ([`Self::bot_place_found`]) [O, exe-decomp 0x673e00, 0x6859b0,
+    /// 0x684e00].
+    pub fn bot_place(&mut self, seller: Id, raw: &str) -> bool {
+        let Some(e) = self.ents.get(&seller) else { return false };
+        let (origin, k) = ([e.pos.x, e.pos.y, e.z], e.kingdom);
+        let mut finder = std::mem::take(&mut self.finder);
+        let fs = self.finder_settings;
+        let (mut rng, mut rng_std) = (self.rng, self.rng_std);
+        let ok = {
+            let mut sw = SpawnAdapter { w: self };
+            let args = m2_game::buildings::spawn::finder::PlaceArgs {
+                raw,
+                origin,
+                remoutness: 5.0,
+                callback: m2_game::buildings::spawn::exec::ExecRef { owner: seller as _, global: false, index: BOT_PLACER },
+                kingdom: super::spawn::kid(k),
+                alt: true,
+                rand_turn: 0.0,
+            };
+            finder.add(args, &fs, &mut rng, &mut rng_std, &mut sw)
+        };
+        self.rng = rng;
+        self.rng_std = rng_std;
+        self.finder = finder;
+        ok
+    }
+
+    /// The placer callback 0x4a0b30 on a delivery: BuildingUserAction for
+    /// the pick at the found point (or at the origin when the search ran
+    /// out, as the finder delivers it), facing the seller [I: facing].
+    pub(super) fn bot_place_found(&mut self, seller: Id, raw: &str, pos: [f32; 3]) {
+        let Some(s) = self.ents.get(&seller).map(|e| e.pos) else { return };
+        let (dx, dy) = (s.x - pos[0], s.y - pos[1]);
+        let l = (dx * dx + dy * dy).sqrt();
+        let fwd = if l > 1e-6 { V2::new(dx / l, dy / l) } else { V2::new(0.0, 1.0) };
+        if self.build(seller, raw, V2::new(pos[0], pos[1]), fwd).is_none() {
+            self.events.push(Event::Message(format!("cannot build {raw} there")));
+        }
     }
 }
 
