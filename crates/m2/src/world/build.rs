@@ -763,6 +763,55 @@ impl World {
     }
 }
 
+/// The Kingdom Bot's placer as a place-finder callback (KingdomAI +0x18,
+/// vt 0x88bc44): an index no spawner executor list reaches.
+pub const BOT_PLACER: usize = usize::MAX;
+
+impl World {
+    /// The Kingdom Bot's normal build branch (0x673e00 → 0x6852a0): a place
+    /// search for `raw` around the seller (the castle's position, remoutness
+    /// 5, queue B with the std generator, no turn) whose delivery builds it
+    /// there ([`Self::bot_place_found`]) [O, exe-decomp 0x673e00, 0x6859b0,
+    /// 0x684e00].
+    pub fn bot_place(&mut self, seller: Id, raw: &str) -> bool {
+        let Some(e) = self.ents.get(&seller) else { return false };
+        let (origin, k) = ([e.pos.x, e.pos.y, e.z], e.kingdom);
+        let mut finder = std::mem::take(&mut self.finder);
+        let fs = self.finder_settings;
+        let (mut rng, mut rng_std) = (self.rng, self.rng_std);
+        let ok = {
+            let mut sw = SpawnAdapter { w: self };
+            let args = m2_game::buildings::spawn::finder::PlaceArgs {
+                raw,
+                origin,
+                remoutness: 5.0,
+                callback: m2_game::buildings::spawn::exec::ExecRef { owner: seller as _, global: false, index: BOT_PLACER },
+                kingdom: super::spawn::kid(k),
+                alt: true,
+                rand_turn: 0.0,
+            };
+            finder.add(args, &fs, &mut rng, &mut rng_std, &mut sw)
+        };
+        self.rng = rng;
+        self.rng_std = rng_std;
+        self.finder = finder;
+        ok
+    }
+
+    /// The placer callback 0x4a0b30 on a delivery: BuildingUserAction for
+    /// the pick at the found point (or at the origin when the search ran
+    /// out, as the finder delivers it), facing the seller [I: facing].
+    pub(super) fn bot_place_found(&mut self, seller: Id, raw: &str, pos: [f32; 3]) {
+        let Some(s) = self.ents.get(&seller).map(|e| e.pos) else { return };
+        let (dx, dy) = (s.x - pos[0], s.y - pos[1]);
+        let l = (dx * dx + dy * dy).sqrt();
+        let fwd = if l > 1e-6 { V2::new(dx / l, dy / l) } else { V2::new(0.0, 1.0) };
+        if self.build(seller, raw, V2::new(pos[0], pos[1]), fwd).is_none() {
+            self.events.push(Event::Message(format!("cannot build {raw} there")));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -19,6 +19,8 @@ fn commands_survive_encoding() {
         Command::Hire { guild: 3, raw: "hero_warrior".into() },
         Command::Flag { kind: 3, x: 4.0, y: 5.0, target: None, reward: 200.0 },
         Command::Flag { kind: 0, x: 4.0, y: 5.0, target: Some(12), reward: 200.0 },
+        Command::FlagCost { kind: 1, value: 250.0 },
+        Command::BotPlace { seller: 7, raw: "market".into() },
         Command::RaiseFlag { flag: 4, by: 100.0 },
         Command::DeleteFlag { flag: 4 },
         Command::Invent { building: 5, invention: "magic_lightning".into() },

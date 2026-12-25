@@ -2496,12 +2496,28 @@ Tags: [O] observed in decompile/asm (address given),
   `{Flags "need_special_zone"}`) need a free special zone (0x672a50). After 10 refusals the last draw is used.
   Then check 0x603330 == 2 (before the flag test of 0x673e00), place finder 0x6852a0 around the castle, radius 5.0,
   or for a `need_special_zone` building the zone search 0x672a50 and the placer callback without its fill.
+- [O] Zone search 0x672a50 (REA CLI instructions ev_f6b980b629836eec…): walks the zone manager's
+  zones; skips one whose centre fails the fog test (vt+0x60) or whose id has no `@`; the text after the
+  last `@` is looked up as an eTag; the zone matches when that equals the building's raw name, or when
+  the entity has no extender of index 0x43a780, or that extender's tag set holds it (0x571e00: `find
+  != end`). The first match wins; whether a building stands there is not tested.
+- [O] Place finder for the normal branch: 0x6852a0(raw, castle position, callback KingdomAI+0x18,
+  remoutness 5.0, kingdom, queue B, no turn). The request ctor 0x6859b0 builds the 1,936-cell spiral
+  table once and reshuffles it; the step 0x684e00 tests the origin first, then 25 table cells a quant
+  (1 with m2ShowDebugBSPF), each `origin + cell * m2BSPFCellSize` clamped to the middle 10/11 of the
+  clipper, and delivers the first that fits (0x684ca0: placement test 0x5420a0, no object within the
+  remoutness by 0x5387c0 / 0x53cdd0) or, when the table runs out, the origin; the callback (0x4a0b30)
+  then builds. The port runs this through `PlaceFinder` (world `bot_place`).
 - [O] Research/hire: one draw over the list (kinds 3/0 of 0x58bfe0) per building tried. Upgrade: no draw.
-  Resurrect: graveyards from the sewers list, dead heroes in order, price < gold (strict) and an own
-  building still takes the type (0x5a51f0); no draw.
+  Resurrect 0x672de0: own graveyards (GraveExtender, index 0x5a7ef0) from the sewers list
+  (0xacae34); for each, the GraveManager's (0xacc658) dead heroes of the owner's nationality (0x5a4870)
+  in order; the first with price (0x672460) < gold (strict) whose type an own building still takes
+  (0x5a51f0) is raised by RessurectHeroUserAction (graveyard id, hero id, kingdom); no draw.
 - [O] Flag 0x674970: gold (kingdom +4) < 100 -> nothing; else draw `r24 % 3`: attack (0x674060,
   type 0), defence (0x674320, type 1), explore (0x6726d0, type 3). Reward (kingdom +0x4053c + 4*type):
-  < 100 -> 100; kept if 2r <= gold <= 5r; else gold <= 4000 ? gold*0.5 : 2000. Attack target: first
+  < 100 -> 100; kept if 2r <= gold <= 5r; else gold <= 4000 ? gold*0.5 : 2000; a changed value goes
+  through ChangeFlagDefCostUserAction 0x656410(type, value) before the target search, so the
+  kingdom's `defflagcosts[type]` keeps it (all maps start at 0, so the first flag sets 100). Attack target: first
   entity of registry 0xb41cfc with relation 1 or failing the fog test (vt+0x68); defence: first own
   entity; explore: random point. Random point 0x6725f0: two draws, `x = trunc((u1-0.5)*trunc(W))`,
   `y = trunc((u2-0.5)*trunc(H))`, centred on 0 (not on the clipper centre).

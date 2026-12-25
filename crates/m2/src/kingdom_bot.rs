@@ -97,17 +97,20 @@ impl Bind<'_> {
 
     /// A free site for `raw` the kingdom sees (0x672a50 searches the map
     /// zones whose id ends in `@<kind>` [O]; free and visible are [I]).
-    /// A free visible `@` site for the building: the name after `@` is the
-    /// building's name (or its prefix, `tradepost`) or one of its classes
-    /// (`temple` for the temple guilds) [I: 0x672a50's match not read].
+    /// 0x672a50 [O, REA CLI instructions ev_f6b980b6…, exe-decomp]: the
+    /// first zone of the zone manager (the port's sites, by name [I])
+    /// whose centre passes the fog test and whose id has an `@`; the part
+    /// after the last `@` matches when it equals the building's raw name,
+    /// when the entity has no extender of index 0x43a780, or when that
+    /// extender's tag set holds it (0x571e00; the classes here [I]). The
+    /// result is the zone's centre. Whether a building already stands
+    /// there is not tested.
     fn site_for(&self, k: usize, raw: &str, classes: &[String]) -> Option<V2> {
-        let raw = raw.to_ascii_lowercase();
         self.w.sites().into_iter().find_map(|(n, z)| {
-            let kind = n.rsplit('@').next().unwrap_or("").to_ascii_lowercase();
-            let fits = raw == kind || raw.starts_with(&kind) || classes.iter().any(|c| c.eq_ignore_ascii_case(&kind));
+            let kind = n.rsplit('@').next().unwrap_or("");
+            let fits = raw.eq_ignore_ascii_case(kind) || classes.iter().any(|c| c.eq_ignore_ascii_case(kind));
             let seen = !self.w.fog.as_ref().is_some_and(|f| f.fogged(k, z.center.x, z.center.y));
-            let taken = self.w.ents.values().any(|e| e.kind == Kind::Building && e.alive && (e.pos.x - z.center.x).powi(2) + (e.pos.y - z.center.y).powi(2) <= z.radius * z.radius);
-            (fits && seen && !taken).then_some(z.center)
+            (fits && seen).then_some(z.center)
         })
     }
 
@@ -201,18 +204,10 @@ impl KingdomAiWorld for Bind<'_> {
             return true;
         }
         *self.placer = Some(raw.clone());
-        // The place finder 0x6852a0 from the castle (radius 5 [O]); its
-        // search order is not the port's rings [I].
-        for ring in [kai::BUILD_SEARCH_RADIUS + 19.0, 32.0, 40.0, 48.0, 58.0, 70.0] {
-            for a in 0..16 {
-                let ang = a as f32 * std::f32::consts::TAU / 16.0;
-                let p = V2::new(castle.1.x + ring * ang.cos(), castle.1.y + ring * ang.sin());
-                if self.w.can_place(&raw, p) {
-                    self.out.push(Command::Build { seller: castle.0, raw, x: p.x, y: p.y, fx: -ang.cos(), fy: -ang.sin() });
-                    return true;
-                }
-            }
-        }
+        // The place finder 0x6852a0 from the castle (remoutness 5, queue B,
+        // no turn [O, exe-decomp 0x673e00 / 0x6859b0 / 0x684e00]): the
+        // shuffled spiral table, 25 cells a quant, then the placer builds.
+        self.out.push(Command::BotPlace { seller: castle.0, raw });
         true
     }
 
@@ -227,9 +222,27 @@ impl KingdomAiWorld for Bind<'_> {
         true
     }
 
-    /// 0x672de0 is not bound: the port's graveyards are not walked here [I].
+    /// 0x672de0 [O, exe-decomp]: own graveyards (a GraveExtender) in the
+    /// scene's list order (id order here [I]); for each, its kingdom's dead
+    /// heroes in list order (GraveManager 0x5a4870); the first whose price
+    /// is below the gold (strict) and whose type an own building still
+    /// takes (0x5a51f0) is raised by RessurectHeroUserAction.
     fn resurrect(&mut self) -> bool {
-        false
+        let Some(k) = self.k() else { return false };
+        let gold = self.w.treasury(Some(k));
+        let graves: Vec<Id> = self.w.ents.values().filter(|e| e.alive && e.def.grave && e.kingdom == Some(k)).map(|e| e.id).collect();
+        let dead: Vec<(Id, String, f32)> = self.w.dead_heroes(k).iter().map(|e| (e.id, e.def.name.clone(), self.w.resurrect_price(e))).collect();
+        let homes: Vec<Id> = self.w.ents.values().filter(|e| e.alive && e.kind == Kind::Building && e.kingdom == Some(k)).map(|e| e.id).collect();
+        let pick = kai::pick_resurrection(
+            &graves,
+            |_| (0..dead.len()).collect(),
+            |i| dead[i].2,
+            gold,
+            |i| homes.iter().any(|&b| self.w.sells_unit(b, &dead[i].1)),
+        );
+        let Some((graveyard, i)) = pick else { return false };
+        self.out.push(Command::Resurrect { graveyard, hero: dead[i].0, kingdom: k as u8 });
+        true
     }
 
     fn recruit(&mut self, b: Id, rng: &mut Lcg) -> bool {
@@ -262,9 +275,19 @@ impl KingdomAiWorld for Bind<'_> {
         let Some(k) = self.k() else { return false };
         let gold = self.w.treasury(Some(k));
         let Some(kind) = kai::pick_flag(gold, rng) else { return false };
-        // The kingdom's reward slot is not kept by the port: start at the
-        // bot's floor of 100 [I].
-        let reward = kai::flag_reward_update(0.0, gold).unwrap_or(100.0);
+        // The reward slot is the kingdom's `defflagcosts[type]` (+0x4053c +
+        // 4 * type); a change goes out as ChangeFlagDefCostUserAction
+        // (0x656410 → execute 0x6572c0) before the flag, and the flag
+        // takes the slot [O, exe-decomp 0x674060 / 0x674320 / 0x6726d0].
+        let ty = kind.type_id() as usize;
+        let slot = self.w.kingdoms.list.get(k).map_or(0.0, |kd| kd.flag_costs[ty]);
+        let reward = match kai::flag_reward_update(slot, gold) {
+            Some(r) => {
+                self.out.push(Command::FlagCost { kind: ty as u8, value: r });
+                r
+            }
+            None => slot,
+        };
         // The per-kingdom entity registry in tree order; id order here [I].
         let ents: Vec<Id> = self.w.ents.values().filter(|e| e.alive).map(|e| e.id).collect();
         let target = match kind {
@@ -344,13 +367,15 @@ mod tests {
             use m2_game::economy::treasure::Keeper;
             let _ = w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 50000.0 - have);
         }
+        let own = |w: &World| w.ents.values().filter(|e| e.alive && e.kind == Kind::Building && e.kingdom == w.player).count();
+        let own0 = own(&w);
         let mut bot = KingdomBot::new(0.5, 1);
         bot.fixed_placer = true;
         let mut built = Vec::new();
         let mut run = |w: &mut World, built: &mut Vec<String>| {
             for _ in 0..(10 * 60 * 1000 / crate::world::TICK_MS) {
                 for c in bot.quant(w) {
-                    if let Command::Build { raw, .. } = &c {
+                    if let Command::Build { raw, .. } | Command::BotPlace { raw, .. } = &c {
                         built.push(raw.clone());
                     }
                     w.command(&c);
@@ -360,6 +385,9 @@ mod tests {
         };
         run(&mut w, &mut built);
         eprintln!("kingdom bot built {built:?}");
+        // The finder's deliveries became buildings of the bot's kingdom.
+        eprintln!("own buildings {own0} -> {}", own(&w));
+        assert!(own(&w) > own0);
         assert!(!built.is_empty() && !built.iter().any(|r| r.starts_with("tradepost")));
         let q = w.mission.script.quest("supportcaravan").unwrap();
         w.mission.quests[q].state = m2_game::mission::QuestState::Victory;
