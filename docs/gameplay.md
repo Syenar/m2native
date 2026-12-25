@@ -2527,7 +2527,8 @@ Tags: [O] observed in decompile/asm (address given),
   < 100 -> 100; kept if 2r <= gold <= 5r; else gold <= 4000 ? gold*0.5 : 2000; a changed value goes
   through ChangeFlagDefCostUserAction 0x656410(type, value) before the target search, so the
   kingdom's `defflagcosts[type]` keeps it (all maps start at 0, so the first flag sets 100). Attack target: first
-  entity of registry 0xb41cfc with relation 1 or failing the fog test (vt+0x68); defence: first own
+  entity of registry 0xb41cfc (a map keyed by the kingdom's name string, 0x466320, to that kingdom's entity list;
+  only entities with a nationality are in it, so no chest or tree) with relation 1 or failing the fog test (vt+0x68); defence: first own
   entity; explore: random point. Random point 0x6725f0: two draws, `x = trunc((u1-0.5)*trunc(W))`,
   `y = trunc((u2-0.5)*trunc(H))`, centred on 0 (not on the clipper centre).
 - [O] Spell 0x6745c0: draw over the local kingdom's spells; unit target, or two more draws for an area

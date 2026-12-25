@@ -291,8 +291,17 @@ impl KingdomAiWorld for Bind<'_> {
             }
             None => slot,
         };
-        // The per-kingdom entity registry in tree order; id order here [I].
-        let ents: Vec<Id> = self.w.ents.values().filter(|e| e.alive).map(|e| e.id).collect();
+        // The per-kingdom entity registry (scene extender 0xb41cfc): a map
+        // from kingdom to its entities (0x4d9b20 / 0x466320 look a kingdom
+        // up; 0x674060 walks the map and each kingdom's list), so only
+        // entities with a nationality take part; a neutral chest is never
+        // a target [O]. Kingdom order is the map's key order, kingdom index
+        // here, and each list's order id order [I]. The game's first attack
+        // flag went on an undead_skeleton, the port's had gone on a chest
+        // (quest-tp-27504) [R].
+        let mut ents: Vec<(usize, Id)> = self.w.ents.values().filter(|e| e.alive).filter_map(|e| e.kingdom.map(|k| (k, e.id))).collect();
+        ents.sort_unstable();
+        let ents: Vec<Id> = ents.into_iter().map(|(_, id)| id).collect();
         let target = match kind {
             kai::FlagKind::Attack => kai::attack_flag_target(&ents, |e| if crate::world::ai::at_war(self.w, Some(k), self.w.ents[&e].kingdom) { 1 } else { 0 }, |e| !self.w.fog.as_ref().is_some_and(|f| f.fogged(k, self.w.ents[&e].pos.x, self.w.ents[&e].pos.y))),
             kai::FlagKind::Defence => kai::defence_flag_target(&ents, |e| if self.w.ents[&e].kingdom == Some(k) { 3 } else { 0 }),
