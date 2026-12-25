@@ -139,7 +139,8 @@ This run (round E): fair wins 11_tutorial at 4, 21_gasterbaters at 17
 the previous run, assist unchanged (58/58). Again 0 panics, hangs, desyncs, save/load
 mismatches (14 save checks) or script errors. The zone fights' pursuit limit
 was tried and left out (single_02 castle at 1211 s, docs/missions.md
-§8.1.1).
+§8.1.1); since round F it is in, with `.black_out` (single_02 castle mean
+905 s, game 902 s); this table was not rerun.
 
 Previous run (fair 4/58, assist 58/58, after the guard patrol-zone and
 GuardPoint radius changes below):
@@ -246,6 +247,7 @@ not committed].
 
 ## Not done
 
-* The port does not put `place_tradepost` back when a trade post dies
-  (0x670430) and does not move markers to `@` zones (0x430b90, a console
-  helper).
+* Trade-post markers (world::markers): a building put on one takes it
+  (0x430b90, a building spawn effect with a 2 s SoftDeleter, not a console
+  helper) and a dead trade post puts one back (0x670430); the fades are not
+  drawn (gaps row 209).

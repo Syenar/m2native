@@ -117,9 +117,11 @@ fn triggers_fire_once_with_delays() {
     assert_eq!(w.log, ["a"], "the delay holds the thread");
     run(&mut m, &mut w, 1000, 1000);
     assert_eq!(w.log, ["a", "b"]);
-    run(&mut m, &mut w, 1050, 1000 + 45_000 - 50);
+    // `delay_days 1` ends on the next new-day event (45 s), not a day
+    // after it started (SC_DaysDelay counts day events, 0x707460).
+    run(&mut m, &mut w, 1050, 45_000 - 50);
     assert_eq!(w.log, ["a", "b"]);
-    run(&mut m, &mut w, 46_000, 46_000);
+    run(&mut m, &mut w, 45_000, 46_000);
     assert_eq!(w.log, ["a", "b", "c"]);
     // A plain trigger fires once.
     w.set.push("go".into());

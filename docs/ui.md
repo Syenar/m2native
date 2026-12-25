@@ -339,8 +339,21 @@ orientation strategy: `VERTICAL` (0x8cd6b0), `HORIZONTAL` (0x8cd684) or
   ActionScrollToNextItem, the wheel ActionMouseScrollItems; 0x79f0d0),
   centred across the list's ends (0x7a3fb0). 0x7a25a0 shows them when
   `show_scroll_buttons` is set and the lines are more than `size_rows`
-  (`size_columns` for HORIZONTAL), else hides them. Only `LIST_magic` has
-  textures for them, and its 13 columns hold every spell. [gap] not made.
+  (`size_columns` for HORIZONTAL), else hides them, and has the iterator
+  switch them: back on while the view is past the first line, on while
+  lines are left after it (0x79ec50); a cyclic list's are both on
+  (0x79efd0). 0x7a3fb0 / 0x7a5150 centre them across the list (sized to
+  its shown items by 0x7a27a0), `prev` `buttons_border` before its start
+  and `next` `buttons_border` past its end. Only `LIST_magic` has
+  textures for them (`buttons_border` −5: 5 pixels out on each side).
+  The wheel's ActionMouseScrollItems has no action class (the string is
+  used only in 0x79f0d0; only Prev/Next register, 0x7a9b80 / 0x7a9be0), so
+  the wheel on them does nothing [O; I an unknown action is ignored].
+  Port: `Gui::list_buttons`, drawn after the rows (normal, down, disabled,
+  highlight; an empty one keeps the normal texture) and clicked through
+  `Gui::scroll_bar_input` (`Window::list_step`). [I] a Button is its
+  texture's size (`adjust_bounds`), else the BUTTON default 48 × 48, so
+  lists without textures get invisible buttons, as in the game.
 - *Scroll bar.* A SYSTEM_SCROLL list makes a ScrollBar `scroll_bar`
   (0x7a70c0) from its `sb_button_inc/dec_texture`, their
   `_highlight_texture`s, `sb_scroll_line_texture` and `sb_slider_texture`.
@@ -407,8 +420,6 @@ orientation strategy: `VERTICAL` (0x8cd6b0), `HORIZONTAL` (0x8cd684) or
   (0x7a9220 sets them for kind 3, the program, or when the property is
   off; 0x7a2350). Only LIST_event_log and LIST_chat_log set it, and the
   port selects nothing on them.
-- [gap] the prev/next buttons and their wheel (ActionMouseScrollItems on
-  event 0x13 of those buttons) are not made.
 
 ## Dynamic menus: the action panel
 
@@ -709,12 +720,20 @@ to 1) writes `left` (LEFT), `right` (RIGHT), `top` (TOP) or `bottom`
 (BOTTOM) as ftol(k × D) while showing (+0x1815 = 0) and ftol((1 − k) × D)
 while hiding, D the kept value; LEFT and TOP clear `align` again. At the
 end (0x7bc8c0) `align` is put back from +0x1818. The draw (0x7c1130) skips
-a hidden component once its effect is done. [gap] Not ported: read
-literally, a show moves the component from offset 0 to −size (out of its
-place) and a hide brings it in, and with `align` cleared the meaning of
-`right` and `bottom` was not traced, so the direction needs a real-game
-check. SCROLL_RIGHT (7 components in the shipped layouts; all others are
-FADE) shows or hides at once;
+a hidden component once its effect is done. No shipped SCROLL effect ever
+starts, so the port shows and hides these components at once, as the game
+does. Of the 154 interface layouts (all dumped from the VFS and scanned),
+the only components with a SCROLL type are `panel_window` of MENU_MAIN,
+MENU_SINGLE, MENU_CAMPAIGN, MENU_MULTIPLAYER and MENU_EXTRAZ, plus
+`panel_window6` of MENU_MAIN, all SCROLL_RIGHT, 1000 ms, `effect_enabled`.
+The seventh is LORD_TRANSFER's `action_LIST`, whose effect is off. All of
+them are always `visible`: opening or closing a menu shows or hides the
+window's root (FADE, with `effect_enabled` off), not the panel. The exe
+names no `panel_window` [O string search], and `SCROLL_RIGHT` is used only by
+the type parser (0x7b90f3) and by 0x7b9500 itself [O xrefs]. So 0x7bd220
+never sees their `visible` change. A real-game check confirms it: opening and
+closing MENU_SINGLE ran neither 0x7b9500 nor 0x7b8e10, and the menu
+appeared and went with no transition [R].
 [I] children fade with their parent's alpha rather than starting their own
 effects (0xa0cd80 not identified).
 The screen fades

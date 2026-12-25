@@ -13,7 +13,9 @@
 # The archives follow the conventions m2launch's updater checks (see
 # docs/distribution.md): m2native-<target>.zip on Windows, .tar.gz elsewhere,
 # with the programs, README.md, LICENSE and the manifest m2native-release.txt at
-# the top level, plus a SHA256SUMS asset. The tag must equal the workspace
+# the top level, plus a SHA256SUMS asset. The macOS targets also get
+# m2native-<target>-app.zip, an ad-hoc-signed m2native.app that the updater
+# does not use. The tag must equal the workspace
 # version, which every m2launch embeds as its version marker.
 name: Release
 
@@ -142,10 +144,32 @@ jobs:
           rm -rf "$stage"
           ls -l dist
 
+      # m2native.app (Info.plist, icon, the programs in Contents/MacOS),
+      # signed ad hoc, no certificate: packaging/macos/bundle.sh.
+      - name: macOS app bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash packaging/macos/bundle.sh "$TARGET" "$VERSION" dist
+
+      - name: Bundle smoke test
+        if: runner.os == 'macOS' && !matrix.cross
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          ditto -x -k "dist/m2native-$TARGET-app.zip" "$work"
+          codesign --verify --deep --strict "$work/m2native.app"
+          out=$("$work/m2native.app/Contents/MacOS/m2launch" --version)
+          echo "$out"
+          [ "$out" = "m2launch $VERSION ($TARGET)" ]
+          rm -rf "$work"
+
       - uses: actions/upload-artifact@v4
         with:
           name: m2native-${{ matrix.target }}
-          path: dist/m2native-${{ matrix.target }}.*
+          path: |
+            dist/m2native-${{ matrix.target }}.*
+            dist/m2native-${{ matrix.target }}-app.zip
           if-no-files-found: error
 
   checksums:

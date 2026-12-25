@@ -129,8 +129,11 @@ impl SpawnWorld for SpawnAdapter<'_> {
         let x = self.w.ents.get(&e)?;
         (x.kind == Kind::Building).then(|| x.upgrade.unwrap_or(0) + 1)
     }
-    fn spawner_blocked(&self, _e: EntityId) -> bool {
-        false
+    /// Unbuilt `BuildingPiece`s (flag `built` +0x3b clear) at upgrade
+    /// index 0: the first construction is unfinished [I], as for the
+    /// jailer's 0x449ef0.
+    fn spawner_blocked(&self, e: EntityId) -> bool {
+        self.w.ents.get(&e).is_some_and(|x| x.in_build && x.upgrade.unwrap_or(0) <= 0)
     }
     fn observed_buildings(&self) -> Vec<EntityId> {
         self.w.ents.values().filter(|e| e.kind == Kind::Building).map(|e| e.id).collect()
@@ -231,6 +234,7 @@ impl World {
         self.flatten_ground(id);
         self.raise_obstacles(id);
         self.fell(id);
+        self.take_markers(id);
         self.events.push(Event::Spawned(id));
         Some(id)
     }

@@ -134,7 +134,7 @@ Why the items are still open, by area:
 | docs/missions.md:109 | 4. Terms (conditions) | I | open | \| `Arrival {Observe type ...} {zone} {count}` \| Player unit / Tagged entity / Entity model in the zone, at least `count` \| tagged 0x6faea0 [O]; others [I] \| |
 | docs/missions.md:112 | 4. Terms (conditions) | I | open | \| `Tags count`, `Check health`, `Check player gold`, `Counter {type raw}` \| counts compared with `Operation` \| [I] \| |
 | docs/missions.md:113 | 4. Terms (conditions) | I | open | \| `Counter {type days} {count} {current}` \| days since first checked + `current` ≥ `count` \| [I] \| |
-| docs/missions.md:115 | 4. Terms (conditions) | I | open | \| `Randomization`, `Autolaunch` \| true \| [I] \| |
+| docs/missions.md:115 | 4. Terms (conditions) | I | open | \| `Autolaunch` \| true \| [I] \| (`Randomization` resolved [O, S]) |
 | docs/play.md:139 | Building, hiring and flags | I | open | ([I]: the helper is a virtual call, 0x43f030); inventions are never |
 | docs/play.md:169 | Building, hiring and flags | I | open | those ordered reach `Max count` ([I]), or short of gold. The price is paid |
 | docs/play.md:205 | Not yet, or simplified | I | open | prog` on a building without a spawner gives it one ([I]: the rogue houses' |

@@ -8,6 +8,8 @@
 //! * [`update`] updates an m2native release install from GitHub releases, over
 //!   [`http`] (WinHTTP on Windows, `curl` elsewhere).
 //! * [`links`] handles `m2native://join/ROOM` links from the server browser.
+//! * [`panel`] is the graphical launcher's state; [`gui`] (feature `gui`) its
+//!   window.
 //!
 //! Nothing here reads, copies or ships game data beyond looking at the player's own
 //! install to recognise it. See `docs/distribution.md`.
@@ -18,6 +20,11 @@ mod fsutil;
 pub mod http;
 pub mod links;
 pub mod locate;
+pub mod panel;
+#[cfg(feature = "gui")]
+pub mod gui;
+#[cfg(feature = "gui")]
+pub mod raster;
 pub mod registry;
 pub mod update;
 pub mod vdf;

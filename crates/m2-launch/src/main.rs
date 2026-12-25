@@ -2,7 +2,10 @@
 //! and opens `m2native://join/ROOM` links.
 //!
 //! Usage:
-//!   m2launch                                 menu (status when not run in a terminal)
+//!   m2launch                                 the launcher window when started from
+//!                                            Explorer, Finder or the .app; else the menu
+//!                                            (status when not run in a terminal)
+//!   m2launch gui                             the launcher window
 //!   m2launch find                            list the Majesty 2 installs found
 //!   m2launch setup [--game DIR] [--expansion N]
 //!   m2launch status                          settings, install, updates
@@ -25,7 +28,10 @@ use m2_launch::{links, update, TARGET, VERSION, VERSION_MARK};
 
 const USAGE: &str = "\
 Usage:
-  m2launch                                 menu (status when not run in a terminal)
+  m2launch                                 the launcher window when started from
+                                           Explorer, Finder or the .app; else the menu
+                                           (status when not run in a terminal)
+  m2launch gui                             the launcher window
   m2launch find                            list the Majesty 2 installs found
   m2launch setup [--game DIR] [--expansion N]
                                            choose the install (default: the best found)
@@ -63,6 +69,9 @@ fn main() {
 
 fn run(args: &[OsString]) -> Result<()> {
     let Some(first) = args.first() else {
+        if opens_window() {
+            return gui();
+        }
         return if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() { menu() } else { status() };
     };
     let cmd = first.to_str().ok_or_else(|| anyhow!("unknown command {first:?}\n\n{USAGE}"))?;
@@ -71,6 +80,10 @@ fn run(args: &[OsString]) -> Result<()> {
         "find" => {
             no_more(rest)?;
             find()
+        }
+        "gui" => {
+            no_more(rest)?;
+            gui()
         }
         "setup" => setup(rest),
         "status" => {
@@ -527,6 +540,49 @@ fn choose_install(cfg: &mut Config, installs: &[Install]) -> Result<()> {
     println!("Saved: game = {}, expansion = {}", game.display(), expansion_text(cfg.expansion()));
     Ok(())
 }
+
+// ------------------------------------------------------------------ window
+
+/// Started without arguments from a desktop rather than a shell: by
+/// double-click on Windows (the console is this program's alone), or as the
+/// executable of an `.app` bundle on macOS.
+fn opens_window() -> bool {
+    if !cfg!(feature = "gui") {
+        return false;
+    }
+    let in_app = std::env::current_exe().is_ok_and(|e| e.to_string_lossy().contains(".app/Contents/MacOS/"));
+    console_closes_on_exit() || (cfg!(target_os = "macos") && in_app)
+}
+
+#[cfg(feature = "gui")]
+fn gui() -> Result<()> {
+    hide_console();
+    let r = m2_launch::gui::run();
+    wait_for_update();
+    r
+}
+
+#[cfg(not(feature = "gui"))]
+fn gui() -> Result<()> {
+    bail!("this m2launch was built without the launcher window (feature `gui`)")
+}
+
+/// The console window Explorer opened for this program goes away when the
+/// launcher window opens.
+#[cfg(all(windows, feature = "gui"))]
+fn hide_console() {
+    if console_closes_on_exit() {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn FreeConsole() -> i32;
+        }
+        // SAFETY: no arguments; the process just stops using its console.
+        unsafe { FreeConsole() };
+    }
+}
+
+#[cfg(all(not(windows), feature = "gui"))]
+fn hide_console() {}
 
 // ------------------------------------------------------------------ console
 

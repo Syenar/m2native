@@ -27,7 +27,7 @@ pub trait JailerWorld {
     /// hire list (ext 0x44a060, list 0x58bfe0) containing the unit's type
     /// and, when the Building's part set +0xa8 (size +0xb0) is non-empty,
     /// an upgrade index (0x543a40) above 0 (the set: 0x546400's current-level
-    /// parts with flag +0x3b clear).
+    /// `BuildingPiece`s whose `built` flag +0x3b is clear).
     /// No kingdom check is made here.
     fn can_join(&self, b: Self::Building, u: Self::Unit) -> bool;
     /// Entity notify 0x56 to the unit: "leave the safe building"

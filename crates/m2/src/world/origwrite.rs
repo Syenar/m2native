@@ -28,6 +28,7 @@ use m2_origsave::edit::{fmt_f, parse_int, Edits, Span, Tree};
 use m2_origsave::{OrigFiles, OrigInfo};
 
 use super::origsave::Template;
+use m2_game::economy::trading::{CommodityKind, CommodityType};
 use super::{Id, Kind, World};
 
 /// What the caller adds: the view, the statistics and the thumbnail.
@@ -97,6 +98,7 @@ pub fn template_of_map(w: &World) -> anyhow::Result<Template> {
         threads: Vec::new(),
         at_load: Template::snapshot(&fresh),
         autofog: fresh.script.autofog_closed.clone(),
+        loaded_ms: 0,
     })
 }
 
@@ -384,7 +386,7 @@ impl World {
                     }
                     if let Some(x) = exts.get(&e.id) {
                         self.patch_extenders(&mut ed, src, x, e, base, &tpl.at_load);
-                        self.patch_seller(&mut ed, src, x, e, &mut orders.borrow_mut());
+                        self.patch_seller(&mut ed, src, x, e, &mut orders.borrow_mut(), self.now() - tpl.loaded_ms);
                     }
                 }
                 None => {
@@ -647,7 +649,7 @@ impl World {
     /// the world still holds at the same place keeps its text with the new
     /// `Progress`; others are dropped; new ones are written like the game's
     /// (TradeOrder store 0x44b110, seller store 0x589600).
-    fn patch_seller(&self, ed: &mut Edits, src: &[u8], x: &Span, e: &super::Ent, out: &mut Orders) {
+    fn patch_seller(&self, ed: &mut Edits, src: &[u8], x: &Span, e: &super::Ent, out: &mut Orders, since_ms: i64) {
         let Some(sel) = x.child("entity_seller") else { return };
         out.sellers.insert(e.id);
         // Rest orders (BuyRestOrderCallback `{owner id}`) of heroes no
@@ -656,10 +658,31 @@ impl World {
         fn owner_of(s: &Span) -> Option<i64> {
             s.children.iter().find_map(|c| if c.head == "owner" { c.int(0) } else { owner_of(c) })
         }
+        // A rest order kept goes on: its progress is the share of the
+        // commodity's resting time spent (CommodityRest 0x442bd0 heals while
+        // progress x resting time is below the healing time), so the
+        // seconds played since the template was loaded are added [O
+        // 0x442bd0; I: the order's progress runs at 1 / resting time a
+        // second, as the other trade orders run at 1 / production time],
+        // short of 1 (the game ends the order there).
         for c in sel.children.iter().filter(|c| c.head == "tradeorder" && c.values.get(1).map(|v| v.trim_matches('"')) == Some("rest")) {
             if let Some(o) = owner_of(c) {
                 if !self.ents.get(&(o as Id)).is_some_and(|u| u.alive && u.inside == Some(e.id)) {
                     ed.remove(c, src);
+                } else if let (Some(p), true) = (c.child("Progress"), since_ms > 0) {
+                    let name = c.values.first().map(|v| v.trim_matches('"').to_owned()).unwrap_or_default();
+                    let rest = self
+                        .seller_commodity(e.id, CommodityType::Rest, |k| k.name.eq_ignore_ascii_case(&name))
+                        .and_then(|k| match k.kind {
+                            CommodityKind::Rest { resting_time, .. } => resting_time,
+                            _ => None,
+                        })
+                        .filter(|t| *t > 1e-3);
+                    let old: f64 = p.values.first().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                    if let Some(t) = rest {
+                        let new = (old + since_ms as f64 / 1000.0 / t as f64).min(0.999);
+                        ed.replace(p, format!("{{Progress {}}}", fmt_f(new)));
+                    }
                 }
             }
         }
@@ -749,6 +772,62 @@ impl World {
     /// 11 + 12]. The deepest frame reads `N 0 1 0 state` (a box -1, a
     /// `delay` the seconds waited, a `delay_days` the days counted) and the
     /// data stack ends with the command's arguments.
+    /// The waiting command's frame state and its data stack entries: a
+    /// `delay`'s seconds waited and its argument, a `delay_days`' days
+    /// counted and its argument, a message box's -1 and its five strings.
+    fn thread_state(&self, cmd: &m2_game::mission::Cmd, until: i64) -> Option<(String, Vec<String>)> {
+        use m2_game::mission::Cmd;
+        let now = self.now();
+        Some(match cmd {
+            Cmd::Delay(d) => (fmt_f((*d as f64 - (until - now) as f64 / 1000.0).clamp(0.0, *d as f64)), vec![format!("{{data int {}}}", fmt_f(*d as f64))]),
+            Cmd::DelayDays(d) => {
+                let left = ((until - self.days.deadline) as f64 / (super::LONG_DAY as f64 * 1000.0)).round() as i64 + 1;
+                ((*d as i64 - left).max(0).to_string(), vec![format!("{{data int {}}}", d)])
+            }
+            Cmd::Action(a) => {
+                let s = |k: &str| a.props.str(k).unwrap_or_default();
+                let quote = |v: String| if v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !v.is_empty() { v } else { q(&v) };
+                ("-1".to_string(), [s("title"), s("message"), s("picture"), s("kingdom"), String::new()].into_iter().map(|v| format!("{{data string {}}}", quote(v))).collect())
+            }
+            _ => return None,
+        })
+    }
+
+    /// A thread of a trigger's action list made from the compiled script's
+    /// node numbers (orignodes.rs), for a list no template thread stands
+    /// in: the root and list frames, every command after the waiting one,
+    /// last first (the list pushes its commands in reverse; a `delay` or
+    /// `delay_days` frame not reached yet keeps a 0 counter, as in the
+    /// game's own saves), the waiting command's frame, a `{data error}`
+    /// per command already run, then the waiting command's data [O
+    /// script.dll eStack 0x100153b0; S: the template threads' layout].
+    fn synth_thread(&self, owner: &str, pc: usize, until: i64) -> Option<String> {
+        use m2_game::mission::Cmd;
+        let script = &self.mission.script;
+        let ti = script.triggers.iter().position(|t| t.name == owner)?;
+        let root = super::orignodes::trigger_roots(script).get(ti).copied().flatten()?;
+        let cmds = &script.triggers[ti].actions;
+        let ids = super::orignodes::command_ids(root, cmds)?;
+        let (state, data) = self.thread_state(cmds.get(pc)?, until)?;
+        let mut out = format!("{{thread\r\n\t\t\t{{params 1 0 0}}\r\n\t\t\t{{eval {root} 0 1 0}}\r\n\t\t\t{{eval {} 0 1 1}}", root + 2);
+        let mut frames = 2;
+        for i in (pc + 1..cmds.len()).rev() {
+            let extra = if matches!(cmds[i], Cmd::Delay(_) | Cmd::DelayDays(_)) { " 0" } else { "" };
+            out += &format!("\r\n\t\t\t{{eval {} 0 0 0{extra}}}", ids[i]);
+            frames += 1;
+        }
+        out += &format!("\r\n\t\t\t{{eval {} 0 1 0 {state}}}", ids[pc]);
+        frames += 1;
+        for _ in 0..(cmds.len() + 2).saturating_sub(frames) {
+            out += "\r\n\t\t\t{data error}";
+        }
+        for d in data {
+            out += &format!("\r\n\t\t\t{d}");
+        }
+        out += "\r\n\t\t}";
+        Some(out)
+    }
+
     fn thread_text(&self, t: &super::origsave::SavedThread, pc: usize, until: i64, days_since: i64) -> Option<String> {
         use m2_game::mission::Cmd;
         let cmds = self
@@ -782,29 +861,20 @@ impl World {
         if seen != want5 || (k == kt && cut != evals.len()) {
             return None;
         }
-        let now = self.now();
-        let (state, data) = match &cmds[pc] {
-            Cmd::Delay(d) => (fmt_f((*d as f64 - (until - now) as f64 / 1000.0).clamp(0.0, *d as f64)), vec![format!("{{data int {}}}", fmt_f(*d as f64))]),
-            Cmd::DelayDays(d) => {
-                let left = ((until - self.days.deadline) as f64 / (super::LONG_DAY as f64 * 1000.0)).round() as i64 + 1;
-                ((*d as i64 - left).max(0).to_string(), vec![format!("{{data int {}}}", d)])
-            }
-            Cmd::Action(a) => {
-                let s = |k: &str| a.props.str(k).unwrap_or_default();
-                let quote = |v: String| if v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !v.is_empty() { v } else { q(&v) };
-                ("-1".to_string(), [s("title"), s("message"), s("picture"), s("kingdom"), String::new()].into_iter().map(|v| format!("{{data string {}}}", quote(v))).collect())
-            }
-            _ => return None,
-        };
+        let (state, data) = self.thread_state(&cmds[pc], until)?;
         let mut out = String::from("{thread");
         for c in node.children.iter().filter(|c| c.head == "params") {
             out += &format!("\r\n\t\t\t{}", &text[c.start..=c.end]);
         }
         // The five-valued frames outside, outermost first, are the list's
-        // last suspending commands; a `delay_days` among them may count days
-        // already (0 in four saves, 2 in two later ones while the thread
-        // waited on a `delay`) [U: when it counts]: the template's value
-        // is kept.
+        // last suspending commands. A `delay_days` frame's counter
+        // (DaysScriptCounter 0x707570) is started by its load (0x707420
+        // calls Start before reading the count), and every day event
+        // (0x6ad085, 0x707460) adds one to a started counter, so the game
+        // counts the days since the save was loaded in every pending
+        // `delay_days` of a loaded thread [O; S: 2 in the two saves the game
+        // wrote two days after loading m2's]: the template's count plus the
+        // days played since.
         let outer: Vec<usize> = at[k + 1..].iter().rev().copied().collect();
         let mut o = 0;
         for (i, e) in evals[..cut].iter().enumerate() {
@@ -815,7 +885,7 @@ impl World {
                 o += 1;
                 let v: i64 = e.values[4].parse().unwrap_or(0);
                 let v = match ci.map(|c| &cmds[c]) {
-                    Some(Cmd::DelayDays(_)) if days_since > 0 && false => v + days_since,
+                    Some(Cmd::DelayDays(_)) if days_since > 0 => v + days_since,
                     _ => v,
                 };
                 out += &format!("\r\n\t\t\t{{eval {} {} {} {} {v}}}", e.values[0], e.values[1], e.values[2], e.values[3]);
@@ -1002,6 +1072,7 @@ impl World {
                 // The template thread of the same list standing at or before
                 // this command: its frames, cut to this command's depth.
                 tpl.threads.iter().filter(|t| t.owner == owner && t.index <= pc).max_by_key(|t| t.index).and_then(|t| self.thread_text(t, pc, until, self.days.day as i64 - tpl.info.day))
+                    .or_else(|| self.synth_thread(&owner, pc, until))
             });
             match made {
                 Some(text) => {
@@ -1012,7 +1083,7 @@ impl World {
             }
         }
         if !lost.is_empty() {
-            notes.push(format!("script threads the game's node numbers are not known for, not written: {lost:?}"));
+            notes.push(format!("script threads not written (a command or term without a known node count, or inside a nested block): {lost:?}"));
         }
         match block("trigger.script_threads").and_then(|b| b.child("inherited")) {
             Some(inh) => ed.replace(inh, format!("{{inherited{th}\r\n\t}}")),
@@ -1203,7 +1274,14 @@ mod tests {
             let p = w.player.unwrap();
             let (sa, sb) = (&stats[p], &l2.world.stats.kingdoms[p]);
             assert_eq!((sa.days, fmt_f(sa.money as f64), sa.own_heroes, sa.enemy_heroes, sa.monsters, sa.own_buildings, sa.enemy_buildings), (sb.days, fmt_f(sb.money as f64), sb.own_heroes, sb.enemy_heroes, sb.monsters, sb.own_buildings, sb.enemy_buildings), "{dir}: statistics");
-            assert_eq!(l2.world.mission.threads.len(), l.template.threads.len().min(w.mission.thread_positions().iter().filter(|t| l.template.threads.iter().any(|s| s.owner == t.0 && Some(s.index) == t.1)).count()));
+            // Threads at a template thread's command, and those made from
+            // the node numbers (orignodes.rs), read back where they stood.
+            let pos: Vec<(String, Option<usize>)> = w.mission.thread_positions().into_iter().map(|t| (t.0, t.1)).collect();
+            let back: Vec<(String, Option<usize>)> = l2.world.mission.thread_positions().into_iter().map(|t| (t.0, t.1)).collect();
+            assert!(back.iter().all(|t| pos.contains(t)), "{dir}: threads {back:?} not among {pos:?}");
+            let at_tpl = l.template.threads.len().min(pos.iter().filter(|t| l.template.threads.iter().any(|s| s.owner == t.0 && Some(s.index) == t.1)).count());
+            assert!(back.len() >= at_tpl, "{dir}: {} threads read back, {at_tpl} at template threads", back.len());
+            eprintln!("{dir}: threads {pos:?} -> {back:?}");
             eprintln!("{dir}: {} lines equal, notes {:?}", a.len(), wr.notes);
         }
         let _ = std::fs::remove_dir_all(&tmp);
