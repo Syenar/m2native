@@ -76,6 +76,7 @@ pub struct Shadow {
 }
 
 /// An obstacle outline in world space, counter-clockwise.
+#[derive(Clone)]
 pub struct Outline {
     /// Zone name in the model (`obstacle_l0_`), for the instance's `areadisable`.
     pub name: String,

@@ -2280,17 +2280,19 @@ fn install_tutorial_lair_is_reached_once_the_rubble_is_cleared() {
     assert!(reach(&w), "no path to the lair after the rubble is cleared");
 }
 
-/// The level-load synced draws of single_03 against the game's (missions.md
-/// §8.2, rng-single_03-54328): grass clearing 14,066, the networks' BSP
-/// 64,768. The port makes 14,037 and 61,192.
+/// The level-load synced draws of single_03 against the game's 95,847
+/// [R av2-9676] (missions.md §8.2): polyhedron random points 15,900
+/// (traceable 0x1000b768), grass clearing 14,066, FX delays 94, the
+/// networks' BSP 64,696 (scene 0x100ffb64), and about 1,100 the port does
+/// not make (render and scene timers and sprite phases, a few exe sites).
+/// The port, from seed 1: 15,891, 14,037, 94 and 65,444.
 #[test]
 fn install_load_draws_single_03() {
     let Some(vfs) = m2_game::install::vfs() else { return };
     let w = World::load(std::sync::Arc::new(vfs), "map/single_missions/single_03", 0.0, 1).unwrap();
-    eprintln!("load draws {} grass grid {:?}", w.rng.counter, w.grass);
-    assert!((74_000..=79_000).contains(&w.rng.counter));
+    eprintln!("load draws {}", w.rng.counter);
+    assert!((93_000..=98_000).contains(&w.rng.counter), "{}", w.rng.counter);
 }
-
 
 /// A peasant's looped `{random}` idle_default (fsm.inc: idle ×2, idle_rand01,
 /// idle_rand02, blended in over pose_to_idle_default's 0.25 s): standing,
