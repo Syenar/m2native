@@ -3013,15 +3013,15 @@ fn install_protect_order_circles_and_saves() {
     assert_eq!(r.state().unwrap(), bytes, "the saved state reads back byte for byte");
 }
 
-/// Run 7804 (12_trade_posts, a warrior put in `nearport` at 9 s) [R]: the
-/// player kingdom's duty / collect minimums were the `.mi`'s 100 / 100
-/// through the opening cut-scene (12_port_place_show), then the HUD tax
-/// counters' default captions 25 / 10 from the quant its end released the
-/// scripts; the `great_caravan` visitport spawns walks `caravan_path` on
+/// Runs 7804 and caps-tp-42012 (12_trade_posts) [R]: the player kingdom's
+/// duty / collect minimums are the `.mi`'s 100 / 100 until the first
+/// cut-scene (12_port_place_show) starts, then the HUD tax counters'
+/// default captions 25 / 10 (StartCSS's GUI hide refreshes the entity
+/// card); the `great_caravan` visitport spawns walks `caravan_path` on
 /// the script's pacific Waypoint order (WaypointTimidTask after 1-2 s of
 /// PayDuty in the game).
 #[test]
-fn install_12_tradepost_cutscene_end_syncs_tax_caps() {
+fn install_12_tradepost_cutscene_start_syncs_tax_caps() {
     let Some(vfs) = m2_game::install::vfs() else { return };
     let mut w = World::load(Arc::new(vfs), "map/campaign_01/12_trade_posts", 0.0, 1).expect("12_trade_posts loads");
     w.quant(TICK_MS);
@@ -3039,10 +3039,9 @@ fn install_12_tradepost_cutscene_end_syncs_tax_caps() {
     }
     eprintln!("opening cut-scene at {}", w.now());
     assert!(w.script.cinematic.is_some(), "the opening cut-scene");
-    assert_eq!(caps(&w), (100.0, 100.0));
+    assert_eq!(caps(&w), (25.0, 10.0));
     let mut t = 0;
     while w.script.cinematic.is_some() && t < 400 {
-        assert_eq!(caps(&w), (100.0, 100.0));
         w.quant(TICK_MS);
         t += 1;
     }
