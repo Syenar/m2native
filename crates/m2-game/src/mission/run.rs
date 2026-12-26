@@ -254,6 +254,13 @@ impl Mission {
         self.triggers[i].on = on;
         let s = self.script.clone();
         let t = &s.triggers[i];
+        // `M2_TRACE_TRIGGERS=1`: one line a state change, to diff against
+        // tools/oracle/record_triggers.js (index = file order, as the
+        // game's trigger vector).
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE.get_or_init(|| std::env::var_os("M2_TRACE_TRIGGERS").is_some()) {
+            eprintln!("TRIGGER {now} {i} {} {}", on as u8, t.name);
+        }
         if on {
             self.events.push(MissionEvent::TriggerOn(t.name.clone()));
             let (cmds, owner) = (Arc::new(t.actions.clone()), t.name.clone());

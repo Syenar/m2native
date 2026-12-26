@@ -110,4 +110,25 @@ Interceptor.attach(ptr(0x597f79), function () {
   r.prize1 = u(this.context.esi.add(0x24));
   emit(r);
 });
+// Fear flags (docs/gameplay.md flags; m2-game targets/flags.rs FearFlag):
+// the day tick 0x599e40 (ecx = the flag; days obj+0x44, prize obj+0x48;
+// removed when days < 1, 0x599c80) and the emission 0x599e90 on the safety
+// field's emit event, with the game time (eQuantControl +0x40 from the last
+// NextQuant).
+//   {ev:"fday", t, flag, days0, days1, prize}   floats as raw bits
+//   {ev:"femit", t, flag, days, prize}         at most one per flag every 5 s
+let fqc = null;
+Interceptor.attach(Process.getModuleByName('scene.dll').getExportByName('?NextQuant@eQuantControl@xScene@@QAEXXZ'), { onEnter() { fqc = this.context.ecx; } });
+const fnow = () => (fqc ? fqc.add(0x40).readU32() : -1);
+Interceptor.attach(ptr(0x599e40), {
+  onEnter() { this.f = this.context.ecx; this.d0 = this.f.add(0x44).readS32(); },
+  onLeave() { let d1 = null; try { d1 = this.f.add(0x44).readS32(); } catch (e) {} emit({ ev: 'fday', t: fnow(), flag: hex(this.f), days0: this.d0, days1: d1, prize: u(this.f.add(0x48)) }); },
+});
+const femitLast = {};
+Interceptor.attach(ptr(0x599e90), { onEnter() {
+  const f = this.context.ecx, t = fnow(), k = hex(f);
+  if (femitLast[k] !== undefined && t - femitLast[k] < 5000) return; // one a 5 s per flag
+  femitLast[k] = t;
+  try { emit({ ev: 'femit', t: fnow(), flag: hex(f), days: f.add(0x44).readS32(), prize: u(f.add(0x48)) }); } catch (e) {}
+} });
 send({ record_flags: true });
