@@ -300,6 +300,10 @@ function special(cmd) {
   // the reward from kingdom +0x4053c + 4 * type (fear 2, explore 3; REWARD
   // writes it first), then Game::ApplyUserAction, the descriptor's record
   // reference (+0x18, count +0x28) dropped and Game::UserAction's dtor.
+  // `flagat ... rel DX DY [REWARD]`: at the castle's position plus (DX, DY).
+  if ((m = /^flagat\s+(fear|explore)\s+rel\s+(-?[\d.]+)\s+(-?[\d.]+)(?:\s+([\d.]+))?$/.exec(cmd))) {
+    try { const c = castle(); cmd = 'flagat ' + m[1] + ' ' + (c.add(0x54).readFloat() + parseFloat(m[2])) + ' ' + (c.add(0x58).readFloat() + parseFloat(m[3])) + (m[4] !== undefined ? ' ' + m[4] : ''); } catch (e) { return 'flagat rel: no castle: ' + e; }
+  }
   if ((m = /^flagat\s+(fear|explore)\s+(-?[\d.]+)\s+(-?[\d.]+)(?:\s+([\d.]+))?$/.exec(cmd))) {
     let stage = 'kingdom';
     try {

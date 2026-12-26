@@ -3153,3 +3153,47 @@ fn install_homeless_hero_finds_a_guild() {
     let below: bool = w.ents.values().any(|e| e.alive && e.id != pup && e.home == Some(guild) && e.has_class("hero") && e.level < w.ents[&pup].level);
     assert_eq!(w.find_home(pup), below);
 }
+
+/// The port's trigger timeline of one mission, to diff against
+/// tools/oracle/record_triggers.js (run with `M2_TRACE_TRIGGERS=1`, which
+/// prints `TRIGGER <ms> <index> <on> <name>`). `M2_TRIGMAP=map/<dir>`,
+/// `M2_TRIGSECS` game seconds (default 900); message boxes are closed at
+/// once, as record_quests.js `CLOSE_BOXES` does in the game. Skips without
+/// `M2_TRIGMAP`.
+#[test]
+fn trigger_trace() {
+    let Ok(map) = std::env::var("M2_TRIGMAP") else { return };
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let secs: i64 = std::env::var("M2_TRIGSECS").ok().and_then(|s| s.parse().ok()).unwrap_or(900);
+    let mut w = World::load(Arc::new(vfs), &map, 0.0, 1).expect("the mission loads");
+    // `M2_TRIGBOT=1`: 50,000 gold and the Kingdom Bot (exec.js
+    // `m2SetPlayerGold 50000`, `m2KingdomAI 1`, delay 0.5); `M2_TRIGKEEP=1`:
+    // the castle back to full health every second (exec.js `castlehp`).
+    let bot = std::env::var("M2_TRIGBOT").is_ok();
+    let keep = std::env::var("M2_TRIGKEEP").is_ok();
+    let k = w.player.unwrap();
+    let mut kb = bot.then(|| {
+        use m2_game::economy::treasure::Keeper;
+        let have = w.treasury(Some(k));
+        let _ = w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 50000.0 - have);
+        crate::kingdom_bot::KingdomBot::new(0.5, 1)
+    });
+    while w.now() < secs * 1000 {
+        while !w.script.boxes.is_empty() {
+            w.command(&Command::CloseMessage);
+        }
+        if let Some(b) = kb.as_mut() {
+            for c in b.quant(&mut w) {
+                w.command(&c);
+            }
+        }
+        if keep && w.now() % 1000 < TICK_MS as i64 {
+            let castle = w.ents.values().find(|e| e.kind == Kind::Building && e.alive && e.kingdom == Some(k) && e.has_class("castle")).map(|e| e.id);
+            if let Some(e) = castle.and_then(|c| w.ents.get_mut(&c)) {
+                e.hp = e.max_hp;
+            }
+        }
+        w.quant(TICK_MS);
+    }
+    eprintln!("TRIGGER_END {}", w.now());
+}
