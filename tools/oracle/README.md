@@ -134,7 +134,10 @@ other windows.
     after, step distance, path point, turn, new position and facing).
   * `record_pnet.js`: records each path network build at map load (input
     obstacles, block edges and randomizer state; output trees, nodes and
-    portals). Load it together with `background.js`, before the map loads.
+    portals), and per top-level BSP split (0x100ffb10) the segment count, the
+    synced counter before and after and each recursive call's count and
+    counter (`{kind:"bsp"}`), to place the port's BSP draws block by block.
+    Load it together with `background.js`, before the map loads.
   * Gameplay recorders (docs/gameplay.md section 8 gives the hooks, 8.0 the
     results). They read memory only; load them in `GameStateLevel`. Each
     writes `<tmp>/m2oracle-<pid>-<name>.jsonl`, which a test in
