@@ -671,13 +671,28 @@ single_03, game draws by site [R rng-single_03-54328]:
 | | 0x49e3db building turn | 1 | 1 |
 
 Counter 143,125 at 221 s in the game. Left [I]: exact stepping against a
-single-player recording is not possible (time seed, frame-driven quants);
-The render-side load draws are not made by the port;
-`tools/oracle/record_loadsteps.js` is the probe to place them. Since round E the
-port's load draws from the synced generator: the grass clearing
-(`build::clear_grass`, 14,037 on single_03) and the BSP of all seven
-networks of pp_profiles.set (61,192; the game builds one per network name,
-`dont_delete_modify`, `medium`, `medium_0_5`, `medium_1`, `medium_1_5`,
-`medium_destroyer_1`, `medium_destroyer_1_5`, about 8,500 draws each in
-m2oracle-pnet); 0x65d98a is the tree fall (0x65d850, ported as
+single-player recording is not possible (time seed, frame-driven quants).
+Since round E the port's load draws from the synced generator.
+
+The single_03 load, site by site [R av2-9676: `record_loadsteps.js`, a
+static REA list of the instructions that load the randomizer import slot,
+261 of them in the modules the game loads, all verified; 95,847 steps,
+counter 2 before the level]:
+
+| Site | What | Game | Port (seed 1) |
+|---|---|---|---|
+| scene 0x100ffb64 | BSP splitter 0x100ffb10 (4 draws a node of 8 or more segments) | 64,696 | 65,444: the seven networks built without the kingdoms' buildings, which then come in through `InsertObstacle` and have their blocks rebuilt [I]; 61,204 with them in the build |
+| traceable 0x1000b768 | `CalculateRandomPoints` from `ePolyhedron::Load` (16 points inside each model `{polyhedron}` volume, 3 draws a try) | 15,900 | 15,891 (`effects::polyhedron_random_points`, once per def in map order; ±800 with the seed) |
+| exe 0x545cbc | grass clearing | 14,066 | 14,037 |
+| scene 0x1001330a | periodic timers' random first tick (0x10013410): skeleton view volumes, the sprite view fade 0x10049cc0, zones, triggers, bodies | 636 | 0 (the first two follow the camera) |
+| render 0x10013502 / 0x10012953 / 0x10012e64 | sprite FX phase in `ApplyAnimation`, `MakeInstanceLocal`, `xSprite::Load` | 215 / 205 / 15 | 0 |
+| exe 0x71c086 | FXAttachment start delay | 94 | 94 |
+| exe 0x52de71 / 0x48f6da | 0x52de70 (10-step random of a quant's state 4) / Periodic first ticks | 8 / 6 | 0 |
+| scene 0x1008d99c | script random builtin 0x1008d990 | 2 | 0 |
+| exe 0x65d954 / 0x65d96f / 0x65d98a / 0x65da74 | tree fall | 1 each | in `World::fell` |
+
+The port's total is 95,466 (test `install_load_draws_single_03`). The game
+builds one network per name of pp_profiles.set, `dont_delete_modify`,
+`medium`, `medium_0_5`, `medium_1`, `medium_1_5`, `medium_destroyer_1`,
+`medium_destroyer_1_5` (m2oracle-pnet); 0x65d98a is the tree fall (0x65d850, ported as
 `World::fell`).

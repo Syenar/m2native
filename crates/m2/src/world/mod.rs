@@ -942,8 +942,17 @@ impl World {
         let mut trees = Vec::new();
         let mut tree_kind = BTreeMap::new();
         let mut tp_markers = Vec::new();
+        // The map's models in the order their entities first load them: a
+        // model's polyhedron volumes sample their random points then [I].
+        let mut model_order: Vec<std::rc::Rc<DefData>> = Vec::new();
+        let mut model_seen = std::collections::HashSet::new();
         for e in &all.entities {
             max_id = max_id.max(e.id.unwrap_or(0));
+            if model_seen.insert(e.def.to_ascii_lowercase()) {
+                if let Some(d) = defs.get(&vfs, &e.def).filter(|d| !d.polyhedra.is_empty()) {
+                    model_order.push(d);
+                }
+            }
             let (Some(id), Some([x, y])) = (e.id, e.xy) else { continue };
             if linked.contains(&id) {
                 continue;
@@ -1047,6 +1056,15 @@ impl World {
         // counter of 0 (missions.md §8.2): the grass clearing of the map's
         // buildings and the path network's BSP [O]; their order here [I].
         let mut rng = Lcg::new(seed);
+        // Each polyhedron volume of a model, as the model loads: 16 random
+        // inside points (traceable.dll 0x1000b768: 15,900 draws on a
+        // single_03 load [R av2-9676]); before the placing draws [I].
+        for d in &model_order {
+            for p in &d.polyhedra {
+                m2_game::buildings::spawn::effects::polyhedron_random_points(p, 100_000, || rng.next_raw());
+            }
+        }
+        let poly_draws = rng.counter;
         let grass = build::GrassGrid::load(&vfs, &dir);
         let mut terrain = nav::field(&heightmap);
         // The map's buildings flatten their ground as they are put down
@@ -1066,7 +1084,23 @@ impl World {
         }
         let grass_draws = rng.counter;
         let t0 = std::time::Instant::now();
-        let (nav, idx) = Nav::build(clip_world, clip_pather, &outlines, Some(&terrain), &mut rng);
+        // The kingdoms' buildings (castle, lairs) are not in the network
+        // the map's scene builds: they come in after it through
+        // `xNetwork::InsertObstacle` (0x100fab60, every network), and their
+        // queued blocks are rebuilt at the first query (0x100faa90) [I: the
+        // BSP draws of single_03 then come to 65,444 against the game's
+        // 64,696 (scene 0x100ffb64 [R av2-9676]); with them in the build,
+        // 61,204].
+        let late = |owner: &i64| ents.get(&(*owner as Id)).is_some_and(|e: &Ent| e.kind == Kind::Building);
+        let early: Vec<nav::Outline> = outlines.iter().zip(&owner_of).filter(|(_, o)| !late(o)).map(|(x, _)| x.clone()).collect();
+        let (mut nav, idx_early) = Nav::build(clip_world, clip_pather, &early, Some(&terrain), &mut rng);
+        let mut idx = vec![None; outlines.len()];
+        let mut it = idx_early.into_iter();
+        for (k, o) in owner_of.iter().enumerate() {
+            idx[k] = if late(o) { nav.insert(std::slice::from_ref(&outlines[k]), false).first().copied() } else { it.next().flatten() };
+        }
+        nav.apply(&mut rng);
+        nav.edited = false;
         for (owner, i) in owner_of.iter().zip(idx) {
             if let (Some(e), Some(i)) = (ents.get_mut(&(*owner as Id)), i) {
                 let e: &mut Ent = e;
@@ -1076,12 +1110,13 @@ impl World {
             }
         }
         eprintln!(
-            "world: {} entities ({} with gameplay), {} obstacles in the path network ({:.1} s); load draws: grass {}, network {}",
+            "world: {} entities ({} with gameplay), {} obstacles in the path network ({:.1} s); load draws: polyhedra {}, grass {}, network {}",
             all.entities.len(),
             ents.len(),
             nav.obstacles,
             t0.elapsed().as_secs_f32(),
-            grass_draws,
+            poly_draws,
+            grass_draws - poly_draws,
             rng.counter - grass_draws
         );
         // Relations are the lower triangle row by row, (1,0), (2,0), (2,1), ...

@@ -77,6 +77,10 @@ pub struct DefData {
     /// random points in it (xTraceable::eObject::CalculateRandomPoints,
     /// traceable.dll 0x1000b710) [O].
     pub fall_cylinder: Option<[f32; 2]>,
+    /// The model's `{"volumes"}` `{polyhedron "hex"}` shapes in file order:
+    /// loading each samples 16 random inside points (traceable.dll
+    /// ePolyhedron::Load 0x10008410 -> CalculateRandomPoints) [O].
+    pub polyhedra: Vec<m2_game::buildings::spawn::effects::Polyhedron>,
     /// The def's `Level` block.
     pub level: Level,
     /// The `ActionManager` actions, resolved in unit_actions.xml, then the
@@ -550,6 +554,13 @@ impl Defs {
             name_ext: def.component("Name").is_some(),
             fall_cylinder: mdl.as_ref().and_then(|doc| {
                 doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()).find_map(|v| v.child("cylinder").map(floats).filter(|c| c.len() >= 2).map(|c| [c[0], c[1]]))
+            }),
+            polyhedra: mdl.as_ref().map_or_else(Vec::new, |doc| {
+                doc.nodes()
+                    .filter(|n| n.name.eq_ignore_ascii_case("volumes"))
+                    .flat_map(|z| z.children())
+                    .filter_map(|v| v.child("polyhedron").and_then(|c| c.value(0)).and_then(Value::as_str).and_then(m2_game::buildings::spawn::effects::Polyhedron::from_hex))
+                    .collect()
             }),
             // Late-starting ones draw their delay instead (0x71c000).
             fx_defaults: def.components("FXAttachment").filter(|n| fx_delay(n).is_none()).flat_map(|n| n.children()).filter(|c| c.name.eq_ignore_ascii_case("defaults")).count() as u32,
