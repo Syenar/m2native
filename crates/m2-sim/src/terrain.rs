@@ -281,10 +281,11 @@ impl Field {
     /// |local y| - hy)`, a sample moves to `(1 - f) z + f h` with
     /// `f = d / max(max(hx, hy) / 2, 3)` while `f < 1`. The game changes
     /// the vertices of the land mesh and re-reads the heightmap from them
-    /// (0x54f2a0, 0x54e440 per triangle, eLand::UpdateHeightmap); here
-    /// the samples take the vertices' place [I: the mesh is taken to lie on
-    /// the samples]. Returns the changed samples (index, new height, cm)
-    /// and their rectangle, with the slope levels rebuilt around them.
+    /// (0x54f2a0, 0x54e440 per triangle, eLand::UpdateHeightmap; the port's
+    /// m2 world::build::LandMesh). This is the stand-in for a world without
+    /// a land mesh: the samples take the vertices' place. Returns the
+    /// changed samples (index, new height, cm) and their rectangle, with
+    /// the slope levels rebuilt around them.
     pub fn flatten(&mut self, c: V2, axis: V2, half: V2, z: f32) -> (Vec<(usize, i16)>, Option<[i64; 4]>) {
         let (hx, hy) = (half.x, half.y);
         let t = (hx.max(hy) * 0.5).max(3.0);

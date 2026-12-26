@@ -36,7 +36,7 @@ use super::defs::{DefData, Defs};
 use super::{fight, fog, Ent, Id, World};
 
 /// Version of the state layout; a save of another version is refused.
-pub const STATE_VERSION: u32 = 33;
+pub const STATE_VERSION: u32 = 34;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -103,6 +103,10 @@ struct StateOut<'a> {
     stats: &'a crate::stats::Stats,
     /// The heightfield samples the buildings' flattening changed.
     land: &'a BTreeMap<u32, i16>,
+    /// The play-time flattening's source samples and land-mesh vertex
+    /// heights (v34).
+    land_src: &'a BTreeMap<u32, i16>,
+    land_mesh_z: &'a BTreeMap<u32, f32>,
     felled: &'a BTreeMap<i64, super::Fall>,
     markers: &'a Vec<super::markers::Marker>,
     /// The randomizer mode (RandomizationManager +0x3c) and the zones
@@ -147,6 +151,8 @@ struct StateIn {
     mp: Option<super::mp::MpState>,
     stats: crate::stats::Stats,
     land: BTreeMap<u32, i16>,
+    land_src: BTreeMap<u32, i16>,
+    land_mesh_z: BTreeMap<u32, f32>,
     felled: BTreeMap<i64, super::Fall>,
     markers: Vec<super::markers::Marker>,
     randomization: bool,
@@ -206,6 +212,8 @@ impl World {
             mp: &self.mp,
             stats: &self.stats,
             land: &self.land,
+            land_src: &self.land_src,
+            land_mesh_z: &self.land_mesh_z,
             felled: &self.felled,
             markers: &self.markers,
             randomization: self.randomization,
@@ -296,6 +304,21 @@ impl World {
             self.cost_grid = self.terrain.cost_grid();
         }
         self.land = s.land;
+        // The source heightmap and the land mesh as play left them.
+        for (&i, &h) in &s.land_src {
+            if let Some(c) = self.heightmap.cells.get_mut(i as usize) {
+                c.height = h;
+            }
+        }
+        if let Some(mesh) = &mut self.land_mesh {
+            for (&v, &z) in &s.land_mesh_z {
+                if let Some(p) = mesh.pos.get_mut(v as usize) {
+                    p[2] = z;
+                }
+            }
+        }
+        self.land_src = s.land_src;
+        self.land_mesh_z = s.land_mesh_z;
         self.magic = s.magic;
         self.script.restore(s.script);
         let c = std::mem::take(&mut self.heroes.c);

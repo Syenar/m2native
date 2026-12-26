@@ -146,7 +146,9 @@ the outcome, the quants, the fog explored maps, the bounty flags, and on
 each building its construction or upgrade state (`in_build`, `site`) and
 its hire queue (orders with their progress), the magic state (research
 queues with their progress, spell cooldowns,
-summons and when they go) and every unit's mana. What the install gives
+summons and when they go), every unit's mana and the land the buildings
+put down in play flattened (the field's samples, the source heightmap's
+samples and the land mesh's vertex heights, STATE_VERSION 34). What the install gives
 (defs, globals, terrain, navigation, zones, shops, the mission script) is
 loaded again from the map folder; defs are found by name. A load checks the
 version (now 11), the folder and the seed. A `Counter days` term's start

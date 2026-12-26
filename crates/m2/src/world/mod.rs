@@ -630,6 +630,14 @@ pub struct World {
     /// The heightfield the path network's terrain regions come from
     /// (world::nav::field), with the buildings' flattening.
     pub terrain: m2_sim::terrain::Field,
+    /// The land mesh the buildings' flattening edits (build::LandMesh).
+    /// A save keeps the play-time edits (`land_src`, `land_mesh_z`).
+    pub land_mesh: Option<build::LandMesh>,
+    /// Source heightmap samples the flattening of buildings put down in
+    /// play wrote (index, height cm) and the land-mesh vertices it moved
+    /// (index, z), saved (v34).
+    pub land_src: BTreeMap<u32, i16>,
+    pub land_mesh_z: BTreeMap<u32, f32>,
     /// Samples the buildings' flattening changed: index, height (cm).
     pub land: BTreeMap<u32, i16>,
     /// The network's profile (world::nav::default_profile).
@@ -1089,10 +1097,11 @@ impl World {
         let poly_draws = rng.counter;
         let grass = build::GrassGrid::load(&vfs, &dir);
         let mut terrain = nav::field(&heightmap);
+        let mut land_mesh = build::LandMesh::load(&vfs, &dir);
         // The map's buildings flatten their ground as they are put down
         // (0x53d190 on notify 7), before the network is built.
         for e in ents.values().filter(|e| e.kind == Kind::Building) {
-            build::flatten_under(&mut terrain, &mut heightmap, e);
+            build::flatten_under(&mut terrain, &mut heightmap, land_mesh.as_mut(), e);
             build::clear_grass(grass.as_ref(), e, &mut rng);
         }
         // Each map entity's late-starting FXAttachments draw their start
@@ -1223,6 +1232,9 @@ impl World {
             cost_grid: terrain.cost_grid(),
             terrain,
             land: BTreeMap::new(),
+            land_mesh,
+            land_src: BTreeMap::new(),
+            land_mesh_z: BTreeMap::new(),
             nav_profile: nav::default_profile(),
             water,
             clip_world,

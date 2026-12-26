@@ -1639,6 +1639,7 @@ dependencies = [
  "m2-def",
  "m2-game",
  "m2-launch",
+ "m2-mesh",
  "m2-net",
  "m2-origsave",
  "m2-render",
