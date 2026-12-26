@@ -30,6 +30,7 @@
 //       0x516620 reads them, on first sight and on every change
 //   {ev:"kset", t, f, v, bt}  ChangeMin{Duty,Collect}MoneyUserAction Apply
 //   (dead and rezcost carry lvl: the Level extender +0x1c)
+//   {ev:"pdtest", t, u, b, bn, st}  caravan PayDuty target checks (see below)
 //   {ev:"dutygo", t, from, u, un, m}  PayDuty decision passed (0x516b20 from
 //       0x516620): the unit and its tax card money
 //   {ev:"city", t, v:[[k, f32]]}  every 10 s: city value 0x538690 for
@@ -164,6 +165,46 @@ for (const [a, f] of [[0x657370, 'duty'], [0x6573a0, 'collect']]) {
     const v = safe(() => this.context.ecx.add(4).readU32());
     const bt = safe(() => Thread.backtrace(this.context, Backtracer.ACCURATE).slice(0, 8).map(hex));
     emit({ ev: 'kset', t: now(), f, v, bt });
+  } });
+}
+
+// PayDuty target search, per building (0x516d30, this = PayDutyTestFunctor,
+// [this+8]+0x28 = unit, arg = building) [O, REA assembly]. The checks in
+// order, each logged by its return address inside 0x516d30:
+//   cls 0x571fe0 (any class of the list; ret 0x516d57), rel 0x5575d0(unit,b,3)
+//   (0x516d7b), ext: inline extender +0x18 test (passed when 0x429590 is
+//   reached, 0x516dbd), s1 0x544290 (0x516dc9, must be false), s2 0x544380
+//   (0x516dd4, must be false), t 0x5724c0 (0x516dfa) or a 0x431990
+//   (0x516e0f), ok: 0x79bab0 (0x516e1b) adds the building.
+// Caravans only; one line per (caravan, building) whenever the outcome changes:
+//   {ev:"pdtest", t, u, b, bn, st:{cls,rel,ext,s1,s2,t,a,ok}}
+const pdState = {}; // threadId -> current record
+const pdLast = {};
+Interceptor.attach(at(0x516d30), {
+  onEnter() {
+    const b = this.context.esp.add(4).readPointer();
+    const u = safe(() => this.context.ecx.add(8).readPointer().add(0x28).readPointer());
+    if (!u || (nameOf(u) || '').indexOf('caravan') < 0) return;
+    this.rec = { u: hex(u), b: hex(b), bn: nameOf(b), st: {} };
+    pdState[this.threadId] = this.rec;
+  },
+  onLeave() {
+    if (!this.rec) return;
+    delete pdState[this.threadId];
+    const r = this.rec, k = r.u + r.b, v = JSON.stringify(r.st);
+    if (pdLast[k] === v) return;
+    pdLast[k] = v;
+    emit({ ev: 'pdtest', t: now(), u: r.u, b: r.b, bn: r.bn, st: r.st });
+  },
+});
+for (const [fn, ret, key] of [[0x571fe0, 0x516d57, 'cls'], [0x5575d0, 0x516d7b, 'rel'], [0x429590, 0x516dbd, 'ext'],
+  [0x544290, 0x516dc9, 's1'], [0x544380, 0x516dd4, 's2'], [0x5724c0, 0x516dfa, 't'], [0x431990, 0x516e0f, 'a'], [0x79bab0, 0x516e1b, 'ok']]) {
+  Interceptor.attach(at(fn), { onLeave(rv) {
+    if (!this.returnAddress.equals(at(ret))) return;
+    const r = pdState[this.threadId]; if (!r) return;
+    if (key === 'ext' || key === 'ok') r.st[key] = 1;
+    else if (key === 'cls') r.st.cls = (r.st.cls || 0) | (rv.toInt32() & 0xff);
+    else r.st[key] = rv.toInt32() & 0xff;
   } });
 }
 
