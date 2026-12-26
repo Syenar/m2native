@@ -356,11 +356,23 @@ impl Bot {
         // Saving up: for a gold goal, and, once there are a few heroes and
         // something to fight, for bounties (a player keeps money for flags).
         let fights = goals.iter().any(|g| matches!(g, Goal::Kill(_) | Goal::KillRaw(_) | Goal::Reach(_) | Goal::Protect(_)));
-        let reserve = goals
+        // A gold goal is saved for only once half of it is there: a
+        // 35,000 goal held back from the start froze the bot (32_robin_must_die,
+        // exp02_02); until then the town grows and pays taxes.
+        let treasury = w.treasury(Some(k));
+        let flag_purse = if heroes >= 3 { 400.0 } else { 0.0 };
+        let mut reserve = goals
             .iter()
-            .filter_map(|g| if let Goal::Gold(v) = g { Some(*v) } else { None })
-            .fold(if heroes >= 4 && fights { 700.0f32 } else { 0.0 }, f32::max);
+            .filter_map(|g| if let Goal::Gold(v) = g { Some(if treasury >= *v * 0.5 { *v } else { v.min(1000.0) }) } else { None })
+            .fold(if heroes >= 4 && fights { 700.0f32 } else { flag_purse }, f32::max);
         let castle = w.ents.values().find(|e| e.alive && e.kingdom == Some(k) && e.has_class("castle")).map(|e| (e.id, e.pos));
+        // A quest building (or its upgrade) that waits only on money is
+        // saved for, for at most two minutes per step.
+        if let Some(c) = castle {
+            if let Some(cost) = self.quest_saving(w, k, c.0, &goals) {
+                reserve = reserve.max(cost);
+            }
+        }
         let spare = |w: &World| w.treasury(Some(k)) - reserve;
         let guilds = w.ents.values().filter(|e| e.alive && e.kingdom == Some(k) && e.kind == Kind::Building && self.sells_heroes(w, e.id)).count();
         // An opening: a hero guild and heroes before anything else.
@@ -372,12 +384,14 @@ impl Bot {
                 // waits on a building the castle does not offer.
                 castle.and_then(|c| self.build(w, k, c, &goals, true).or_else(|| self.build(w, k, c, &goals, false)))
             } else {
-                match self.turn % 4 {
+                let quest_upgrade = if goals.iter().any(|g| matches!(g, Goal::Build { level, .. } if *level > 0)) { self.upgrade(w, k, &goals, true) } else { None };
+                let quest_upgrade = quest_upgrade.or_else(|| self.research(w, k, &goals).filter(|c| matches!(c, Command::Invent { invention, .. } if goals.iter().any(|g| matches!(g, Goal::Invent(i) if i.replace(' ', "_").eq_ignore_ascii_case(&invention.replace(' ', "_")))))));
+                quest_upgrade.or_else(|| match self.turn % 4 {
                     0 | 2 => self.recruit(w, k, &goals).or_else(|| castle.and_then(|c| self.build(w, k, c, &goals, false))),
                     1 => castle.and_then(|c| self.build(w, k, c, &goals, false)).or_else(|| self.recruit(w, k, &goals)),
-                    _ if heroes >= 4 => self.upgrade(w, k, &goals).or_else(|| self.research(w, k, &goals)),
+                    _ if heroes >= 4 => self.upgrade(w, k, &goals, false).or_else(|| self.research(w, k, &goals)),
                     _ => self.recruit(w, k, &goals),
-                }
+                })
             };
             out.extend(econ);
         }
@@ -385,7 +399,7 @@ impl Bot {
         // flag per two heroes (and two more).
         let open = w.flags.iter().filter(|f| f.kingdom == k).count();
         if heroes >= 2 && open < 2 + heroes / 2 && self.turn % 2 == 0 {
-            if let Some(c) = self.quest_flags(w, k, &goals).or_else(|| if self.turn % 10 == 0 { self.lair_flags(w, k, castle.map(|c| c.1)) } else { None }) {
+            if let Some(c) = self.quest_flags(w, k, &goals).or_else(|| if self.turn % 4 == 0 { self.defence_flags(w, k).or_else(|| self.lair_flags(w, k, castle.map(|c| c.1))) } else { None }) {
                 out.push(c);
             }
         }
@@ -533,6 +547,9 @@ impl Bot {
                         if Self::has_flag(w, k, Some(id), e.pos, kind) {
                             continue;
                         }
+                        if kind == FlagKind::Attack && !Self::beatable_by(w, k, id, 2.0) {
+                            continue;
+                        }
                         let enemy = world::ai::at_war(w, Some(k), e.kingdom);
                         if (kind == FlagKind::Attack) != enemy {
                             // Not attackable (neutral, or our own): go and look.
@@ -559,7 +576,7 @@ impl Bot {
                     let id = w
                         .ents
                         .values()
-                        .filter(|e| e.alive && raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r)) && world::ai::at_war(w, Some(k), e.kingdom))
+                        .filter(|e| e.alive && raws.iter().any(|r| e.def.name.eq_ignore_ascii_case(r)) && world::ai::at_war(w, Some(k), e.kingdom) && Self::beatable_by(w, k, e.id, 2.0))
                         .filter(|e| !Self::has_flag(w, k, Some(e.id), e.pos, FlagKind::Attack))
                         .min_by(|a, b| d2(a.pos, home).total_cmp(&d2(b.pos, home)))
                         .map(|e| (e.id, e.pos));
@@ -655,7 +672,7 @@ impl Bot {
         let target = w
             .ents
             .values()
-            .filter(|e| e.alive && e.kind == Kind::Building && e.spawner.is_some() && !fog(e.pos) && world::ai::at_war(w, Some(k), e.kingdom))
+            .filter(|e| e.alive && e.kind == Kind::Building && e.spawner.is_some() && !fog(e.pos) && world::ai::at_war(w, Some(k), e.kingdom) && Self::beatable(w, k, e.id))
             .filter(|e| !Self::has_flag(w, k, Some(e.id), e.pos, FlagKind::Attack))
             .min_by(|a, b| d2(a.pos, home).total_cmp(&d2(b.pos, home)).then(a.id.cmp(&b.id)))
             .map(|e| (e.id, e.pos));
@@ -678,6 +695,94 @@ impl Bot {
             return None;
         }
         self.explore_at(w, k, home, to, &format!("r{}", self.turn % 13))
+    }
+
+    /// Whether the kingdom's heroes can take `target` on: a unit at most
+    /// four levels above the best hero and with at most twice their summed
+    /// health; a building (lairs included) with at most four times their
+    /// summed health. A player sees both on the target's card.
+    fn beatable(w: &World, k: usize, target: Id) -> bool {
+        Self::beatable_by(w, k, target, 1.0)
+    }
+
+    /// [`Self::beatable`] with the margins scaled by `m` (quest targets get
+    /// twice the margin: the mission is not won without them).
+    fn beatable_by(w: &World, k: usize, target: Id, m: f32) -> bool {
+        let Some(t) = w.ents.get(&target) else { return false };
+        let heroes = Self::heroes(w, k);
+        let best = heroes.iter().map(|h| w.ents[h].level).max().unwrap_or(0);
+        let hp: f32 = heroes.iter().map(|h| w.ents[h].max_hp).sum();
+        if t.kind == Kind::Building {
+            // A lair is as strong as the units it keeps around it.
+            t.hp <= hp * 4.0 * m
+                && w.ents.values().filter(|u| u.alive && u.is_unit() && u.home == Some(target)).all(|u| u.level as f32 <= best as f32 + 4.0 * m && u.max_hp <= hp * 2.0 * m)
+        } else {
+            t.level as f32 <= best as f32 + 4.0 * m && t.max_hp <= hp * 2.0 * m
+        }
+    }
+
+    /// Bounties on enemy units close to the town (what a player does when
+    /// monsters walk in): the nearest beatable one within 30 m of an own
+    /// building, a small reward.
+    fn defence_flags(&mut self, w: &World, k: usize) -> Option<Command> {
+        let now = w.now();
+        let own: Vec<V2> = w.ents.values().filter(|e| e.alive && e.kingdom == Some(k) && e.kind == Kind::Building).map(|e| e.pos).collect();
+        let near = |p: V2| own.iter().map(|b| d2(*b, p)).fold(f32::MAX, f32::min);
+        let (id, pos) = w
+            .ents
+            .values()
+            .filter(|e| e.alive && e.is_unit() && e.visible() && world::ai::at_war(w, Some(k), e.kingdom) && near(e.pos) < 30.0 * 30.0)
+            .filter(|e| !w.fog.as_ref().is_some_and(|f| f.fogged(k, e.pos.x, e.pos.y)))
+            .filter(|e| !Self::has_flag(w, k, Some(e.id), e.pos, FlagKind::Attack) && Self::beatable(w, k, e.id))
+            .min_by(|a, b| near(a.pos).total_cmp(&near(b.pos)).then(a.id.cmp(&b.id)))
+            .map(|e| (e.id, e.pos))?;
+        let key = format!("d{id}");
+        if self.flagged.get(&key).is_some_and(|t| now - t < 30_000) {
+            return None;
+        }
+        let t = w.treasury(Some(k));
+        let reward = w.flag_cost(FlagKind::Attack).max(100.0).max((t * 0.15).min(400.0)).trunc();
+        if t < reward + 100.0 {
+            return None;
+        }
+        self.flagged.insert(key, now);
+        Some(Command::Flag { kind: 0, x: pos.x, y: pos.y, target: Some(id), reward })
+    }
+
+    /// The cost to save for: the cheapest quest building (or quest
+    /// upgrade) the castle or building would sell but for the money, for
+    /// two minutes per step.
+    fn quest_saving(&mut self, w: &World, k: usize, castle: Id, goals: &[Goal]) -> Option<f32> {
+        let now = w.now();
+        let t = w.treasury(Some(k));
+        let mut best: Option<(f32, String)> = None;
+        for g in goals {
+            let Goal::Build { raw, count, level, .. } = g else { continue };
+            let mine: Vec<&world::Ent> = w.ents.values().filter(|e| e.alive && e.kingdom == Some(k) && e.kind == Kind::Building && e.def.name.eq_ignore_ascii_case(raw)).collect();
+            let st = if (mine.len() as u32) < *count {
+                w.build_offer(castle, raw)
+            } else if *level > 0 {
+                match mine.iter().filter(|e| !e.in_build && e.upgrade.unwrap_or(0) < *level as i64).map(|e| w.upgrade_offer(e.id)).find(|o| o.offer != Offer::Hidden) {
+                    Some(o) => o,
+                    None => continue,
+                }
+            } else {
+                continue;
+            };
+            let (Offer::Inactive, Some(cost)) = (st.offer, st.cost) else { continue };
+            if cost <= t || cost > 5000.0 {
+                continue;
+            }
+            let key = format!("s{raw}{}", mine.len());
+            let since = *self.flagged.entry(key).or_insert(now);
+            if now - since > 120_000 {
+                continue;
+            }
+            if best.as_ref().is_none_or(|b| cost < b.0) {
+                best = Some((cost, raw.clone()));
+            }
+        }
+        best.map(|b| b.0)
     }
 
     fn sells_heroes(&self, w: &World, b: Id) -> bool {
@@ -725,23 +830,27 @@ impl Bot {
             .collect();
         let want: Vec<(String, u32)> = goals.iter().filter_map(|g| if let Goal::Build { raw, count, .. } = g { Some((raw.clone(), *count)) } else { None }).collect();
         let owned = |w: &World, r: &str| w.ents.values().filter(|e| e.alive && e.kingdom == Some(k) && e.kind == Kind::Building && e.def.name.eq_ignore_ascii_case(r)).count() as u32;
-        // Priority: quest buildings, guilds, the market and blacksmith,
-        // then the rest; one of each, then a second of guilds and towers.
-        let prio = |r: &str| -> u32 {
+        // Priority: quest buildings; the first guild of a kind and the
+        // first market (its 250 a day is the town's income); the blacksmith
+        // and tavern; towers, temples and second guilds; then the rest.
+        // Second guilds wait for eight heroes, a second market for the first.
+        let heroes = Self::heroes(w, k).len();
+        let prio = |w: &World, r: &str| -> u32 {
             let r = r.to_ascii_lowercase();
+            let n = owned(w, &r);
             if want.iter().any(|(x, _)| x.eq_ignore_ascii_case(&r)) {
                 0
-            } else if r.starts_with("guild") {
+            } else if (r.starts_with("guild") || r.contains("market")) && n == 0 {
                 1
-            } else if r.contains("market") || r.contains("blacksmith") || r.contains("tavern") {
+            } else if r.contains("blacksmith") || r.contains("tavern") || (r.contains("tower") && n == 0) {
                 2
-            } else if r.contains("temple") || r.contains("tower") {
+            } else if r.contains("temple") || r.contains("tower") || r.starts_with("guild") || r.contains("market") {
                 3
             } else {
                 4
             }
         };
-        raws.sort_by_key(|(r, _)| prio(r));
+        raws.sort_by_key(|(r, _)| (prio(w, r), !r.to_ascii_lowercase().contains("market")));
         let busy = w.ents.values().filter(|e| e.alive && e.kingdom == Some(k) && e.kind == Kind::Building && e.in_build).count();
         if busy >= 2 {
             return None;
@@ -752,14 +861,23 @@ impl Bot {
             }
             let n = owned(w, &raw);
             let quest_n = want.iter().filter(|(x, _)| x.eq_ignore_ascii_case(&raw)).map(|(_, c)| *c).reduce(|a, b| a + b);
-            let cap = quest_n.unwrap_or(if prio(&raw) <= 1 || raw.contains("tower") { 2 } else { 1 });
+            let lower = raw.to_ascii_lowercase();
+            // Two guild kinds to start; more once six heroes are out (a
+            // third guild's 1,000+ early leaves nothing for heroes).
+            let kinds = w.ents.values().filter(|e| e.alive && e.kingdom == Some(k) && e.kind == Kind::Building && e.def.name.to_ascii_lowercase().starts_with("guild")).map(|e| e.def.name.to_ascii_lowercase()).collect::<BTreeSet<_>>().len();
+            if lower.starts_with("guild") && n == 0 && quest_n.is_none() && kinds >= 2 && (heroes < 6 || kinds >= 4) {
+                continue;
+            }
+            // A second guild of a kind once eight heroes are out, or when
+            // it is the only kind (its residents are full).
+            let cap = quest_n.unwrap_or(if lower.contains("market") || lower.contains("tower") || (lower.starts_with("guild") && (heroes >= 8 || kinds < 2)) { 2 } else { 1 });
             if n >= cap || max.is_some_and(|m| n as i64 >= m) {
                 continue;
             }
             if self.place_fail.get(&raw).is_some_and(|t| self.turn < *t) {
                 continue;
             }
-            if std::env::var_os("M2_AUTOPLAY_DEBUG").is_some() && prio(&raw) == 0 && self.turn % 60 == 1 {
+            if std::env::var_os("M2_AUTOPLAY_DEBUG").is_some() && prio(w, &raw) == 0 && self.turn % 60 == 1 {
                 let fog = goals.iter().filter_map(|g| if let Goal::Build { raw: r, zone: Some(z), .. } = g { r.eq_ignore_ascii_case(&raw).then(|| z.clone()) } else { None }).map(|z| (z.clone(), w.zones.get(&z).map(|zz| w.fog.as_ref().is_some_and(|f| f.fogged(k, zz.center.x, zz.center.y))))).collect::<Vec<_>>();
                 eprintln!("quest building {raw}: offer {:?}, owned {n}, zones fogged {fog:?}", w.build_offer(castle.0, &raw));
                 for (z, _) in &fog {
@@ -811,7 +929,7 @@ impl Bot {
         None
     }
 
-    fn upgrade(&mut self, w: &World, k: usize, goals: &[Goal]) -> Option<Command> {
+    fn upgrade(&mut self, w: &World, k: usize, goals: &[Goal], quest_only: bool) -> Option<Command> {
         let want: Vec<&String> = goals.iter().filter_map(|g| if let Goal::Build { raw, level, .. } = g { (*level > 0).then_some(raw) } else { None }).collect();
         let mut list: Vec<(u32, Id)> = w
             .ents
@@ -832,7 +950,7 @@ impl Bot {
             })
             .collect();
         list.sort();
-        list.into_iter().find(|(_, id)| w.upgrade_offer(*id).offer == Offer::Active).map(|(_, id)| Command::Upgrade { building: id })
+        list.into_iter().filter(|(p, _)| !quest_only || *p == 0).find(|(_, id)| w.upgrade_offer(*id).offer == Offer::Active).map(|(_, id)| Command::Upgrade { building: id })
     }
 
     fn research(&mut self, w: &World, k: usize, goals: &[Goal]) -> Option<Command> {
@@ -1694,5 +1812,39 @@ mod tests {
             .map(table_row)
             .collect();
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// The bot on a mission list in this process (4 threads, no twins, no
+    /// save check): `M2_FAIRSET="<edition>:map/<dir>,..."` (edition 0 base,
+    /// N expansion N), `M2_FAIRMIN` minutes (90), `M2_FAIRLOG=1` prints the
+    /// reports' logs. One `FAIR` line per mission and the win count.
+    #[test]
+    fn fair_set() {
+        let Ok(list) = std::env::var("M2_FAIRSET") else { return };
+        let game = install().unwrap();
+        let minutes: u32 = std::env::var("M2_FAIRMIN").ok().and_then(|s| s.parse().ok()).unwrap_or(90);
+        let items: Vec<String> = list.split(',').map(String::from).collect();
+        let next = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hs: Vec<_> = (0..4).map(|_| {
+            let (items, next, out, game) = (items.clone(), next.clone(), out.clone(), game.clone());
+            std::thread::spawn(move || loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let Some(it) = items.get(i) else { break };
+                let (ed, dir) = it.split_once(':').unwrap();
+                let ed = match ed { "0" => Edition::Base, n => Edition::Expansion(n.parse().unwrap()) };
+                let vfs = Arc::new(Vfs::mount_install(&game, ed).unwrap());
+                let o = Opts { minutes, stall_minutes: 120, desync: false, save_check: false, ..Default::default() };
+                let r = run_caught(vfs, ed, dir, &o);
+                if std::env::var_os("M2_FAIRLOG").is_some() { for l in &r.log { println!("LOG {dir} {l}"); } }
+                let fl = |k: &str| r.commands.get(k).copied().unwrap_or(0);
+                out.lock().unwrap().push(format!("{dir} {} {:.0}s quests {}/{} heroes_max {} flags {} hire {}", r.result, r.game_s, r.quests_won, r.quests_total, r.heroes_max, fl("attack flag") + fl("explore flag") + fl("protect flag"), fl("hire")));
+            })
+        }).collect();
+        for h in hs { h.join().unwrap(); }
+        let mut v = out.lock().unwrap().clone();
+        v.sort();
+        for l in &v { println!("FAIR {l}"); }
+        println!("FAIR wins {}", v.iter().filter(|l| l.contains(" win ")).count());
     }
 }
