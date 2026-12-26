@@ -998,7 +998,7 @@ impl World {
                 let l = (r[0] * r[0] + r[1] * r[1]).sqrt().max(1e-6);
                 V2::new(r[0] / l, r[1] / l)
             };
-            let door = d.door.map(|p| {
+            let door = d.door_at(e.upgrade.unwrap_or(0)).map(|p| {
                 let w = m.transform(p);
                 V2::new(w[0], w[1])
             });
@@ -1271,6 +1271,31 @@ impl World {
         // The visors' first explore (their first NC_Quant).
         w.update_fog();
         Ok(w)
+    }
+
+    /// After a building's upgrade level changed from `old`: its door is the
+    /// new level's bone (0x5441b0 reads Upgrades +0x208 on every lookup
+    /// [O]), turned with the building, at the scale its old door was placed
+    /// with (1 when the old level had none), and a new approach in front of
+    /// it.
+    pub(crate) fn refresh_door(&mut self, id: Id, old: i64) {
+        let Some(e) = self.ents.get(&id) else { return };
+        let new = e.upgrade.unwrap_or(0);
+        if e.is_unit() || new == old {
+            return;
+        }
+        let (pos, f) = (e.pos, e.fwd);
+        let s = match (e.def.door_at(old), e.door) {
+            (Some(p), Some(d)) if p[0].hypot(p[1]) > 1e-4 => nav::dist(d, pos) / p[0].hypot(p[1]),
+            _ => 1.0,
+        };
+        // A level without a door bone (unique_tower_guard upgraded: the game
+        // raises "Door point door_p not found" and exits, RepairBuildingTask
+        // 0x51b080 [R run 23864]) keeps the old door here.
+        let Some(p) = e.def.door_at(new) else { return };
+        let door = V2::new(pos.x + (p[0] * f.x - p[1] * f.y) * s, pos.y + (p[0] * f.y + p[1] * f.x) * s);
+        self.ents.get_mut(&id).unwrap().door = Some(door);
+        self.place_approach(id);
     }
 
     /// A walkable spot in front of a building's door.

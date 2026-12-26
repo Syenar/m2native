@@ -487,6 +487,7 @@ impl World {
         if !e.def.obstacles.is_empty() {
             self.raise_obstacles(b);
         }
+        self.refresh_door(b, cur);
         true
     }
 

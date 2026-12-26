@@ -133,8 +133,15 @@ pub struct DefData {
     /// scene 0x10003580: entity +0xb4 bit 24, `IsActor`). Obstacles an
     /// actor raises during play carry the network's unit bit.
     pub actor: bool,
-    /// The `door_p` bone (model space).
+    /// The level-0 door (model space): `doors`' entry for level 0.
     pub door: Option<[f32; 3]>,
+    /// The door bone of each building level (model space), as 0x5441b0 ->
+    /// 0x544140 finds it: the first bone in skeleton order whose name
+    /// contains `door_p` (case-sensitive `find`) and whose level (0x53ad00,
+    /// the digit after the first `_l`, else 0) is the building's upgrade
+    /// (Upgrades +0x208, 0 without Upgrades) [O]. So `door_p_l0_01` is a
+    /// level-0 door and `door_p_l1_` the first upgrade's.
+    pub doors: Vec<(i64, [f32; 3])>,
     /// The building's force points (BuildingForcePoints, Building +0x104):
     /// the skeleton's bones named `attack_p…`, in skeleton order, with the
     /// level 0x53ad00 reads from the name (the digit after the first `_l`,
@@ -234,6 +241,10 @@ pub struct DefData {
 }
 
 impl DefData {
+    /// The door bone of upgrade level `level` (model space), see `doors`.
+    pub fn door_at(&self, level: i64) -> Option<[f32; 3]> {
+        self.doors.iter().find(|(l, _)| *l == level).map(|(_, p)| *p)
+    }
     pub fn has_class(&self, c: &str) -> bool {
         self.classes.iter().any(|x| x.eq_ignore_ascii_case(c))
     }
@@ -545,12 +556,21 @@ impl Defs {
         let mut missile_point = None;
         let mut missile_points = Vec::new();
         let mut chest_point = None;
+        let mut doors: Vec<(i64, [f32; 3])> = Vec::new();
         let (obstacles, door) = match &mdl {
             Some(doc) => {
                 let sk = Skeleton::parse(doc);
                 volumes = sel_volumes(doc, &sk, scale);
-                let door = sk.find("door_p").map(|b| sk.world()[b].pos.map(|v| v * scale));
                 let world = sk.world();
+                for (b, w) in sk.bones.iter().zip(&world) {
+                    if b.name.contains("door_p") {
+                        let level = m2_world::pieces::level_from_name(&b.name) as i64;
+                        if !doors.iter().any(|(l, _)| *l == level) {
+                            doors.push((level, w.pos.map(|v| v * scale)));
+                        }
+                    }
+                }
+                let door = doors.iter().find(|(l, _)| *l == 0).map(|(_, p)| *p);
                 for (b, w) in sk.bones.iter().zip(&world) {
                     let n = b.name.to_ascii_lowercase();
                     if missile_point.is_none() && n == "p_missile" {
@@ -698,6 +718,7 @@ impl Defs {
             build_axis,
             sel_volumes: volumes,
             door,
+            doors,
             attack_points,
             missile_point,
             missile_points,

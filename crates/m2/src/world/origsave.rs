@@ -372,7 +372,9 @@ fn read_items(w: &mut World, save: &OrigSave, notes: &mut Vec<String>) {
         if let Some(up) = inline.get(&id).and_then(|n| quoted(n, "upgrades")).and_then(|u| f(u, "currentupgrade")) {
             let e = w.ents.get_mut(&id).unwrap();
             if e.def.upgrades.is_some() {
+                let old = e.upgrade.unwrap_or(0);
                 e.upgrade = Some(up as i64);
+                w.refresh_door(id, old);
             }
         }
         let Some(x) = ext.get(&id).copied() else { continue };
