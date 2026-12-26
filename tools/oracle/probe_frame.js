@@ -9,7 +9,13 @@
 //     window, back buffer w x h, windowed, swap effect, interval, result
 //   every 5 s: frames, Present calls and the ms spent inside them,
 //     TestCooperativeLevel calls and their results, NextQuant calls and the
-//     ms inside them, Sleep calls/ms on the main thread, game time
+//     ms inside them, Sleep calls/ms on the main thread, game time;
+//     render.dll eScreen::GetReady (+0x57520) calls and false results,
+//     RecoverLostDevice (+0x57200) calls, ms and true results, and
+//     RenderAcquireDevice (+0x57340) calls and ms [O, REA decompile of
+//     render.dll: GetReady runs RecoverLostDevice whenever
+//     TestCooperativeLevel fails, and that runs a full SetMode when
+//     GetForegroundWindow is the device window]
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const f = new File(dir + '/m2oracle-' + Process.id + '-frame.log', 'a');
@@ -19,7 +25,7 @@ const qpc = new NativeFunction(k32.getExportByName('QueryPerformanceCounter'), '
 const qpf = new NativeFunction(k32.getExportByName('QueryPerformanceFrequency'), 'int', ['pointer'], 'stdcall');
 const qb = Memory.alloc(8); qpf(qb); const freq = qb.readU64().toNumber() / 1000;
 const ms = () => { qpc(qb); return qb.readU64().toNumber() / freq; };
-const st = { present: 0, presentMs: 0, tcl: 0, tclRes: {}, quant: 0, quantMs: 0, sleep: 0, sleepMs: 0, peek: 0 };
+const st = { ready: 0, notReady: 0, recover: 0, recoverMs: 0, recoverOk: 0, acquire: 0, acquireMs: 0, present: 0, presentMs: 0, tcl: 0, tclRes: {}, quant: 0, quantMs: 0, sleep: 0, sleepMs: 0, peek: 0 };
 let mainTid = 0, qc = null;
 const vt = (o, i) => o.readPointer().add(i * 4).readPointer();
 const hooked = new Set();
@@ -63,12 +69,21 @@ function hookScene(m) {
 }
 if (scn) hookScene(scn); else { const iv = setInterval(() => { const m = Process.findModuleByName('scene.dll'); if (m) { clearInterval(iv); hookScene(m); } }, 200); }
 Interceptor.attach(k32.getExportByName('Sleep'), { onEnter(a) { if (Process.getCurrentThreadId() === mainTid) { this.t = ms(); this.on = 1; st.sleep++; } }, onLeave() { if (this.on) st.sleepMs += ms() - this.t; } });
+
+function hookRender(m) {
+  const b = m.base;
+  Interceptor.attach(b.add(0x57520), { onLeave(r) { st.ready++; if ((r.toUInt32() & 0xff) === 0) st.notReady++; } });
+  Interceptor.attach(b.add(0x57200), { onEnter() { this.t = ms(); }, onLeave(r) { st.recover++; st.recoverMs += ms() - this.t; if (r.toUInt32() & 0xff) st.recoverOk++; } });
+  Interceptor.attach(b.add(0x57340), { onEnter() { this.t = ms(); }, onLeave() { st.acquire++; st.acquireMs += ms() - this.t; } });
+  log('render.dll at ' + b);
+}
+{ const m = Process.findModuleByName('render.dll'); if (m) hookRender(m); else { const iv = setInterval(() => { const r = Process.findModuleByName('render.dll'); if (r) { clearInterval(iv); hookRender(r); } }, 100); } }
 let last = ms();
 setInterval(() => {
   const now = ms(), wall = now - last; last = now;
   let gt = -1; try { if (qc) gt = qc.add(0x40).readU32(); } catch (e) {}
   log('wall ' + wall.toFixed(0) + ' present ' + st.present + ' (' + st.presentMs.toFixed(0) + ' ms) tcl ' + st.tcl + ' ' + JSON.stringify(st.tclRes) +
-    ' quant ' + st.quant + ' (' + st.quantMs.toFixed(0) + ' ms) sleep ' + st.sleep + ' (' + st.sleepMs.toFixed(0) + ' ms) game ' + gt);
-  for (const k of ['present', 'presentMs', 'tcl', 'quant', 'quantMs', 'sleep', 'sleepMs']) st[k] = 0; st.tclRes = {};
+    ' ready ' + st.ready + '/' + st.notReady + ' notready recover ' + st.recover + ' (' + st.recoverMs.toFixed(0) + ' ms, ' + st.recoverOk + ' ok) acquire ' + st.acquire + ' (' + st.acquireMs.toFixed(0) + ' ms) quant ' + st.quant + ' (' + st.quantMs.toFixed(0) + ' ms) sleep ' + st.sleep + ' (' + st.sleepMs.toFixed(0) + ' ms) game ' + gt);
+  for (const k of ['ready', 'notReady', 'recover', 'recoverMs', 'recoverOk', 'acquire', 'acquireMs', 'present', 'presentMs', 'tcl', 'quant', 'quantMs', 'sleep', 'sleepMs']) st[k] = 0; st.tclRes = {};
 }, 5000);
 log('probe_frame loaded');
