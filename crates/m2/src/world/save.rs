@@ -286,15 +286,33 @@ impl World {
             }
         }
         self.safety = s.safety;
+        // The source heightmap as play left it (before the field, whose
+        // types are read from it).
+        for (&i, &h) in &s.land_src {
+            if let Some(c) = self.heightmap.cells.get_mut(i as usize) {
+                c.height = h;
+            }
+        }
         if !s.land.is_empty() {
             let (mut lo, mut hi) = ((i64::MAX, i64::MAX), (i64::MIN, i64::MIN));
             let w = self.terrain.w;
+            let pp = super::nav::pp_table(&self.heightmap);
             for (&i, &h) in &s.land {
-                if let Some(c) = self.heightmap.cells.get_mut(i as usize) {
-                    c.height = h;
+                // Without a land mesh the stand-in flattening wrote both
+                // maps alike; with one, the source is in `land_src`.
+                if self.land_mesh.is_none() {
+                    if let Some(c) = self.heightmap.cells.get_mut(i as usize) {
+                        c.height = h;
+                    }
                 }
                 if let Some(c) = self.terrain.cells.get_mut(i as usize) {
                     c.height_cm = h;
+                }
+                // The type `eLand::UpdateHeightmap` gave the sample.
+                if self.land_mesh.is_some() && (i as usize) < self.terrain.cells.len() {
+                    let (_, bits) = super::build::updated_cell(&self.heightmap, &pp, i as usize);
+                    let c = &mut self.terrain.cells[i as usize];
+                    c.bits = (c.bits & !0xf) | bits;
                 }
                 let (x, y) = ((i as usize % w) as i64, (i as usize / w) as i64);
                 lo = (lo.0.min(x), lo.1.min(y));
@@ -304,12 +322,7 @@ impl World {
             self.cost_grid = self.terrain.cost_grid();
         }
         self.land = s.land;
-        // The source heightmap and the land mesh as play left them.
-        for (&i, &h) in &s.land_src {
-            if let Some(c) = self.heightmap.cells.get_mut(i as usize) {
-                c.height = h;
-            }
-        }
+        // The land mesh as play left them.
         if let Some(mesh) = &mut self.land_mesh {
             for (&v, &z) in &s.land_mesh_z {
                 if let Some(p) = mesh.pos.get_mut(v as usize) {

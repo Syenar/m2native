@@ -552,16 +552,37 @@ pub fn rotate(v: V2, a: f32) -> V2 {
     V2::new(r.x / l, r.y / l)
 }
 
+/// The pass-ability type (EnumPP) of each `MAP0` id; ids the map does
+/// not name are 0.
+pub fn pp_table(hm: &m2_terrain::Heightmap) -> [u8; 256] {
+    let mut pp = [0u8; 256];
+    for (id, name) in &hm.passability {
+        pp[*id as usize] = m2_sim::terrain::pp_of(name);
+    }
+    pp
+}
+
+/// The height `eHeightmap::Include` (0x100b5e70) writes for a source
+/// sample of `h` cm: `Altitude` (0x100b3e50) at the sample's own node is
+/// h x 0.01f (0x101221ac), and Include stores ftol(A x 100.0f)
+/// (`_ftol` 0x1010ebc0 truncates), in x87 extended precision [O, REA
+/// assembly and decompile]. 0.01f is below 0.01, so every height but 0
+/// comes out 1 cm nearer zero. The neighbours' share is 0: the sample's
+/// position (cell x i - offset in float, + offset, / cell) lands on the
+/// node exactly [I: modelled with the float roundings, same result].
+/// [R av2-35312: single_03's differing terrain samples 72 -> 56; with f32
+/// products instead 69.]
+pub fn include_height(h: i16) -> i16 {
+    ((h as f64 * 0.01f32 as f64) * 100.0f64) as i16
+}
+
 /// The heightfield the network reads (eHeightmap's grid, 0x100b6810):
 /// each sample's pass-ability type from its `MAP0` name (EnumPP; ids the
 /// map does not name are 0), then the slope levels (BuildNormals over the
 /// whole grid, as the load does).
 pub fn field(hm: &m2_terrain::Heightmap) -> m2_sim::terrain::Field {
-    let mut pp = [0u8; 256];
-    for (id, name) in &hm.passability {
-        pp[*id as usize] = m2_sim::terrain::pp_of(name);
-    }
-    let cells = hm.cells.iter().map(|c| m2_sim::pather::Cell { height_cm: c.height, bits: (pp[c.pass as usize] & 0xf) as u16 }).collect();
+    let pp = pp_table(hm);
+    let cells = hm.cells.iter().map(|c| m2_sim::pather::Cell { height_cm: include_height(c.height), bits: (pp[c.pass as usize] & 0xf) as u16 }).collect();
     let mut f = m2_sim::terrain::Field { w: hm.width as usize, h: hm.height as usize, cell: hm.spacing(), off: hm.params, cells };
     // eLand::UpdateHeightmap (0x100a4560) fills the working map with the
     // zero cell (0x101b15bc) and copies the loaded one in through

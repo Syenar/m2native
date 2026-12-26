@@ -695,3 +695,10 @@ The port shots were taken the same way as in round 12. They are in
     going home".
   * the ribbon and the info button: by 0x5d8690 / 0x5d3f30 these mean the
     real hunter was foreign [I].
+
+  Settled by run av2-42708 [R] (single_01, two hunters spawned with
+  `m2SpawnCrowd "hero_hunter" "player" 2`): the game's console-spawned
+  hunters hold only the bow and the armour, have no home, and have 46.8 and
+  43.2 health (stamina rolls), as the port's do. The round 11 hunter was
+  another kingdom's unit, which explains the potions, the home, the ribbon
+  and the button.
