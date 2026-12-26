@@ -1103,12 +1103,31 @@ impl World {
         let mut land_mesh = build::LandMesh::load(&vfs, &dir);
         // The map's buildings flatten their ground as they are put down
         // (0x53d190 on notify 7), before the network is built.
-        let buildings: Vec<Id> = ents.values().filter(|e| e.kind == Kind::Building).map(|e| e.id).collect();
-        for id in buildings {
-            let e = &ents[&id];
-            build::flatten_under(&mut terrain, &mut heightmap, land_mesh.as_mut(), e);
+        // The map's ground was flattened in the editor by "buildground"
+        // dummies (m2dummy entities with their own build_area, one at each
+        // building), which flatten again as they load, through the
+        // extender's notify 7 (0x54f030 -> 0x54e8b0); the map's buildings
+        // do not [R flat-36804: single_01's 27 flattens are its 27 dummies,
+        // in .mi order, each from 0x54f065; the area in the dummy's own frame,
+        // times its `scale` as the defs' areas are]. Each is placed on the land as
+        // it loads (its z = LandAltitude) and the buildings near it are
+        // placed again after its flattening (build::place_around); a
+        // building is placed on the land as it loads [I].
+        for me in &all.entities {
+            let Some(mid) = me.id else { continue };
+            if let (Some(g), Some([x, y])) = (me.build_ground, me.xy) {
+                let r = me.matrix(0.0).rows[0];
+                let l = (r[0] * r[0] + r[1] * r[1]).sqrt().max(1e-6);
+                let k = if me.scale_given { me.scale } else { 1.0 };
+                let (pos, area) = (V2::new(x, y), [g[0] * k, g[1] * k, g[2] * k, g[3] * k]);
+                build::flatten_site(&mut terrain, &mut heightmap, land_mesh.as_mut(), pos, V2::new(r[0] / l, r[1] / l), area, [g[4], g[5]]);
+                build::place_around(&mut ents, &terrain, pos, area);
+            } else if let Some(e) = ents.get_mut(&(mid as Id)).filter(|e| e.kind == Kind::Building) {
+                e.z = build::dummy_z(&terrain, e.pos);
+            }
+        }
+        for e in ents.values().filter(|e| e.kind == Kind::Building) {
             build::clear_grass(grass.as_ref(), e, &mut rng);
-            build::place_near(&mut ents, &terrain, id);
         }
         // Event 0x331d: BuildLODData over the whole working map, heights
         // only (the slope levels stay as Include built them) [O, R

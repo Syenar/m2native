@@ -258,8 +258,14 @@ pub fn dummy_z(terrain: &m2_sim::terrain::Field, p: V2) -> f32 {
 /// the other entities' z follows the ground as they move.]
 pub fn place_near(ents: &mut std::collections::BTreeMap<super::Id, super::Ent>, terrain: &m2_sim::terrain::Field, owner: super::Id) {
     let Some(o) = ents.get(&owner) else { return };
-    let Some([_, _, ex, ey]) = o.def.build_area else { return };
-    let (p, r2) = (o.pos, (ex * ex + ey * ey) * 2.25 + 150.0);
+    let Some(area) = o.def.build_area else { return };
+    place_around(ents, terrain, o.pos, area);
+}
+
+/// [`place_near`] around a position, for the build area `area`.
+pub fn place_around(ents: &mut std::collections::BTreeMap<super::Id, super::Ent>, terrain: &m2_sim::terrain::Field, p: V2, area: [f32; 4]) {
+    let [_, _, ex, ey] = area;
+    let r2 = (ex * ex + ey * ey) * 2.25 + 150.0;
     for e in ents.values_mut().filter(|e| e.kind == super::Kind::Building) {
         let (dx, dy) = (e.pos.x - p.x, e.pos.y - p.y);
         if dx * dx + dy * dy < r2 {
@@ -287,15 +293,24 @@ pub fn place_near(ents: &mut std::collections::BTreeMap<super::Id, super::Ent>, 
 /// moved ([`LandMesh::flatten`]), with a mesh.
 #[allow(clippy::type_complexity)]
 pub fn flatten_under_box(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::Heightmap, mesh: Option<&mut LandMesh>, e: &super::Ent) -> (Vec<(usize, i16)>, Option<[i64; 4]>, Option<[f32; 4]>, Option<(Vec<usize>, Vec<usize>)>) {
-    let Some([cx, cy, ex, ey]) = e.def.build_area else { return (Vec::new(), None, None, None) };
-    let l = (e.fwd.x * e.fwd.x + e.fwd.y * e.fwd.y).sqrt();
-    let f = if l > 1e-6 { V2::new(e.fwd.x / l, e.fwd.y / l) } else { V2::new(1.0, 0.0) };
+    let Some(area) = e.def.build_area else { return (Vec::new(), None, None, None) };
+    flatten_site(terrain, hm, mesh, e.pos, e.fwd, area, e.def.build_axis)
+}
+
+/// [`flatten_under_box`] for an owner at `pos` facing `fwd` with the
+/// `build_area` obb2 `area` (center x, y, half extent x, y) and `axis`:
+/// a building, or a map's "buildground" dummy ([`ground_dummies`]).
+#[allow(clippy::type_complexity)]
+pub fn flatten_site(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::Heightmap, mesh: Option<&mut LandMesh>, pos: V2, fwd: V2, area: [f32; 4], axis: [f32; 2]) -> (Vec<(usize, i16)>, Option<[i64; 4]>, Option<[f32; 4]>, Option<(Vec<usize>, Vec<usize>)>) {
+    let [cx, cy, ex, ey] = area;
+    let l = (fwd.x * fwd.x + fwd.y * fwd.y).sqrt();
+    let f = if l > 1e-6 { V2::new(fwd.x / l, fwd.y / l) } else { V2::new(1.0, 0.0) };
     let s = V2::new(-f.y, f.x);
-    let c = V2::new(e.pos.x + f.x * cx + s.x * cy, e.pos.y + f.y * cx + s.y * cy);
+    let c = V2::new(pos.x + f.x * cx + s.x * cy, pos.y + f.y * cx + s.y * cy);
     // The box turns by the build_area obb2's `axis` as the grass box does
     // (logovo_ogre's (0, -1)) [I; the ogre lair's terrain regions then match
     // the game's better, R av2-35312].
-    let [ax, ay] = e.def.build_axis;
+    let [ax, ay] = axis;
     let f = V2::new(f.x * ax + s.x * ay, f.y * ax + s.y * ay);
     let s = V2::new(-f.y, f.x);
     let (hx, hy) = (ex * 1.5, ey * 1.5);
@@ -307,7 +322,7 @@ pub fn flatten_under_box(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terra
     let grow = 0.5f32 * 3.0;
     let area = [b[0] - grow, b[1] - grow, b[2] + grow, b[3] + grow];
     let Some(mesh) = mesh else {
-        let (changed, r) = terrain.flatten(c, f, V2::new(ex, ey), e.z);
+        let (changed, r) = terrain.flatten(c, f, V2::new(ex, ey), dummy_z(terrain, pos));
         for &(i, h) in &changed {
             if let Some(cell) = hm.cells.get_mut(i) {
                 cell.height = h;
@@ -315,8 +330,15 @@ pub fn flatten_under_box(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terra
         }
         return (changed, r, Some(area), None);
     };
-    let edits = mesh.flatten(hm, c, f, V2::new(ex, ey), dummy_z(terrain, e.pos));
-    let (changed, r) = update_heightmap(terrain, hm, &mesh.drawn, area);
+    let edits = mesh.flatten(hm, c, f, V2::new(ex, ey), dummy_z(terrain, pos));
+    // 0x54e8b0 calls UpdateHeightmap twice with the box (0x54eee8 and,
+    // after the re-placing, 0x54efac) [O; R flat-36804: two calls per
+    // flatten], so the box's last column and row take two more LOD passes.
+    let (mut changed, r) = update_heightmap(terrain, hm, &mesh.drawn, area);
+    let (again, _) = update_heightmap(terrain, hm, &mesh.drawn, area);
+    let mut seen: std::collections::BTreeMap<usize, i16> = changed.iter().copied().collect();
+    seen.extend(again);
+    changed = seen.into_iter().collect();
     (changed, r, Some(area), Some(edits))
 }
 
@@ -377,8 +399,25 @@ pub fn update_heightmap(terrain: &mut m2_sim::terrain::Field, hm: &m2_terrain::H
             });
         }
     }
+    // Include ends with BuildLODData over its node box, whose loops run to
+    // the upper corner inclusive (to min(width, hi + 1), 0x100b52f0) while
+    // Include's own stop below it: the box's last column and row, inside
+    // the map, are rewritten as nav::lod_height without being copied again
+    // [O, REA decompile of 0x100b52f0 and 0x100b5e70; R flat-36804].
+    if x0 < x1 && y0 < y1 {
+        let edge = (y0..=y1.min(h - 1)).map(|y| (x1, y)).filter(|_| x1 < w).chain((x0..x1).map(|x| (x, y1)).filter(|_| y1 < h));
+        for (x, y) in edge {
+            let i = (y * w + x) as usize;
+            let c = &mut terrain.cells[i];
+            let nh = super::nav::lod_height(c.height_cm);
+            if nh != c.height_cm {
+                c.height_cm = nh;
+                out.push((i, nh));
+            }
+        }
+    }
     if let Some(q) = r {
-        terrain.build_normals((q[0], q[1]), (q[2] - 1, q[3] - 1));
+        terrain.build_normals((q[0], q[1]), (q[2].min(w - 1), q[3].min(h - 1)));
     }
     (out, r)
 }

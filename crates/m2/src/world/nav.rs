@@ -812,9 +812,10 @@ mod tests {
         eprintln!("terrain regions: {n} (game {}), {same} with the game's rectangle, {differ} samples of {} cost otherwise", want.len(), ours.len());
         // Every region is bit for bit the game's box with the game's cost:
         // the heights through Include and both BuildLODData passes
-        // (nav::lod_height), the buildings' ground flattened to the working
-        // map's altitude and drawn into the source as written
-        // (build::dummy_z, LandMesh::drawn).
+        // (nav::lod_height), the map's buildground dummies flattening the
+        // ground to the working map's altitude, drawn into the source as
+        // written (build::dummy_z, LandMesh::drawn), and the boxes' upper
+        // column and row taking a LOD pass per UpdateHeightmap.
         assert_eq!(bad, 0, "boxes that differ");
         assert!(same == want.len() && differ == 0, "{same} {differ}");
 

@@ -202,6 +202,7 @@ fn new_piece_entity(def: &str, id: i64) -> Entity {
         max_upgrade: None,
         health_current: None,
         health_max: None,
+        build_ground: None,
     }
 }
 

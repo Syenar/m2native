@@ -208,6 +208,11 @@ pub struct Entity {
     pub health_current: Option<f32>,
     /// `{"health" {value_new {max M}}}`: stored when it differs from the def's.
     pub health_max: Option<f32>,
+    /// A `{"buildground"}` entity (the editor's "m2dummy" left by a
+    /// building's ground flattening) with its own `{"zones" {area
+    /// "build_area" {obb2 {center} {extent} {axis}}}}`: center x, y, extent
+    /// x, y, axis x, y.
+    pub build_ground: Option<[f32; 6]>,
 }
 
 impl Entity {
@@ -338,7 +343,9 @@ fn parse_entity(n: &Node) -> Entity {
         max_upgrade: None,
         health_current: None,
         health_max: None,
+        build_ground: None,
     };
+    let mut ground = false;
     for c in n.children() {
         match c.name.to_ascii_lowercase().as_str() {
             "position" => {
@@ -376,6 +383,17 @@ fn parse_entity(n: &Node) -> Entity {
                 e.upgrade = c.child("currentupgrade").and_then(|u| u.value(0)).and_then(Value::as_i64);
                 e.max_upgrade = c.child("max_upgrade").and_then(|u| u.value(0)).and_then(Value::as_i64);
             }
+            "buildground" => ground = true,
+            "zones" => {
+                for a in c.children().filter(|a| a.name.eq_ignore_ascii_case("area") && a.value(0).and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("build_area"))) {
+                    let Some(b) = a.child("obb2") else { continue };
+                    let get = |k: &str| b.child(k).map(floats).filter(|v| v.len() >= 2);
+                    if let (Some(c), Some(x)) = (get("center"), get("extent")) {
+                        let ax = get("axis").unwrap_or(vec![1.0, 0.0]);
+                        e.build_ground = Some([c[0], c[1], x[0], x[1], ax[0], ax[1]]);
+                    }
+                }
+            }
             "health" => {
                 if let Some(v) = c.child("value_new") {
                     let f = |k: &str| v.child(k).and_then(|n| n.value(0)).and_then(Value::as_f64).map(|x| x as f32);
@@ -385,6 +403,9 @@ fn parse_entity(n: &Node) -> Entity {
             }
             _ => {}
         }
+    }
+    if !ground {
+        e.build_ground = None;
     }
     e
 }
