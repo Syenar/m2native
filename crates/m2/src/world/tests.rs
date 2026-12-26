@@ -20,6 +20,8 @@ fn commands_survive_encoding() {
         Command::Flag { kind: 3, x: 4.0, y: 5.0, target: None, reward: 200.0 },
         Command::Flag { kind: 0, x: 4.0, y: 5.0, target: Some(12), reward: 200.0 },
         Command::FlagCost { kind: 1, value: 250.0 },
+        Command::MinMoney { collect: false, value: 50.0 },
+        Command::MinMoney { collect: true, value: 1000.0 },
         Command::BotPlace { seller: 7, raw: "market".into() },
         Command::RaiseFlag { flag: 4, by: 100.0 },
         Command::DeleteFlag { flag: 4 },
@@ -3009,4 +3011,94 @@ fn install_protect_order_circles_and_saves() {
     let ai::Body::Scripted(orders::Run::Protect { pe, .. }) = &task.body else { panic!("{:?}", task.body) };
     assert_eq!((pe.ring, pe.offset, pe.wait_until), (before.ring, before.offset, before.wait_until));
     assert_eq!(r.state().unwrap(), bytes, "the saved state reads back byte for byte");
+}
+
+/// Run 7804 (12_trade_posts, a warrior put in `nearport` at 9 s) [R]: the
+/// player kingdom's duty / collect minimums were the `.mi`'s 100 / 100
+/// through the opening cut-scene (12_port_place_show), then the HUD tax
+/// counters' default captions 25 / 10 from the quant its end released the
+/// scripts; the `great_caravan` visitport spawns walks `caravan_path` on
+/// the script's pacific Waypoint order (WaypointTimidTask after 1-2 s of
+/// PayDuty in the game).
+#[test]
+fn install_12_tradepost_cutscene_end_syncs_tax_caps() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/12_trade_posts", 0.0, 1).expect("12_trade_posts loads");
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let caps = |w: &World| (w.kingdoms.list[k].min_duty_money, w.kingdoms.list[k].min_collect_money);
+    for _ in 0..400 {
+        if w.script.cinematic.is_some() {
+            break;
+        }
+        assert_eq!(caps(&w), (100.0, 100.0));
+        while !w.script.boxes.is_empty() {
+            w.command(&Command::CloseMessage);
+        }
+        w.quant(TICK_MS);
+    }
+    eprintln!("opening cut-scene at {}", w.now());
+    assert!(w.script.cinematic.is_some(), "the opening cut-scene");
+    assert_eq!(caps(&w), (100.0, 100.0));
+    let mut t = 0;
+    while w.script.cinematic.is_some() && t < 400 {
+        assert_eq!(caps(&w), (100.0, 100.0));
+        w.quant(TICK_MS);
+        t += 1;
+    }
+    assert!(w.script.cinematic.is_none());
+    assert_eq!(caps(&w), (25.0, 10.0));
+    while !w.script.boxes.is_empty() {
+        w.command(&Command::CloseMessage);
+        w.quant(TICK_MS);
+    }
+    w.spawn_unit_at("hero_warrior", V2::new(75.88, -72.61), Some(k), None).unwrap();
+    let mut caravan = None;
+    for _ in 0..400 {
+        w.quant(TICK_MS);
+        caravan = w.ents.values().find(|e| e.def.name == "caravan" && e.kingdom == Some(k)).map(|e| e.id);
+        if caravan.is_some() {
+            break;
+        }
+    }
+    let caravan = caravan.expect("great_caravan");
+    let mut kinds = Vec::new();
+    for s in 0..60 {
+        for _ in 0..20 {
+            w.quant(TICK_MS);
+            if w.script.cinematic.is_some() {
+                w.command(&Command::SkipCinematic);
+            }
+            while !w.script.boxes.is_empty() {
+                w.command(&Command::CloseMessage);
+            }
+        }
+        let Some(e) = w.ents.get(&caravan) else { break };
+        let kind = e.unit.as_ref().and_then(|u| u.task.as_ref()).map(|t| format!("{:?}", t.kind));
+        eprintln!("{s} {:?} {:?} hp {}", e.pos, kind, e.hp);
+        kinds.push(kind);
+    }
+    assert!(kinds.iter().any(|k| k.as_deref() == Some("WaypointTimid")), "{kinds:?}");
+    // A later cut-scene keeps the player's own choice.
+    w.command(&Command::MinMoney { collect: false, value: 50.0 });
+    w.sync_hud_caps();
+    assert_eq!(caps(&w), (50.0, 10.0));
+}
+
+/// Resurrection prices at the levels run 7804 recorded (12_trade_posts,
+/// 0x5a5380 with the Level extender +0x1c) [R]: hunter 150 / 225 / 375 at
+/// levels 1 / 2 / 4, rogue 100 at 1, warrior 300 at 2.
+#[test]
+fn install_12_tradepost_resurrect_prices_match_7804() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/campaign_01/12_trade_posts", 0.0, 1).expect("12_trade_posts loads");
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.id).unwrap();
+    let at = w.ents[&castle].pos;
+    for (raw, level, price) in [("hero_hunter", 1, 150.0), ("hero_hunter", 2, 225.0), ("hero_hunter", 4, 375.0), ("hero_rogue", 1, 100.0), ("hero_warrior", 2, 300.0)] {
+        let id = w.spawn_unit_at(raw, V2::new(at.x + 10.0, at.y), Some(k), None).unwrap();
+        w.ents.get_mut(&id).unwrap().fighter.level.level = level;
+        assert_eq!(w.resurrect_price(&w.ents[&id]), price, "{raw} level {level}");
+    }
 }

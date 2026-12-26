@@ -26,6 +26,11 @@
 //   {ev:"rez", t, g, e, n, ok}    GraveManager::Resurrect 0x5a5e40
 //   {ev:"rezcost", t, e, n, ret, price}  resurrection cost 0x5a5380 (arg2
 //       the hero; ret eax = the out Money, price its slot 0 +4)
+//   {ev:"kduty", t, k, duty, collect}  a kingdom's +0x4055c / +0x40560 as
+//       0x516620 reads them, on first sight and on every change
+//   {ev:"kset", t, f, v, bt}  ChangeMin{Duty,Collect}MoneyUserAction Apply
+//   (dead and rezcost carry lvl: the Level extender +0x1c)
+//   {ev:"pdtest", t, u, b, bn, st}  caravan PayDuty target checks (see below)
 //   {ev:"dutygo", t, from, u, un, m}  PayDuty decision passed (0x516b20 from
 //       0x516620): the unit and its tax card money
 //   {ev:"city", t, v:[[k, f32]]}  every 10 s: city value 0x538690 for
@@ -50,6 +55,19 @@ function stdString(s) {
 const nameOf = (e) => { try { return e.isNull() ? null : stdString(e.add(0x84)); } catch (x) { return null; } };
 const fl = (e, o) => { try { return e.add(o).readFloat(); } catch (x) { return NaN; } };
 const safe = (f) => { try { return f(); } catch (x) { return null; } };
+
+// Entity extender by index (as exec.js `ext`); the Level extender (index
+// at 0xa12a0c) holds the level at +0x1c (0x5a5380 reads it through
+// 0x46ebc0, default 1).
+function extOf(e, idxAddr) {
+  try {
+    const t = e.add(0xa0).readPointer(); if (t.isNull()) return null;
+    const b = t.add(0x14).readPointer(), end = t.add(0x18).readPointer(), i = ptr(idxAddr).readU32();
+    if (b.isNull() || i >= end.sub(b).toInt32() >> 2) return null;
+    const x = b.add(4 * i).readPointer(); return x.isNull() ? null : x;
+  } catch (x) { return null; }
+}
+const levelOf = (e) => { const l = extOf(e, 0xa12a0c); return l ? safe(() => l.add(0x1c).readS32()) : null; };
 
 // PayDuty transfer and its puts.
 const duty = {};
@@ -117,17 +135,78 @@ for (const [a, f] of [[0x4eaf00, 'on'], [0x4eaf30, 'off']]) {
 // Dead heroes and resurrection.
 Interceptor.attach(at(0x5a5950), { onEnter() {
   const e = this.context.esp.add(4).readPointer();
-  emit({ ev: 'dead', t: now(), k: hex(this.context.ecx), e: hex(e), n: nameOf(e) });
+  emit({ ev: 'dead', t: now(), k: hex(this.context.ecx), e: hex(e), n: nameOf(e), lvl: levelOf(e) });
 } });
 Interceptor.attach(at(0x5a5e40), {
   onEnter() { const sp = this.context.esp; this.rec = { ev: 'rez', t: now(), g: hex(this.context.ecx), a1: hex(sp.add(4).readPointer()), a2: hex(sp.add(8).readPointer()) }; },
   onLeave(ret) { this.rec.ok = ret.toUInt32() & 0xff; emit(this.rec); },
 });
 Interceptor.attach(at(0x5a5380), {
-  onEnter() { const e = this.context.esp.add(8).readPointer(); this.rec = { ev: 'rezcost', t: now(), e: hex(e), n: nameOf(e) }; },
+  onEnter() { const e = this.context.esp.add(8).readPointer(); this.rec = { ev: 'rezcost', t: now(), e: hex(e), n: nameOf(e), lvl: levelOf(e) }; },
   // ret = the out Money (eax = arg1); money slot 0 at +4 (0x4b1120).
   onLeave(ret) { this.rec.ret = hex(ret); this.rec.price = safe(() => ret.add(4).readU32()); emit(this.rec); },
 });
+
+// Kingdom duty thresholds as 0x516620 reads them: 0x654b60 returns the
+// unit's kingdom at 0x51682f; log +0x4055c min_duty_money and +0x40560
+// min_collect_money whenever they differ from the last values seen for
+// that kingdom. And every ChangeMinDuty/CollectMoneyUserAction Apply
+// (0x657370 / 0x6573a0: value at action +4) with its call stack.
+const kseen = {};
+Interceptor.attach(at(0x654b60), { onLeave(ret) {
+  if (!this.returnAddress.equals(at(0x51682f)) || ret.isNull()) return;
+  const d = safe(() => ret.add(0x4055c).readU32()), c = safe(() => ret.add(0x40560).readU32()), k = hex(ret);
+  if (kseen[k] && kseen[k][0] === d && kseen[k][1] === c) return;
+  kseen[k] = [d, c];
+  emit({ ev: 'kduty', t: now(), k, duty: d, collect: c });
+} });
+for (const [a, f] of [[0x657370, 'duty'], [0x6573a0, 'collect']]) {
+  Interceptor.attach(at(a), { onEnter() {
+    const v = safe(() => this.context.ecx.add(4).readU32());
+    const bt = safe(() => Thread.backtrace(this.context, Backtracer.ACCURATE).slice(0, 8).map(hex));
+    emit({ ev: 'kset', t: now(), f, v, bt });
+  } });
+}
+
+// PayDuty target search, per building (0x516d30, this = PayDutyTestFunctor,
+// [this+8]+0x28 = unit, arg = building) [O, REA assembly]. The checks in
+// order, each logged by its return address inside 0x516d30:
+//   cls 0x571fe0 (any class of the list; ret 0x516d57), rel 0x5575d0(unit,b,3)
+//   (0x516d7b), ext: inline extender +0x18 test (passed when 0x429590 is
+//   reached, 0x516dbd), s1 0x544290 (0x516dc9, must be false), s2 0x544380
+//   (0x516dd4, must be false), t 0x5724c0 (0x516dfa) or a 0x431990
+//   (0x516e0f), ok: 0x79bab0 (0x516e1b) adds the building.
+// Caravans only; one line per (caravan, building) whenever the outcome changes:
+//   {ev:"pdtest", t, u, b, bn, st:{cls,rel,ext,s1,s2,t,a,ok}}
+const pdState = {}; // threadId -> current record
+const pdLast = {};
+Interceptor.attach(at(0x516d30), {
+  onEnter() {
+    const b = this.context.esp.add(4).readPointer();
+    const u = safe(() => this.context.ecx.add(8).readPointer().add(0x28).readPointer());
+    if (!u || (nameOf(u) || '').indexOf('caravan') < 0) return;
+    this.rec = { u: hex(u), b: hex(b), bn: nameOf(b), st: {} };
+    pdState[this.threadId] = this.rec;
+  },
+  onLeave() {
+    if (!this.rec) return;
+    delete pdState[this.threadId];
+    const r = this.rec, k = r.u + r.b, v = JSON.stringify(r.st);
+    if (pdLast[k] === v) return;
+    pdLast[k] = v;
+    emit({ ev: 'pdtest', t: now(), u: r.u, b: r.b, bn: r.bn, st: r.st });
+  },
+});
+for (const [fn, ret, key] of [[0x571fe0, 0x516d57, 'cls'], [0x5575d0, 0x516d7b, 'rel'], [0x429590, 0x516dbd, 'ext'],
+  [0x544290, 0x516dc9, 's1'], [0x544380, 0x516dd4, 's2'], [0x5724c0, 0x516dfa, 't'], [0x431990, 0x516e0f, 'a'], [0x79bab0, 0x516e1b, 'ok']]) {
+  Interceptor.attach(at(fn), { onLeave(rv) {
+    if (!this.returnAddress.equals(at(ret))) return;
+    const r = pdState[this.threadId]; if (!r) return;
+    if (key === 'ext' || key === 'ok') r.st[key] = 1;
+    else if (key === 'cls') r.st.cls = (r.st.cls || 0) | (rv.toInt32() & 0xff);
+    else r.st[key] = rv.toInt32() & 0xff;
+  } });
+}
 
 // PayDuty decision: 0x516620 calls 0x516b20 only when the tax card is not
 // below the threshold; [esp+4] the task (+0x28 its unit), [esp+0xc] the

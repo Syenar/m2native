@@ -269,6 +269,15 @@ impl World {
             self.clock.speed = 1.0;
             self.script.fade_until = now + CSS_FADE_MS;
             self.events.push(Event::Script(ScriptFx::CinematicEnd));
+            // The GUI comes back: a property batch on the HUD's tax counters,
+            // whose first sync pushes their captions into the local kingdom
+            // (`Kingdom::sync_hud_caps`) [O: counter virtual 0x7b4250 ->
+            // 0x7b3d40 -> 0x7b3820 -> listener 0x5d9430; R run 7804: on
+            // 12_trade_posts the caps stayed 100 through the opening
+            // cut-scene 12_port_place_show and became 25 / 10 in the quant
+            // its end released the scripts (visitport's victory, 9.2 s);
+            // I: that the batch is the GUI's return, not another UI event].
+            self.sync_hud_caps();
         }
     }
 

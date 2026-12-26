@@ -41,6 +41,16 @@ pub const EV_KINGDOM_CREATED: u32 = 0x6ad079;
 pub const DEFAULT_MIN_DUTY_MONEY: f32 = 100.0;
 /// Constructor default of `min_collect_money` (+0x40560), 0x656de0.
 pub const DEFAULT_MIN_COLLECT_MONEY: f32 = 100.0;
+/// Default caption of the HUD's `COUNTER_taxer_cap` (game_window.xml
+/// ENTITY_CARD/PANEL_taxing: `25$` of `25$,50$,75$,100$,150$,250$,500$,750$,1000$`).
+/// The counter's listener 0x5d9430 parses its caption with atof and applies
+/// ChangeMinDutyMoneyUserAction (0x6561c0 -> 0x657370) to the local
+/// kingdom, so the first time the counter syncs its caption the kingdom's
+/// `min_duty_money` becomes 25 [O; R run 7804: 100 -> 25 at 9.2 s].
+pub const HUD_TAXER_CAP: f32 = 25.0;
+/// Default caption of `COUNTER_building_cap` (`10$` of `10$..1000$`), applied
+/// as ChangeMinCollectMoneyUserAction (0x656270 -> 0x6573a0) [O; R run 7804].
+pub const HUD_BUILDING_CAP: f32 = 10.0;
 /// Constructor default of the color (+0xf4).
 pub const DEFAULT_COLOR: u32 = 0xffff_ffff;
 /// Constructor default of the limit at +0x40558 (multiplayer uses 0x9b40e0).
@@ -89,6 +99,13 @@ pub struct Kingdom {
     pub min_collect_money: f32,
     /// Income bonus deadline in game ms (+0x40564); 0 = no bonus.
     pub bonus_deadline: i64,
+    /// The HUD's tax counters have pushed their captions into this kingdom
+    /// (see [`HUD_TAXER_CAP`]); not a game field but GUI state: the game's
+    /// counters are new with every game window (MainGameWindow ctor 0x6247e0
+    /// -> EntityCardPanel 0x5d9d70), so after a load they sync again; not
+    /// saved.
+    #[serde(skip)]
+    pub caps_synced: bool,
     /// Income bonus percent (+0x40568).
     pub bonus_percent: f32,
     /// 0x6ad07f events sent by [`Keeper::set`] / [`Keeper::add`], oldest first.
@@ -114,8 +131,22 @@ impl Kingdom {
             min_collect_money: DEFAULT_MIN_COLLECT_MONEY,
             bonus_deadline: 0,
             bonus_percent: 0.0,
+            caps_synced: false,
             events: Vec::new(),
         }
+    }
+
+    /// The HUD tax counters' first sync (0x7b3d40 -> 0x7b3820 -> listener
+    /// 0x5d9430): their default captions become the kingdom's duty and
+    /// collect minimums, once. Returns whether it applied.
+    pub fn sync_hud_caps(&mut self) -> bool {
+        if self.caps_synced {
+            return false;
+        }
+        self.min_duty_money = HUD_TAXER_CAP;
+        self.min_collect_money = HUD_BUILDING_CAP;
+        self.caps_synced = true;
+        true
     }
 
     /// Treasury money.
@@ -462,6 +493,17 @@ mod tests {
 		{moneypercent 50}
 	}
 }"#;
+
+    #[test]
+    fn hud_caps_sync_once() {
+        let mut k = Kingdom::new("player", true);
+        assert_eq!((k.min_duty_money, k.min_collect_money), (100.0, 100.0));
+        assert!(k.sync_hud_caps());
+        assert_eq!((k.min_duty_money, k.min_collect_money), (25.0, 10.0));
+        k.min_duty_money = 500.0;
+        assert!(!k.sync_hud_caps());
+        assert_eq!(k.min_duty_money, 500.0);
+    }
 
     #[test]
     fn set_and_add_keep_the_reservable_total() {

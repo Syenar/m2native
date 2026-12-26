@@ -205,6 +205,13 @@ pub enum HudAction {
     None,
 }
 
+/// atof of a counter caption such as `25$` (0x5d9430 parses it with atof).
+fn atof_prefix(s: &str) -> f32 {
+    let s = s.trim_start();
+    let end = s.char_indices().take_while(|&(i, c)| c.is_ascii_digit() || c == '.' || (i == 0 && (c == '-' || c == '+'))).count();
+    s[..end].parse().unwrap_or(0.0)
+}
+
 fn set_caption(win: &mut Window, name: &str, text: &str) {
     if let Some(c) = win.root.find_mut(name) {
         c.props.set("caption", Value::Str(text.to_owned()));
@@ -813,6 +820,13 @@ impl Hud {
         // manager answers it handled, 0x7942d0) [O].
         let over = self.win.input.drag.is_some() || self.win.hit(x, y).is_some_and(|p| !p.is_empty());
         let mut ev = self.win.handle(input);
+        // The entity card's tax counters (PANEL_taxing): a step sends the
+        // counter's new caption to the listener 0x5d9430 [O].
+        if let Some(name) = self.win.control_input(input) {
+            if name.eq_ignore_ascii_case("COUNTER_taxer_cap") || name.eq_ignore_ascii_case("COUNTER_building_cap") {
+                ev.push(UiEvent::Message { action: Some("TaxCapCounter".into()), message: "MT_MOUSELCLICK".into(), component: name });
+            }
+        }
         // Hero list, event log and card lists: rows by position.
         if let Input::Down { x, y, button } = input {
             let right = button == m2_ui::MouseButton::Right;
@@ -849,11 +863,24 @@ impl Hud {
         (ev, over)
     }
 
+    /// The command a tax counter step sends: its value, parsed as 0x5d9430
+    /// does (atof), for `COUNTER_taxer_cap` (duty) or `COUNTER_building_cap`
+    /// (collect).
+    fn tax_cap(&self, component: &str) -> Option<Command> {
+        let c = self.win.root.find(component)?;
+        let value = atof_prefix(&c.props.str("value"));
+        let collect = component.eq_ignore_ascii_case("COUNTER_building_cap");
+        Some(Command::MinMoney { collect, value })
+    }
+
     /// What the events ask for.
     pub fn action(&mut self, ev: &UiEvent) -> HudAction {
         let UiEvent::Message { action: Some(a), message, component } = ev else { return HudAction::None };
         if a == "ListRow" {
             return self.row_click(component, message.eq_ignore_ascii_case("MT_MOUSERCLICK"));
+        }
+        if a == "TaxCapCounter" {
+            return self.tax_cap(component).map_or(HudAction::None, HudAction::Command);
         }
         if let Some(act) = a.strip_prefix("PanelRow:") {
             let (list, i) = component.split_once('#').unwrap_or((component.as_str(), ""));
@@ -1712,6 +1739,23 @@ mod tests {
         assert!(wx.abs() < 2.0 && (-80.0..-50.0).contains(&wy), "({wx}, {wy})");
         let (acts, over) = press(&mut hud, 640, 300);
         assert!(!over && acts.is_empty());
+    }
+
+    /// The entity card's tax counters start at the captions the kingdom
+    /// takes at their first sync (`HUD_TAXER_CAP` / `HUD_BUILDING_CAP`), and a
+    /// step sends the new caption as ChangeMin{Duty,Collect}MoneyUserAction.
+    #[test]
+    fn install_tax_cap_counters() {
+        use m2_game::economy::kingdom::{HUD_BUILDING_CAP, HUD_TAXER_CAP};
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+        let val = |hud: &Hud, n: &str| atof_prefix(&hud.win.root.find(n).unwrap().props.str("value"));
+        assert_eq!((val(&hud, "COUNTER_taxer_cap"), val(&hud, "COUNTER_building_cap")), (HUD_TAXER_CAP, HUD_BUILDING_CAP));
+        hud.win.root.find_mut("COUNTER_building_cap").unwrap().props.set("value", Value::Str("150$".into()));
+        let ev = UiEvent::Message { action: Some("TaxCapCounter".into()), message: "MT_MOUSELCLICK".into(), component: "COUNTER_building_cap".into() };
+        assert_eq!(hud.action(&ev), HudAction::Command(Command::MinMoney { collect: true, value: 150.0 }));
+        assert_eq!(atof_prefix(" 7.5abc"), 7.5);
     }
 
     /// The selection's ribbon takes its kingdom's colour (0x5d8690).
