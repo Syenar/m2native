@@ -681,7 +681,7 @@ counter 2 before the level]:
 
 | Site | What | Game | Port (seed 1) |
 |---|---|---|---|
-| scene 0x100ffb64 | BSP splitter 0x100ffb10 (4 draws a node of 8 or more segments) | 64,696 | 65,3xx: a network builds from the zones already in the path storage (ctor 0x100fb190 -> Build 0x100faee0 -> 0x100fad50) and takes later ones through `eZones::OnPnetInside` 0x10096db0 -> InsertObstacle, rebuilding their blocks at the first query [O]; the port takes the kingdoms' buildings as the late ones [I] (61,204 with all in the build, 65,489 with all of the .mi late) |
+| scene 0x100ffb64 | BSP splitter 0x100ffb10 (4 draws a node of 8 or more segments) | 64,696 | 61,0xx: a network builds from the zones already in the path storage (ctor 0x100fb190 -> Build 0x100faee0 -> 0x100fad50) and takes later ones through `eZones::OnPnetInside` 0x10096db0 -> InsertObstacle [O]; on the load every zone is in at the build: the seven builds make all of it (64,640 in run av2-33868, counter 31,367 -> 96,007) and the first InsertObstacle comes at game time 35,080 ms (an m2dummy, a stone, a peasant house), `OnPnetInside` at t=185 finding all zones in [R av2-33868, `record_lateset.js`]; the port builds with all zones too, about 3.4k short [I] |
 | traceable 0x1000b768 | `CalculateRandomPoints` from `ePolyhedron::Load` (16 points inside each model `{polyhedron}` volume, 3 draws a try) | 15,900 | `effects::polyhedron_random_points`, once per def as its first entity loads; 15,891 to 17,445 with the seed |
 | exe 0x545cbc | grass clearing (box turned by the build_area's `axis`) | 14,066 | 14,066 |
 | render 0x10012e64 | `xSprite::Load`: a sprite resource with a non-`material` child gets an FX animator and its phase | 15 | 15 |
@@ -689,11 +689,11 @@ counter 2 before the level]:
 | scene 0x1008d99c | script `rand` (0x1008d990) at `@spawn` of `start_2_rnd_anim_frame` | 2 | 2 (banner04 ×2) |
 | exe 0x71c086 | FXAttachment start delay | 94 | 94 |
 | exe 0x52de71 | creatures_anim (frog, rabbit) state 4 at its first quant: idle time `min + (max-min)·((s>>8)%10)/10` | 8 | 8 (later walks and idles not made) |
-| exe 0x48f6da | Periodic random start at the first quant: EntityOpacityHelper 0x6776c0, Quests 0x6675b0, the InfrequentQuantManager's game-time section 0x48f190, each kingdom's fogmap 0x4d2170 | 6 | 5 (the sixth not found) |
+| exe 0x48f6da | Periodic random start at the first quant (t=62), in order: the InfrequentQuantManager's game-time section 0x48f190, each kingdom's fogmap 0x4d2170 (2), SafetyField 0x501160, EntityOpacityHelper 0x6776c0, Quests 0x6675b0 [R av2-33868] | 6 | 6 (5 at the load, SafetyField with the safety field at the first quant) |
 | scene 0x1001330a | periodic timers' random first tick (0x10013410): skeleton view volumes, the sprite view fade 0x10049cc0 (camera), zones, triggers, bodies | 636 | 0 (not reproducible headless) |
 | exe 0x65d954 / 0x65d96f / 0x65d98a / 0x65da74 | tree fall | 1 each | in `World::fell` |
 
-The port's total is 96,499 (test `install_load_draws_single_03`; the sources
+The port's total is 92,191 (test `install_load_draws_single_03`; the sources
 without geometry are counted exactly by `install_load_draw_sources_single_03`).
 The game builds one network per name of pp_profiles.set, `dont_delete_modify`,
 `medium`, `medium_0_5`, `medium_1`, `medium_1_5`, `medium_destroyer_1`,
