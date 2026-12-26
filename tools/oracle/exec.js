@@ -292,6 +292,32 @@ function special(cmd) {
       return 'buildat ' + m[1] + ' at ' + m[2] + ',' + m[3] + ' kingdom ' + ki + ' seller ' + nameOf(seller) + ' ' + seller.add(0xa8).readU16() + ' (handle ' + h.readU32() + ')';
     } catch (e) { return 'buildat failed at ' + stage + (seller ? ' (seller ' + nameOf(seller) + ')' : '') + ': ' + e; }
   }
+  // `flagat fear|explore X Y [REWARD]`: put down the player's fear or explore
+  // flag at (X, Y) the way the Kingdom Bot's explore step 0x6726d0 does [O,
+  // REA decompile-all 0x6726d0, 0x595710, 0x5950c0]: the action ctor
+  // (thiscall; Vec3*, the kingdom's descriptor at kingdom +0xf8) is
+  // SetFearFlagAction 0x5950c0 or SetExploreFlagAction 0x595710, which copy
+  // the reward from kingdom +0x4053c + 4 * type (fear 2, explore 3; REWARD
+  // writes it first), then Game::ApplyUserAction, the descriptor's record
+  // reference (+0x18, count +0x28) dropped and Game::UserAction's dtor.
+  if ((m = /^flagat\s+(fear|explore)\s+(-?[\d.]+)\s+(-?[\d.]+)(?:\s+([\d.]+))?$/.exec(cmd))) {
+    let stage = 'kingdom';
+    try {
+      const ks = seGet(ptr(0xacfeec)); const k = ks.add(0x18).readPointer().add(4 * ks.add(0x24).readS32()).readPointer();
+      const type = m[1] === 'fear' ? 2 : 3;
+      if (m[4] !== undefined) k.add(0x4053c + 4 * type).writeFloat(parseFloat(m[4]));
+      const pos = Memory.alloc(12); pos.writeFloat(parseFloat(m[2])); pos.add(4).writeFloat(parseFloat(m[3])); pos.add(8).writeFloat(0);
+      stage = 'ctor';
+      const act = Memory.alloc(0x40);
+      new NativeFunction(ptr(type === 2 ? 0x5950c0 : 0x595710), 'pointer', ['pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(act, pos, k.add(0xf8));
+      stage = 'apply';
+      new NativeFunction(ptr(0x87c84c).readPointer(), 'void', ['pointer'], 'mscdecl', { exceptions: 'propagate' })(act);
+      stage = 'release';
+      const rec = act.add(0x18).readPointer(); rec.add(0x28).writeS32(rec.add(0x28).readS32() - 1);
+      new NativeFunction(ptr(0x87c8b4).readPointer(), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(act);
+      return 'flagat ' + m[1] + ' at ' + m[2] + ',' + m[3] + ' reward ' + k.add(0x4053c + 4 * type).readFloat();
+    } catch (e) { return 'flagat failed at ' + stage + ': ' + e; }
+  }
   // `upgrade NAME`: start the next upgrade of every building whose name
   // holds NAME (the castle too), the way the Kingdom Bot does it (0x6732f0)
   // and the helper 0x464490 [O, REA decompile-all]: MakeUpgradeAction ctor
