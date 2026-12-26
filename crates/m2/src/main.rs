@@ -661,7 +661,9 @@ fn shot(vfs: Arc<Vfs>, o: &Opts, out: &str) -> Result<()> {
             // The castle at upgrade level N (a shot of an upgraded map
             // building).
             if let Some(e) = game.world.ents.get_mut(&c) {
+                let old = e.upgrade.unwrap_or(0);
                 e.upgrade = Some(n);
+                game.world.refresh_door(c, old);
             }
         }
         let mut built = None;

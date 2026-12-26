@@ -730,10 +730,23 @@ fn install_upgrade_the_warrior_guild() {
     assert_eq!(st.offer, build::Offer::Active);
     assert_eq!(st.cost, Some(200.0));
     let (gold, hp, max) = (w.treasury(Some(k)), w.ents[&g].hp, w.ents[&g].max_hp);
+    let door0 = w.ents[&g].door.unwrap();
     w.run_tick(&frame(1, &[Command::Upgrade { building: g }]));
     let e = &w.ents[&g];
     assert_eq!(w.treasury(Some(k)), gold - 200.0);
     assert_eq!((e.hp, e.max_hp, e.upgrade, e.in_build), (hp, max + 500.0, Some(1), true));
+    // The door is now `door_p_l1_` (0x5441b0 picks the bone of the current
+    // upgrade), turned with the guild; guild_warrior's three door bones
+    // sit at the same spot.
+    let (p0, p1) = (e.def.door_at(0).unwrap(), e.def.door_at(1).unwrap());
+    let d = e.door.unwrap();
+    let (f, s) = (e.fwd, nav::dist(door0, e.pos) / p0[0].hypot(p0[1]));
+    let want = V2::new(e.pos.x + (p1[0] * f.x - p1[1] * f.y) * s, e.pos.y + (p1[0] * f.y + p1[1] * f.x) * s);
+    assert!(nav::dist(d, want) < 1e-3, "{d:?} {want:?}");
+    let rogue = w.defs.get(&w.vfs.clone(), "guild_rogue").unwrap();
+    // Doors named only by level (`door_p_l0_`) count as level 0, and the
+    // rogue guild's level-1 door is elsewhere.
+    assert!(rogue.door.is_some() && rogue.door_at(1).is_some() && rogue.door != rogue.door_at(1));
     // Not again while it is being built.
     assert_eq!(w.upgrade_offer(g).offer, build::Offer::Inactive);
     for _ in 0..(120_000 / TICK_MS) {
