@@ -1,16 +1,25 @@
 // Record the town's units (single_02/single_03 sieges): once a second, for
-// every peasant, guard and taxer, the behaviour's current task and its
+// every peasant, guard, taxer and caravan, the behaviour's current task and its
 // sub-task (RTTI), the Unit extender's inside-building fields and health;
 // every notification 0x45..0x5c (attacks) they get, with the sender. Same
 // hooks as record_ogre.js (Behaviour::OnNotify 0x4b6980 to find the
 // behaviours, eQuantControl::NextQuant for the clock). Only reads memory.
 //
 // Writes <tmp>/m2oracle-<pid>-town.jsonl:
-//   {ev:"q", t, e, name, pos, task, sub, in:[u20,u21,u24], sm} (sm = Behaviour +0x34 safety mode)
+//   {ev:"q", t, e, name, pos, task, sub, in:[u20,u21,u24], sm, hp} (sm = Behaviour +0x34 safety mode)
 //   {ev:"notify", t, e, id, from, fromName, fromPos}
 //   {ev:"track", t, e, name, b}
 'use strict';
-const MATCH = /^(peasant_male|peasant_female|guard_veteran|taxer)$/;
+const MATCH = /^(peasant_male|peasant_female|guard_veteran|taxer|caravan)$/;
+// Health extender (index at 0xa0f118, health +0x1c, as exec.js reads it).
+function hpOf(e) {
+  try {
+    const t = e.add(0xa0).readPointer(); if (t.isNull()) return null;
+    const b = t.add(0x14).readPointer(), end = t.add(0x18).readPointer(), i = ptr(0xa0f118).readU32();
+    if (b.isNull() || i >= end.sub(b).toInt32() >> 2) return null;
+    const h = b.add(4 * i).readPointer(); return h.isNull() ? null : h.add(0x1c).readFloat();
+  } catch (x) { return null; }
+}
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const out = new File(dir + '/m2oracle-' + Process.id + '-town.jsonl', 'w');
 let buf = [];
@@ -89,7 +98,7 @@ Interceptor.attach(sc.getExportByName('?NextQuant@eQuantControl@xScene@@QAEXXZ')
       const task = b.add(0x1c).readPointer();
       const name = nameOf(o);
       if (!name || !MATCH.test(name) || !b.add(0x14).readPointer().equals(o)) { tracked.delete(key); log({ ev: 'untrack', t, e: key }); continue; }
-      const rec = { ev: 'q', t, e: key, name, pos: v3(o.add(0x54)), task: cls(task), sm: b.add(0x34).readU8() };
+      const rec = { ev: 'q', t, e: key, name, pos: v3(o.add(0x54)), task: cls(task), sm: b.add(0x34).readU8(), hp: hpOf(o) };
       if (!task.isNull()) {
         rec.sub = cls(task.add(4).readPointer());
         if (rec.task && rec.task.indexOf('Waypoint') >= 0) rec.wp = [task.add(0x468).readU32(), task.add(0x46c).readU8(), task.add(0x46d).readU8()];
