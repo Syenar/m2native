@@ -24,7 +24,10 @@
 //   {ev:"pupd", t, p, n}  Party update 0x4c00e0: occupied slots
 //   {ev:"dead", t, k, e, n, lvl}  KingdomDeadUnits add 0x5a5950
 //   {ev:"rez", t, g, e, n, ok}    GraveManager::Resurrect 0x5a5e40
-//   {ev:"rezcost", t, e, n, ret}  resurrection cost 0x5a5380 (arg2 the hero; ret eax)
+//   {ev:"rezcost", t, e, n, ret, price}  resurrection cost 0x5a5380 (arg2
+//       the hero; ret eax = the out Money, price its slot 0 +4)
+//   {ev:"dutygo", t, from, u, un, m}  PayDuty decision passed (0x516b20 from
+//       0x516620): the unit and its tax card money
 //   {ev:"city", t, v:[[k, f32]]}  every 10 s: city value 0x538690 for
 //       kingdom ids 0..7 (a KingdomDescriptor {vt, id}), nonzero ones
 'use strict';
@@ -122,8 +125,18 @@ Interceptor.attach(at(0x5a5e40), {
 });
 Interceptor.attach(at(0x5a5380), {
   onEnter() { const e = this.context.esp.add(8).readPointer(); this.rec = { ev: 'rezcost', t: now(), e: hex(e), n: nameOf(e) }; },
-  onLeave(ret) { this.rec.ret = hex(ret); emit(this.rec); },
+  // ret = the out Money (eax = arg1); money slot 0 at +4 (0x4b1120).
+  onLeave(ret) { this.rec.ret = hex(ret); this.rec.price = safe(() => ret.add(4).readU32()); emit(this.rec); },
 });
+
+// PayDuty decision: 0x516620 calls 0x516b20 only when the tax card is not
+// below the threshold; [esp+4] the task (+0x28 its unit), [esp+0xc] the
+// card (money +0x24).
+Interceptor.attach(at(0x516b20), { onEnter() {
+  const sp = this.context.esp, task = sp.add(4).readPointer(), c = sp.add(12).readPointer();
+  const u = safe(() => task.add(0x28).readPointer());
+  emit({ ev: 'dutygo', t: now(), from: hex(this.returnAddress), u: u ? hex(u) : null, un: u ? nameOf(u) : null, m: safe(() => c.add(0x24).readU32()) });
+} });
 
 // City value (0x538690, cdecl, float in st0), sampled from the main
 // thread right after a quant. Off: in run 29976 every kingdom read the
