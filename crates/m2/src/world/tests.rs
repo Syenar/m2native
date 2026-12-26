@@ -2299,16 +2299,45 @@ fn install_tutorial_lair_is_reached_once_the_rubble_is_cleared() {
 
 /// The level-load synced draws of single_03 against the game's 95,847
 /// [R av2-9676] (missions.md §8.2): polyhedron random points 15,900
-/// (traceable 0x1000b768), grass clearing 14,066, FX delays 94, the
-/// networks' BSP 64,696 (scene 0x100ffb64), and about 1,100 the port does
-/// not make (render and scene timers and sprite phases, a few exe sites).
-/// The port, from seed 1: 15,891, 14,037, 94 and 65,444.
+/// (traceable 0x1000b768, ±800 with the seed in the port), grass clearing
+/// 14,066, sprite phases 15 + 205 + 215, script `rand` 2, FX delays 94, the
+/// networks' BSP 64,696 (scene 0x100ffb64), first-quant creatures 8 and
+/// Periodic starts 6, and the camera-driven timers' 636 the port does not
+/// make.
 #[test]
 fn install_load_draws_single_03() {
     let Some(vfs) = m2_game::install::vfs() else { return };
     let w = World::load(std::sync::Arc::new(vfs), "map/single_missions/single_03", 0.0, 1).unwrap();
     eprintln!("load draws {}", w.rng.counter);
-    assert!((93_000..=98_000).contains(&w.rng.counter), "{}", w.rng.counter);
+    assert!((93_000..=99_000).contains(&w.rng.counter), "{}", w.rng.counter);
+}
+
+/// The single_03 entities behind the load draws that need no geometry
+/// [R av2-9676]: sprite resources 15 (render 0x10012e64), sprite view
+/// instances 205 (0x10012953) and with the fx starts 215 (0x10013502),
+/// creatures_anim 8 (0x52de71), `start_2_rnd_anim_frame` scripts 2 (scene
+/// 0x1008d99c).
+#[test]
+fn install_load_draw_sources_single_03() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let dir = "map/single_missions/single_03";
+    let mut defs = super::defs::Defs::new(&vfs);
+    let mut seen = std::collections::HashSet::new();
+    let (mut loads, mut views, mut fx, mut creatures, mut scripts) = (0, 0, 0, 0, 0);
+    for f in [format!("{dir}/map"), super::mission_file(&vfs, dir)] {
+        let doc = m2_sdl::parse(&vfs.read(&f).unwrap()).unwrap();
+        for e in m2_world::Instances::parse(&doc).entities {
+            let d = defs.load_draws(&vfs, &e.def);
+            if seen.insert(e.def.to_ascii_lowercase()) {
+                loads += d.sprite_views;
+            }
+            views += d.sprite_views;
+            fx += d.fx_sprites;
+            creatures += d.creatures_anim as u32;
+            scripts += d.script_rand as u32;
+        }
+    }
+    assert_eq!((loads, views, views + fx, creatures, scripts), (15, 205, 215, 8, 2));
 }
 
 /// A peasant's looped `{random}` idle_default (fsm.inc: idle ×2, idle_rand01,

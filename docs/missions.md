@@ -681,18 +681,21 @@ counter 2 before the level]:
 
 | Site | What | Game | Port (seed 1) |
 |---|---|---|---|
-| scene 0x100ffb64 | BSP splitter 0x100ffb10 (4 draws a node of 8 or more segments) | 64,696 | 65,444: the seven networks built without the kingdoms' buildings, which then come in through `InsertObstacle` and have their blocks rebuilt [I]; 61,204 with them in the build |
-| traceable 0x1000b768 | `CalculateRandomPoints` from `ePolyhedron::Load` (16 points inside each model `{polyhedron}` volume, 3 draws a try) | 15,900 | 15,891 (`effects::polyhedron_random_points`, once per def in map order; ±800 with the seed) |
-| exe 0x545cbc | grass clearing | 14,066 | 14,037 |
-| scene 0x1001330a | periodic timers' random first tick (0x10013410): skeleton view volumes, the sprite view fade 0x10049cc0, zones, triggers, bodies | 636 | 0 (the first two follow the camera) |
-| render 0x10013502 / 0x10012953 / 0x10012e64 | sprite FX phase in `ApplyAnimation`, `MakeInstanceLocal`, `xSprite::Load` | 215 / 205 / 15 | 0 |
+| scene 0x100ffb64 | BSP splitter 0x100ffb10 (4 draws a node of 8 or more segments) | 64,696 | 65,3xx: a network builds from the zones already in the path storage (ctor 0x100fb190 -> Build 0x100faee0 -> 0x100fad50) and takes later ones through `eZones::OnPnetInside` 0x10096db0 -> InsertObstacle, rebuilding their blocks at the first query [O]; the port takes the kingdoms' buildings as the late ones [I] (61,204 with all in the build, 65,489 with all of the .mi late) |
+| traceable 0x1000b768 | `CalculateRandomPoints` from `ePolyhedron::Load` (16 points inside each model `{polyhedron}` volume, 3 draws a try) | 15,900 | `effects::polyhedron_random_points`, once per def as its first entity loads; 15,891 to 17,445 with the seed |
+| exe 0x545cbc | grass clearing (box turned by the build_area's `axis`) | 14,066 | 14,066 |
+| render 0x10012e64 | `xSprite::Load`: a sprite resource with a non-`material` child gets an FX animator and its phase | 15 | 15 |
+| render 0x10012953 / 0x10013502 | per decal or sprite view instance: `eSprite::MakeInstanceLocal`, then `ApplyAnimation(0x40)` (`eSpriteView::MakeInstanceLocal` scene 0x10034070); an `fx` sprite once more as it starts [I] | 205 / 215 | 205 / 215 (road and beach decals, `bg_*`, water waves; `defs::LoadDraws`) |
+| scene 0x1008d99c | script `rand` (0x1008d990) at `@spawn` of `start_2_rnd_anim_frame` | 2 | 2 (banner04 ×2) |
 | exe 0x71c086 | FXAttachment start delay | 94 | 94 |
-| exe 0x52de71 / 0x48f6da | 0x52de70 (10-step random of a quant's state 4) / Periodic first ticks | 8 / 6 | 0 |
-| scene 0x1008d99c | script random builtin 0x1008d990 | 2 | 0 |
+| exe 0x52de71 | creatures_anim (frog, rabbit) state 4 at its first quant: idle time `min + (max-min)·((s>>8)%10)/10` | 8 | 8 (later walks and idles not made) |
+| exe 0x48f6da | Periodic random start at the first quant: EntityOpacityHelper 0x6776c0, Quests 0x6675b0, the InfrequentQuantManager's game-time section 0x48f190, each kingdom's fogmap 0x4d2170 | 6 | 5 (the sixth not found) |
+| scene 0x1001330a | periodic timers' random first tick (0x10013410): skeleton view volumes, the sprite view fade 0x10049cc0 (camera), zones, triggers, bodies | 636 | 0 (not reproducible headless) |
 | exe 0x65d954 / 0x65d96f / 0x65d98a / 0x65da74 | tree fall | 1 each | in `World::fell` |
 
-The port's total is 95,466 (test `install_load_draws_single_03`). The game
-builds one network per name of pp_profiles.set, `dont_delete_modify`,
+The port's total is 96,499 (test `install_load_draws_single_03`; the sources
+without geometry are counted exactly by `install_load_draw_sources_single_03`).
+The game builds one network per name of pp_profiles.set, `dont_delete_modify`,
 `medium`, `medium_0_5`, `medium_1`, `medium_1_5`, `medium_destroyer_1`,
 `medium_destroyer_1_5` (m2oracle-pnet); 0x65d98a is the tree fall (0x65d850, ported as
 `World::fell`).

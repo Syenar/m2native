@@ -942,17 +942,16 @@ impl World {
         let mut trees = Vec::new();
         let mut tree_kind = BTreeMap::new();
         let mut tp_markers = Vec::new();
-        // The map's models in the order their entities first load them: a
-        // model's polyhedron volumes sample their random points then [I].
-        let mut model_order: Vec<std::rc::Rc<DefData>> = Vec::new();
+        // The map's entities in the order they load: the first of a type
+        // loads its resources (polyhedron volumes, sprites), each instance
+        // its sprite views and spawn script [I: the order].
+        let mut spawn_order: Vec<(bool, Option<std::rc::Rc<DefData>>, defs::LoadDraws)> = Vec::new();
         let mut model_seen = std::collections::HashSet::new();
         for e in &all.entities {
             max_id = max_id.max(e.id.unwrap_or(0));
-            if model_seen.insert(e.def.to_ascii_lowercase()) {
-                if let Some(d) = defs.get(&vfs, &e.def).filter(|d| !d.polyhedra.is_empty()) {
-                    model_order.push(d);
-                }
-            }
+            let first = model_seen.insert(e.def.to_ascii_lowercase());
+            let poly = if first { defs.get(&vfs, &e.def).filter(|d| !d.polyhedra.is_empty()) } else { None };
+            spawn_order.push((first, poly, defs.load_draws(&vfs, &e.def)));
             let (Some(id), Some([x, y])) = (e.id, e.xy) else { continue };
             if linked.contains(&id) {
                 continue;
@@ -1056,13 +1055,26 @@ impl World {
         // counter of 0 (missions.md §8.2): the grass clearing of the map's
         // buildings and the path network's BSP [O]; their order here [I].
         let mut rng = Lcg::new(seed);
-        // Each polyhedron volume of a model, as the model loads: 16 random
-        // inside points (traceable.dll 0x1000b768: 15,900 draws on a
-        // single_03 load [R av2-9676]); before the placing draws [I].
-        for d in &model_order {
-            for p in &d.polyhedra {
-                m2_game::buildings::spawn::effects::polyhedron_random_points(p, 100_000, || rng.next_raw());
+        // As each entity loads [R av2-9676, single_03]: a new type's
+        // polyhedron volumes take 16 random inside points each (traceable
+        // 0x1000b768, 15,900) and its animated sprites their phase (render
+        // 0x10012e64, 15); each instance draws twice per sprite view
+        // (0x10012953, 205; 0x10013502, 215 with the fx starts) and once
+        // for a `start_2_rnd_anim_frame` script (scene 0x1008d99c, 2).
+        // Before the placing draws [I].
+        let mut creatures = 0u32;
+        for (first, poly, ld) in &spawn_order {
+            let views = ld.sprite_views;
+            if let Some(d) = poly {
+                for p in &d.polyhedra {
+                    m2_game::buildings::spawn::effects::polyhedron_random_points(p, 100_000, || rng.next_raw());
+                }
             }
+            let n = if *first { views } else { 0 } + 2 * views + ld.fx_sprites + ld.script_rand as u32;
+            for _ in 0..n {
+                rng.next_raw();
+            }
+            creatures += ld.creatures_anim as u32;
         }
         let poly_draws = rng.counter;
         let grass = build::GrassGrid::load(&vfs, &dir);
@@ -1084,13 +1096,16 @@ impl World {
         }
         let grass_draws = rng.counter;
         let t0 = std::time::Instant::now();
-        // The kingdoms' buildings (castle, lairs) are not in the network
-        // the map's scene builds: they come in after it through
-        // `xNetwork::InsertObstacle` (0x100fab60, every network), and their
-        // queued blocks are rebuilt at the first query (0x100faa90) [I: the
-        // BSP draws of single_03 then come to 65,444 against the game's
-        // 64,696 (scene 0x100ffb64 [R av2-9676]); with them in the build,
-        // 61,204].
+        // A network builds as it is made (ctor 0x100fb190 -> Build
+        // 0x100faee0), from the zones already in the path storage
+        // (0x100fad50); a zone entering later goes in through
+        // `eZones::OnPnetInside` (0x10096db0) -> `xNetwork::InsertObstacle`
+        // (0x100fab60, every network), its blocks queued and rebuilt at the
+        // first query (0x100faa90) [O]. Which entities come after the
+        // networks [I]: the kingdoms' buildings (castle, lairs) give BSP
+        // draws of 65,3xx on single_03 against the game's 64,696 (scene
+        // 0x100ffb64 [R av2-9676]); everything in the build gives 61,204,
+        // all of the .mi late 65,489, every map entity late 89,669.
         let late = |owner: &i64| ents.get(&(*owner as Id)).is_some_and(|e: &Ent| e.kind == Kind::Building);
         let early: Vec<nav::Outline> = outlines.iter().zip(&owner_of).filter(|(_, o)| !late(o)).map(|(x, _)| x.clone()).collect();
         let (mut nav, idx_early) = Nav::build(clip_world, clip_pather, &early, Some(&terrain), &mut rng);
@@ -1101,6 +1116,16 @@ impl World {
         }
         nav.apply(&mut rng);
         nav.edited = false;
+        // The first quant's draws [R av2-9676; I: their order]: each
+        // creatures_anim (frogs, rabbits) starts in state 4 and draws its
+        // idle time (0x52de71, 8); the Periodic random starts (0x48f6d0,
+        // site 0x48f6da, 6) of EntityOpacityHelper (0x6776c0), Quests
+        // (0x6675b0), the InfrequentQuantManager's game-time section
+        // (0x48f190) and each kingdom's fogmap (0x4d2170) [O].
+        let first_quant = creatures + 3 + kingdoms.list.len() as u32;
+        for _ in 0..first_quant {
+            rng.next_raw();
+        }
         for (owner, i) in owner_of.iter().zip(idx) {
             if let (Some(e), Some(i)) = (ents.get_mut(&(*owner as Id)), i) {
                 let e: &mut Ent = e;
@@ -1110,14 +1135,15 @@ impl World {
             }
         }
         eprintln!(
-            "world: {} entities ({} with gameplay), {} obstacles in the path network ({:.1} s); load draws: polyhedra {}, grass {}, network {}",
+            "world: {} entities ({} with gameplay), {} obstacles in the path network ({:.1} s); load draws: loading {}, grass {}, network and first quant {} (kingdoms {})",
             all.entities.len(),
             ents.len(),
             nav.obstacles,
             t0.elapsed().as_secs_f32(),
             poly_draws,
             grass_draws - poly_draws,
-            rng.counter - grass_draws
+            rng.counter - grass_draws,
+            kingdoms.list.len()
         );
         // Relations are the lower triangle row by row, (1,0), (2,0), (2,1), ...
         // (Majesty2.exe 0x557310, m2_render::fog::Diplomacy); 1 is Enemy.
