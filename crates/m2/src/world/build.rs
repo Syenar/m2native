@@ -106,6 +106,11 @@ pub fn flatten_under(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::
 pub struct LandMesh {
     pub pos: Vec<[f32; 3]>,
     pub idx: Vec<u32>,
+    /// The source samples a triangle was drawn into (`SetNodeAltitude`
+    /// writes trunc(z x 100) with no BuildLODData after it), whose source
+    /// height is the stored one rather than the load's L(file)
+    /// ([`super::nav::lod_height`]) [O, R obs-29344].
+    pub drawn: std::collections::BTreeSet<usize>,
 }
 
 impl LandMesh {
@@ -120,7 +125,7 @@ impl LandMesh {
                 [x, -y, z]
             })
             .collect();
-        Some(LandMesh { pos, idx: m.indices.clone() })
+        Some(LandMesh { pos, idx: m.indices.clone(), drawn: Default::default() })
     }
 
     /// 0x54e8b0's loop over the land mesh's index list [O, REA decompile]:
@@ -165,6 +170,7 @@ impl LandMesh {
                 draw_triangle(hm, p(k), p(k - 1), p(k - 2), &mut out);
             }
         }
+        self.drawn.extend(out.iter().copied());
         (out, moved)
     }
 }
@@ -221,6 +227,47 @@ fn draw_triangle(hm: &mut m2_terrain::Heightmap, a: [f32; 3], b: [f32; 3], c: [f
     }
 }
 
+/// The height the building ground is flattened to: 0x53d190 spawns an
+/// "m2dummy" entity at the building's position and 0x54e8b0 flattens to
+/// that entity's z (+0x5c), which is the working (network) map's altitude
+/// there, not the map file's z [I: the dummy is taken to stand on the
+/// working map; R obs-29344: the flat source level of 11 of single_01's
+/// 16 buildings is trunc(this x 100), against 0 with the file z].
+/// `Altitude` (0x100b3e50) is bilinear over the samples' h x 0.01f.
+pub fn dummy_z(terrain: &m2_sim::terrain::Field, p: V2) -> f32 {
+    let fx = ((p.x + terrain.off[0]) / terrain.cell).clamp(0.0, (terrain.w - 1) as f32);
+    let fy = ((p.y + terrain.off[1]) / terrain.cell).clamp(0.0, (terrain.h - 1) as f32);
+    let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+    let (x1, y1) = ((x0 + 1).min(terrain.w - 1), (y0 + 1).min(terrain.h - 1));
+    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+    let h = |x: usize, y: usize| terrain.cells[y * terrain.w + x].height_cm as f32 * 0.01f32;
+    let a = h(x0, y0) * (1.0 - tx) + h(x1, y0) * tx;
+    let b = h(x0, y1) * (1.0 - tx) + h(x1, y1) * tx;
+    a * (1.0 - ty) + b * ty
+}
+
+/// After the flattening 0x54e8b0 puts the entities near the owner back on
+/// the land: `SetPlacement(0, 0)` (import 0x87df84, called at 0x54ef90)
+/// on each entity of the scene's list whose distance from the owner's
+/// position is below sqrt((ex² + ey²) x 2.25 + 150) for the build area's
+/// half sizes (0x897ba4 = 2.25f, 0x897ba0 = 150.0f) [O, REA assembly and
+/// read_bytes]; for an entity placed on the land `GetPlacementDefault`
+/// (scene 0x100036e0) sets its z to `LandAltitude` (scene 0x100a50a0:
+/// Altitude of eLand +0x10, the working map) [O, REA decompile]. The
+/// owner itself is among them. [I: only the buildings are re-placed here;
+/// the other entities' z follows the ground as they move.]
+pub fn place_near(ents: &mut std::collections::BTreeMap<super::Id, super::Ent>, terrain: &m2_sim::terrain::Field, owner: super::Id) {
+    let Some(o) = ents.get(&owner) else { return };
+    let Some([_, _, ex, ey]) = o.def.build_area else { return };
+    let (p, r2) = (o.pos, (ex * ex + ey * ey) * 2.25 + 150.0);
+    for e in ents.values_mut().filter(|e| e.kind == super::Kind::Building) {
+        let (dx, dy) = (e.pos.x - p.x, e.pos.y - p.y);
+        if dx * dx + dy * dy < r2 {
+            e.z = dummy_z(terrain, e.pos);
+        }
+    }
+}
+
 /// [`flatten_under`] and the world box 0x54e8b0 then hands to
 /// `eLand::UpdateHeightmap` and `xNetwork::OnLandscapeChanged`: the
 /// `build_area` box with its half sizes x 1.5, as an axis-aligned box
@@ -268,8 +315,8 @@ pub fn flatten_under_box(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terra
         }
         return (changed, r, Some(area), None);
     };
-    let edits = mesh.flatten(hm, c, f, V2::new(ex, ey), e.z);
-    let (changed, r) = update_heightmap(terrain, hm, area);
+    let edits = mesh.flatten(hm, c, f, V2::new(ex, ey), dummy_z(terrain, e.pos));
+    let (changed, r) = update_heightmap(terrain, hm, &mesh.drawn, area);
     (changed, r, Some(area), Some(edits))
 }
 
@@ -279,14 +326,16 @@ pub fn flatten_under_box(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terra
 /// 0 there, so the result is the source's type either way; on the first
 /// row it is sample (0, 0)'s, as at load. A source at or below 0 cm is not
 /// written: the fill, height 0, type 1.
-pub fn updated_cell(hm: &m2_terrain::Heightmap, pp: &[u8; 256], i: usize) -> (i16, u16) {
+pub fn updated_cell(hm: &m2_terrain::Heightmap, pp: &[u8; 256], i: usize, drawn: bool) -> (i16, u16) {
     let src = hm.cells[i];
-    // The source grid holds the heights after its BuildLODData.
-    if super::nav::lod_height(src.height) <= 0 {
+    // The source grid holds the file's heights after its BuildLODData,
+    // and drawn triangles' heights as written.
+    let s = if drawn { src.height } else { super::nav::lod_height(src.height) };
+    if s <= 0 {
         return (0, super::nav::FILL_TYPE);
     }
     let ty = hm.cells[if i < hm.width as usize { 0 } else { i }];
-    (super::nav::included_height(src.height), (pp[ty.pass as usize] & 0xf) as u16)
+    (super::nav::lod_height(super::nav::include_height(s)), (pp[ty.pass as usize] & 0xf) as u16)
 }
 
 /// `eLand::UpdateHeightmap` (scene 0x100a4560) over a world box: over the
@@ -300,7 +349,7 @@ pub fn updated_cell(hm: &m2_terrain::Heightmap, pp: &[u8; 256], i: usize) -> (i1
 /// A source at or below 0 cm stays as the fill (height 0, type 1). Returns the samples
 /// whose height or type changed and their rectangle (normals rebuilt
 /// there).
-pub fn update_heightmap(terrain: &mut m2_sim::terrain::Field, hm: &m2_terrain::Heightmap, area: [f32; 4]) -> (Vec<(usize, i16)>, Option<[i64; 4]>) {
+pub fn update_heightmap(terrain: &mut m2_sim::terrain::Field, hm: &m2_terrain::Heightmap, drawn: &std::collections::BTreeSet<usize>, area: [f32; 4]) -> (Vec<(usize, i16)>, Option<[i64; 4]>) {
     let inv = 1.0 / 0.5f32;
     let [ox, oy] = hm.params;
     let pp = super::nav::pp_table(hm);
@@ -314,7 +363,7 @@ pub fn update_heightmap(terrain: &mut m2_sim::terrain::Field, hm: &m2_terrain::H
     for y in y0..y1 {
         for x in x0..x1 {
             let i = (y * w + x) as usize;
-            let (nh, bits) = updated_cell(hm, &pp, i);
+            let (nh, bits) = updated_cell(hm, &pp, i, drawn.contains(&i));
             let c = &mut terrain.cells[i];
             let changed = c.height_cm != nh || c.bits & 0xf != bits;
             c.height_cm = nh;
@@ -833,6 +882,7 @@ impl World {
         let Some(e) = self.ents.get(&id) else { return };
         let (changed, r, area, edits) = flatten_under_box(&mut self.terrain, &mut self.heightmap, self.land_mesh.as_mut(), e);
         clear_grass(self.grass.as_ref(), e, &mut self.rng);
+        place_near(&mut self.ents, &self.terrain, id);
         // What a save keeps of the mesh path: the source samples written
         // and the vertices moved, also outside the copied box.
         if let (Some((samples, verts)), Some(mesh)) = (edits, &self.land_mesh) {

@@ -1103,9 +1103,12 @@ impl World {
         let mut land_mesh = build::LandMesh::load(&vfs, &dir);
         // The map's buildings flatten their ground as they are put down
         // (0x53d190 on notify 7), before the network is built.
-        for e in ents.values().filter(|e| e.kind == Kind::Building) {
+        let buildings: Vec<Id> = ents.values().filter(|e| e.kind == Kind::Building).map(|e| e.id).collect();
+        for id in buildings {
+            let e = &ents[&id];
             build::flatten_under(&mut terrain, &mut heightmap, land_mesh.as_mut(), e);
             build::clear_grass(grass.as_ref(), e, &mut rng);
+            build::place_near(&mut ents, &terrain, id);
         }
         // Event 0x331d: BuildLODData over the whole working map, heights
         // only (the slope levels stay as Include built them) [O, R

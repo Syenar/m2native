@@ -810,13 +810,13 @@ mod tests {
         }
         let differ = ours.iter().zip(&game).filter(|(a, b)| a != b).count();
         eprintln!("terrain regions: {n} (game {}), {same} with the game's rectangle, {differ} samples of {} cost otherwise", want.len(), ours.len());
-        // Every region the game also has is bit for bit the same box (its
-        // cost can differ, below). With the heights through Include and
-        // both BuildLODData passes (nav::lod_height) 9 samples cost
-        // otherwise, next to buildings whose flattened source heights the
-        // port does not yet match (docs/gaps.md 108).
+        // Every region is bit for bit the game's box with the game's cost:
+        // the heights through Include and both BuildLODData passes
+        // (nav::lod_height), the buildings' ground flattened to the working
+        // map's altitude and drawn into the source as written
+        // (build::dummy_z, LandMesh::drawn).
         assert_eq!(bad, 0, "boxes that differ");
-        assert!(same * 100 >= want.len() * 98 && differ <= 9, "{same} {differ}");
+        assert!(same == want.len() && differ == 0, "{same} {differ}");
 
     }
 
