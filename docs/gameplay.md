@@ -3948,8 +3948,9 @@ to it. FX "loot_coin" at "head_fx_point"; true. 0x7185b0 gives a keeper's money.
   by name (else "Kingdom ... not exist."), count > 0, per unit the stored
   position with, for a count above 1, two synced draws `x += (r>>8)%2500 *
   0.01 - 12.5`, then y alike; LandAltitude; spawn (manager 0); kingdom set
-  through 0x65c980. It makes no items, so the 2 potions of a console-spawned
-  hunter come from elsewhere [U].
+  through 0x65c980. It makes no items: console-spawned hunters on single_01
+  carry only their bow and armour [R av2-42708]; the hunter with 2 potions
+  of round 11 was another kingdom's unit.
 
 #### 7.4.6 Chests, upgrades, prime cost
 
@@ -4139,8 +4140,8 @@ call on Majesty2.exe (sha256 76655838…).
   HealthPotion. The port gives none [I]. Run kai-tp-3824 (12_trade_posts, Kingdom Bot, 677 game s,
   record_potions.js) [R]: none of the 33 heroes the bot hired carried a potion (each inventory held two
   items, vtables 0x89ddc4 and 0x8ad40c, in list 1), and neither 0x650bb0 nor the clone 0x650330 ran,
-  so a hire gives no potions there and the port agrees; the 2 potions on a console-spawned hunter
-  (m2SpawnCrowd, single_01) and the earlier effect-0 potions are not explained [I].
+  so a hire gives no potions there and the port agrees; a console-spawned hunter (m2SpawnCrowd,
+  single_01) carries none either [R av2-42708]; the earlier effect-0 potions are not explained [I].
 
 #### 7.5.5 Upgrade bonuses
 - Built 0x53b720 [O ev_41b237b9f37cd8b96897bcf62375b901fd7f27a8e01aa9d5d046be1894896e33]

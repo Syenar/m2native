@@ -1740,7 +1740,8 @@ impl UnitPort for UnitEnv<'_> {
         self.w.ents.get(&uid(e)).is_none_or(|x| !x.alive)
     }
     fn home_override(&mut self) -> bool {
-        false
+        // 0x4e6890 asks `Unit::FindHome` (0x7172c0) when the home is gone.
+        self.w.find_home(self.id)
     }
     fn sos_chance(&self) -> Option<f32> {
         None

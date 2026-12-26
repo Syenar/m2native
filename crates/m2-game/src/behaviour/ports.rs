@@ -152,7 +152,8 @@ pub trait UnitPort {
     fn home(&self) -> Option<EntityId>;
     /// 0x47f8b0: the entity has a Death extender whose alive flag is clear.
     fn is_dead(&self, e: EntityId) -> bool;
-    /// 0x7172c0 on the Unit: a second way the home check passes [U].
+    /// `Unit::FindHome` (0x7172c0): looks for a new home among the
+    /// fatherland's buildings and takes it; true when one was found [O].
     fn home_override(&mut self) -> bool;
     /// Unit +0x24 (`sos` in the def): chance to answer another building's
     /// SOS; `None` when the owner has no Unit extender.

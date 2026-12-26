@@ -3102,3 +3102,48 @@ fn install_12_tradepost_resurrect_prices_match_7804() {
         assert_eq!(w.resurrect_price(&w.ents[&id]), price, "{raw} level {level}");
     }
 }
+
+/// `Unit::FindHome` (0x7172c0) from the hero's home check (0x4e6890): a
+/// homeless warrior of the player is taken in by the warriors guild at its
+/// next StartWork; when the guild no longer offers the type, the hero
+/// takes the home of the guild's lowest-level hero below its own level,
+/// who loses it.
+#[test]
+fn install_homeless_hero_finds_a_guild() {
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let Some(guild) = w.ents.values().find(|e| e.kingdom == Some(k) && e.def.name == "guild_warrior" && !e.in_build).map(|e| e.id) else {
+        eprintln!("no warriors guild at the start: skipping");
+        return;
+    };
+    let pos = w.ents[&guild].pos;
+    let hero = w.spawn_unit_at("hero_warrior", m2_sim::loco::V2::new(pos.x + 10.0, pos.y), Some(k), None).expect("a warrior");
+    w.ents.get_mut(&hero).unwrap().home = None;
+    for _ in 0..40 {
+        w.quant(TICK_MS);
+    }
+    assert_eq!(w.ents[&hero].home, Some(guild), "taken in by the guild");
+    // The guild stops offering warriors: a level-5 homeless warrior pushes
+    // out the level-1 one.
+    for sh in &mut w.shops.shops {
+        if sh.entity_id == "guild_warrior" {
+            for c in &mut sh.lists[m2_game::economy::trading::CommodityType::Units as usize] {
+                c.enabled = false;
+            }
+        }
+    }
+    assert!(!w.sells_unit(guild, "hero_warrior"));
+    let lord = w.spawn_unit_at("hero_warrior", m2_sim::loco::V2::new(pos.x + 12.0, pos.y), Some(k), None).expect("a warrior");
+    w.set_level(lord, 5);
+    w.ents.get_mut(&lord).unwrap().home = None;
+    let low: Vec<Id> = w.ents.values().filter(|e| e.alive && e.home == Some(guild) && e.has_class("hero") && e.level < 5).map(|e| e.id).collect();
+    assert!(w.find_home(lord));
+    assert_eq!(w.ents[&lord].home, Some(guild));
+    let out: Vec<Id> = low.iter().copied().filter(|m| w.ents[m].home.is_none()).collect();
+    assert_eq!(out.len(), 1, "one hero below level 5 gave up its home: {low:?}");
+    // No one below level 1: a new level-1 warrior finds nothing.
+    let pup = w.spawn_unit_at("hero_warrior", m2_sim::loco::V2::new(pos.x + 14.0, pos.y), Some(k), None).expect("a warrior");
+    let below: bool = w.ents.values().any(|e| e.alive && e.id != pup && e.home == Some(guild) && e.has_class("hero") && e.level < w.ents[&pup].level);
+    assert_eq!(w.find_home(pup), below);
+}
