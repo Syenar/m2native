@@ -292,6 +292,9 @@ impl World {
             if let Some(c) = self.heightmap.cells.get_mut(i as usize) {
                 c.height = h;
             }
+            if let Some(m) = &mut self.land_mesh {
+                m.drawn.insert(i as usize);
+            }
         }
         if !s.land.is_empty() {
             let (mut lo, mut hi) = ((i64::MAX, i64::MAX), (i64::MIN, i64::MIN));
@@ -310,7 +313,8 @@ impl World {
                 }
                 // The type `eLand::UpdateHeightmap` gave the sample.
                 if self.land_mesh.is_some() && (i as usize) < self.terrain.cells.len() {
-                    let (_, bits) = super::build::updated_cell(&self.heightmap, &pp, i as usize);
+                    let drawn = self.land_mesh.as_ref().is_some_and(|m| m.drawn.contains(&(i as usize)));
+                    let (_, bits) = super::build::updated_cell(&self.heightmap, &pp, i as usize, drawn);
                     let c = &mut self.terrain.cells[i as usize];
                     c.bits = (c.bits & !0xf) | bits;
                 }

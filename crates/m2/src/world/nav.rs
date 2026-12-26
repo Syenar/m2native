@@ -576,19 +576,44 @@ pub fn include_height(h: i16) -> i16 {
     ((h as f64 * 0.01f32 as f64) * 100.0f64) as i16
 }
 
+/// The zero cell UpdateHeightmap fills with (0x101b15bc): height 0, type
+/// bits 0x11, of which the field keeps type 1 [R inc-45176: every cell's
+/// value before Include; obs-29344: the last row and column].
+pub const FILL_TYPE: u16 = 1;
+
+/// The height `eHeightmap::BuildLODData` (0x100b52f0) rewrites over its
+/// box: f32(h x 0.01f), kept at or above the map's lowest altitude (+0x2c,
+/// never above a map height [I]), times 100.0f, truncated (FPU control
+/// word 0x27F, 53-bit) [O, REA assembly 0x100b53e7..0x100b5410; R
+/// inc-45176]. The grid load (0x100b6810) and every Include end with it,
+/// and `eLand::HandleEvent` (0x100a4510) runs it over the whole working
+/// map on event 0x331d once the level's buildings are in, without new
+/// normals: on single_01 the source is L(file) and the working map
+/// L(L(I(L(file)))) on 480,028 of 482,804 samples [R obs-29344].
+pub fn lod_height(h: i16) -> i16 {
+    (((h as f64 * 0.01f32 as f64) as f32) as f64 * 100.0f64) as i16
+}
+
+/// A source sample after Include and its BuildLODData (one pass of each):
+/// the source grid itself is the map's heights after the load's
+/// BuildLODData.
+pub fn included_height(raw: i16) -> i16 {
+    lod_height(include_height(lod_height(raw)))
+}
+
 /// The heightfield the network reads (eHeightmap's grid, 0x100b6810):
 /// each sample's pass-ability type from its `MAP0` name (EnumPP; ids the
 /// map does not name are 0), then the slope levels (BuildNormals over the
 /// whole grid, as the load does).
 pub fn field(hm: &m2_terrain::Heightmap) -> m2_sim::terrain::Field {
     let pp = pp_table(hm);
-    let cells = hm.cells.iter().map(|c| m2_sim::pather::Cell { height_cm: include_height(c.height), bits: (pp[c.pass as usize] & 0xf) as u16 }).collect();
+    let cells = hm.cells.iter().map(|c| m2_sim::pather::Cell { height_cm: included_height(c.height), bits: (pp[c.pass as usize] & 0xf) as u16 }).collect();
     let mut f = m2_sim::terrain::Field { w: hm.width as usize, h: hm.height as usize, cell: hm.spacing(), off: hm.params, cells };
     // eLand::UpdateHeightmap (0x100a4560) fills the working map with the
     // zero cell (0x101b15bc) and copies the loaded one in through
     // eHeightmap::Include (0x100b5e70), which takes only samples whose
     // source index is below width - 1 / height - 1: the last column and
-    // row stay at height 0, type undef. On the first row the source row
+    // row stay as the fill: height 0, type 1. On the first row the source row
     // is exactly 0, and the snap meant for it (-0.5 < row <= 0) sets the
     // column to 0 instead (0x100b6574 [O, REA decompile]): the heights
     // come from `Altitude` at the sample, but every first-row sample takes
@@ -601,7 +626,7 @@ pub fn field(hm: &m2_terrain::Heightmap) -> m2_sim::terrain::Field {
     for y in 0..f.h {
         for x in 0..f.w {
             if x + 1 == f.w || y + 1 == f.h {
-                f.cells[y * f.w + x] = m2_sim::pather::Cell { height_cm: 0, bits: 0 };
+                f.cells[y * f.w + x] = m2_sim::pather::Cell { height_cm: 0, bits: FILL_TYPE };
             }
         }
     }
@@ -785,12 +810,14 @@ mod tests {
         }
         let differ = ours.iter().zip(&game).filter(|(a, b)| a != b).count();
         eprintln!("terrain regions: {n} (game {}), {same} with the game's rectangle, {differ} samples of {} cost otherwise", want.len(), ours.len());
-        // Every region the game also has is bit for bit the same box (its
-        // cost can differ, below); 78
-        // samples (0.016 %) sit near a slope-level boundary and fall on
-        // the other side in the game (cause not found; docs/gaps.md 108).
+        // Every region is bit for bit the game's box with the game's cost:
+        // the heights through Include and both BuildLODData passes
+        // (nav::lod_height), the map's buildground dummies flattening the
+        // ground to the working map's altitude, drawn into the source as
+        // written (build::dummy_z, LandMesh::drawn), and the boxes' upper
+        // column and row taking a LOD pass per UpdateHeightmap.
         assert_eq!(bad, 0, "boxes that differ");
-        assert!(same * 100 >= want.len() * 98 && differ <= 78, "{same} {differ}");
+        assert!(same == want.len() && differ == 0, "{same} {differ}");
 
     }
 
