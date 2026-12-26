@@ -23,7 +23,8 @@
 //       called elsewhere) and d the follower's distance to its leader
 //   {ev:"pupd", t, p, n}  Party update 0x4c00e0: occupied slots
 //   {ev:"dead", t, k, e, n, lvl}  KingdomDeadUnits add 0x5a5950
-//   {ev:"rez", t, g, e, n, ok}    GraveManager::Resurrect 0x5a5e40
+//   {ev:"rez", t, g, a1, a2, ok, hp}  GraveManager::Resurrect 0x5a5e40 (hp = [current, max])
+//   {ev:"rezhp", t, e, hp}   the same hero's health one second later
 //   {ev:"rezcost", t, e, n, ret, price}  resurrection cost 0x5a5380 (arg2
 //       the hero; ret eax = the out Money, price its slot 0 +4)
 //   {ev:"kduty", t, k, duty, collect}  a kingdom's +0x4055c / +0x40560 as
@@ -139,7 +140,15 @@ Interceptor.attach(at(0x5a5950), { onEnter() {
 } });
 Interceptor.attach(at(0x5a5e40), {
   onEnter() { const sp = this.context.esp; this.rec = { ev: 'rez', t: now(), g: hex(this.context.ecx), a1: hex(sp.add(4).readPointer()), a2: hex(sp.add(8).readPointer()) }; },
-  onLeave(ret) { this.rec.ok = ret.toUInt32() & 0xff; emit(this.rec); },
+  onLeave(ret) {
+    this.rec.ok = ret.toUInt32() & 0xff;
+    // Health after it (the Health extender at 0xa0f118: +0x1c current,
+    // +0x24 max), at once and one second later: 0x56d260 sets max * 0.8 [O].
+    const e = ptr(this.rec.a1), hp = () => { const h = extOf(e, 0xa0f118); return h ? safe(() => [h.add(0x1c).readFloat(), h.add(0x24).readFloat()]) : null; };
+    this.rec.hp = hp(); emit(this.rec);
+    const r = { ev: 'rezhp', e: this.rec.a1 };
+    setTimeout(() => { r.t = now(); r.hp = hp(); emit(r); }, 1000);
+  },
 });
 Interceptor.attach(at(0x5a5380), {
   onEnter() { const e = this.context.esp.add(8).readPointer(); this.rec = { ev: 'rezcost', t: now(), e: hex(e), n: nameOf(e), lvl: levelOf(e) }; },
