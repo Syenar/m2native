@@ -102,8 +102,9 @@ impl World {
         if !self.randomization {
             return;
         }
-        let flagged: Vec<(Id, u8)> = self.rnd_flags.iter().map(|(i, f)| (*i, *f)).collect();
-        // 0x41b3f0 first, over the entity list in its order [I: by id].
+        let flagged: Vec<(Id, u8)> = self.rnd_flags.clone();
+        // 0x41b3f0 first, then 0x41bfd0, each over the building observer
+        // list (0xacad98 +0x38) in its order: load order [O, R obs-40308].
         for &(id, f) in &flagged {
             if f & FLAG_COPY != 0 {
                 self.randomize_copies(id);
@@ -362,8 +363,8 @@ impl World {
         let Some(pk) = self.player else { return };
         // 0x63ea50: the first castle of the kingdom in the EntityNationality
         // registry (static info 0xacad98, list +0x38..+0x3c, in the order
-        // entities registered) [O]; the port takes the first by id, the map
-        // load order [I: the same for one castle a kingdom].
+        // entities registered) [O], which is load order [R obs-40308]; the
+        // port takes the first by id [I: the same for one castle a kingdom].
         let Some(castle) = self.ents.values().find(|e| e.alive && e.kingdom == Some(pk) && e.has_class("castle")).map(|e| (e.id, [e.pos.x, e.pos.y, e.z])) else { return };
         let order = self.zone_order.clone();
         for id in &order {

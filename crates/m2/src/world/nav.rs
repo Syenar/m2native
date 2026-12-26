@@ -786,11 +786,11 @@ mod tests {
         let differ = ours.iter().zip(&game).filter(|(a, b)| a != b).count();
         eprintln!("terrain regions: {n} (game {}), {same} with the game's rectangle, {differ} samples of {} cost otherwise", want.len(), ours.len());
         // Every region the game also has is bit for bit the same box (its
-        // cost can differ, below); 111
-        // samples (0.03 %) sit within 0.2 of a slope-level boundary and
-        // fall on the other side in the game (cause not found; docs/gaps.md 108).
+        // cost can differ, below); 78
+        // samples (0.016 %) sit near a slope-level boundary and fall on
+        // the other side in the game (cause not found; docs/gaps.md 108).
         assert_eq!(bad, 0, "boxes that differ");
-        assert!(same * 100 >= want.len() * 98 && differ <= 111, "{same} {differ}");
+        assert!(same * 100 >= want.len() * 98 && differ <= 78, "{same} {differ}");
 
     }
 

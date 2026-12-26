@@ -676,8 +676,11 @@ pub struct World {
     pub randomization: bool,
     /// The map entities' randomizer flags (entity flags +0x28, tags
     /// 0xa0ebb0 / 0xa0ebb4 registered at 0x856310) [O]; read at load, used
-    /// once by [`World::randomize_all`].
-    pub rnd_flags: BTreeMap<Id, u8>,
+    /// once by [`World::randomize_all`]. In load order: the copy and move
+    /// passes walk the building observer list (0xacad98 +0x38), which the
+    /// buildings join as they load (0x547850 → 0x6ad106 push_back) [O], in
+    /// the map and `.mi` files' entity order [R obs-40308].
+    pub rnd_flags: Vec<(Id, u8)>,
     /// The helper zones' ids in the `.mi` order (the zone randomizer walks
     /// them so).
     pub zone_order: Vec<String>,
@@ -1206,7 +1209,7 @@ impl World {
         let player = kingdoms.list.iter().position(|k| k.human);
         let script = m2_game::mission::MissionScript::parse(trigger_node.as_ref(), quest_node.as_ref()).map_err(|e| anyhow::anyhow!("mission script: {e}"))?;
         let vfs_spells = vfs.clone();
-        let rnd_flags = extra.iter().filter(|(id, x)| x.rnd != 0 && ents.contains_key(&(**id as Id))).map(|(id, x)| (*id as Id, x.rnd)).collect();
+        let rnd_flags = all.entities.iter().filter_map(|e| e.id).filter_map(|id| extra.get(&id).filter(|x| x.rnd != 0 && ents.contains_key(&(id as Id))).map(|x| (id as Id, x.rnd))).collect();
         let mut w = World {
             vfs,
             dir,

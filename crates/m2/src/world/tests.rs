@@ -2664,7 +2664,7 @@ fn install_randomize_all_replays_05_exp_03() {
     let mut names = Vec::new();
     for (from, to, draws) in game_moves {
         let id = *before.iter().find(|(_, b)| (b.1[0] - from[0]).abs() < 0.02 && (b.1[1] - from[1]).abs() < 0.02).map(|(i, _)| i).unwrap();
-        assert_ne!(w.rnd_flags.get(&id).copied().unwrap_or(0) & super::randomize::FLAG_MOVE, 0);
+        assert_ne!(w.rnd_flags.iter().find(|(i, _)| *i == id).map_or(0, |(_, f)| *f) & super::randomize::FLAG_MOVE, 0);
         names.push(w.ents[&id].def.name.clone());
         w.ents.get_mut(&id).unwrap().pos = V2::new(to[0], to[1]);
         let c = w.rng.counter;
@@ -2672,6 +2672,13 @@ fn install_randomize_all_replays_05_exp_03() {
         assert_eq!(w.rng.counter - c, draws, "{} at {to:?}", names.last().unwrap());
     }
     assert_eq!(flagged.iter().filter(|(_, f)| f & super::randomize::FLAG_MOVE != 0).count(), 16);
+    // The move pass walks the lairs in the game's order: the observer
+    // list's, which is load order (imps 1789, then the `.mi`'s 32790, then
+    // 1806; obs-40308) [R].
+    let order: Vec<[f32; 2]> = flagged.iter().filter(|(_, f)| f & super::randomize::FLAG_MOVE != 0).map(|(i, _)| [before[i].1[0], before[i].1[1]]).collect();
+    for (o, (from, _, _)) in order.iter().zip(game_moves) {
+        assert!((o[0] - from[0]).abs() < 0.02 && (o[1] - from[1]).abs() < 0.02, "{order:?}");
+    }
     names.sort();
     let mut want = vec!["logovo_elemental_fire"];
     want.extend(["logovo_imp"; 3]);
