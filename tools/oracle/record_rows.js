@@ -1,0 +1,148 @@
+// Record what several done-unverified rows of docs/gaps.md need, in one
+// run (load with record_duty.js, record_items.js, record_exit.js,
+// record_town.js and record_party.js). Only reads memory, except the city
+// value sample, which calls 0x538690 on the main thread.
+//
+// Writes <tmp>/m2oracle-<pid>-rows.jsonl, one object per line; floats are
+// raw u32 bits unless named *f:
+//   {ev:"duty", t, from, u, un, b, bn, puts:[{amount, ok, m0, m1, get}]}
+//       PayDuty transfer 0x4291d0 (arg1 unit, arg2 building; from = the
+//       caller) and every put_card 0x4319f0 made inside it (the card's
+//       money +0x24 before and after, can_get +8). No put = the transfer
+//       returned early. (Run 29976 hooked the getters 0x429480 / 0x429590,
+//       here and in record_items.js, and crawled at about 1 game second a
+//       minute, so the card is read
+//       only through the put.)
+//   {ev:"caravan", t, money, picks:[{tag, b, bn}]}  CaravanBehaviour slot
+//       21 0x4e8d70 with the GiveMoney 0x718280 amount and the market /
+//       castle picks 0x5723a0 / 0x5721c0 inside it
+//   {ev:"speed", t, f, p, e, n, d, fac, flag}
+//       ApplySpeedFactor wrapper 0x4eaf00 (f "on") / 0x4eaf30 (f "off"),
+//       ecx the slot's speed factor (+4 normal flag before, +8 factor);
+//       p = the party of the enclosing Party update 0x4c00e0 (null when
+//       called elsewhere) and d the follower's distance to its leader
+//   {ev:"pupd", t, p, n}  Party update 0x4c00e0: occupied slots
+//   {ev:"dead", t, k, e, n, lvl}  KingdomDeadUnits add 0x5a5950
+//   {ev:"rez", t, g, e, n, ok}    GraveManager::Resurrect 0x5a5e40
+//   {ev:"rezcost", t, e, n, ret}  resurrection cost 0x5a5380 (arg2 the hero; ret eax)
+//   {ev:"city", t, v:[[k, f32]]}  every 10 s: city value 0x538690 for
+//       kingdom ids 0..7 (a KingdomDescriptor {vt, id}), nonzero ones
+'use strict';
+const MAX = 300000;
+const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
+const out = new File(dir + '/m2oracle-' + Process.id + '-rows.jsonl', 'a');
+let n = 0, buf = [];
+const emit = (o) => { if (n++ < MAX) buf.push(JSON.stringify(o)); };
+setInterval(() => { if (buf.length) { out.write(buf.join('\n') + '\n'); out.flush(); buf = []; } }, 1000);
+const at = (a) => ptr(a);
+const hex = (p) => p.toString();
+const tid = () => Process.getCurrentThreadId();
+const scn = Process.getModuleByName('scene.dll');
+let qc = null;
+Interceptor.attach(scn.getExportByName('?NextQuant@eQuantControl@xScene@@QAEXXZ'), { onEnter() { qc = this.context.ecx; } });
+const now = () => (qc ? qc.add(0x40).readU32() : -1);
+function stdString(s) {
+  try { return (s.add(0x18).readU32() >= 16 ? s.add(4).readPointer() : s.add(4)).readCString(); } catch (e) { return null; }
+}
+const nameOf = (e) => { try { return e.isNull() ? null : stdString(e.add(0x84)); } catch (x) { return null; } };
+const fl = (e, o) => { try { return e.add(o).readFloat(); } catch (x) { return NaN; } };
+const safe = (f) => { try { return f(); } catch (x) { return null; } };
+
+// PayDuty transfer and its puts.
+const duty = {};
+Interceptor.attach(at(0x4291d0), {
+  onEnter() {
+    const sp = this.context.esp, u = sp.add(4).readPointer(), b = sp.add(8).readPointer();
+    this.rec = { ev: 'duty', t: now(), from: hex(this.returnAddress), u: hex(u), un: nameOf(u), b: hex(b), bn: nameOf(b), puts: [] };
+    duty[tid()] = this.rec;
+  },
+  onLeave() { delete duty[tid()]; emit(this.rec); },
+});
+Interceptor.attach(at(0x4319f0), {
+  onEnter() {
+    this.r = duty[tid()]; if (!this.r) return;
+    const sp = this.context.esp; this.c = sp.add(4).readPointer();
+    this.p = { amount: sp.add(8).readU32(), m0: safe(() => this.c.add(0x24).readU32()), get: safe(() => this.c.add(8).readU8()) };
+  },
+  onLeave(ret) {
+    if (!this.r) return;
+    this.p.ok = ret.toUInt32() & 0xff; this.p.m1 = safe(() => this.c.add(0x24).readU32());
+    this.r.puts.push(this.p);
+  },
+});
+
+// Caravan income.
+const car = {};
+Interceptor.attach(at(0x4e8d70), {
+  onEnter() { this.rec = { ev: 'caravan', t: now(), money: null, picks: [] }; car[tid()] = this.rec; },
+  onLeave() { delete car[tid()]; emit(this.rec); },
+});
+Interceptor.attach(at(0x718280), { onEnter() { const r = car[tid()]; if (r && r.money === null) r.money = this.context.esp.add(4).readU32(); } });
+for (const [a, tag] of [[0x5723a0, 'market'], [0x5721c0, 'castle']]) {
+  Interceptor.attach(at(a), {
+    onEnter(args) { this.r = car[tid()]; this.b = args[0]; },
+    onLeave(ret) { if (this.r && (ret.toUInt32() & 0xff)) this.r.picks.push({ tag, b: hex(this.b), bn: nameOf(this.b) }); },
+  });
+}
+
+// Party speed factor.
+const party = {};
+Interceptor.attach(at(0x4c00e0), {
+  onEnter() {
+    const p = this.context.ecx; let k = 0, lead = null;
+    const slots = [];
+    for (let s = p.add(0x18); s.compare(p.add(0x98)) < 0; s = s.add(0x20)) {
+      const e = safe(() => s.add(0x18).readPointer());
+      if (!e || e.isNull() || s.add(4).readS32() === -1) continue;
+      k++; if (s.add(8).readU8() !== 0) lead = e;
+      slots.push(e);
+    }
+    party[tid()] = { p: hex(p), lead };
+    if (k) emit({ ev: 'pupd', t: now(), p: hex(p), n: k });
+  },
+  onLeave() { delete party[tid()]; },
+});
+for (const [a, f] of [[0x4eaf00, 'on'], [0x4eaf30, 'off']]) {
+  Interceptor.attach(at(a), { onEnter() {
+    const o = this.context.ecx, e = this.context.esp.add(4).readPointer(), q = party[tid()];
+    let d = null;
+    if (q && q.lead) { const dx = fl(q.lead, 0x54) - fl(e, 0x54), dy = fl(q.lead, 0x58) - fl(e, 0x58); d = Math.round(Math.sqrt(dx * dx + dy * dy) * 100) / 100; }
+    emit({ ev: 'speed', t: now(), f, p: q ? q.p : null, e: hex(e), n: nameOf(e), d, fac: safe(() => o.add(8).readU32()), flag: safe(() => o.add(4).readU8()) });
+  } });
+}
+
+// Dead heroes and resurrection.
+Interceptor.attach(at(0x5a5950), { onEnter() {
+  const e = this.context.esp.add(4).readPointer();
+  emit({ ev: 'dead', t: now(), k: hex(this.context.ecx), e: hex(e), n: nameOf(e) });
+} });
+Interceptor.attach(at(0x5a5e40), {
+  onEnter() { const sp = this.context.esp; this.rec = { ev: 'rez', t: now(), g: hex(this.context.ecx), a1: hex(sp.add(4).readPointer()), a2: hex(sp.add(8).readPointer()) }; },
+  onLeave(ret) { this.rec.ok = ret.toUInt32() & 0xff; emit(this.rec); },
+});
+Interceptor.attach(at(0x5a5380), {
+  onEnter() { const e = this.context.esp.add(8).readPointer(); this.rec = { ev: 'rezcost', t: now(), e: hex(e), n: nameOf(e) }; },
+  onLeave(ret) { this.rec.ret = hex(ret); emit(this.rec); },
+});
+
+// City value (0x538690, cdecl, float in st0), sampled from the main
+// thread right after a quant. Off: in run 29976 every kingdom read the
+// same 7.36e-22, so the float return did not come back [R].
+const CITY = false;
+if (CITY) {
+const cityValue = new NativeFunction(at(0x538690), 'float', ['pointer'], 'mscdecl');
+const desc = Memory.alloc(16);
+let lastCity = -1;
+Interceptor.attach(scn.getExportByName('?NextQuant@eQuantControl@xScene@@QAEXXZ'), { onLeave() {
+  const t = now();
+  if (t < 0 || (lastCity >= 0 && t - lastCity < 10000)) return;
+  lastCity = t;
+  const v = [];
+  for (let k = 0; k < 8; k++) {
+    desc.writeU32(0); desc.add(4).writeU32(k);
+    const f = safe(() => cityValue(desc));
+    if (f) v.push([k, f]);
+  }
+  emit({ ev: 'city', t, v });
+} });
+}
