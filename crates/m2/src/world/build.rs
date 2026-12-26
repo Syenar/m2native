@@ -109,6 +109,12 @@ pub fn flatten_under_box(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terra
     let f = if l > 1e-6 { V2::new(e.fwd.x / l, e.fwd.y / l) } else { V2::new(1.0, 0.0) };
     let s = V2::new(-f.y, f.x);
     let c = V2::new(e.pos.x + f.x * cx + s.x * cy, e.pos.y + f.y * cx + s.y * cy);
+    // The box turns by the build_area obb2's `axis` as the grass box does
+    // (logovo_ogre's (0, -1)) [I; the ogre lair's terrain regions then match
+    // the game's better, R av2-35312].
+    let [ax, ay] = e.def.build_axis;
+    let f = V2::new(f.x * ax + s.x * ay, f.y * ax + s.y * ay);
+    let s = V2::new(-f.y, f.x);
     let (changed, r) = terrain.flatten(c, f, V2::new(ex, ey), e.z);
     for &(i, h) in &changed {
         if let Some(cell) = hm.cells.get_mut(i) {

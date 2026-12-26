@@ -567,7 +567,16 @@ pub fn field(hm: &m2_terrain::Heightmap) -> m2_sim::terrain::Field {
     // zero cell (0x101b15bc) and copies the loaded one in through
     // eHeightmap::Include (0x100b5e70), which takes only samples whose
     // source index is below width - 1 / height - 1: the last column and
-    // row stay at height 0, type undef.
+    // row stay at height 0, type undef. On the first row the source row
+    // is exactly 0, and the snap meant for it (-0.5 < row <= 0) sets the
+    // column to 0 instead (0x100b6574 [O, REA decompile]): the heights
+    // come from `Altitude` at the sample, but every first-row sample takes
+    // the pass-ability type of sample (0, 0) (single_03: undef along the
+    // south edge where the map has fly_over [R av2-35312]).
+    let corner = f.cells[0].bits & 0xf;
+    for x in 0..f.w {
+        f.cells[x].bits = (f.cells[x].bits & !0xf) | corner;
+    }
     for y in 0..f.h {
         for x in 0..f.w {
             if x + 1 == f.w || y + 1 == f.h {
@@ -667,6 +676,10 @@ fn make_default_profile() -> m2_sim::pather::Profile {
     let mut p = m2_sim::pather::Profile { name: "DEFAULT".into(), radius: PROFILE_RADIUS, priority: 1, slot: 0, ..Default::default() };
     p.terrain[m2_sim::terrain::pp_of("ground") as usize] = 0.0;
     p.terrain[m2_sim::terrain::pp_of("shallow_water") as usize] = 1.5;
+    // A type the profile does not list (undef) costs nothing: the game's
+    // zero samples on the last row and column and the undef first row of
+    // single_03 are passable where they are flat [R av2-35312].
+    p.terrain[m2_sim::terrain::pp_of("undef") as usize] = 0.0;
     p.slope = m2_sim::pather::sample_slope_curve(&[(0.0, 0.0), (25.0, 0.0), (30.0, 2.0), (31.0, -1.0)]);
     p
 }
