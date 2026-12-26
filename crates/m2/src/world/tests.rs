@@ -1559,12 +1559,16 @@ fn install_hero_opens_a_chest() {
     let g0 = w.ents[&hero].gold;
     let mut asked = false;
     let mut fx = None;
+    // What the hero holds right after the pick-up: an elixir from the
+    // chest can be drunk (and leave the list) before the chest vanishes.
+    let mut picked = None;
     let mut saved = None;
     for i in 0..(40_000 / TICK_MS) {
         w.quant(TICK_MS);
         asked |= w.events.iter().any(|e| *e == Event::Ask { unit: hero, event: "collect_loot" });
         if let Some(Event::LootFx { name, .. }) = w.events.iter().find(|e| matches!(e, Event::LootFx { .. })) {
             fx = Some(*name);
+            picked.get_or_insert_with(|| (w.ents[&hero].gold, w.ents[&hero].fighter.items.clone()));
         }
         w.events.clear();
         if saved.is_none() && w.heroes.loot.get(&chest).is_some_and(|l| l.opened) {
@@ -1577,9 +1581,9 @@ fn install_hero_opens_a_chest() {
     let (_, bytes) = saved.expect("the chest was opened");
     assert!(asked, "the hero voices the loot");
     assert!(!w.ents.contains_key(&chest), "the opened chest vanished");
-    let got = w.ents[&hero].gold - g0;
-    let items = w.ents[&hero].fighter.items.len();
-    assert!(got > 0.0 && got <= 100.0 || items > items0 || w.ents[&hero].fighter.items != w.ents[&hero].def.items, "nothing picked up: {got} gold");
+    let (gold1, items1) = picked.expect("the pick-up fx");
+    let got = gold1 - g0;
+    assert!(got > 0.0 && got <= 100.0 || items1.len() > items0 || items1 != w.ents[&hero].def.items, "nothing picked up: {got} gold");
     // 0x414dc0's fx at the chest: coins for gold, the bag for an item.
     assert_eq!(fx, Some(if got > 0.0 { heroes::CHEST_GOLD_FX } else { heroes::CHEST_ITEMS_FX }));
     // The saved world opens and picks up the same way.

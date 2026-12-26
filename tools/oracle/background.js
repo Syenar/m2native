@@ -132,4 +132,25 @@ for (const n of ['OutputDebugStringA', 'OutputDebugStringW']) {
     try { Interceptor.replace(Process.getModuleByName(mod).getExportByName(n), new NativeCallback(() => {}, 'void', ['pointer'], 'stdcall')); } catch (e) {}
   }
 }
+// Hardware vertex processing. eScreenInfo::Create (render.dll +0x57b30)
+// picks the device's behaviour flags per display mode from the caps
+// (0x40/0x50 with hardware T&L), but when the desktop mode is not in the
+// adapter's mode list it adds a fallback mode with 0x20, software vertex
+// processing [O, REA decompile of render.dll]. On a 1280x720 virtual-display
+// desktop the game made its device with flags 0x22 and spent ~2 ms in each
+// of ~480 DrawIndexedPrimitive calls a frame: one frame a second [R, run
+// 4684, probe_frame.js]. Ask for hardware vertex processing instead.
+{
+  const d9 = Process.findModuleByName('d3d9.dll') || Module.load('d3d9.dll');
+  let cdHooked = false;
+  Interceptor.attach(d9.getExportByName('Direct3DCreate9'), { onLeave(r) {
+    if (r.isNull() || cdHooked) return;
+    cdHooked = true;
+    Interceptor.attach(r.readPointer().add(16 * 4).readPointer(), { onEnter(a) {
+      const fl = a[4].toUInt32();
+      if (fl & 0x20) a[4] = ptr(((fl & ~0x20) | 0x40) >>> 0);
+    } });
+  } });
+}
+
 send({ background: true });
