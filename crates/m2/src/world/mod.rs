@@ -305,6 +305,11 @@ pub enum Command {
     /// The Kingdom Bot's normal build pick: a place search for `raw` around
     /// `seller` whose result builds it (0x673e00 → 0x6852a0 → 0x4a0b30).
     BotPlace { seller: Id, raw: String },
+    /// The HUD's tax counters (listener 0x5d9430): ChangeMinDutyMoneyUserAction
+    /// (`collect` false, execute 0x657370: kingdom +0x4055c) or
+    /// ChangeMinCollectMoneyUserAction (true, 0x6573a0: +0x40560) of the
+    /// local kingdom becomes `value`.
+    MinMoney { collect: bool, value: f32 },
 }
 
 /// Little-endian reader of a command's bytes.
@@ -464,6 +469,10 @@ impl Command {
                 v.extend_from_slice(&seller.to_le_bytes());
                 s(&mut v, raw);
             }
+            Command::MinMoney { collect, value } => {
+                v.extend([65, *collect as u8]);
+                v.extend_from_slice(&value.to_le_bytes());
+            }
         }
         v
     }
@@ -498,6 +507,7 @@ impl Command {
             62 => Command::TempAction { building: r.u32()? },
             63 => Command::FlagCost { kind: r.u8()?, value: r.f32()? },
             64 => Command::BotPlace { seller: r.u32()?, raw: r.str()? },
+            65 => Command::MinMoney { collect: r.u8()? != 0, value: r.f32()? },
             _ => return None,
         };
         r.end(c)
@@ -1554,7 +1564,26 @@ impl World {
             Command::BotPlace { seller, raw } => {
                 self.bot_place(*seller, raw);
             }
+            Command::MinMoney { collect, value } => {
+                if let Some(k) = self.player.and_then(|k| self.kingdoms.list.get_mut(k)) {
+                    if *collect {
+                        k.min_collect_money = *value;
+                    } else {
+                        k.min_duty_money = *value;
+                    }
+                    // The counter shows what it sent: no later sync.
+                    k.caps_synced = true;
+                }
+            }
             c => self.hero_command(c),
+        }
+    }
+
+    /// The HUD tax counters' first sync for the local kingdom
+    /// ([`m2_game::economy::kingdom::Kingdom::sync_hud_caps`]).
+    pub(crate) fn sync_hud_caps(&mut self) {
+        if let Some(k) = self.player.and_then(|k| self.kingdoms.list.get_mut(k)) {
+            k.sync_hud_caps();
         }
     }
 
