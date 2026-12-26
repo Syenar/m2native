@@ -27,12 +27,36 @@ only, the same ones the HUD sends:
   flag, unit level;
 * economy in turn: builds the guilds and economy buildings the castle sells
   (quest buildings first, their prerequisites before them, inside the quest
-  zone when one is named), hires heroes, upgrades, researches; keeps a
-  reserve when fighting goals are open;
+  zone when one is named; then the first guild of a kind and the first
+  market, whose 250 a day is the town's income; the blacksmith, tavern and
+  a first guard tower; only two guild kinds until six heroes are out, a
+  second guild of a kind at eight heroes or when it is the only kind),
+  hires heroes, upgrades, researches; quest upgrades and quest inventions
+  come before the rest; keeps a reserve when fighting goals are open, 400
+  for bounties once three heroes are out, the price of a quest building or
+  upgrade that waits only on money (two minutes per step), and a gold goal
+  only once half of it is in the treasury (a 35,000 goal held from the
+  start froze the bot on 32_robin_must_die and 02_exp02);
 * raises explore flags on fogged quest zones and attack flags on quest
-  targets and nearby lairs, and raises idle flags;
+  targets and nearby lairs, bounties (15 % of the treasury, at most 400) on
+  enemy units within 30 m of its buildings, and raises idle flags; it puts
+  no attack flag on what its heroes cannot take, read from the target's
+  card as a player would: a unit more than four levels above the best hero
+  or with more than twice the heroes' summed health, a building with more
+  than four times it, or a lair whose own units are such (quest targets get
+  twice the margin);
 * casts panel spells (heals on wounded heroes, attack spells on enemies near
   the castle), never a scenario spell on its own heroes.
+
+Measured in one process (`fair_set`, seed 1, 90 game minutes, no twins)
+on the 54 missions pt-f7's fair run did not win, before and after the
+bounty, build-order, saving and target-strength rules above: wins 3 / 2,
+quests won 24 / 36, mean game time 2042 / 2318 s; the four pt-f7 wins
+(11_tutorial, 12_trade_posts, 21_gasterbaters, 03_exp01) still win, so
+6/58 in all. The losses that remain are the bot's play, not the port
+(main quest bosses far above the heroes, lair raids on the town, as in
+the real game's own Kingdom Bot on single_03, recording
+bal-single_03-kai-5456).
 
 `--assist` checks that a mission's script can be completed: besides the bot
 it tops the treasury up (to 20000 or a gold goal + 1000), kills the targets
