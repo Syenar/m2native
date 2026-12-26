@@ -17,6 +17,26 @@ use m2_world::Skeleton;
 
 use super::nav::Outline;
 
+/// One `FXAttachment` block's start delay `(min, max)` when 0x71b9b0 would
+/// start it late (an effect and a delay above 1.1920929e-7), read in order
+/// as 0x71c4c0 does [O].
+fn fx_delay(n: &m2_sdl::Node) -> Option<(f32, f32)> {
+    let (mut max, mut min, mut effect) = (0.0f32, 0.0f32, false);
+    for c in n.children() {
+        let v = || c.value(0).and_then(Value::as_f64).map_or(0.0, |v| v as f32).max(0.0);
+        match c.name.to_ascii_lowercase().as_str() {
+            "defaults" | "attachment" => effect = true,
+            "delay" => {
+                max = v();
+                min = max;
+            }
+            "delay_min" => min = v(),
+            _ => {}
+        }
+    }
+    (effect && max > 1.1920929e-7).then_some((min, max))
+}
+
 /// One definition, as the world uses it.
 pub struct DefData {
     pub name: String,
@@ -39,6 +59,19 @@ pub struct DefData {
     /// starts on the entity's creation (0x71c000 notify 7) [O, R copyspawn
     /// run 18252: logovo_serpent's two make two, logovo_wolf none].
     pub fx_defaults: u32,
+    /// Each `FXAttachment` extender's start delay `(delay_min, delay)`,
+    /// for those that hold an effect (`defaults` or `attachment`, +0x2c /
+    /// +0x20) and whose delay (+0x34) is above 1.1920929e-7 (0x71b9b0).
+    /// The loader 0x71c4c0 reads `delay` into both +0x34 and +0x38 and
+    /// `delay_min` into +0x38, each clamped at 0 [O]. On the entity's
+    /// creation (notify 7, 0x71c000) each makes one synced draw: the start
+    /// time `current + round(1000 * ((s >> 8) * (delay - delay_min) *
+    /// 2^-24 + delay_min))` [O]. The effect itself is drawn by the
+    /// renderer only.
+    pub fx_delays: Vec<(f32, f32)>,
+    /// The looped `{random}` idle work state, when the def has one: each
+    /// clip start draws (`World::idle_anims`).
+    pub idle: Option<m2_game::combat::IdleAnims>,
     /// The model's first `{"volumes"}` `{cylinder R H}` (a tree's trunk):
     /// radius and height as written. A felled tree's physics start samples
     /// random points in it (xTraceable::eObject::CalculateRandomPoints,
@@ -518,7 +551,10 @@ impl Defs {
             fall_cylinder: mdl.as_ref().and_then(|doc| {
                 doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()).find_map(|v| v.child("cylinder").map(floats).filter(|c| c.len() >= 2).map(|c| [c[0], c[1]]))
             }),
-            fx_defaults: def.components("FXAttachment").flat_map(|n| n.children()).filter(|c| c.name.eq_ignore_ascii_case("defaults")).count() as u32,
+            // Late-starting ones draw their delay instead (0x71c000).
+            fx_defaults: def.components("FXAttachment").filter(|n| fx_delay(n).is_none()).flat_map(|n| n.children()).filter(|c| c.name.eq_ignore_ascii_case("defaults")).count() as u32,
+            fx_delays: def.components("FXAttachment").filter_map(fx_delay).collect(),
+            idle: m2_game::combat::IdleAnims::load(vfs, &def),
             level,
             actions,
             mana: def.component("Mana").is_some(),

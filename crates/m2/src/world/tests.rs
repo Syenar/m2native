@@ -2292,6 +2292,58 @@ fn install_load_draws_single_03() {
 }
 
 
+/// A peasant's looped `{random}` idle_default (fsm.inc: idle ×2, idle_rand01,
+/// idle_rand02, blended in over pose_to_idle_default's 0.25 s): standing,
+/// it draws once as the state starts and again at each clip end (0x4c8930
+/// / 0x4c87b0, §5.6) [O].
+#[test]
+fn install_idle_loop_draws() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let vfs = std::sync::Arc::new(vfs);
+    let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+    let d = w.defs.get(&vfs, "peasant_male").unwrap();
+    let idle = d.idle.clone().expect("peasant idle loop");
+    assert_eq!(idle.pose, 0.25);
+    assert_eq!(idle.clips.iter().map(|c| c.count).collect::<Vec<_>>(), vec![2.0, 1.0, 1.0]);
+    let c = w.ents[&w.player_castle().unwrap()].pos;
+    let id = w.spawn_unit_at("peasant_male", m2_sim::loco::V2::new(c.x + 30.0, c.y + 30.0), None, None).unwrap();
+    // Hold it still: no behaviour, nothing to walk to.
+    w.ents.get_mut(&id).unwrap().unit.as_mut().unwrap().behaviour = None;
+    let c0 = w.rng.counter;
+    w.idle_anims(id, 0.05);
+    assert_eq!(w.rng.counter, c0, "the blend starts first");
+    for _ in 0..5 {
+        w.idle_anims(id, 0.05);
+    }
+    assert_eq!(w.rng.counter, c0 + 1, "idle_default started after the 0.25 s blend");
+    let st = w.ents[&id].unit.as_ref().unwrap().idle.clone().unwrap();
+    let clip = &idle.clips[st.clip.unwrap() as usize];
+    let ticks = ((clip.last as f64) / (clip.fps as f64 * 0.05 * clip.speed as f64)).floor() as u32 + 1;
+    for _ in 0..ticks {
+        w.idle_anims(id, 0.05);
+    }
+    assert_eq!(w.rng.counter, c0 + 2, "picked again at the clip's end");
+}
+
+/// The map entities' late-starting FXAttachments draw their delay at load
+/// (0x71c000 notify 7, site 0x71c086): 94 on single_03 in the game [R
+/// rng-single_03-54328, roundG-34128].
+#[test]
+fn install_fx_delay_draws_single_03() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let w = World::load(std::sync::Arc::new(vfs), "map/single_missions/single_03", 0.0, 1).unwrap();
+    let mut by: std::collections::BTreeMap<String, usize> = Default::default();
+    for e in w.ents.values() {
+        if !e.def.fx_delays.is_empty() {
+            *by.entry(e.def.name.clone()).or_default() += e.def.fx_delays.len();
+        }
+    }
+    let n: usize = by.values().sum();
+    eprintln!("fx delay draws {n}: {by:?}");
+    assert_eq!(n, 94);
+}
+
+
 /// The play draws of single_03 by port source line over 221 game seconds
 /// (compare missions.md §8.2: PassageCost 5,122 in the game).
 #[test]

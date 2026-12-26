@@ -347,14 +347,27 @@ impl World {
         let Some(i) = self.choose_action(id, target, dist, reach, align) else { return Strike::Idle };
         let e = &self.ents[&id];
         let a = &e.def.actions[i];
-        let clips = e.def.anims.by_tag.get(&a.animation.to_ascii_lowercase()).or_else(|| e.def.anims.by_tag.get("attack"));
-        let (hit, dur) = match clips {
-            Some(c) if !c.is_empty() => {
-                let c = &c[e.fighter.swings as usize % c.len()];
-                (c.hit as f64, c.duration)
+        // The attack state's clip, as StartAnim 0x4c8930 starts it: a
+        // `{random}` state (most melee `attack_fight`s) draws from the
+        // synced generator (0x4c87b0, site 0x4c87b8) [O]; otherwise the
+        // clips take turns [I].
+        let tag = a.animation.to_ascii_lowercase();
+        let tag = if e.def.anims.by_tag.contains_key(&tag) { tag } else { "attack".to_owned() };
+        let (hit, dur) = if e.def.anims.random.contains(&tag) {
+            let anims = e.def.clone();
+            match anims.anims.start_clip(&tag, &mut self.rng) {
+                Some(c) => (c.hit as f64, c.duration),
+                None => (0.5, 1.0),
             }
-            // [I] no clip: one hit a second.
-            _ => (0.5, 1.0),
+        } else {
+            match e.def.anims.by_tag.get(&tag) {
+                Some(c) if !c.is_empty() => {
+                    let c = &c[e.fighter.swings as usize % c.len()];
+                    (c.hit as f64, c.duration)
+                }
+                // [I] no clip: one hit a second.
+                _ => (0.5, 1.0),
+            }
         };
         // Mana and cooldown are charged at the ATTACK frame ([`World::release`]).
         let f = &mut self.ents.get_mut(&id).unwrap().fighter;

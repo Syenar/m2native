@@ -138,6 +138,23 @@ pub struct Unit {
     pub emotions: Option<emotion::Emotions>,
     /// A knockback throw in progress (`fight::Flight`).
     pub flight: Option<fight::Flight>,
+    /// The idle animation state while the unit stands (`World::idle_anims`).
+    pub idle: Option<IdleAnim>,
+}
+
+/// AnimationsFSM in its idle states, for a def with a looped `{random}`
+/// `idle_default` (`DefData::idle`): first the `pose_to_idle_default`
+/// blend, then the picked clip playing as `eStateAnimator` does (§5.3).
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+pub struct IdleAnim {
+    /// Seconds of the pose blend played so far; `None` once in
+    /// `idle_default`.
+    pub pose: Option<f32>,
+    /// The picked clip (`IdleAnims::clips`), `None` when the pick found
+    /// none (nothing plays, the state never restarts).
+    pub clip: Option<u8>,
+    /// The clip's frame.
+    pub frame: f32,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1038,6 +1055,15 @@ impl World {
             build::flatten_under(&mut terrain, &mut heightmap, e);
             build::clear_grass(grass.as_ref(), e, &mut rng);
         }
+        // Each map entity's late-starting FXAttachments draw their start
+        // delay as they spawn (0x71c000 notify 7, site 0x71c086: 94 on a
+        // single_03 load [R rng-single_03-54328]); their place among the
+        // load draws [I].
+        for e in ents.values() {
+            for _ in &e.def.fx_delays {
+                rng.next_raw();
+            }
+        }
         let grass_draws = rng.counter;
         let t0 = std::time::Instant::now();
         let (nav, idx) = Nav::build(clip_world, clip_pather, &outlines, Some(&terrain), &mut rng);
@@ -1364,8 +1390,19 @@ impl World {
         self.name_spawned(&e);
         roll_spawn_stats(&mut e, &mut self.rng);
         self.ents.insert(id, e);
+        self.fx_start_draws(id);
         self.events.push(Event::Spawned(id));
         Some(id)
+    }
+
+    /// Notify 7 of the entity's FXAttachments (0x71c000): one synced draw
+    /// for each that starts late (`DefData::fx_delays`) [O]. The delay only
+    /// times the effect, which the renderer draws.
+    pub(super) fn fx_start_draws(&mut self, id: Id) {
+        let n = self.ents.get(&id).map_or(0, |e| e.def.fx_delays.len());
+        for _ in 0..n {
+            self.rng.next_raw();
+        }
     }
 
     /// Apply one command.
@@ -1752,6 +1789,71 @@ impl World {
                 self.avoid(id, radius, pos, p, offset, delta);
             }
         }
+        // AnimationsFSM's idle loop, after the legs moved.
+        for &id in &ids {
+            self.idle_anims(id, delta);
+        }
+    }
+
+    /// The idle states of AnimationsFSM for a def with a looped `{random}`
+    /// `idle_default` (§5.6): a unit that stands (alive, outside, not
+    /// walking, not swinging, not thrown, not repairing) blends in through
+    /// `pose_to_idle_default`, then enters `idle_default`, whose StartAnim
+    /// (0x4c8930) picks a clip with one synced draw (0x4c87b0); at the
+    /// clip's end (`eStateAnimator::Quant` 0x1001f190: the frame before
+    /// advancing past the last) the looped state starts again in the same
+    /// quant and picks again; START runs the clip's first quant at once
+    /// [O]. When the unit moves on, the state is left. Which actions
+    /// leave idle, and that a new unit enters through the blend, are the
+    /// port's reading of the FSM's requests [I].
+    pub(crate) fn idle_anims(&mut self, id: Id, delta: f32) {
+        let Some(e) = self.ents.get(&id) else { return };
+        let Some(anims) = e.def.idle.clone() else { return };
+        let Some(u) = e.unit.as_ref() else { return };
+        let repairing = u.task.as_ref().is_some_and(|t| t.kind == m2_game::behaviour::ids::TaskKind::RepairBuilding);
+        let standing = e.alive && e.inside.is_none() && u.flight.is_none() && !u.motion.moving && e.fighter.swing.is_none() && !repairing;
+        if !standing {
+            if let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
+                u.idle = None;
+            }
+            return;
+        }
+        let mut st = u.idle.clone().unwrap_or(IdleAnim { pose: Some(-1.0), clip: None, frame: 0.0 });
+        let step = |c: &m2_game::combat::IdleClip, frame: f32| m2_sim::num::st(frame as f64 + c.fps as f64 * delta as f64 * c.speed as f64);
+        let mut start = false;
+        match st.pose {
+            // The blend's START (the time starts at 0 and its first quant
+            // comes with the next tick).
+            Some(t) if t < 0.0 => st.pose = Some(0.0),
+            Some(t) => {
+                let t = m2_sim::num::st(t as f64 + delta as f64);
+                if t >= anims.pose {
+                    st.pose = None;
+                    start = true;
+                } else {
+                    st.pose = Some(t);
+                }
+            }
+            None => {
+                if let Some(c) = st.clip.and_then(|i| anims.clips.get(i as usize)) {
+                    if st.frame < 0.0 || st.frame > c.last as f32 {
+                        start = true;
+                    } else {
+                        st.frame = step(c, st.frame);
+                    }
+                }
+            }
+        }
+        if start {
+            st.clip = anims.pick(&mut self.rng).map(|i| i as u8);
+            st.frame = 0.0;
+            if let Some(c) = st.clip.and_then(|i| anims.clips.get(i as usize)) {
+                st.frame = step(c, 0.0);
+            }
+        }
+        if let Some(u) = self.ents.get_mut(&id).and_then(|e| e.unit.as_mut()) {
+            u.idle = Some(st);
+        }
     }
 
     /// Unit avoidance after a step (m2-sim `avoid`, Majesty2.exe 0x41f760):
@@ -2082,6 +2184,7 @@ fn new_unit(d: &DefData, _home: Option<Id>) -> Unit {
         explore_tries: 0,
         died: None,
         anim_ms: 0,
+        idle: None,
         anim_moving: false,
         emotions: d.emotions.then(emotion::Emotions::default),
         flight: None,

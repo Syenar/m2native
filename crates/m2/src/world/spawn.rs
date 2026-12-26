@@ -317,6 +317,7 @@ impl World {
         self.raise_obstacles(id);
         self.fell(id);
         self.take_markers(id);
+        self.fx_start_draws(id);
         self.events.push(Event::Spawned(id));
         Some(id)
     }
