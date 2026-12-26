@@ -11,6 +11,13 @@
 //    nodeFree:[...], portals:[{a, b, costs, seg:[px,py,dx,dy]}],
 //    portalFree:[...], blocks:[{tree:[[a,b,c,neg,pos,parent]...], nodes:[...]}]}
 //      taken when Build returns.
+//   {kind:"bsp", net, n, c0, c1, calls:[[n, c]...]}
+//      one per top-level call of the BSP splitter 0x100ffb10 during a Build
+//      (thiscall: tree, segment vector of 0x14-byte entries, from, to [O,
+//      REA decompile]): n = to - from segments, c0/c1 the synced counter
+//      before and after, and for every call of its recursion the segment
+//      count and the counter at entry (4 draws a call of 8 or more, in a
+//      loop over its positive side).
 // Only reads memory.
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
@@ -86,8 +93,24 @@ Interceptor.attach(scene.add(0xf8bc0), {
     try { dumpIn(net); } catch (e) { out.write(JSON.stringify({ kind: 'err', where: 'in', e: String(e) }) + '\n'); }
   },
 });
+const synced = rngVar.add(0x550); // the synced object, as record_loadsteps.js
+const counter = () => synced.add(4).readU32();
+let depth = 0, bsp = null, curNet = null;
+Interceptor.attach(scene.add(0xffb10), {
+  onEnter(a) {
+    if (!inBuild) return;
+    this.on = true;
+    const n = a[2].toInt32() - a[1].toInt32();
+    if (depth++ === 0) bsp = { kind: 'bsp', net: curNet, n, c0: counter(), calls: [] };
+    bsp.calls.push([n, counter()]);
+  },
+  onLeave() {
+    if (!this.on) return;
+    if (--depth === 0) { bsp.c1 = counter(); out.write(JSON.stringify(bsp) + '\n'); bsp = null; }
+  },
+});
 Interceptor.attach(scene.add(0xfaee0), {
-  onEnter() { this.net = this.context.ecx; inBuild++; },
+  onEnter() { this.net = this.context.ecx; curNet = this.net.toString(); inBuild++; },
   onLeave() {
     const net = this.net;
     inBuild--;

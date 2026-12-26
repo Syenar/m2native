@@ -1098,30 +1098,22 @@ impl World {
         let t0 = std::time::Instant::now();
         // A network builds as it is made (ctor 0x100fb190 -> Build
         // 0x100faee0), from the zones already in the path storage
-        // (0x100fad50); a zone entering later goes in through
-        // `eZones::OnPnetInside` (0x10096db0) -> `xNetwork::InsertObstacle`
-        // (0x100fab60, every network), its blocks queued and rebuilt at the
-        // first query (0x100faa90) [O]. Which entities come after the
-        // networks [I]: the kingdoms' buildings (castle, lairs) give BSP
-        // draws of 65,3xx on single_03 against the game's 64,696 (scene
-        // 0x100ffb64 [R av2-9676]); everything in the build gives 61,204,
-        // all of the .mi late 65,489, every map entity late 89,669.
-        let late = |owner: &i64| ents.get(&(*owner as Id)).is_some_and(|e: &Ent| e.kind == Kind::Building);
-        let early: Vec<nav::Outline> = outlines.iter().zip(&owner_of).filter(|(_, o)| !late(o)).map(|(x, _)| x.clone()).collect();
-        let (mut nav, idx_early) = Nav::build(clip_world, clip_pather, &early, Some(&terrain), &mut rng);
-        let mut idx = vec![None; outlines.len()];
-        let mut it = idx_early.into_iter();
-        for (k, o) in owner_of.iter().enumerate() {
-            idx[k] = if late(o) { nav.insert(std::slice::from_ref(&outlines[k]), false).first().copied() } else { it.next().flatten() };
-        }
-        nav.apply(&mut rng);
+        // (0x100fad50) [O]. On a single_03 load every zone is in by then:
+        // the seven builds make all the network draws (31,367 -> 96,007,
+        // 64,640 BSP steps) and no InsertObstacle runs until game time
+        // 35,080 ms (`eZones::OnPnetInside` at t=185 finds the zones in
+        // already) [R av2-33868]. The port's BSP gives 61,204 from the same
+        // zones; the 3.4k shortfall is in the build itself [I].
+        let (mut nav, idx) = Nav::build(clip_world, clip_pather, &outlines, Some(&terrain), &mut rng);
         nav.edited = false;
         // The first quant's draws [R av2-9676; I: their order]: each
         // creatures_anim (frogs, rabbits) starts in state 4 and draws its
         // idle time (0x52de71, 8); the Periodic random starts (0x48f6d0,
-        // site 0x48f6da, 6) of EntityOpacityHelper (0x6776c0), Quests
-        // (0x6675b0), the InfrequentQuantManager's game-time section
-        // (0x48f190) and each kingdom's fogmap (0x4d2170) [O].
+        // site 0x48f6da). At t=62 the game's first ticks are, in order, the
+        // InfrequentQuantManager's game-time section (0x48f190), each
+        // kingdom's fogmap (0x4d2170, 2), SafetyField (0x501160, drawn by
+        // the port with the safety fields), EntityOpacityHelper (0x6776c0)
+        // and Quests (0x6675b0), 6 in all [R av2-33868].
         let first_quant = creatures + 3 + kingdoms.list.len() as u32;
         for _ in 0..first_quant {
             rng.next_raw();
