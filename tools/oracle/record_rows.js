@@ -5,12 +5,17 @@
 //
 // Writes <tmp>/m2oracle-<pid>-rows.jsonl, one object per line; floats are
 // raw u32 bits unless named *f:
-//   {ev:"duty", t, mv, u, un, b, bn, card, cardp, mach, puts:[{amount, ok, m0, m1}]}
-//       PayDuty transfer 0x4291d0 (arg1 unit, arg2 building, ecx the
-//       movement, mv = its vtable): the unit's tax card (holder 0x429480's
-//       result +0x44: money +0x20+4 as f32 bits, can_get +8) and the
-//       building's machine (0x429590's result +0x7c), and every put_card
-//       0x4319f0 made inside it. No put = the transfer returned early.
+//   {ev:"duty", t, from, u, un, b, bn, puts:[{amount, ok, m0, m1, get}]}
+//       PayDuty transfer 0x4291d0 (arg1 unit, arg2 building; from = the
+//       caller) and every put_card 0x4319f0 made inside it (the card's
+//       money +0x24 before and after, can_get +8). No put = the transfer
+//       returned early. (Run 29976 hooked the getters 0x429480 / 0x429590,
+//       here and in record_items.js, and crawled at about 1 game second a
+//       minute, so the card is read
+//       only through the put.)
+//   {ev:"caravan", t, money, picks:[{tag, b, bn}]}  CaravanBehaviour slot
+//       21 0x4e8d70 with the GiveMoney 0x718280 amount and the market /
+//       castle picks 0x5723a0 / 0x5721c0 inside it
 //   {ev:"speed", t, f, p, e, n, d, fac, flag}
 //       ApplySpeedFactor wrapper 0x4eaf00 (f "on") / 0x4eaf30 (f "off"),
 //       ecx the slot's speed factor (+4 normal flag before, +8 factor);
@@ -48,26 +53,16 @@ const duty = {};
 Interceptor.attach(at(0x4291d0), {
   onEnter() {
     const sp = this.context.esp, u = sp.add(4).readPointer(), b = sp.add(8).readPointer();
-    this.rec = { ev: 'duty', t: now(), mv: safe(() => hex(this.context.ecx.readPointer())), u: hex(u), un: nameOf(u), b: hex(b), bn: nameOf(b), card: null, cardp: null, mach: null, puts: [] };
+    this.rec = { ev: 'duty', t: now(), from: hex(this.returnAddress), u: hex(u), un: nameOf(u), b: hex(b), bn: nameOf(b), puts: [] };
     duty[tid()] = this.rec;
   },
   onLeave() { delete duty[tid()]; emit(this.rec); },
 });
-Interceptor.attach(at(0x429480), { onLeave(ret) {
-  const r = duty[tid()]; if (!r || r.cardp !== null || ret.isNull()) return;
-  const c = safe(() => ret.add(0x44).readPointer());
-  r.cardp = c ? hex(c) : '0x0';
-  if (c && !c.isNull()) r.card = safe(() => ({ m: c.add(0x24).readU32(), get: c.add(8).readU8(), put: c.add(9).readU8() }));
-} });
-Interceptor.attach(at(0x429590), { onLeave(ret) {
-  const r = duty[tid()]; if (!r || r.mach !== null || ret.isNull()) return;
-  r.mach = safe(() => { const m = ret.add(0x7c).readPointer(); return m.isNull() ? '0x0' : hex(m.readPointer()); });
-} });
 Interceptor.attach(at(0x4319f0), {
   onEnter() {
     this.r = duty[tid()]; if (!this.r) return;
     const sp = this.context.esp; this.c = sp.add(4).readPointer();
-    this.p = { amount: sp.add(8).readU32(), m0: safe(() => this.c.add(0x24).readU32()) };
+    this.p = { amount: sp.add(8).readU32(), m0: safe(() => this.c.add(0x24).readU32()), get: safe(() => this.c.add(8).readU8()) };
   },
   onLeave(ret) {
     if (!this.r) return;
@@ -75,6 +70,20 @@ Interceptor.attach(at(0x4319f0), {
     this.r.puts.push(this.p);
   },
 });
+
+// Caravan income.
+const car = {};
+Interceptor.attach(at(0x4e8d70), {
+  onEnter() { this.rec = { ev: 'caravan', t: now(), money: null, picks: [] }; car[tid()] = this.rec; },
+  onLeave() { delete car[tid()]; emit(this.rec); },
+});
+Interceptor.attach(at(0x718280), { onEnter() { const r = car[tid()]; if (r && r.money === null) r.money = this.context.esp.add(4).readU32(); } });
+for (const [a, tag] of [[0x5723a0, 'market'], [0x5721c0, 'castle']]) {
+  Interceptor.attach(at(a), {
+    onEnter(args) { this.r = car[tid()]; this.b = args[0]; },
+    onLeave(ret) { if (this.r && (ret.toUInt32() & 0xff)) this.r.picks.push({ tag, b: hex(this.b), bn: nameOf(this.b) }); },
+  });
+}
 
 // Party speed factor.
 const party = {};
@@ -117,7 +126,10 @@ Interceptor.attach(at(0x5a5380), {
 });
 
 // City value (0x538690, cdecl, float in st0), sampled from the main
-// thread right after a quant.
+// thread right after a quant. Off: in run 29976 every kingdom read the
+// same 7.36e-22, so the float return did not come back [R].
+const CITY = false;
+if (CITY) {
 const cityValue = new NativeFunction(at(0x538690), 'float', ['pointer'], 'mscdecl');
 const desc = Memory.alloc(16);
 let lastCity = -1;
@@ -133,3 +145,4 @@ Interceptor.attach(scn.getExportByName('?NextQuant@eQuantControl@xScene@@QAEXXZ'
   }
   emit({ ev: 'city', t, v });
 } });
+}
