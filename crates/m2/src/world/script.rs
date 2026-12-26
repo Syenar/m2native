@@ -187,6 +187,15 @@ impl Adapter<'_> {
         self.w.script.cinematic = Some(super::mstate::Cinematic { name: name.to_owned(), until, start, skipping: false });
         self.w.clock.stack.clear();
         self.w.clock.speed = 1.0;
+        // Hiding the GUI (StartCSS's 0x551630) refreshes the entity card
+        // (0x5d9540 from 0x623aad), whose tax counters' first sync pushes
+        // their captions into the local kingdom (`Kingdom::sync_hud_caps`)
+        // [R caps-tp-42012: 0x551630 -> 0x5d9540 -> batch 0x7b4250 ->
+        // SetIndex 0x7b41a0 -> 0x7b3d40 -> 0x7b3820 -> listener 0x5d9430
+        // "25$" / "10$" in the first StartCSS's quant; FinishCSS and later
+        // castle-card openings fire nothing. caps-s3-44428 (single_03, no
+        // cut-scene): no fire in 100 s with the castle card opened twice].
+        self.w.sync_hud_caps();
         true
     }
 
