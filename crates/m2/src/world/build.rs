@@ -273,13 +273,36 @@ pub fn flatten_under_box(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terra
     (changed, r, Some(area), Some(edits))
 }
 
-/// `eLand::UpdateHeightmap` (scene 0x100a4560) over a world box: the
-/// source heightmap's heights copied into the network's field over the
-/// box's samples (see [`flatten_under_box`]); the samples whose height
-/// changed and their rectangle (normals rebuilt there).
+/// A sample of the field after `eLand::UpdateHeightmap` over it (see
+/// [`update_heightmap`]): height and pass-ability type. Include copies
+/// the type only when the source's type bits are not 0, but the fill left
+/// 0 there, so the result is the source's type either way; on the first
+/// row it is sample (0, 0)'s, as at load. A source at or below 0 cm is not
+/// written: height 0, type undef.
+pub fn updated_cell(hm: &m2_terrain::Heightmap, pp: &[u8; 256], i: usize) -> (i16, u16) {
+    let src = hm.cells[i];
+    if src.height <= 0 {
+        return (0, 0);
+    }
+    let ty = hm.cells[if i < hm.width as usize { 0 } else { i }];
+    (super::nav::include_height(src.height), (pp[ty.pass as usize] & 0xf) as u16)
+}
+
+/// `eLand::UpdateHeightmap` (scene 0x100a4560) over a world box: over the
+/// box's samples (see [`flatten_under_box`]) the field is filled with the
+/// zero cell (0x101b15bc: height 0, type undef) and the source copied in
+/// through `eHeightmap::Include` (0x100b5e70), which, into a map that is
+/// not empty, writes a sample only where the source's altitude is above
+/// the one there (0 after the fill): then the type (when the source's
+/// type bits are not 0; on the first row sample (0, 0)'s, as at load) and
+/// [`super::nav::include_height`] [O, REA decompile of 0x100b5e70 at 0x100b66b5].
+/// A source at or below 0 cm stays at 0, type undef. Returns the samples
+/// whose height or type changed and their rectangle (normals rebuilt
+/// there).
 pub fn update_heightmap(terrain: &mut m2_sim::terrain::Field, hm: &m2_terrain::Heightmap, area: [f32; 4]) -> (Vec<(usize, i16)>, Option<[i64; 4]>) {
     let inv = 1.0 / 0.5f32;
     let [ox, oy] = hm.params;
+    let pp = super::nav::pp_table(hm);
     let (w, h) = (terrain.w as i64, terrain.h as i64);
     let x0 = (((ox + area[0]) * inv) as i64 - 1).max(0);
     let y0 = (((oy + area[1]) * inv) as i64 - 1).max(0);
@@ -290,12 +313,14 @@ pub fn update_heightmap(terrain: &mut m2_sim::terrain::Field, hm: &m2_terrain::H
     for y in y0..y1 {
         for x in x0..x1 {
             let i = (y * w + x) as usize;
-            let nh = hm.cells[i].height;
-            if terrain.cells[i].height_cm == nh {
-                continue;
+            let (nh, bits) = updated_cell(hm, &pp, i);
+            let c = &mut terrain.cells[i];
+            let changed = c.height_cm != nh || c.bits & 0xf != bits;
+            c.height_cm = nh;
+            c.bits = (c.bits & !0xf) | bits;
+            if changed {
+                out.push((i, nh));
             }
-            terrain.cells[i].height_cm = nh;
-            out.push((i, nh));
             r = Some(match r {
                 None => [x, y, x + 1, y + 1],
                 Some(q) => [q[0].min(x), q[1].min(y), q[2].max(x + 1), q[3].max(y + 1)],
