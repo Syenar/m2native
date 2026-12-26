@@ -157,8 +157,13 @@ pub fn clear_grass(g: Option<&GrassGrid>, e: &super::Ent, rng: &mut m2_sim::num:
     let f = if l > 1e-6 { V2::new(e.fwd.x / l, e.fwd.y / l) } else { V2::new(1.0, 0.0) };
     let s = V2::new(-f.y, f.x);
     let c = V2::new(e.pos.x + f.x * cx + s.x * cy, e.pos.y + f.y * cx + s.y * cy);
-    let hx = f.x.abs() * ex + s.x.abs() * ey;
-    let hy = f.y.abs() * ex + s.y.abs() * ey;
+    // The box is the world box of the zone's obb2, turned by its `axis`
+    // (logovo_ogre's build_area has axis (0, -1)) [O, 0x54e8b0].
+    let [ax, ay] = e.def.build_axis;
+    let a = V2::new(f.x * ax + s.x * ay, f.y * ax + s.y * ay);
+    let b = V2::new(-a.y, a.x);
+    let hx = a.x.abs() * ex + b.x.abs() * ey;
+    let hy = a.y.abs() * ex + b.y.abs() * ey;
     let (min, max) = ([c.x - hx, c.y - hy], [c.x + hx, c.y + hy]);
     let k = m2_game::buildings::consts::GRASS_REMOVE_AREA_SCALE.compiled;
     let w = [(max[0] - min[0]) * k, (max[1] - min[1]) * k];

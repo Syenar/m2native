@@ -123,6 +123,9 @@ pub struct DefData {
     /// The model's `build_area` zone alone (centre, half extents, scaled),
     /// the magnet cursor's building box (0x577000).
     pub build_area: Option<[f32; 4]>,
+    /// The `build_area` obb2's `axis` in the entity's frame (the game's
+    /// grass box is the world box of the rotated obb, 0x54e8b0 [O]).
+    pub build_axis: [f32; 2],
     /// The model's `{"volumes" ...}` boxes the cursor picks by (`VA_SELECT`,
     /// 0x577cd0).
     pub sel_volumes: Vec<SelVolume>,
@@ -253,6 +256,7 @@ pub struct Defs {
     index: m2_render::scene::DefIndex,
     rpg: Option<RpgTable>,
     cache: HashMap<String, Option<Rc<DefData>>>,
+    load_draws: HashMap<String, LoadDraws>,
     pub actions: ActionsDb,
     pub perks: Rc<PerkDb>,
     /// `unit_decour.xml`: weapons, armour grades, usable weapon groups.
@@ -371,6 +375,79 @@ fn zone_area(doc: &m2_sdl::Document, name: &str) -> Option<[f32; 4]> {
     })
 }
 
+/// The `axis` of zone area `name`'s obb2.
+fn zone_axis(doc: &m2_sdl::Document, name: &str) -> Option<[f32; 2]> {
+    doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("zones")).flat_map(|z| z.children()).find_map(|a| {
+        if !a.name.eq_ignore_ascii_case("area") || !a.value(0).and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case(name)) {
+            return None;
+        }
+        let x = a.child("obb2")?.child("axis").map(floats)?;
+        (x.len() >= 2).then(|| [x[0], x[1]])
+    })
+}
+
+/// What an entity type's raw `.def` makes draw as its entities load (read
+/// from the file itself, as fx defs have no `entity` root).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LoadDraws {
+    /// Sprite views (`{view decal|sprite|halo|m2halo {Sprite ...}}` and
+    /// `{fx {sprite {sprite ...}}}`) whose inner `Sprite` has a child other
+    /// than `material`: render `xSprite::Load` 0x10012c50 gives it an FX
+    /// animator and draws its phase once per resource (0x10012e64), and
+    /// `eSpriteView::MakeInstanceLocal` (scene 0x10034070) draws it again
+    /// per instance in `eSprite::MakeInstanceLocal` (0x10012953) and in
+    /// `ApplyAnimation(0x40)` (0x10013502) [O].
+    pub sprite_views: u32,
+    /// Of those, `fx` sprites: one more `ApplyAnimation(0x40)` as the fx
+    /// starts (`eSpriteView::Animation` with flag 4, 0x100344a0) [I: its
+    /// caller not found; 10 on single_03 fit].
+    pub fx_sprites: u32,
+    /// A `creatures_anim` extender (Game::Animation::CreaturesAnim): it
+    /// starts in state 4 and draws its idle time at its first quant
+    /// (0x52e0b0 -> 0x52de70, site 0x52de71) [O].
+    pub creatures_anim: bool,
+    /// A `script` of class `start_2_rnd_anim_frame`: `{Rand
+    /// skip_frame_max}` at `@spawn` (std/rand.es -> scene `rand`
+    /// 0x1008d990, site 0x1008d99c) [O].
+    pub script_rand: bool,
+}
+
+impl LoadDraws {
+    pub fn parse(doc: &m2_sdl::Document) -> LoadDraws {
+        let mut d = LoadDraws::default();
+        let animated = |sp: &Node| sp.children().any(|c| !c.name.eq_ignore_ascii_case("material"));
+        fn walk(n: &Node, d: &mut LoadDraws, animated: &dyn Fn(&Node) -> bool) {
+            if n.name.eq_ignore_ascii_case("view")
+                && n.value(0).and_then(Value::as_str).is_some_and(|v| ["decal", "sprite", "halo", "m2halo"].iter().any(|k| v.eq_ignore_ascii_case(k)))
+            {
+                if n.child("sprite").is_some_and(animated) {
+                    d.sprite_views += 1;
+                }
+            } else if n.name.eq_ignore_ascii_case("fx") {
+                for c in n.children().filter(|c| c.name.eq_ignore_ascii_case("sprite")) {
+                    if c.child("sprite").is_some_and(animated) {
+                        d.sprite_views += 1;
+                        d.fx_sprites += 1;
+                    }
+                }
+            } else if n.name.eq_ignore_ascii_case("creatures_anim") {
+                d.creatures_anim = true;
+            } else if n.name.eq_ignore_ascii_case("script") {
+                if n.child("class").and_then(|c| c.value(0)).and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case("start_2_rnd_anim_frame")) {
+                    d.script_rand = true;
+                }
+            }
+            for c in n.children() {
+                walk(c, d, animated);
+            }
+        }
+        for n in doc.nodes() {
+            walk(n, &mut d, &animated);
+        }
+        d
+    }
+}
+
 /// The first node named `name` at any depth, in file order.
 fn find_node<'a>(nodes: &'a [Node], name: &str) -> Option<&'a Node> {
     for n in nodes {
@@ -408,6 +485,7 @@ impl Defs {
             index: m2_render::scene::DefIndex::new(vfs),
             rpg: RpgTable::load(vfs).ok(),
             cache: HashMap::new(),
+            load_draws: HashMap::new(),
             actions: ActionsDb::load(vfs).unwrap_or_default(),
             perks: Rc::new(PerkDb::load(vfs).unwrap_or_default()),
             decour: Rc::new(Decour::load(vfs).unwrap_or_default()),
@@ -421,6 +499,23 @@ impl Defs {
     /// The `.def` file of an entity type.
     pub fn path(&self, name: &str) -> Option<&str> {
         self.index.path(&name.to_ascii_lowercase())
+    }
+
+    /// [`LoadDraws`] of an entity type's `.def` (none for a type without one).
+    pub fn load_draws(&mut self, vfs: &Vfs, name: &str) -> LoadDraws {
+        let key = name.to_ascii_lowercase();
+        if let Some(d) = self.load_draws.get(&key) {
+            return *d;
+        }
+        let d = self
+            .index
+            .path(&key)
+            .and_then(|p| vfs.read(p).ok())
+            .and_then(|b| m2_sdl::parse(&m2_def::expand_includes(vfs, self.index.path(&key).unwrap_or(""), &b)).ok())
+            .map(|doc| LoadDraws::parse(&doc))
+            .unwrap_or_default();
+        self.load_draws.insert(key, d);
+        d
     }
 
     /// A def already loaded.
@@ -486,6 +581,7 @@ impl Defs {
         let radius = obstacles.iter().flat_map(|o| o.verts.iter()).map(|v| (v.x * v.x + v.y * v.y).sqrt()).fold(0.0f32, f32::max);
         let select_area = mdl.as_ref().and_then(|doc| zone_area(doc, "selection_area").or_else(|| zone_area(doc, "build_area"))).map(|a| a.map(|v| v * scale));
         let build_area = mdl.as_ref().and_then(|doc| zone_area(doc, "build_area")).map(|a| a.map(|v| v * scale));
+        let build_axis = mdl.as_ref().and_then(|doc| zone_axis(doc, "build_area")).unwrap_or([1.0, 0.0]);
         let spawner = def.component("spawner_extender").map(|n| {
             let s = |k: &str| n.child(k).and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("").to_owned();
             (s("spawn_progs"), s("global_spawn_progs"))
@@ -599,6 +695,7 @@ impl Defs {
             obstacles,
             select_area,
             build_area,
+            build_axis,
             sel_volumes: volumes,
             door,
             attack_points,
