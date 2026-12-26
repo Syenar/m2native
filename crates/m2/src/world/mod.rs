@@ -621,9 +621,13 @@ pub struct World {
     /// (world::nav::field), with the buildings' flattening.
     pub terrain: m2_sim::terrain::Field,
     /// The land mesh the buildings' flattening edits (build::LandMesh).
-    /// [I: not saved; a loaded game has the map's mesh with the map's
-    /// buildings' flattening.]
+    /// A save keeps the play-time edits (`land_src`, `land_mesh_z`).
     pub land_mesh: Option<build::LandMesh>,
+    /// Source heightmap samples the flattening of buildings put down in
+    /// play wrote (index, height cm) and the land-mesh vertices it moved
+    /// (index, z), saved (v34).
+    pub land_src: BTreeMap<u32, i16>,
+    pub land_mesh_z: BTreeMap<u32, f32>,
     /// Samples the buildings' flattening changed: index, height (cm).
     pub land: BTreeMap<u32, i16>,
     /// The network's profile (world::nav::default_profile).
@@ -1219,6 +1223,8 @@ impl World {
             terrain,
             land: BTreeMap::new(),
             land_mesh,
+            land_src: BTreeMap::new(),
+            land_mesh_z: BTreeMap::new(),
             nav_profile: nav::default_profile(),
             water,
             clip_world,

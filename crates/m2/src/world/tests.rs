@@ -2272,6 +2272,37 @@ fn install_a_new_building_flattens_its_ground() {
     assert_eq!(r.terrain.cells, w.terrain.cells);
 }
 
+/// The flattening edits the land mesh and the source heightmap (0x54e8b0
+/// -> 0x54e440, build::LandMesh), beyond the samples the field takes: a
+/// save keeps both (STATE_VERSION 34), so a building put down beside one
+/// placed before the save flattens the same after a restore as without.
+#[test]
+fn install_flattening_beside_a_building_after_a_restore_is_exact() {
+    let Some(mut w) = single_01(5) else { return };
+    assert!(w.land_mesh.is_some(), "single_01 has a land mesh");
+    let k = w.player.unwrap();
+    let c = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == Some(k)).map(|e| e.pos).unwrap();
+    let first = raise(&mut w, "market", V2::new(c.x + 30.0, c.y), k);
+    assert!(!w.land_mesh_z.is_empty() && !w.land_src.is_empty(), "the mesh and the source heightmap changed");
+    let bytes = w.state().unwrap();
+    let mut r = single_01(5).unwrap();
+    r.apply_state(&bytes).unwrap();
+    assert_eq!(r.land_mesh.as_ref().unwrap().pos, w.land_mesh.as_ref().unwrap().pos);
+    assert_eq!(r.heightmap.cells, w.heightmap.cells);
+    let p = w.ents[&first].pos;
+    let at = V2::new(p.x + 12.0, p.y + 4.0);
+    let a = raise(&mut w, "market", at, k);
+    let b = raise(&mut r, "market", at, k);
+    assert_eq!(a, b);
+    assert_eq!(w.ents[&a].pos, r.ents[&b].pos);
+    assert_eq!(r.land_mesh.as_ref().unwrap().pos, w.land_mesh.as_ref().unwrap().pos);
+    assert_eq!(r.heightmap.cells, w.heightmap.cells);
+    assert_eq!(r.terrain.cells, w.terrain.cells);
+    assert_eq!(r.land, w.land);
+    assert_eq!(r.land_src, w.land_src);
+    assert_eq!(r.land_mesh_z, w.land_mesh_z);
+}
+
 /// 11_tutorial: the river's one ford is closed by a rock fall (the entities
 /// tagged `zaval`, "rubble"); the cast_spell quest's victory reaction
 /// deletes them (`Delete entity {type tag} {Tag zaval}`, then css

@@ -93,7 +93,7 @@ pub fn split_level(s: &str) -> (&str, Option<i64>) {
 /// to come for the map's buildings at load and for buildings put down in
 /// play.]
 pub fn flatten_under(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::Heightmap, mesh: Option<&mut LandMesh>, e: &super::Ent) -> (Vec<(usize, i16)>, Option<[i64; 4]>) {
-    let (changed, r, _) = flatten_under_box(terrain, hm, mesh, e);
+    let (changed, r, _, _) = flatten_under_box(terrain, hm, mesh, e);
     (changed, r)
 }
 
@@ -130,12 +130,14 @@ impl LandMesh {
     /// max(max(hx, hy) / 2, 3) while t < 1, once per call (a visited flag
     /// per vertex). At every third index (the triangle's last vertex) the
     /// triangle is drawn into the source heightmap (0x54e440) when that
-    /// vertex is inside the box or has t < 1.2. Returns the samples written.
-    pub fn flatten(&mut self, hm: &mut m2_terrain::Heightmap, c: V2, axis: V2, half: V2, z: f32) -> Vec<usize> {
+    /// vertex is inside the box or has t < 1.2. Returns the samples written
+    /// and the vertices moved.
+    pub fn flatten(&mut self, hm: &mut m2_terrain::Heightmap, c: V2, axis: V2, half: V2, z: f32) -> (Vec<usize>, Vec<usize>) {
         let (hx, hy) = (half.x, half.y);
         let f = (hx.max(hy) * 0.5).max(3.0);
         let mut seen = vec![false; self.pos.len()];
         let mut out = Vec::new();
+        let mut moved = Vec::new();
         for k in 0..self.idx.len() {
             let v = self.idx[k] as usize;
             let Some(&[px, py, pz]) = self.pos.get(v) else { continue };
@@ -147,12 +149,14 @@ impl LandMesh {
                 if t < 1.0 && !seen[v] {
                     self.pos[v][2] = ((1.0 - t as f64) * z as f64 + pz as f64 * t as f64) as f32;
                     seen[v] = true;
+                    moved.push(v);
                 }
                 t < 1.2
             } else {
                 if !seen[v] {
                     self.pos[v][2] = z;
                     seen[v] = true;
+                    moved.push(v);
                 }
                 true
             };
@@ -161,7 +165,7 @@ impl LandMesh {
                 draw_triangle(hm, p(k), p(k - 1), p(k - 2), &mut out);
             }
         }
-        out
+        (out, moved)
     }
 }
 
@@ -232,8 +236,11 @@ fn draw_triangle(hm: &mut m2_terrain::Heightmap, a: [f32; 3], b: [f32; 3], c: [f
 /// Include's loop below the upper bound, the last row and column staying
 /// at the zero cell [O, REA decompile]. Without a mesh the samples are
 /// flattened directly (m2_sim::terrain::Field::flatten).
-pub fn flatten_under_box(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::Heightmap, mesh: Option<&mut LandMesh>, e: &super::Ent) -> (Vec<(usize, i16)>, Option<[i64; 4]>, Option<[f32; 4]>) {
-    let Some([cx, cy, ex, ey]) = e.def.build_area else { return (Vec::new(), None, None) };
+/// The fourth value: the source samples written and the mesh vertices
+/// moved ([`LandMesh::flatten`]), with a mesh.
+#[allow(clippy::type_complexity)]
+pub fn flatten_under_box(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terrain::Heightmap, mesh: Option<&mut LandMesh>, e: &super::Ent) -> (Vec<(usize, i16)>, Option<[i64; 4]>, Option<[f32; 4]>, Option<(Vec<usize>, Vec<usize>)>) {
+    let Some([cx, cy, ex, ey]) = e.def.build_area else { return (Vec::new(), None, None, None) };
     let l = (e.fwd.x * e.fwd.x + e.fwd.y * e.fwd.y).sqrt();
     let f = if l > 1e-6 { V2::new(e.fwd.x / l, e.fwd.y / l) } else { V2::new(1.0, 0.0) };
     let s = V2::new(-f.y, f.x);
@@ -259,11 +266,11 @@ pub fn flatten_under_box(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terra
                 cell.height = h;
             }
         }
-        return (changed, r, Some(area));
+        return (changed, r, Some(area), None);
     };
-    mesh.flatten(hm, c, f, V2::new(ex, ey), e.z);
+    let edits = mesh.flatten(hm, c, f, V2::new(ex, ey), e.z);
     let (changed, r) = update_heightmap(terrain, hm, area);
-    (changed, r, Some(area))
+    (changed, r, Some(area), Some(edits))
 }
 
 /// `eLand::UpdateHeightmap` (scene 0x100a4560) over a world box: the
@@ -798,8 +805,18 @@ impl World {
     /// changed.]
     pub fn flatten_ground(&mut self, id: Id) {
         let Some(e) = self.ents.get(&id) else { return };
-        let (changed, r, area) = flatten_under_box(&mut self.terrain, &mut self.heightmap, self.land_mesh.as_mut(), e);
+        let (changed, r, area, edits) = flatten_under_box(&mut self.terrain, &mut self.heightmap, self.land_mesh.as_mut(), e);
         clear_grass(self.grass.as_ref(), e, &mut self.rng);
+        // What a save keeps of the mesh path: the source samples written
+        // and the vertices moved, also outside the copied box.
+        if let (Some((samples, verts)), Some(mesh)) = (edits, &self.land_mesh) {
+            for i in samples {
+                self.land_src.insert(i as u32, self.heightmap.cells[i].height);
+            }
+            for v in verts {
+                self.land_mesh_z.insert(v as u32, mesh.pos[v][2]);
+            }
+        }
         let (Some(_), Some(area)) = (r, area) else { return };
         for (i, h) in changed {
             self.land.insert(i as u32, h);
