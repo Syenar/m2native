@@ -278,25 +278,26 @@ pub fn flatten_under_box(terrain: &mut m2_sim::terrain::Field, hm: &mut m2_terra
 /// the type only when the source's type bits are not 0, but the fill left
 /// 0 there, so the result is the source's type either way; on the first
 /// row it is sample (0, 0)'s, as at load. A source at or below 0 cm is not
-/// written: height 0, type undef.
+/// written: the fill, height 0, type 1.
 pub fn updated_cell(hm: &m2_terrain::Heightmap, pp: &[u8; 256], i: usize) -> (i16, u16) {
     let src = hm.cells[i];
-    if src.height <= 0 {
-        return (0, 0);
+    // The source grid holds the heights after its BuildLODData.
+    if super::nav::lod_height(src.height) <= 0 {
+        return (0, super::nav::FILL_TYPE);
     }
     let ty = hm.cells[if i < hm.width as usize { 0 } else { i }];
-    (super::nav::include_height(src.height), (pp[ty.pass as usize] & 0xf) as u16)
+    (super::nav::included_height(src.height), (pp[ty.pass as usize] & 0xf) as u16)
 }
 
 /// `eLand::UpdateHeightmap` (scene 0x100a4560) over a world box: over the
 /// box's samples (see [`flatten_under_box`]) the field is filled with the
-/// zero cell (0x101b15bc: height 0, type undef) and the source copied in
+/// zero cell (0x101b15bc: height 0, type 1) and the source copied in
 /// through `eHeightmap::Include` (0x100b5e70), which, into a map that is
 /// not empty, writes a sample only where the source's altitude is above
 /// the one there (0 after the fill): then the type (when the source's
 /// type bits are not 0; on the first row sample (0, 0)'s, as at load) and
 /// [`super::nav::include_height`] [O, REA decompile of 0x100b5e70 at 0x100b66b5].
-/// A source at or below 0 cm stays at 0, type undef. Returns the samples
+/// A source at or below 0 cm stays as the fill (height 0, type 1). Returns the samples
 /// whose height or type changed and their rectangle (normals rebuilt
 /// there).
 pub fn update_heightmap(terrain: &mut m2_sim::terrain::Field, hm: &m2_terrain::Heightmap, area: [f32; 4]) -> (Vec<(usize, i16)>, Option<[i64; 4]>) {

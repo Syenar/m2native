@@ -1107,6 +1107,12 @@ impl World {
             build::flatten_under(&mut terrain, &mut heightmap, land_mesh.as_mut(), e);
             build::clear_grass(grass.as_ref(), e, &mut rng);
         }
+        // Event 0x331d: BuildLODData over the whole working map, heights
+        // only (the slope levels stay as Include built them) [O, R
+        // obs-29344; see nav::lod_height].
+        for c in &mut terrain.cells {
+            c.height_cm = nav::lod_height(c.height_cm);
+        }
         // Each map entity's late-starting FXAttachments draw their start
         // delay as they spawn (0x71c000 notify 7, site 0x71c086: 94 on a
         // single_03 load [R rng-single_03-54328]); their place among the
