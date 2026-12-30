@@ -478,7 +478,9 @@ Check*Action classes: 0x621f20 (CheckBuildAvailableAction, vtable
 looks the entity up in the seller's building list: absent or invisible
 (commodity vt[0x38]) hides, else 1 + can-buy 0x6018d0), 0x622090 (0x602f70,
 the same lookup with a fog test; [U] which action), 0x6222b0 (CheckBuildUpgradebleAction, 0x6026c0),
-0x622300 (the same with the smithy's `*_4` items), 0x6224e0
+0x622300 (the same; then, at upgrade 2 (+0x208, 0x602670) with none of
+plate_4 .. swords_4 allowed by the store filter 0x484ae0(n, 1), the cost
+becomes 0 and the state stays), 0x6224e0
 ([I] CheckRecruitAction: 0x602860 finds and prices a commodity of the
 selected seller) and 0x6225a0.
 

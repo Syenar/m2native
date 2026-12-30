@@ -1711,10 +1711,21 @@ pub fn control_state(w: &World, owner: Id, c: &ControlDef) -> OfferState {
     match c.state_action.as_deref() {
         None => OfferState { offer: Offer::Active, cost: None },
         Some("CheckBuildAvailableAction") => w.build_offer(owner, &c.userdata),
+        Some("CheckBuildUpgradebleAction") => w.upgrade_offer(owner),
         // The smithy's variant (vt 0x8a9a4c, execute 0x622300) runs the same
-        // 0x6026c0 and then, at level 2, looks at the `*_4` inventions
-        // [I: what that changes was not read].
-        Some("CheckBuildUpgradebleAction" | "CheckBuildUpgradebleActionSmithy") => w.upgrade_offer(owner),
+        // 0x6026c0; when that shows the button and the smithy's upgrade
+        // (+0x208, 0x602670) is 2, it asks the store for plate_4,
+        // leather_4, cloth_4, bows_4, staffs_4, swords_4 (0x484ae0(n, 1)) and,
+        // none allowed, the button's cost becomes 0; the state stays [O,
+        // REA instructions ev_73e2d527…].
+        Some("CheckBuildUpgradebleActionSmithy") => {
+            let mut st = w.upgrade_offer(owner);
+            let last = w.ents.get(&owner).is_some_and(|e| e.upgrade.unwrap_or(0) == 2);
+            if st.offer != Offer::Hidden && last && !["plate_4", "leather_4", "cloth_4", "bows_4", "staffs_4", "swords_4"].iter().any(|n| crate::world::build::micropayment_shown(n)) {
+                st.cost = Some(0.0);
+            }
+            st
+        }
         Some("CheckRecruitAction") => w.hire_offer(owner, &c.userdata),
         Some("CheckInventionAction") => w.invent_check(owner, c.userdata.trim()),
         Some("CheckBuildInZoneAction") => w.site_offer(owner, c.userdata.trim()),
@@ -2408,6 +2419,33 @@ mod unit_upgrade_tests {
         let sp = hud.win.root.find("spellpanel").unwrap();
         assert!(sp.visible());
         assert_eq!(sp.props.int("width"), 90);
+    }
+
+    #[test]
+    fn install_smithy_upgrade_asks_the_store_for_tier_4() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let c = w.ents[&w.player_castle().unwrap()].pos;
+        let smithy = w.spawn_building_at("smithy", m2_sim::loco::V2::new(c.x - 20.0, c.y), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+        hud.update(&w, Some(smithy));
+        let up = hud.menu.controls.iter().find(|c| c.state_action.as_deref() == Some("CheckBuildUpgradebleActionSmithy")).expect("smithy upgrade button").clone();
+        let plain = ControlDef { state_action: Some("CheckBuildUpgradebleAction".into()), ..up.clone() };
+        for level in 0..3 {
+            w.ents.get_mut(&smithy).unwrap().upgrade = Some(level);
+            let (st, base) = (control_state(&w, smithy, &up), control_state(&w, smithy, &plain));
+            assert_eq!(st.offer, base.offer, "level {level}");
+            let bought = ["plate_4", "leather_4", "cloth_4", "bows_4", "staffs_4", "swords_4"].iter().any(|n| crate::world::build::micropayment_shown(n));
+            if level == 2 && base.offer != Offer::Hidden && !bought {
+                assert_eq!(st.cost, Some(0.0));
+            } else {
+                assert_eq!(st.cost, base.cost, "level {level}");
+            }
+        }
     }
 
     #[test]
