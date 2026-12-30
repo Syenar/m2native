@@ -351,6 +351,20 @@ impl Menu {
         self.frame.as_ref()
     }
 
+    /// The campaign map's still picture (`win_bg`, MAP_M2_WORLD, 1024 wide)
+    /// stands in for the background movie: 0x604390 starts the campaign's
+    /// `s_video` (0x477840) and sets `win_bg` visible only when there is
+    /// none or it did not start (0x60454a..0x604609) [O].
+    fn show_map_still(&mut self) {
+        if !matches!(self.dlg.kind, Kind::CampaignMap { .. }) {
+            return;
+        }
+        let playing = self.movie.is_some() && !self.movie_file.is_empty();
+        if let Some(c) = self.dlg.win.root.find_mut("win_bg") {
+            c.props.set("visible", m2_ui::Value::Bool(!playing));
+        }
+    }
+
     /// The interface over the movie (the movie as the first command, key `movie`).
     pub fn draw(&mut self, gui: &mut Gui, vfs: &Vfs) -> DrawList {
         // The intro ended: the map's own movie.
@@ -358,6 +372,7 @@ impl Menu {
             self.skip_intro(vfs);
         }
         let (w, h) = self.size;
+        self.show_map_still();
         // The intro plays alone, full screen.
         let mut list = if self.intro_playing() {
             DrawList::default()
@@ -879,6 +894,30 @@ mod tests {
         let units = |n: &str| gui.skin.units.get(n).map(|u| (u.file.clone(), u.tuv));
         assert_eq!(units("BUT_CMAP_02_TRADEPOSTS_F"), Some(("BUT_CMAP".into(), 33)));
         assert_eq!(units("BUT_CMAP_08_DRAGON_N"), Some(("BUT_CMAP".into(), 7)));
+        let _ = std::fs::remove_dir_all(&store.profile);
+    }
+
+    /// The still map (`win_bg`) shows only without the campaign's movie: it
+    /// is 1024 wide and covered half the movie on wider screens.
+    #[test]
+    fn install_campaign_map_still_only_without_movie() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        let store = temp_store("cmapbg");
+        let mut m = Menu::new(&mut gui, &vfs, "MENU_MAIN", 1920, 1080, store.clone()).unwrap();
+        click(&mut m, &mut gui, &vfs, "but_campaign");
+        click(&mut m, &mut gui, &vfs, "but_new_campaign");
+        click(&mut m, &mut gui, &vfs, "but_start");
+        m.skip_intro(&vfs);
+        let still = |l: &DrawList| l.cmds.iter().any(|c| matches!(c, DrawCmd::Quad(q) if q.texture.to_ascii_lowercase().contains("map_m2_world")));
+        assert!(!m.movie_file.is_empty(), "the map's movie plays");
+        let l = m.draw(&mut gui, &vfs);
+        assert!(!still(&l), "the still map covers the movie");
+        // No campaign movie (it could not be opened): the still map shows.
+        m.movie = None;
+        m.frame = None;
+        let l = m.draw(&mut gui, &vfs);
+        assert!(still(&l), "the still map stands in for the movie");
         let _ = std::fs::remove_dir_all(&store.profile);
     }
 

@@ -225,6 +225,11 @@ textures are `s_buttonActive` / `s_buttonPassed` with `_n` (or `_f` for an
 open level), `_h`, `_p`, `_d`. The install registers none of those names,
 so m2 draws `but_cmap_temp` for them.
 
+The map's background is the campaign's `s_video`. `win_bg` (`MAP_M2_WORLD`,
+1024 wide) is only its stand-in: 0x604390 starts the movie (0x477840) and
+sets `win_bg` `visible` when there is none or it did not start
+(0x60454a..0x604609) [O]; `Menu::show_map_still` does the same.
+
 m2 (`m2-game/src/campaign.rs`, `menu.rs`): `Campaign::all`, `available`,
 `complete` follow those rules; `campaign::tests::install_campaigns` plays
 every campaign by always taking the first available level and reaches every
