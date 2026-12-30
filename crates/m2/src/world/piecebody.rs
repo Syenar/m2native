@@ -27,13 +27,24 @@
 //!   +0x90 to now + 8 s), fades by delta/6 a quant and is deleted at 0
 //!   (0x540f60) [O]: [`WAIT_MS`], [`FADE_MS`].
 //!
-//! [I]: the impulse's size ([`HIT_IMPULSE`]); the land's material (the
-//! Dummy's: `ground` is not in materials.set); contacts between pieces
-//! (the game's entity-entity contacts 0x100530f0) are not made; the end
-//! of the simulation by height (0x540f60's last test on +0x5c against
-//! exe 0x00a0b84c) is not modelled; the order of the steps within the
-//! quant; a polyhedron volume's points (drawn when the game loads the
-//! model, not modelled) come from a private generator.
+//! Run av2i-45456 (13_giant_ogre, record_rigid.js `brk`/`imp`/`pend`) [R]:
+//! every SimulationEnd came from the rest draw (return 0x541389, opacity
+//! still 1), none from the height test (exe 0x00a0b84c is 200.0, the
+//! pieces stay near z 6), so that test is left out; 45 of 86 rests had
+//! bit 8; a def's mass and inertia are the same for its pieces on two
+//! houses turned differently (to the last bits), as the per-def cache
+//! has it; the pieces' points are drawn once per def (48 draws a box on a
+//! def's first break, none after).
+//!
+//! [I]: the impulse's size ([`HIT_IMPULSE`]: av2i's falls gave 1303.2 for
+//! the partial breaks and 1029.9 for the collapse, the same J for every
+//! piece of a fall, along the attacker's facing, z 0; its source is not
+//! traced); the land's material (the Dummy's: `ground` is not in
+//! materials.set); contacts between pieces are not made (in av2i 892 of
+//! 9,460 contacts were body-body, friction 0 and restitution 0.002 [R]);
+//! the order of the steps within the quant; a polyhedron volume's points
+//! (drawn when the game loads the model, not modelled) come from a
+//! private generator.
 
 use m2_game::buildings::pieces::{self, MassVolume, Physics, Shape};
 use m2_sim::rigid::Body;
