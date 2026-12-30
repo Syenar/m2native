@@ -48,9 +48,8 @@
 //! materials.set); which pairs of pieces the scene tests and in which
 //! order (here every pair whose reach overlaps, the earlier piece first,
 //! after the ground contacts; in av2i 892 of 9,460 contacts were
-//! body-body, friction 0 and restitution 0.002 [R]), the 42 directions of
-//! the penetration test (filled at load; an icosahedron's vertices and
-//! edge midpoints here) and the def's material for every volume; the
+//! body-body, friction 0 and restitution 0.002 [R]) and the def's
+//! material for every volume; the
 //! order of the steps within the quant; a polyhedron volume's points
 //! (drawn when the game loads the model, not modelled) come from a
 //! private generator.

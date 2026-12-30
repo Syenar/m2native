@@ -87,7 +87,11 @@ impl Convex {
 /// A shape placed by a Matrix34 (rows = the frame's axes, then the
 /// position), as `xTraceable::Intersecting` wraps it: a `DT_Transform`
 /// (vtable 0x1000d310, support 0x100027b0) around the object
-/// (`eDTToObject`, support 0x10005ad0).
+/// (`eDTToObject`, support 0x10005ad0). Its matrix comes through
+/// geometry.dll `Matrix44(Matrix34 const&)` 0x1000da40, a straight embed
+/// (rows 0..2 the Matrix34's rows, row 3 its position, last column
+/// 0 0 0 1), stored transposed by 0x1000bd70; `m` here is the Matrix34
+/// itself and the products below are 0x100027b0's in that light [O].
 #[derive(Debug, Clone, Copy)]
 pub struct Placed<'a> {
     pub shape: &'a Convex,
@@ -470,41 +474,59 @@ pub fn intersecting(a: &Placed, b: &Placed, dirs: &[[f32; 3]]) -> Option<Penetra
     Some(Penetration { point: pa, normal: [st(f(w[0]) * k), st(f(w[1]) * k), st(k * f(w[2]))], depth: st(len) })
 }
 
-/// The 42 directions at 0x100128c0 (filled at load by 0x1000c360, which
-/// Ghidra leaves unanalysed). [I] an icosahedron's 12 vertices and its
-/// 30 edge midpoints, unit length; record_rigid.js dumps the game's table
-/// (`dirs`) to replace this. Only ties depend on the order.
+/// The 42 directions at 0x100128c0, as traceable.dll's static
+/// initializer 0x1000c500 (in the CRT list at 0x1000d1b0) stores them,
+/// bit for bit [O, REA decompile with a function seed]: unit vectors
+/// (to about 1e-5), (0, 0, -1) first.
+const DIRS: [[u32; 3]; 42] = [
+    [0x00000000, 0x00000000, 0xbf800000],
+    [0x3f393e60, 0xbf0695ea, 0xbee4f9e4],
+    [0xbe8d82ba, 0xbf59c422, 0xbee4f9e4],
+    [0xbf64f91a, 0x00000000, 0xbee4f97f],
+    [0xbe8d82ba, 0x3f59c422, 0xbee4fa05],
+    [0x3f393e60, 0x3f0695ea, 0xbee4f9e4],
+    [0x3e8d82ba, 0xbf59c422, 0x3ee4fa05],
+    [0xbf393e60, 0xbf0695ea, 0x3ee4f9e4],
+    [0xbf393e60, 0x3f0695ea, 0x3ee4f9e4],
+    [0x3e8d82ba, 0x3f59c422, 0x3ee4f9e4],
+    [0x3f64f91a, 0x00000000, 0x3ee4f97f],
+    [0x00000000, 0x00000000, 0x3f800000],
+    [0x3ed9c3f0, 0xbe9e36b1, 0xbf59c476],
+    [0xbe265ade, 0xbeffff58, 0xbf59c476],
+    [0x3e8696c4, 0xbf4f1b69, 0xbf0696c4],
+    [0x3ed9c3f0, 0x3e9e36b1, 0xbf59c476],
+    [0x3f59c411, 0x00000000, 0xbf0696a2],
+    [0xbf06963e, 0x00000000, 0xbf59c454],
+    [0xbf302d38, 0xbeffff9b, 0xbf0696a2],
+    [0xbe265ade, 0x3effff58, 0xbf59c476],
+    [0xbf302d38, 0x3effff9b, 0xbf0696a2],
+    [0x3e8696c4, 0x3f4f1b69, 0xbf0696c4],
+    [0x3f737889, 0x3e9e36f4, 0x00000000],
+    [0x3f737889, 0xbe9e36f4, 0x00000000],
+    [0x3f167925, 0xbf4f1bbd, 0x00000000],
+    [0x00000000, 0xbf800000, 0x00000000],
+    [0xbf167925, 0xbf4f1bbd, 0x00000000],
+    [0xbf737889, 0xbe9e36f4, 0x00000000],
+    [0xbf737889, 0x3e9e36f4, 0x00000000],
+    [0xbf167925, 0x3f4f1bbd, 0x00000000],
+    [0x00000000, 0x3f800000, 0x00000000],
+    [0x3f167925, 0x3f4f1bbd, 0x00000000],
+    [0x3f302d38, 0xbeffff9b, 0x3f0696a2],
+    [0xbe8696c4, 0xbf4f1b69, 0x3f0696c4],
+    [0xbf59c411, 0x00000000, 0x3f0696a2],
+    [0xbe8696c4, 0x3f4f1b69, 0x3f0696c4],
+    [0x3f302d38, 0x3effff9b, 0x3f0696a2],
+    [0x3f06963e, 0x00000000, 0x3f59c454],
+    [0x3e265ade, 0xbeffff58, 0x3f59c476],
+    [0xbed9c3f0, 0xbe9e36b1, 0x3f59c476],
+    [0xbed9c3f0, 0x3e9e36b1, 0x3f59c476],
+    [0x3e265ade, 0x3effff58, 0x3f59c476],
+];
+
+/// [`DIRS`] as floats, in the table's order (the first smallest overlap
+/// wins, so the order matters for ties).
 pub fn directions() -> Vec<[f32; 3]> {
-    let t = (1.0 + 5f64.sqrt()) / 2.0;
-    let mut v: Vec<[f64; 3]> = vec![
-        [-1.0, t, 0.0],
-        [1.0, t, 0.0],
-        [-1.0, -t, 0.0],
-        [1.0, -t, 0.0],
-        [0.0, -1.0, t],
-        [0.0, 1.0, t],
-        [0.0, -1.0, -t],
-        [0.0, 1.0, -t],
-        [t, 0.0, -1.0],
-        [t, 0.0, 1.0],
-        [-t, 0.0, -1.0],
-        [-t, 0.0, 1.0],
-    ];
-    let n = v.len();
-    let d2 = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
-    for i in 0..n {
-        for j in i + 1..n {
-            if (d2(v[i], v[j]) - 4.0).abs() < 1e-9 {
-                v.push([(v[i][0] + v[j][0]) / 2.0, (v[i][1] + v[j][1]) / 2.0, (v[i][2] + v[j][2]) / 2.0]);
-            }
-        }
-    }
-    v.iter()
-        .map(|a| {
-            let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-            [(a[0] / l) as f32, (a[1] / l) as f32, (a[2] / l) as f32]
-        })
-        .collect()
+    DIRS.iter().map(|d| d.map(f32::from_bits)).collect()
 }
 
 #[cfg(test)]
@@ -523,7 +545,8 @@ mod tests {
     fn there_are_42_unit_directions() {
         let d = directions();
         assert_eq!(d.len(), 42);
-        assert!(d.iter().all(|v| ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) - 1.0).abs() < 1e-6));
+        assert!(d.iter().all(|v| ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) - 1.0).abs() < 1e-4));
+        assert_eq!(d[0], [0.0, 0.0, -1.0]);
     }
 
     #[test]
