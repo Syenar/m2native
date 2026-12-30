@@ -462,6 +462,21 @@ function special(cmd) {
     const hall = p.add(0x20f58).readPointer();
     return cmd + ': panel ' + p + ' open ' + p.readU8() + ' rows ' + tags.join(',') + ' chosen "' + stdString(p.add(8)) + '" hall ' + (hall.isNull() ? 'none' : nameOf(hall));
   }
+  // `focuspause` / `focusresume`: what losing / regaining activation does
+  // (MainGameWindow OnEvent 0x625060 on eEvent 0x12) without the window
+  // losing it: slot 0 / 1 of the sub-object at +0x4c (vtable 0x8a9578),
+  // 0x61fb40 / 0x61fb70, thiscall on that sub-object, no stack argument,
+  // plain RET [O, REA instructions: MOV ESI,ECX; CALL 0x476270 (0x4762c0);
+  // ...; LEA ECX,[ESI-0x4c]; PUSH paused; CALL 0x61fab0; POP ESI; RET].
+  // Only with GAME_WINDOW on top (vtable 0x8a95ac checked). Reports the
+  // pause flag the call sets (+0x4c+8, 0x476270) and 0xa0e750 (0x61fab0).
+  if (cmd === 'focuspause' || cmd === 'focusresume') {
+    const t = topWin();
+    if (!t.top.readPointer().equals(ptr(0x8a95ac))) return cmd + ': top is ' + t.cls;
+    const sub = t.top.add(0x4c);
+    new NativeFunction(ptr(cmd === 'focuspause' ? 0x61fb40 : 0x61fb70), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(sub);
+    return cmd + ': flag ' + sub.add(8).readU8() + ' a0e750 ' + ptr(0xa0e750).readU8();
+  }
   if (cmd === 'lordwin') {
     const t = topWin();
     const nm = (o) => { const e = t.top.add(o).readPointer(); return e.isNull() ? 'null' : e + ' ' + nameOf(e); };
