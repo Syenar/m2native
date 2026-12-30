@@ -35,6 +35,7 @@ pub mod nav;
 pub mod navsave;
 pub mod orders;
 pub mod orignodes;
+pub mod piecebody;
 pub mod creatures;
 pub mod death;
 pub mod pose;
@@ -859,9 +860,11 @@ pub struct World {
     /// Broken pieces whose zone timer polls first in the next quant, by the
     /// quant they broke in (saved).
     pub piece_zone_draws: Vec<i64>,
-    /// Broken pieces falling to the land: when each comes to rest and
-    /// where (saved; `build::PIECE_G`).
-    pub piece_rests: Vec<(i64, [f32; 3])>,
+    /// Broken pieces and their rigid bodies (saved; `piecebody`).
+    pub piece_bodies: Vec<piecebody::PieceBody>,
+    /// Piece defs' body inputs, their random points drawn the first time
+    /// one simulates (saved).
+    pub piece_mass: BTreeMap<String, piecebody::PieceMass>,
     /// The dead units' death animations (saved).
     pub death_poses: BTreeMap<Id, pose::DeathAnim>,
     /// The dead units' UnitDeath phases (saved; [`death::Death`]).
@@ -1284,10 +1287,6 @@ impl World {
             Some("zero") => 0.0,
             _ => heightmap.ground(x, y),
         };
-        let mut static_areas = areas::static_areas(&all, &mut defs, &vfs, &map_ground);
-        for a in &mut static_areas {
-            a.ent = ents.contains_key(&(a.id as Id));
-        }
         // The map's creatures (`creatures_anim`): their defs and matrices.
         let mut map_creatures = BTreeMap::new();
         for e in &all.entities {
@@ -1317,9 +1316,9 @@ impl World {
         for (first, poly, ld) in &spawn_order {
             let views = ld.sprite_views;
             if let Some(d) = poly {
-                for p in &d.polyhedra {
-                    m2_game::buildings::spawn::effects::polyhedron_random_points(p, 100_000, || rng.next_raw());
-                }
+                // Each then moves by its points' mean (0x10008410) [O].
+                let means: Vec<[f32; 3]> = d.polyhedra.iter().map(|p| m2_game::buildings::pieces::points_mean(&m2_game::buildings::spawn::effects::polyhedron_points(p, 100_000, || rng.next_raw()).1)).collect();
+                d.recentre_polyhedra(&means);
             }
             let mut n = if *first { views } else { 0 } + 2 * views;
             if old_order {
@@ -1333,6 +1332,12 @@ impl World {
         }
         for _ in 0..fx_starts {
             rng.next_raw();
+        }
+        // The map's static areas, from the boundaries as the polyhedra
+        // moved them.
+        let mut static_areas = areas::static_areas(&all, &mut defs, &vfs, &map_ground);
+        for a in &mut static_areas {
+            a.ent = ents.contains_key(&(a.id as Id));
         }
         let entities = LoadTail::entities(&all, &spawn_order, &defs, &vfs);
         let poly_draws = rng.counter;
@@ -1599,7 +1604,8 @@ impl World {
             piece_sites: HashMap::new(),
             pieces_sampled: BTreeSet::new(),
             piece_zone_draws: Vec::new(),
-            piece_rests: Vec::new(),
+            piece_bodies: Vec::new(),
+            piece_mass: BTreeMap::new(),
             death_poses: BTreeMap::new(),
             deaths: BTreeMap::new(),
             fsm_quanted: Default::default(),
@@ -2676,7 +2682,7 @@ impl World {
         let m = m2_world::Matrix34 { rows: [[f.x, f.y, 0.0], [-f.y, f.x, 0.0], [0.0, 0.0, 1.0]], pos: [o.pos.x, o.pos.y, o.z] };
         match self.poses.get(&o.id).and_then(|p| p.local) {
             Some(b) => areas::bounds(&[[b[0], b[1], b[2]], [b[3], b[4], b[5]]], &m),
-            None => areas::bounds(&o.def.boundary, &m),
+            None => areas::bounds(&o.def.boundary.borrow(), &m),
         }
     }
 
@@ -2913,7 +2919,7 @@ impl World {
     /// A map entity's area as it stands: a creature's moves as it hops.
     fn static_area(&self, a: &areas::StaticArea) -> [f32; 4] {
         match self.creatures.get(&(a.id as Id)) {
-            Some(c) => self.defs.peek(&c.def).map_or(a.b, |d| areas::bounds(&d.boundary, &creatures::of12(&c.m))),
+            Some(c) => self.defs.peek(&c.def).map_or(a.b, |d| areas::bounds(&d.boundary.borrow(), &creatures::of12(&c.m))),
             None => a.b,
         }
     }
@@ -2941,7 +2947,7 @@ impl World {
         }
         let map_box: HashMap<i64, [f32; 4]> = self.static_areas.iter().filter(|a| !a.obb).map(|a| (a.id, a.b)).collect();
         for o in self.ents.values().filter(|o| o.alive && o.unit.is_none() && o.def.has_zones) {
-            let b = map_box.get(&(o.id as i64)).copied().unwrap_or_else(|| areas::bounds(&o.def.boundary, &Self::placed_matrix(o)));
+            let b = map_box.get(&(o.id as i64)).copied().unwrap_or_else(|| areas::bounds(&o.def.boundary.borrow(), &Self::placed_matrix(o)));
             l.add(b);
         }
         for (_, b) in self.placed_obb_areas() {

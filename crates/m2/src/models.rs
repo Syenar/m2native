@@ -99,6 +99,9 @@ pub struct Models {
     /// The pieces the world broke off the building `site_at` draws for
     /// (`World::piece_memo`), while `build` runs.
     piece_memo: Option<crate::world::build::PieceMemo>,
+    /// The building's broken pieces' rigid-body motion since they broke
+    /// (`world::piecebody::PieceBody::motion`), by piece index.
+    piece_motions: HashMap<u32, ([[f32; 3]; 3], [f32; 3], [f32; 3])>,
     /// Buildings whose pieces have been drawn once (their first pieces
     /// show at once).
     piece_seen: std::collections::HashSet<Id>,
@@ -175,6 +178,9 @@ struct PieceFade {
     /// A piece broken off a damaged building falls `drop` metres first
     /// (the original's rigid body, see [`DEBRIS_FADE_S`]).
     drop: f32,
+    /// It falls as the world's rigid body: it stands
+    /// `piecebody::WAIT_MS` from the break, then fades over `FADE_MS`.
+    body: bool,
 }
 
 /// Gravity of the scripted fall [I: the original's piece is an
@@ -205,6 +211,11 @@ fn piece_opacity(f: &PieceFade, now: i64) -> Option<f32> {
     let up = ((now - f.since) as f32 / 1000.0 / PIECE_FADE_IN_S).clamp(0.0, 1.0);
     match f.gone {
         None => Some(up),
+        Some(g) if f.body => {
+            use crate::world::piecebody::{FADE_MS, WAIT_MS};
+            let o = 1.0 - (now - g - WAIT_MS).max(0) as f32 / FADE_MS as f32;
+            (o > 0.0).then_some(o.min(up.max(0.0)))
+        }
         Some(g) if f.drop > 0.0 => {
             let t = (now - g) as f32 / 1000.0 - fall_time(f.drop);
             let o = 1.0 - t.max(0.0) / DEBRIS_FADE_S;
@@ -296,9 +307,11 @@ impl Models {
             let first = d.draws.len();
             self.piece_owner = Some(e.id);
             self.piece_memo = w.piece_memo.get(&e.id).cloned();
+            self.piece_motions = w.piece_bodies.iter().filter(|p| p.owner == e.id as u64).filter_map(|p| p.motion().map(|m| (p.index, m))).collect();
             self.entity(vfs, r, w, vis, e, d);
             self.piece_owner = None;
             self.piece_memo = None;
+            self.piece_motions.clear();
             let corpse = self.corpse_opacity(e);
             // An opened chest fades out over its last second (LootPickup
             // 0x725e30 lowers the opacity by the quant delta) [O].
@@ -725,12 +738,12 @@ impl Models {
                 match (on, self.piece_fades.get_mut(&k)) {
                     (true, Some(f)) => {
                         if f.gone.is_some() {
-                            *f = PieceFade { since: now, gone: None, drop: 0.0 };
+                            *f = PieceFade { since: now, gone: None, drop: 0.0, body: false };
                         }
                     }
                     (true, None) => {
                         let since = if first_sight { now - (PIECE_FADE_IN_S * 1000.0) as i64 } else { now };
-                        self.piece_fades.insert(k, PieceFade { since, gone: None, drop: 0.0 });
+                        self.piece_fades.insert(k, PieceFade { since, gone: None, drop: 0.0, body: false });
                     }
                     (false, Some(f)) => {
                         if f.gone.is_none() {
@@ -739,6 +752,7 @@ impl Models {
                             // building work): it falls to the ground.
                             if damaged {
                                 f.drop = (p.bone.pos[2] * scale).max(0.0);
+                                f.body = self.piece_motions.contains_key(&(i as u32));
                             }
                         }
                     }
@@ -763,10 +777,24 @@ impl Models {
             let mir = |v: [f32; 3]| [v[0], -v[1], v[2]];
             let xf = |v: [f32; 3]| mir(b.transform(mir(v)));
             let xd = |v: [f32; 3]| mir(b.rotate(mir(v)));
-            // The fall: straight down to the land, as the world's rest
-            // (`World::piece_rests`, whose draw raises the dust).
-            let mut at = at;
-            if let Some(f) = owner.and_then(|o| self.piece_fades.get(&(o, i as u32))) {
+            // The fall: the world's rigid body moves the piece
+            // (`World::piece_bodies`); without one (a save before
+            // STATE_VERSION 51), straight down to the land.
+            let (mut at, mut rot) = (at, rot);
+            // A body piece the world dropped (its rest draw's bit 8, or
+            // its fade's end) is gone.
+            let fade = owner.and_then(|o| self.piece_fades.get(&(o, i as u32)));
+            if fade.is_some_and(|f| f.body && f.gone.is_some()) && !self.piece_motions.contains_key(&(i as u32)) {
+                if let Some(o) = owner {
+                    self.piece_fades.remove(&(o, i as u32));
+                }
+                continue;
+            }
+            if let Some((r, from, to)) = self.piece_motions.get(&(i as u32)) {
+                let r = Mat3::from_cols(Vec3::new(r[0][0], r[1][0], r[2][0]), Vec3::new(r[0][1], r[1][1], r[2][1]), Vec3::new(r[0][2], r[1][2], r[2][2]));
+                at = r * (at - Vec3::from(*from)) + Vec3::from(*to);
+                rot = r * rot;
+            } else if let Some(f) = owner.and_then(|o| self.piece_fades.get(&(o, i as u32))) {
                 if let (Some(g), true) = (f.gone, f.drop > 0.0) {
                     let t = (now - g) as f32 / 1000.0;
                     at.z -= (0.5 * DEBRIS_G * t * t).min(f.drop);
@@ -1028,14 +1056,14 @@ mod tests {
     /// Piece fades: up over 4 s, down over 3 s from the break.
     #[test]
     fn piece_fades_in_and_out() {
-        let f = PieceFade { since: 0, gone: None, drop: 0.0 };
+        let f = PieceFade { since: 0, gone: None, drop: 0.0, body: false };
         assert_eq!(piece_opacity(&f, 2000), Some(0.5));
         assert_eq!(piece_opacity(&f, 9000), Some(1.0));
-        let g = PieceFade { since: 0, gone: Some(10_000), drop: 0.0 };
+        let g = PieceFade { since: 0, gone: Some(10_000), drop: 0.0, body: false };
         assert!((piece_opacity(&g, 11_500).unwrap() - 0.5).abs() < 1e-6);
         assert_eq!(piece_opacity(&g, 13_000), None);
         // A broken piece falls 4.905 m in 1 s, then fades over 6 s.
-        let b = PieceFade { since: 0, gone: Some(10_000), drop: 4.905 };
+        let b = PieceFade { since: 0, gone: Some(10_000), drop: 4.905, body: false };
         assert_eq!(piece_opacity(&b, 10_900), Some(1.0));
         assert!((piece_opacity(&b, 14_000).unwrap() - 0.5).abs() < 1e-4);
         assert_eq!(piece_opacity(&b, 17_100), None);

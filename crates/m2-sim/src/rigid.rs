@@ -121,6 +121,40 @@ pub fn quat_normalize(q: &mut [f32; 4]) {
     }
 }
 
+/// 0x1007c8f0: the quaternion (w x y z, w negated as the game keeps it)
+/// of a rotation's rows `m` (row major; a scaled matrix gives a scaled
+/// quaternion, which the caller normalises).
+pub fn quat_from_rows(m: &[f32; 9]) -> [f32; 4] {
+    let m = m.map(f);
+    let t = m[4] + m[8] + m[0];
+    if 0.0 < t {
+        let r = libm::sqrt(st(t) as f64 + 1.0);
+        let k = 0.5 / r;
+        return [st(r * -0.5), st((m[7] - m[5]) * k), st((m[2] - m[6]) * k), st((m[3] - m[1]) * k)];
+    }
+    let mut i = (m[0] < m[4]) as usize;
+    if m[i * 4] < m[8] {
+        i = 2;
+    }
+    match i {
+        0 => {
+            let r = libm::sqrt((m[0] - (m[4] + m[8])) + 1.0);
+            let k = 0.5 / r;
+            [st(-((m[7] - m[5]) * k)), st(r * 0.5), st((m[3] + m[1]) * k), st((m[6] + m[2]) * k)]
+        }
+        1 => {
+            let r = libm::sqrt((m[4] - (m[0] + m[8])) + 1.0);
+            let k = 0.5 / r;
+            [st(-((m[2] - m[6]) * k)), st((m[3] + m[1]) * k), st(r * 0.5), st((m[7] + m[5]) * k)]
+        }
+        _ => {
+            let r = libm::sqrt((m[8] - (m[4] + m[0])) + 1.0);
+            let k = 0.5 / r;
+            [st(-((m[3] - m[1]) * k)), st((m[6] + m[2]) * k), st((m[7] + m[5]) * k), st(r * 0.5)]
+        }
+    }
+}
+
 /// 0x10079be0: `d * q` (Hamilton product, d first).
 pub fn quat_mul(d: &[f32; 4], q: &[f32; 4]) -> [f32; 4] {
     let (d0, d1, d2, d3) = (f(d[0]), f(d[1]), f(d[2]), f(d[3]));
@@ -458,6 +492,45 @@ impl Body {
             st(((m[1] * n[0] + m[4] * n[1]) + m[7] * n[2]) + f(self.pos[1])),
             st(((m[2] * n[0] + m[5] * n[1]) + m[8] * n[2]) + f(self.pos[2])),
         ]
+    }
+
+    /// eRigidBody::SetWorld (0x10073180): the centre of mass through the
+    /// entity matrix `m` (rows, then translation) is the position
+    /// (0x100282f0 + translation, 0x1007a110), the rows' quaternion
+    /// normalised the orientation (0x1007a0a0: 0x1007c8f0, 0x10079b60,
+    /// dirty) [O].
+    pub fn set_world(&mut self, m: &[f32; 12]) {
+        let c = self.com.map(f);
+        let r = m.map(f);
+        self.pos = [
+            st(st(c[0] * r[0] + r[6] * c[2] + r[3] * c[1]) as f64 + r[9]),
+            st(st(r[7] * c[2] + r[1] * c[0] + r[4] * c[1]) as f64 + r[10]),
+            st(st(r[8] * c[2] + r[2] * c[0] + r[5] * c[1]) as f64 + r[11]),
+        ];
+        let mut q = quat_from_rows(&[m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]]);
+        quat_normalize(&mut q);
+        self.quat = q;
+        self.dirty = true;
+        self.stable = false;
+    }
+
+    /// eRigidBody::ImpulsiveForce (0x100730c0): add `j` to the linear
+    /// impulse [O].
+    pub fn impulse(&mut self, j: [f32; 3]) {
+        self.imp_lin = [st(f(j[0]) + f(self.imp_lin[0])), st(f(self.imp_lin[1]) + f(j[1])), st(f(self.imp_lin[2]) + f(j[2]))];
+    }
+
+    /// eRigidBody::ImpulsiveForceAtPoint (0x100730d0): `j` to the linear
+    /// impulse, `(p - pos) × j` to the angular one [O].
+    pub fn impulse_at(&mut self, j: [f32; 3], p: [f32; 3]) {
+        self.impulse(j);
+        let d = [f(p[0]) - f(self.pos[0]), f(p[1]) - f(self.pos[1]), f(p[2]) - f(self.pos[2])];
+        let j = j.map(f);
+        self.imp_ang = [
+            st(f(self.imp_ang[0]) + (d[1] * j[2] - d[2] * j[1])),
+            st(f(self.imp_ang[1]) + (j[0] * d[2] - d[0] * j[2])),
+            st((d[0] * j[1] - j[0] * d[1]) + f(self.imp_ang[2])),
+        ];
     }
 
     /// 0x10073430 `Integrate`: clamp speed to 250 and spin to a quarter

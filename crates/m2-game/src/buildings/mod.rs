@@ -15,3 +15,4 @@ pub mod defs;
 pub mod guards;
 pub mod spawn;
 pub mod hire;
+pub mod pieces;

@@ -6,6 +6,9 @@ use m2_sim::rigid::Body;
 use std::collections::HashMap;
 
 const REC: &str = "D:/m2native/target/oracle-recordings/av2g-37928/m2oracle-37928-rigid.jsonl";
+/// Run av2h [R]: the recorder fixed (force, torque and both impulses whole,
+/// gravity and damping from +0x08..+0x1c).
+const REC_H: &str = "D:/m2native/target/oracle-recordings/av2h-32640/m2oracle-32640-rigid.jsonl";
 
 fn f(v: &serde_json::Value) -> f32 {
     f32::from_bits(v.as_u64().unwrap() as u32)
@@ -87,4 +90,81 @@ fn oracle_unforced_steps_match_the_game() {
     // The misses (149 of 3992, on 7 pieces) differ only in the turn: the
     // z of torque and angular impulse the recorder did not keep.
     assert!(n[0].1 * 100 >= n[0].0 * 98 && n[1].1 * 100 >= n[1].0 * 95);
+}
+
+/// av2h: every `Integrate` the game ran, forces and impulses included, from
+/// the recorded entry state, gravity and damping.
+#[test]
+fn oracle_every_step_matches_the_game() {
+    let Ok(text) = std::fs::read_to_string(REC_H) else { return };
+    let mut bodies: HashMap<String, serde_json::Value> = HashMap::new();
+    let (mut n, mut exact, mut lin_miss) = ([0usize; 2], [0usize; 2], 0);
+    let mut missed = std::collections::HashSet::new();
+    for l in text.lines() {
+        let o: serde_json::Value = serde_json::from_str(l).unwrap();
+        match o["ev"].as_str() {
+            Some("body") => {
+                bodies.insert(o["body"].as_str().unwrap().to_string(), o);
+            }
+            Some("int") => {
+                let Some(bd) = bodies.get(o["body"].as_str().unwrap()) else { continue };
+                let (s0, g) = (&o["s0"], &o["g"]);
+                let contact = o["fl"][1].as_u64() == Some(1);
+                let mut b = Body {
+                    mass: f(&bd["mass"]),
+                    inertia: fa(&bd["inertia"], 0),
+                    com: fa(&bd["com"], 0),
+                    gravity: fa(g, 0),
+                    lin_damp: f(&g[4]),
+                    ang_damp: f(&g[5]),
+                    pos: fa(s0, 0),
+                    quat: fa(s0, 4),
+                    vel: fa(s0, 8),
+                    ang: fa(s0, 12),
+                    acc: fa(s0, 16),
+                    dang: fa(s0, 20),
+                    force: fa(&o["f"], 0),
+                    torque: fa(&o["f"], 4),
+                    imp_lin: fa(&o["imp"], 0),
+                    imp_ang: fa(&o["imp"], 4),
+                    rest_t: f(&o["sl0"]),
+                    dirty: o["fl"][0].as_u64() == Some(1),
+                    contact,
+                    ..Default::default()
+                };
+                b.derive();
+                b.integrate(f(&o["dt"]));
+                let want: Vec<f32> = [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 16, 17, 18, 20, 21, 22].iter().map(|&i| f(&o["s1"][i])).collect();
+                let k = contact as usize;
+                n[k] += 1;
+                let got = state(&b);
+                if got == want {
+                    exact[k] += 1;
+                } else {
+                    // Position, velocity and acceleration (words 0-2, 7-9, 13-15).
+                    let lin = |v: &[f32]| [0, 1, 2, 7, 8, 9, 13, 14, 15].map(|i| v[i]);
+                    if lin(&got) != lin(&want) {
+                        lin_miss += 1;
+                    }
+                    missed.insert(o["body"].as_str().unwrap().to_string());
+                    if n[k] - exact[k] <= 3 {
+                        eprintln!("t {} body {} contact {contact}: port {:?} game {:?}", o["t"], o["body"], got, want);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    println!("rk4 {}/{} euler {}/{} (bodies missed {}, linear misses {lin_miss})", exact[0], n[0], exact[1], n[1], missed.len());
+    assert!(n[0] > 0 && n[1] > 0);
+    assert_eq!(exact[0], n[0], "every RK4 step");
+    // Every Euler miss (194 of 3569, on 12 peasant_house1 pieces) is in the
+    // turn alone and runs from some step to the body's last, starting with
+    // the piece extender's rest (0x540f60). [I] An input the recorder logs
+    // once per body changed under it: eSimulatorRigidBody::OnNotify
+    // (0x10075610) reruns UpdateBody (0x100751b0: com, inertia from the
+    // volumes in the current pose) on notify 0 and 0x12 (NC_MassChanged),
+    // and record_rigid.js logs `body` only on the first SimulateBody.
+    assert_eq!(lin_miss, 0, "linear state");
+    assert!(missed.len() <= 12 && (n[1] - exact[1]) * 100 <= n[1] * 6);
 }

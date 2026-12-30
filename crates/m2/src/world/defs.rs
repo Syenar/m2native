@@ -162,8 +162,12 @@ pub struct DefData {
     pub sel_volumes: Vec<SelVolume>,
     /// Every model volume's boundary points (`xEntity::GetBoundaryPoints`
     /// with VA_NONE, scene.dll 0x10091ce0), model space in the bind pose,
-    /// the def scale applied: see [`boundary_points`].
-    pub boundary: Vec<[f32; 3]>,
+    /// the def scale applied: see [`boundary_points`]. A polyhedron's
+    /// points move once its type loads ([`DefData::recentre_polyhedra`]).
+    pub boundary: std::cell::RefCell<Vec<[f32; 3]>>,
+    /// Per `polyhedra` entry: where its vertices start in `boundary` and
+    /// the volume's frame into model space (scale applied).
+    pub poly_frames: Vec<(usize, m2_world::Matrix34)>,
     /// A unit's skeleton, clips and volumes for its posed boundary box
     /// ([`super::pose`]).
     pub pose: Option<Rc<super::pose::PoseModel>>,
@@ -304,6 +308,21 @@ pub struct DefData {
 }
 
 impl DefData {
+    /// ePolyhedron::Load (traceable 0x10008410) [O]: after its 16 random
+    /// points the shape's vertices move by the points' mean (`means`, one
+    /// per `polyhedra` entry, in order), and with them its boundary points
+    /// (GetBoundaryPoints 0x10008390 walks the moved vertices).
+    pub fn recentre_polyhedra(&self, means: &[[f32; 3]]) {
+        let mut b = self.boundary.borrow_mut();
+        for ((p, (at, frame)), m) in self.polyhedra.iter().zip(&self.poly_frames).zip(means) {
+            for (k, v) in p.verts.iter().enumerate() {
+                if let Some(o) = at.checked_add(k).and_then(|i| b.get_mut(i)) {
+                    *o = frame.transform([v[0] - m[0], v[1] - m[1], v[2] - m[2]]);
+                }
+            }
+        }
+    }
+
     /// The door bone of upgrade level `level` (model space), see `doors`.
     pub fn door_at(&self, level: i64) -> Option<[f32; 3]> {
         self.doors.iter().find(|(l, _)| *l == level).map(|(_, p)| *p)
@@ -432,6 +451,28 @@ pub fn boundary_points_posed(doc: &m2_sdl::Document, sk: &Skeleton, scale: f32, 
         let bw = sk.find(bone).and_then(|i| world.get(i).copied()).unwrap_or(m2_world::Matrix34::IDENTITY);
         let frame = volume_frame(v).then(&bw).then(&k);
         out.extend(boundary_points_of(v).into_iter().map(|p| frame.transform(p)));
+    }
+    out
+}
+
+/// For each `{polyhedron}` volume (file order), where its points start in
+/// [`boundary_points`]'s list and its frame into model space.
+fn polyhedron_frames(doc: &m2_sdl::Document, sk: &Skeleton, scale: f32) -> Vec<(usize, m2_world::Matrix34)> {
+    let world = sk.world();
+    let k = m2_world::Matrix34 { rows: [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, scale]], pos: [0.0; 3] };
+    let (mut at, mut out) = (0, Vec::new());
+    for v in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {
+        let n = boundary_points_of(v).len();
+        // As `DefData::polyhedra` lists them; a volume whose points come
+        // from another shape keeps them (start usize::MAX).
+        if v.child("polyhedron").and_then(|c| c.value(0)).and_then(Value::as_str).and_then(m2_game::buildings::spawn::effects::Polyhedron::from_hex).is_some() {
+            let own = ["box", "cylinder", "sphere"].iter().all(|s| !v.children().any(|c| c.name.eq_ignore_ascii_case(s)));
+            let at = if own { at } else { usize::MAX };
+            let bone = v.children().find(|c| c.name.eq_ignore_ascii_case("bone")).and_then(|c| c.value(0)).and_then(Value::as_str).unwrap_or("");
+            let bw = sk.find(bone).and_then(|i| world.get(i).copied()).unwrap_or(m2_world::Matrix34::IDENTITY);
+            out.push((at, volume_frame(v).then(&bw).then(&k)));
+        }
+        at += n;
     }
     out
 }
@@ -797,6 +838,7 @@ impl Defs {
         let scale = def.nodes.iter().filter_map(m2_render::scene::def_scale_of).last().unwrap_or(1.0);
         let mut volumes = Vec::new();
         let mut boundary = Vec::new();
+        let mut poly_frames = Vec::new();
         let mut bones = HashMap::new();
         let mut attack_points = Vec::new();
         let mut missile_point = None;
@@ -811,6 +853,7 @@ impl Defs {
                 let sk = Skeleton::parse(doc);
                 volumes = sel_volumes(doc, &sk, scale);
                 boundary = boundary_points(doc, &sk, scale);
+                poly_frames = polyhedron_frames(doc, &sk, scale);
                 bones = sk.bones.iter().zip(sk.world()).map(|(b, w)| (b.name.to_ascii_lowercase(), w)).collect();
                 let world = sk.world();
                 for (b, w) in sk.bones.iter().zip(&world) {
@@ -1032,7 +1075,8 @@ impl Defs {
             build_ext_raw,
             zone_obbs,
             sel_volumes: volumes,
-            boundary,
+            boundary: std::cell::RefCell::new(boundary),
+            poly_frames,
             pose: pose_model,
             zones_first,
             creature: super::creatures::CreatureDef::load(vfs, &def, self.rpg.as_ref()).map(Rc::new),

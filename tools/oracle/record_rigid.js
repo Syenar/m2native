@@ -22,6 +22,32 @@
 //       OnContact and the eContact constructor (see the hooks below)
 //   {ev:"rest", t, ext, rng}            piece extender 0x540f60 whose
 //       +0x8c (at rest) turned on in the call (the synced draw 0x541356)
+//   {ev:"ub", t, sim, body, mass, inertia:[3], com:[3], ext:[3]}
+//       eSimulatorRigidBody::UpdateBody 0x100751b0 on exit (it reruns on
+//       notify 0 and NC_MassChanged 0x12: OnNotify 0x10075610); ext =
+//       body +0x1f8 (the volumes' largest point offsets)
+//   {ev:"brk", t, ext, e, j:[3], hit:[3], pos:[3]}  piece break 0x53fdb0
+//       (thiscall: impulse, hit point) on entry, the piece's position
+//   {ev:"imp", t, e, at:[3], j:[3], ra}  xEntity::ImpulsiveForce 0x1005d580
+//       (cdecl: entity, point, impulse) on entry
+//   {ev:"pend", t, ext, ra, z, low, op}  SimulationEnd by the piece
+//       extender (0x5400a0) on entry: its return address (0x541356's draw
+//       or the height test at the end of 0x540f60), the piece's z (+0x5c),
+//       the threshold exe 0x00a0b84c and the opacity +0x28
+//   {ev:"mp", t, e, cw:[3], m:[12]}  0x100766f0 entry: the centre in world
+//       space and the entity matrix UpdateBody inverts
+//   {ev:"col", t, n, e0, e1, rv, pen:[7]}  eVolume::Collide 0x10091b20
+//       (static cdecl: volume, volume, ePenetration*), +0x18 the entity;
+//       pen = point, normal, depth on exit
+//   {ev:"isx", t, n, a:{vt,p}, b:{vt,p}, ma:[12], mb:[12], rv, pen:[7]}
+//       traceable.dll xTraceable::Intersecting 0x1000bd70 (objA, objB,
+//       Matrix34 A, B, ePenetration*): vt = the shape's vtable (module
+//       offset), p = its +0x38..+0x40 (box half sizes; cylinder half height
+//       and radius; sphere radius), a polyhedron's verts (+0x50..+0x54, at
+//       most 64) as v; the first 20000 calls
+//   {ev:"dirs", d:[126]}  the 42 directions at traceable 0x100128c0 (filled
+//       at load), once, after the first Intersecting
+//   body-body contacts: "ct" rows with b1 not null
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const out = new File(dir + '/m2oracle-' + Process.id + '-rigid.jsonl', 'w');
@@ -117,4 +143,79 @@ Interceptor.attach(ptr(0x540f60), {
   onEnter() { this.x = this.context.ecx; this.r0 = this.x.add(0x8c).readU8(); },
   onLeave() { if (!this.r0 && this.x.add(0x8c).readU8()) log({ ev: 'rest', t: now(), ext: this.x.toString(), rng: rng() }); },
 });
-log({ ev: 'start', scene: scn.base.toString() });
+Interceptor.attach(s(0x100751b0), {
+  onEnter() { this.sim = this.context.ecx; },
+  onLeave() {
+    const b = this.sim.add(0x20).readPointer();
+    if (!b.isNull()) log({ ev: 'ub', t: now(), sim: this.sim.toString(), body: b.toString(), mass: u(b.add(0x80)), inertia: us(b.add(0x84), 3), com: us(b.add(0x1b4), 3), ext: us(b.add(0x1f8), 3) });
+  },
+});
+// 0x100766f0 (thiscall: world centre*, entity matrix*, entity) on entry:
+// UpdateBody's per-instance inputs [O].
+Interceptor.attach(s(0x100766f0), {
+  onEnter(a) {
+    try { log({ ev: 'mp', t: now(), e: a[2].toString(), cw: us(a[0], 3), m: us(a[1], 12) }); } catch (e) {}
+  },
+});
+const safe = (p) => { try { return us(p, 3); } catch (e) { return null; } };
+// eExtender::Owner (scene.dll export) is MOV EAX, [ECX+0x14] [O REA].
+const ownerOf = (ext) => { try { return ext.add(0x14).readPointer(); } catch (e) { return null; } };
+Interceptor.attach(ptr(0x53fdb0), {
+  onEnter(a) {
+    const x = this.context.ecx, e = ownerOf(x);
+    log({ ev: 'brk', t: now(), ext: x.toString(), e: e ? e.toString() : null, name: e ? nameOf(e) : null, j: safe(a[0]), hit: safe(a[1]), pos: e ? us(e.add(0x54), 3) : null, rng: rng() });
+  },
+});
+Interceptor.attach(s(0x1005d580), {
+  onEnter(a) { log({ ev: 'imp', t: now(), e: a[0].toString(), at: us(a[1], 3), j: us(a[2], 3), ra: this.returnAddress.toString() }); },
+});
+Interceptor.attach(ptr(0x5400a0), {
+  onEnter() {
+    const x = this.context.ecx, e = ownerOf(x);
+    log({ ev: 'pend', t: now(), ext: x.toString(), ra: this.returnAddress.toString(), z: e ? u(e.add(0x5c)) : null, low: u(ptr(0xa0b84c)), op: u(x.add(0x28)), rng: rng() });
+  },
+});
+// eVolume::Collide 0x10091b20 and traceable.dll's Intersecting
+// 0x1000bd70: the body-body contact inputs and outputs [O].
+let ncol = 0, nisx = 0, dirsDone = false;
+Interceptor.attach(s(0x10091b20), {
+  onEnter(a) {
+    this.n = ++ncol;
+    try { this.e0 = a[0].add(0x18).readPointer().toString(); this.e1 = a[1].add(0x18).readPointer().toString(); } catch (e) {}
+    this.pen = a[2];
+  },
+  onLeave(rv) {
+    const r = rv.toInt32() & 0xff;
+    let pen = null;
+    if (r) { try { pen = us(this.pen, 7); } catch (e) {} }
+    log({ ev: 'col', t: now(), n: this.n, e0: this.e0, e1: this.e1, rv: r, pen });
+  },
+});
+const trc = Process.getModuleByName('traceable.dll');
+const tr = (va) => trc.base.add(va - 0x10000000);
+const shapeOf = (o) => {
+  try {
+    const vt = o.readPointer(), r = { vt: '0x' + vt.sub(trc.base).add(0x10000000).toString(16), p: us(o.add(0x38), 3) };
+    const b = o.add(0x50).readPointer(), e = o.add(0x54).readPointer();
+    const n = e.sub(b).toInt32() / 12;
+    if (n > 0 && n <= 64 && !b.isNull()) r.v = us(b, n * 3);
+    return r;
+  } catch (x) { return null; }
+};
+Interceptor.attach(tr(0x1000bd70), {
+  onEnter(a) {
+    this.n = ++nisx;
+    if (this.n > 20000) return;
+    try { this.o = { a: shapeOf(a[0]), b: shapeOf(a[1]), ma: us(a[2], 12), mb: us(a[3], 12) }; } catch (e) {}
+    this.pen = a[4];
+  },
+  onLeave(rv) {
+    if (!dirsDone) { dirsDone = true; try { log({ ev: 'dirs', d: us(tr(0x100128c0), 126) }); } catch (e) {} }
+    if (this.n > 20000 || !this.o) return;
+    const r = rv.toInt32() & 0xff;
+    let pen = null;
+    if (r) { try { pen = us(this.pen, 7); } catch (e) {} }
+    log(Object.assign({ ev: 'isx', t: now(), n: this.n, rv: r, pen }, this.o));
+  },
+});
+log({ ev: 'start', scene: scn.base.toString(), low: u(ptr(0xa0b84c)) });

@@ -1,0 +1,605 @@
+//! Broken building pieces as scene.dll rigid bodies: the piece extender
+//! (Majesty2.exe 0x540f60) with its `eSimulatorRigidBody` (scene.dll), in
+//! place of the straight fall the port used to time.
+//!
+//! * The body (UpdateBody 0x100751b0, [`m2_game::buildings::pieces`]): the
+//!   def's mass, the centre and inertia from the model volumes' 16 random
+//!   points each, drawn from the synced generator the first time a piece
+//!   of that def simulates (once per model: the points stay on the shape)
+//!   [R av2h: object10 bit for bit]; gravity -9.81, linear damping 0
+//!   (0x53fdb0 after the impulse), angular 2 [R av2h `g`].
+//! * The break (0x53fdb0 → xEntity::ImpulsiveForce 0x1005d580): the hit's
+//!   impulse at the piece's position plus the unit vector towards the hit
+//!   point; when the spin it would give passes a quarter turn a step
+//!   (`0.25 / delta · 2π`) only that share goes at the point, the rest
+//!   through the centre [O].
+//! * Each quant: the volumes' boundary points under the land make ground
+//!   contacts (SimulateBody 0x10075eb0, `rigid::ground_contacts`) with the
+//!   land's and the volume's materials; every two pieces' volumes that
+//!   intersect make a contact (`piece_contacts`: traceable.dll's GJK and
+//!   penetration through [`m2_sim::solid`], friction 0); the contact quant
+//!   solves them (0x10071210), every body integrates (0x10073430).
+//! * The rest test (0x540f60 → 0x540100 for the velocity's and the spin's
+//!   six components): a component above 0.05 whose sign flips more than 3
+//!   times, each flip within 0.05 s of the last; then one synced draw
+//!   (0x541356), bit 8 ending the simulation and the piece (0x5400a0:
+//!   opacity 0, no wait) and raising `building_broken_parts` dust [O];
+//!   without it the body simulates on through its fade.
+//! * Rested or not, the piece waits 8 s from the break (0x53fdb0 sets
+//!   +0x90 to now + 8 s), fades by delta/6 a quant and is deleted at 0
+//!   (0x540f60) [O]: [`WAIT_MS`], [`FADE_MS`].
+//!
+//! Run av2i-45456 (13_giant_ogre, record_rigid.js `brk`/`imp`/`pend`) [R]:
+//! every SimulationEnd came from the rest draw (return 0x541389, opacity
+//! still 1), none from the height test (exe 0x00a0b84c is 200.0, the
+//! pieces stay near z 6), so that test is left out; 45 of 86 rests had
+//! bit 8; a def's mass and inertia are the same for its pieces on two
+//! houses turned differently (to the last bits), as the per-def cache
+//! has it; the pieces' points are drawn once per def (48 draws a box on a
+//! def's first break, none after).
+//!
+//! The impulse is 0x542f80's: the hit direction (0x548fc0 reads the
+//! attacker's +0x30, its matrix's first row) made unit, times
+//! `(d^0.33 + 1) * 256` for a fall of d percent
+//! (`m2_game::buildings::building::piece_impulse`) [O, R av2i: 1303.17 and
+//! 1029.92 for the ogre's 500 damage on a 700 hp house and the collapse].
+//!
+//! [I]: the land's material (the Dummy's: `ground` is not in
+//! materials.set); which pairs of pieces the scene tests and in which
+//! order (here every pair whose reach overlaps, the earlier piece first,
+//! after the ground contacts; in av2i 892 of 9,460 contacts were
+//! body-body, friction 0 and restitution 0.002 [R]) and the def's
+//! material for every volume; the
+//! order of the steps within the quant; a polyhedron volume's points
+//! (drawn when the game loads the model, not modelled) come from a
+//! private generator.
+
+use m2_game::buildings::pieces::{self, MassVolume, Physics, Shape};
+use m2_sim::rigid::Body;
+use serde::{Deserialize, Serialize};
+
+/// A broken piece stands this long from the break (0x53fdb0: +0x90 =
+/// FUN_00420760(8.0)) [O] ...
+pub const WAIT_MS: i64 = 8000;
+/// ... then fades by delta/6 a quant and is deleted at 0 (0x540f60) [O].
+pub const FADE_MS: i64 = 6000;
+
+/// What every piece of one def shares (saved: its points were drawn from
+/// the synced generator).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PieceMass {
+    pub mass: f32,
+    pub com: [f32; 3],
+    pub inertia: [f32; 3],
+    /// The volumes' boundary points in the piece's space (scale applied).
+    pub points: Vec<[f32; 3]>,
+    pub friction: f32,
+    pub restitution: f32,
+    /// The volumes as traceable.dll shapes with their frames in the
+    /// piece's space (scale applied), for the contacts between pieces.
+    #[serde(default)]
+    pub shapes: Vec<(m2_sim::solid::Convex, [f32; 12])>,
+    /// Each volume's random points (recentred, in its own frame) as the
+    /// generator drew them, so that a piece's mass can be worked out per
+    /// instance as UpdateBody does ([`piece_mass_at`]) without drawing.
+    #[serde(default)]
+    pub random: Vec<Vec<[f32; 3]>>,
+}
+
+/// A model volume's shape for traceable.dll.
+fn convex(s: &Shape) -> m2_sim::solid::Convex {
+    use m2_sim::solid::Convex;
+    match s {
+        Shape::Box(h) => Convex::Box(*h),
+        Shape::Cylinder { r, hh } => Convex::Cylinder { r: *r, hh: *hh },
+        Shape::Sphere(r) => Convex::Sphere(*r),
+        Shape::Polyhedron(p) => Convex::Poly(p.verts.clone()),
+    }
+}
+
+fn flat(x: &m2_world::Matrix34) -> [f32; 12] {
+    [x.rows[0][0], x.rows[0][1], x.rows[0][2], x.rows[1][0], x.rows[1][1], x.rows[1][2], x.rows[2][0], x.rows[2][1], x.rows[2][2], x.pos[0], x.pos[1], x.pos[2]]
+}
+
+/// One broken piece (saved).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PieceBody {
+    /// The building and the piece's index in its site (for the renderer).
+    pub owner: u64,
+    pub index: u32,
+    pub def: String,
+    /// The body; None for a save before STATE_VERSION 51 (then
+    /// `rest_at`).
+    pub body: Option<Body>,
+    /// When it broke (its fade starts [`WAIT_MS`] later).
+    pub broke: i64,
+    /// The body's world matrix when it broke (rows, then position).
+    pub start: [f32; 12],
+    /// 0x540100's flip counts and their 0.05 s deadlines, per component.
+    pub flips: [i8; 6],
+    pub until: [i64; 6],
+    /// The rest test passed (+0x8c), and when.
+    pub rested: Option<i64>,
+    /// A save before 51: the straight fall's landing time.
+    pub rest_at: Option<i64>,
+    /// Where the dust rises (the body's position).
+    pub at: [f32; 3],
+}
+
+impl PieceBody {
+    /// A piece from a save before STATE_VERSION 51: it rests at `t` where
+    /// the straight fall put it.
+    pub fn legacy(t: i64, at: [f32; 3]) -> PieceBody {
+        PieceBody { owner: 0, index: u32::MAX, def: String::new(), body: None, broke: t, start: [0.0; 12], flips: [0; 6], until: [0; 6], rested: None, rest_at: Some(t), at }
+    }
+
+    /// How the piece moved since it broke: rotation (row-major, column
+    /// vectors), from where, to where; None when it does not simulate.
+    pub fn motion(&self) -> Option<([[f32; 3]; 3], [f32; 3], [f32; 3])> {
+        let b = self.body.as_ref()?;
+        let w = b.world();
+        let r0 = row_major(&self.start);
+        let r1 = row_major(&w);
+        // Row-vector frames: v1 = v0 · R0ᵀ · R1 → as columns R1ᵀ · R0.
+        let r = std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| r1[k][i] * r0[k][j]).sum::<f32>()));
+        Some((r, [self.start[9], self.start[10], self.start[11]], [w[9], w[10], w[11]]))
+    }
+}
+
+fn row_major(m: &[f32; 12]) -> [[f32; 3]; 3] {
+    let n = |r: usize| {
+        let v = [m[3 * r], m[3 * r + 1], m[3 * r + 2]];
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-12);
+        v.map(|x| x / l)
+    };
+    [n(0), n(1), n(2)]
+}
+
+/// A piece def's body inputs: the model's volumes through their bones and
+/// `scale`, their random points from `next` (in volume order, a
+/// polyhedron's from `poly`), the def's mass and default material.
+pub fn piece_mass(vfs: &m2_vfs::Vfs, def_path: &str, scale: f32, mut next: impl FnMut() -> u32, mut poly: impl FnMut() -> u32) -> Option<PieceMass> {
+    let dir = def_path.rsplit_once('/').map_or("", |p| p.0);
+    let stem = def_path.rsplit('/').next()?.trim_end_matches(".def");
+    let doc = m2_sdl::parse(&vfs.read(&format!("{dir}/{stem}.mdl")).ok()?).ok()?;
+    let def = pieces::PieceDef::parse(&vfs.read(def_path).ok()?).ok()?;
+    let mats = pieces::Materials::load(vfs).unwrap_or_default();
+    let sk = m2_world::Skeleton::parse(&doc);
+    let world = sk.world();
+    let k = m2_world::Matrix34 { rows: [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, scale]], pos: [0.0; 3] };
+    let (mut vols, mut points, mut shapes, mut random) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut material = def.default_material.clone();
+    for v in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {
+        let Some(mut shape) = Shape::of(v) else { continue };
+        let bone = v.children().find(|c| c.name.eq_ignore_ascii_case("bone")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_str).unwrap_or("");
+        let bw = sk.find(bone).and_then(|i| world.get(i).copied()).unwrap_or(m2_world::Matrix34::IDENTITY);
+        let frame = super::defs::volume_frame(v).then(&bw).then(&k);
+        shapes.push((convex(&shape), flat(&frame)));
+        let mut pts = match shape {
+            Shape::Polyhedron(_) => shape.random_points(100_000, &mut poly),
+            _ => shape.random_points(100_000, &mut next),
+        };
+        shape.recentre(&mut pts);
+        let bpts: Vec<[f32; 3]> = match &shape {
+            Shape::Polyhedron(p) => p.verts.clone(),
+            _ => super::defs::boundary_points_of(v),
+        };
+        points.extend(bpts.into_iter().map(|p| frame.transform(p)));
+        if let Some(m) = v.children().find(|c| c.name.eq_ignore_ascii_case("material")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_str) {
+            material.get_or_insert_with(|| m.to_owned());
+        }
+        let density = v.children().find(|c| c.name.eq_ignore_ascii_case("density")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_f64).unwrap_or(1.0) as f32;
+        random.push(pts.clone());
+        vols.push(MassVolume { rows: frame.rows, pos: frame.pos, weight: density * shape.cubature(), points: pts });
+    }
+    let mass = def.mass.unwrap_or(1.0);
+    let m = pieces::mass_props(&vols, mass)?;
+    let Physics { friction, restitution } = material.as_deref().map_or(pieces::DUMMY, |t| mats.physics(t));
+    Some(PieceMass { mass, com: m.com, inertia: m.inertia, points, friction, restitution, shapes, random })
+}
+
+/// [`piece_mass`] for one instance at entity matrix `m` (rows with the
+/// scale, then the position): each volume's world matrix is its frame
+/// times its bones' locals times `m` (0x10091a60, 0x10018130, all
+/// 0x10019690), and UpdateBody works from those (`mass_props_at`) [O].
+/// The inverse is of the unscaled matrix [R av2i: house1's 0.9 pieces].
+/// [R av2i] not yet bit-exact (inertia within 2.4e-5 relative, 1 of 71
+/// defs exact; the def-frame [`piece_mass`] is within 1.5e-5): the
+/// recorder's matrix is a quant late and the bone chain's order is [I];
+/// record_rigid.js's `mp` rows give the exact inputs on the next run. Not
+/// used by the world until it matches.
+#[allow(dead_code)]
+pub fn piece_mass_at(vfs: &m2_vfs::Vfs, def_path: &str, m: [f32; 12], mut next: impl FnMut() -> u32, mut poly: impl FnMut() -> u32) -> Option<PieceMass> {
+    use pieces::{m34_mul, M34};
+    let dir = def_path.rsplit_once('/').map_or("", |p| p.0);
+    let stem = def_path.rsplit('/').next()?.trim_end_matches(".def");
+    let doc = m2_sdl::parse(&vfs.read(&format!("{dir}/{stem}.mdl")).ok()?).ok()?;
+    let def = pieces::PieceDef::parse(&vfs.read(def_path).ok()?).ok()?;
+    let mats = pieces::Materials::load(vfs).unwrap_or_default();
+    let sk = m2_world::Skeleton::parse(&doc);
+    let m34 = |x: &m2_world::Matrix34| -> M34 { [x.rows[0][0], x.rows[0][1], x.rows[0][2], x.rows[1][0], x.rows[1][1], x.rows[1][2], x.rows[2][0], x.rows[2][1], x.rows[2][2], x.pos[0], x.pos[1], x.pos[2]] };
+    // Bone worlds: each local then its parent's world, the top bone's parent the entity.
+    let mut bw: Vec<M34> = Vec::with_capacity(sk.bones.len());
+    for b in &sk.bones {
+        let parent = b.parent.and_then(|i| bw.get(i).copied()).unwrap_or(m);
+        bw.push(m34_mul(&m34(&b.local), &parent));
+    }
+    let (mut vols, mut world, mut points) = (Vec::new(), Vec::new(), Vec::new());
+    let mut material = def.default_material.clone();
+    for v in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {
+        let Some(mut shape) = Shape::of(v) else { continue };
+        let bone = v.children().find(|c| c.name.eq_ignore_ascii_case("bone")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_str).unwrap_or("");
+        let parent = sk.find(bone).and_then(|i| bw.get(i).copied()).unwrap_or(m);
+        let w = m34_mul(&m34(&super::defs::volume_frame(v)), &parent);
+        let mut pts = match shape {
+            Shape::Polyhedron(_) => shape.random_points(100_000, &mut poly),
+            _ => shape.random_points(100_000, &mut next),
+        };
+        shape.recentre(&mut pts);
+        let bpts: Vec<[f32; 3]> = match &shape {
+            Shape::Polyhedron(p) => p.verts.clone(),
+            _ => super::defs::boundary_points_of(v),
+        };
+        points.extend(bpts.into_iter().map(|p| pieces::m34_point(&p, &w)));
+        if let Some(t) = v.children().find(|c| c.name.eq_ignore_ascii_case("material")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_str) {
+            material.get_or_insert_with(|| t.to_owned());
+        }
+        let density = v.children().find(|c| c.name.eq_ignore_ascii_case("density")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_f64).unwrap_or(1.0) as f32;
+        vols.push(MassVolume { rows: [[0.0; 3]; 3], pos: [0.0; 3], weight: density * shape.cubature(), points: pts });
+        world.push(w);
+    }
+    let mass = def.mass.unwrap_or(1.0);
+    // [R av2i] the inverse is the entity's unscaled matrix: the house1
+    // pieces (scale 0.9) keep the scale in their entity-space inertia.
+    let sc = (m[6] as f64 * m[6] as f64 + m[7] as f64 * m[7] as f64 + m[8] as f64 * m[8] as f64).sqrt();
+    let mut r = m;
+    for x in &mut r[..9] {
+        *x = (*x as f64 / sc) as f32;
+    }
+    let p = pieces::mass_props_at(&vols, &world, &r, mass)?;
+    let Physics { friction, restitution } = material.as_deref().map_or(pieces::DUMMY, |t| mats.physics(t));
+    Some(PieceMass { mass, com: p.com, inertia: p.inertia, points, friction, restitution, shapes: Vec::new(), random: Vec::new() })
+}
+
+/// A new body for a piece of `mass` at world matrix `m` (rows with the
+/// scale, then position), struck by `impulse` towards `point` (0x53fdb0)
+/// in a quant of `delta` seconds.
+pub fn break_body(mass: &PieceMass, m: [f32; 12], impulse: [f32; 3], point: Option<[f32; 3]>, delta: f32) -> Body {
+    let mut b = Body { gravity: [0.0, 0.0, -9.81], lin_damp: 0.0, ang_damp: 2.0, mass: mass.mass, inertia: mass.inertia, com: mass.com, dirty: true, ..Default::default() };
+    b.set_world(&m);
+    b.derive();
+    let here = [m[9], m[10], m[11]];
+    let mut d = point.map_or([0.0; 3], |p| [p[0] - here[0], p[1] - here[1], p[2] - here[2]]);
+    let l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    if l2 > 0.0 {
+        let k = 1.0 / l2.sqrt();
+        d = d.map(|x| x * k);
+    }
+    let at = [here[0] + d[0], here[1] + d[1], here[2] + d[2]];
+    if impulse == [0.0; 3] {
+        return b;
+    }
+    // xEntity::ImpulsiveForce 0x1005d580: the largest component of
+    // (at - centre) × J over the largest inertia, plus the largest spin.
+    let r = [at[0] - b.pos[0], at[1] - b.pos[1], at[2] - b.pos[2]];
+    let j = impulse;
+    let c = [j[2] * r[1] - j[1] * r[2], r[2] * j[0] - j[2] * r[0], j[1] * r[0] - r[1] * j[0]];
+    let big = |v: [f32; 3]| v[0].max(v[1]).max(v[2]);
+    let w = big(c) / big(b.inertia) + big(b.ang);
+    let cap = (0.25 / delta) * 6.283_185_5;
+    if cap < w {
+        let s = cap / w;
+        b.impulse_at(j.map(|x| x * s), at);
+        b.impulse(j.map(|x| x * (1.0 - s)));
+    } else {
+        b.impulse_at(j, at);
+    }
+    b
+}
+
+/// 0x540100 for component `i` of `v` at `now` (ms): true once its sign
+/// flipped more than 3 times, each within 0.05 s.
+pub fn flip_test(p: &mut PieceBody, i: usize, v: f32, now: i64) -> bool {
+    if !(v.abs() > 0.05) {
+        return false;
+    }
+    let c = p.flips[i];
+    let even = c % 2 == 0;
+    let due = p.until[i] != 0 && p.until[i] <= now;
+    if (even && v > 0.0) || (!even && v < 0.0) {
+        p.flips[i] = c.saturating_add(1);
+        p.until[i] = now + 50;
+    } else if due {
+        p.until[i] = 0;
+        p.flips[i] = if even { 0 } else { 1 };
+        return false;
+    }
+    p.flips[i] > 3
+}
+
+/// The contacts between two pieces' bodies (`a`, `b` index `bodies`):
+/// for each pair of their volumes that intersect (0x10053ed0 →
+/// `eVolume::Collide` 0x10091b20 → traceable.dll `xTraceable::Intersecting`
+/// 0x1000bd70, [`m2_sim::solid`]), where the penetration's normal does not
+/// point along the centres' direction (0x10053c50: the pair's
+/// (b − a)/|b − a| · normal < 0), 0x10053990's generic contact
+/// (0x100530f0): point and normal of the penetration, its depth at most
+/// 0.5, friction 0, restitution the smaller of the two (0x100568d0) [O].
+/// Returns (point, normal, depth, restitution).
+fn piece_contacts(bodies: &[Body], a: usize, b: usize, ma: &PieceMass, mb: &PieceMass, dirs: &[[f32; 3]]) -> Vec<([f32; 3], [f32; 3], f32, f32)> {
+    use m2_sim::solid::{intersecting, Placed};
+    let (wa, wb) = (bodies[a].world(), bodies[b].world());
+    let reach = |m: &PieceMass, w: &[f32; 12]| {
+        let s = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt().max(1.0);
+        m.points.iter().map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()).fold(0.0f32, f32::max) * s
+    };
+    let d = [wb[9] - wa[9], wb[10] - wa[10], wb[11] - wa[11]];
+    let l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    let r = reach(ma, &wa) + reach(mb, &wb);
+    if l2 > r * r {
+        return Vec::new();
+    }
+    // 0x10053ed0: the centres' direction, K when they coincide.
+    let k = if l2 <= 1e-10 { [0.0, 0.0, 1.0] } else { d.map(|x| x / l2.sqrt()) };
+    let (_, e) = m2_sim::contact::combine(m2_sim::contact::Material { friction: ma.friction, restitution: ma.restitution }, m2_sim::contact::Material { friction: mb.friction, restitution: mb.restitution });
+    let mut out = Vec::new();
+    for (sa, fa) in &ma.shapes {
+        let pa = Placed { shape: sa, m: pieces::m34_mul(fa, &wa) };
+        for (sb, fb) in &mb.shapes {
+            let pb = Placed { shape: sb, m: pieces::m34_mul(fb, &wb) };
+            let Some(p) = intersecting(&pa, &pb, dirs) else { continue };
+            if k[0] * p.normal[0] + k[1] * p.normal[1] + k[2] * p.normal[2] < 0.0 {
+                out.push((p.point, p.normal, p.depth.min(0.5), e));
+            }
+        }
+    }
+    out
+}
+
+impl super::World {
+    /// The pieces' quant: ground contacts, the contact quant, every body's
+    /// step, then each piece extender's rest test and draw. Old saves'
+    /// pieces rest when their straight fall lands.
+    pub(super) fn piece_bodies_quant(&mut self) {
+        let now = self.now();
+        let dt = self.clock.delta as f32;
+        if dt > 0.0 {
+            let idx: Vec<usize> = (0..self.piece_bodies.len()).filter(|&i| self.piece_bodies[i].body.is_some()).collect();
+            let mut bodies: Vec<Body> = idx.iter().map(|&i| self.piece_bodies[i].body.unwrap()).collect();
+            let mut list = Vec::new();
+            for (k, &i) in idx.iter().enumerate() {
+                let p = &self.piece_bodies[i];
+                let Some(m) = self.piece_mass.get(&p.def) else { continue };
+                let w = bodies[k].world();
+                let pts: Vec<[f32; 3]> = m.points.iter().map(|q| [q[0] * w[0] + q[1] * w[3] + q[2] * w[6] + w[9], q[0] * w[1] + q[1] * w[4] + q[2] * w[7] + w[10], q[0] * w[2] + q[1] * w[5] + q[2] * w[8] + w[11]]).collect();
+                let gc = m2_sim::rigid::ground_contacts(&pts, |x, y| self.ground(m2_sim::loco::V2::new(x, y)), |x, y| {
+                    let (nx, ny) = self.normal(m2_sim::loco::V2::new(x, y));
+                    [nx, ny, (1.0 - nx * nx - ny * ny).max(0.0).sqrt()]
+                });
+                let vol = m2_sim::contact::Material { friction: m.friction, restitution: m.restitution };
+                let land = m2_sim::contact::Material { friction: pieces::DUMMY.friction, restitution: pieces::DUMMY.restitution };
+                for g in &gc {
+                    list.push(m2_sim::contact::ground(&mut bodies, k, g, land, vol));
+                }
+            }
+            let dirs = m2_sim::solid::directions();
+            for (ka, &ia) in idx.iter().enumerate() {
+                for (kb, &ib) in idx.iter().enumerate().skip(ka + 1) {
+                    let (Some(ma), Some(mb)) = (self.piece_mass.get(&self.piece_bodies[ia].def), self.piece_mass.get(&self.piece_bodies[ib].def)) else { continue };
+                    for c in piece_contacts(&bodies, ka, kb, ma, mb, &dirs) {
+                        let (p, n, d, e) = c;
+                        list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(ka), Some(kb)], p, n, d, 0.0, e));
+                    }
+                }
+            }
+            m2_sim::contact::quant(list, &mut bodies, dt);
+            for (k, &i) in idx.iter().enumerate() {
+                bodies[k].integrate(dt);
+                let p = &mut self.piece_bodies[i];
+                p.body = Some(bodies[k]);
+                p.at = bodies[k].pos;
+            }
+        }
+        let mut gone = Vec::new();
+        for i in 0..self.piece_bodies.len() {
+            let p = &mut self.piece_bodies[i];
+            if let Some(t) = p.rest_at {
+                if t <= now {
+                    let at = p.at;
+                    if (self.rng.next_raw() >> 8) & 1 != 0 {
+                        self.events.push(super::Event::PieceDust(at));
+                    }
+                    gone.push(i);
+                }
+                continue;
+            }
+            if now - p.broke >= WAIT_MS + FADE_MS {
+                gone.push(i);
+                continue;
+            }
+            if p.rested.is_some() {
+                continue;
+            }
+            let Some(b) = p.body else { continue };
+            let v = [b.vel[0], b.vel[1], b.vel[2], b.ang[0], b.ang[1], b.ang[2]];
+            if (0..6).any(|c| flip_test(p, c, v[c], now)) {
+                p.rested = Some(now);
+                let at = p.at;
+                if (self.rng.next_raw() >> 8) & 1 != 0 {
+                    // 0x5400a0: the simulation ends and the opacity drops
+                    // to 0 with the wait cleared, so the next quant's fade
+                    // deletes the piece (or hides it while its building
+                    // stands); the dust rises in its place.
+                    self.events.push(super::Event::PieceDust(at));
+                    gone.push(i);
+                }
+            }
+        }
+        for i in gone.into_iter().rev() {
+            self.piece_bodies.remove(i);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Replay of run av2i-45456 (13_giant_ogre, record_rigid.js): every
+    /// piece def's first break draws its points from the generator state
+    /// the break left (`brk` rng), and `piece_mass` from the shipped model
+    /// gives the mass, centre and inertia UpdateBody logged (`ub`), the
+    /// mass exactly, the inertia and centre to 1e-4 relative [R].
+    #[test]
+    fn av2i_piece_bodies_match_the_game() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/av2i-45456/m2oracle-45456-rigid.jsonl") else { return };
+        let rows: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let f = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap() as u32);
+        let v3 = |v: &serde_json::Value| [f(&v[0]), f(&v[1]), f(&v[2])];
+        let index = m2_render::scene::DefIndex::new(&vfs);
+        let mut seen = std::collections::BTreeSet::new();
+        let (mut checked, mut exact, mut skipped) = (0, 0, Vec::new());
+        let (mut worst, mut worst_at) = (0f32, 0f32);
+        for (i, r) in rows.iter().enumerate() {
+            if r["ev"] != "brk" || r["j"].is_null() {
+                continue;
+            }
+            let name = r["name"].as_str().unwrap().to_owned();
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            // Its UpdateBody (before the next break), and its body's matrix.
+            let rest = &rows[i + 1..];
+            let end = rest.iter().position(|o| o["ev"] == "brk").unwrap_or(rest.len());
+            let Some(ub) = rest[..end].iter().find(|o| o["ev"] == "ub") else {
+                skipped.push(name);
+                continue;
+            };
+            let Some(body) = rest.iter().find(|o| o["ev"] == "body" && o["body"] == ub["body"]) else {
+                skipped.push(name);
+                continue;
+            };
+            let m: Vec<f32> = body["m"].as_array().unwrap().iter().map(f).collect();
+            let scale = (m[6] * m[6] + m[7] * m[7] + m[8] * m[8]).sqrt();
+            let Some(path) = index.path(&name) else {
+                skipped.push(name);
+                continue;
+            };
+            let mut g = m2_sim::num::Lcg { state: r["rng"][0].as_u64().unwrap() as u32, counter: 0 };
+            let mut poly = m2_sim::num::Lcg::new(1);
+            let mm: [f32; 12] = std::array::from_fn(|k| m[k]);
+            let mut g2 = g.clone();
+            let mut poly2 = poly.clone();
+            if let Some(at) = piece_mass_at(&vfs, path, mm, || g2.next_raw(), || poly2.next_raw()) {
+                let bits = |v: [f32; 3]| v.map(f32::to_bits);
+                if bits(at.inertia) == bits(v3(&ub["inertia"])) && bits(at.com) == bits(v3(&ub["com"])) {
+                    exact += 1;
+                }
+                let gi = v3(&ub["inertia"]);
+                let gs = gi.iter().fold(0f32, |a, x| a.max(x.abs()));
+                worst_at = (0..3).fold(worst_at, |w: f32, k| w.max((at.inertia[k] - gi[k]).abs() / gs));
+            }
+            let Some(pm) = piece_mass(&vfs, path, scale, || g.next_raw(), || poly.next_raw()) else {
+                skipped.push(name);
+                continue;
+            };
+            let (mass, inertia, com) = (f(&ub["mass"]), v3(&ub["inertia"]), v3(&ub["com"]));
+            assert_eq!(pm.mass, mass, "{name} mass");
+            let close = |a: f32, b: f32, s: f32| (a - b).abs() <= 1e-4 * s.max(1.0);
+            let s = inertia.iter().fold(0f32, |a, x| a.max(x.abs()));
+            worst = (0..3).fold(worst, |w: f32, k| w.max((pm.inertia[k] - inertia[k]).abs() / s));
+            assert!((0..3).all(|k| close(pm.inertia[k], inertia[k], s)), "{name} inertia {:?} game {inertia:?}", pm.inertia);
+            assert!((0..3).all(|k| close(pm.com[k], com[k], 1.0)), "{name} centre {:?} game {com:?}", pm.com);
+            checked += 1;
+        }
+        eprintln!("{checked} checked; inertia worst rel. error {worst:e} per def, {worst_at:e} per instance; {exact} bit-exact per instance; skipped {skipped:?}");
+        assert!(checked >= 40, "{checked} checked, skipped {skipped:?}");
+    }
+
+    #[test]
+    fn the_flip_test_needs_four_quick_flips() {
+        let mut p = PieceBody::legacy(0, [0.0; 3]);
+        let mut t = 0;
+        let mut hit = false;
+        for k in 0..4 {
+            hit = flip_test(&mut p, 0, if k % 2 == 0 { 1.0 } else { -1.0 }, t);
+            t += 20;
+        }
+        assert!(hit);
+        // Slow flips start over.
+        let mut p = PieceBody::legacy(0, [0.0; 3]);
+        let mut hit = false;
+        for k in 0..8 {
+            hit |= flip_test(&mut p, 1, if k % 2 == 0 { 1.0 } else { -1.0 }, k * 100);
+            flip_test(&mut p, 1, if k % 2 == 0 { 1.0 } else { -1.0 }, k * 100 + 60);
+        }
+        assert!(!hit);
+        // Small components never count.
+        assert!(!flip_test(&mut p, 2, 0.04, 0));
+    }
+
+    #[test]
+    fn a_box_resting_on_another_is_held_up() {
+        let pts: Vec<[f32; 3]> = (0..8).map(|i| [if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }, if i & 4 == 0 { -1.0 } else { 1.0 }]).collect();
+        let m = PieceMass { mass: 300.0, com: [0.0; 3], inertia: [50.0; 3], points: pts.clone(), friction: 10.0, restitution: 0.002, shapes: vec![(m2_sim::solid::Convex::Box([1.0; 3]), [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])], random: Vec::new() };
+        let mk = |z: f32| {
+            let mut b = Body { gravity: [0.0, 0.0, -9.81], ang_damp: 2.0, mass: m.mass, inertia: m.inertia, dirty: true, ..Default::default() };
+            b.set_world(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, z]);
+            b.derive();
+            b
+        };
+        let mut bodies = vec![mk(1.0), mk(3.0)];
+        let land = m2_sim::contact::Material { friction: 1.0, restitution: 0.3 };
+        let vol = m2_sim::contact::Material { friction: 10.0, restitution: 0.002 };
+        let dirs = m2_sim::solid::directions();
+        let mut touched = 0;
+        for _ in 0..20 {
+            let mut list = Vec::new();
+            for k in 0..2 {
+                let w = bodies[k].world();
+                let wp: Vec<[f32; 3]> = pts.iter().map(|q| [q[0] + w[9], q[1] + w[10], q[2] + w[11]]).collect();
+                let gc = m2_sim::rigid::ground_contacts(&wp, |_, _| 0.0, |_, _| [0.0, 0.0, 1.0]);
+                for g in &gc {
+                    list.push(m2_sim::contact::ground(&mut bodies, k, g, land, vol));
+                }
+            }
+            let cs = piece_contacts(&bodies, 0, 1, &m, &m, &dirs);
+            touched += cs.len();
+            for (p, n, d, e) in cs {
+                list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(0), Some(1)], p, n, d, 0.0, e));
+            }
+            m2_sim::contact::quant(list, &mut bodies, 0.05);
+            for b in &mut bodies {
+                b.integrate(0.05);
+            }
+        }
+        assert!(touched > 0);
+        // A second of contacts: without them the top box would fall through
+        // the lower one to the ground (z 1). (One point a volume pair, as the game makes: left
+        // longer, the top box tips off.)
+        assert!(bodies[1].pos[2] > 2.5, "{:?}", bodies[1].pos);
+    }
+
+    #[test]
+    fn a_box_falls_and_settles_on_flat_land() {
+        let h = 0.5f32;
+        let pts: Vec<[f32; 3]> = (0..8).map(|i| [if i & 1 == 0 { -h } else { h }, if i & 2 == 0 { -h } else { h }, if i & 4 == 0 { -h } else { h }]).collect();
+        let m = PieceMass { mass: 300.0, com: [0.0; 3], inertia: [50.0; 3], points: pts.clone(), friction: 10.0, restitution: 0.002, shapes: Vec::new(), random: Vec::new() };
+        let mut b = break_body(&m, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 3.0], [0.0; 3], None, 0.05);
+        let land = m2_sim::contact::Material { friction: 1.0, restitution: 0.3 };
+        let vol = m2_sim::contact::Material { friction: 10.0, restitution: 0.002 };
+        for _ in 0..200 {
+            let w = b.world();
+            let wp: Vec<[f32; 3]> = pts.iter().map(|q| [q[0] + w[9], q[1] + w[10], q[2] + w[11]]).collect();
+            let gc = m2_sim::rigid::ground_contacts(&wp, |_, _| 0.0, |_, _| [0.0, 0.0, 1.0]);
+            let mut bodies = [b];
+            let list: Vec<_> = gc.iter().map(|g| m2_sim::contact::ground(&mut bodies, 0, g, land, vol)).collect();
+            m2_sim::contact::quant(list, &mut bodies, 0.05);
+            bodies[0].integrate(0.05);
+            b = bodies[0];
+        }
+        assert!((b.pos[2] - h).abs() < 0.1, "{:?}", b.pos);
+        assert!(b.vel.iter().all(|v| v.abs() < 0.1), "{:?}", b.vel);
+    }
+}

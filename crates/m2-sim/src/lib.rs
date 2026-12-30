@@ -16,6 +16,7 @@ pub mod pnet;
 pub mod pquery;
 pub mod contact;
 pub mod rigid;
+pub mod solid;
 pub mod storage;
 pub mod terrain;
 pub mod timers;

@@ -1075,7 +1075,7 @@ impl World {
         let u = t.update(&hp, e.in_build, hit, false, &mut |_, _, _| {}, &mut self.rng);
         e.hp_last = t.last;
         match u.change {
-            m2_game::buildings::building::HpChange::Falling => self.building_piece_fall(id, u.prev, u.percent, point),
+            m2_game::buildings::building::HpChange::Falling => self.building_piece_fall(id, u.prev, u.percent, u.impulse, point),
             m2_game::buildings::building::HpChange::Rising => self.building_piece_rise(id, u.prev, u.percent),
             _ => {}
         }
@@ -1096,19 +1096,9 @@ impl World {
         for _ in 0..due {
             self.rng.next_raw();
         }
-        // Broken pieces coming to rest: one draw each, bit 8 raising dust
-        // (0x540f60 → 0x541356) [O]. [I, physics] The game's rest is its
-        // rigid body's bounce test (0x540100: a velocity component above
-        // 0.05 flipping sign more than 3 times, each within 0.05 s); the
-        // port has no rigid bodies, so a piece rests when a straight fall
-        // from its bone's height would land ([`piece_fall_ms`]).
-        let rests: Vec<[f32; 3]> = self.piece_rests.iter().filter(|r| r.0 <= now).map(|r| r.1).collect();
-        self.piece_rests.retain(|r| r.0 > now);
-        for at in rests {
-            if (self.rng.next_raw() >> 8) & 1 != 0 {
-                self.events.push(Event::PieceDust(at));
-            }
-        }
+        // Broken pieces as rigid bodies, their rest test and its draw, bit
+        // 8 raising dust (0x540f60 → 0x540100, 0x541356) [O]: `piecebody`.
+        self.piece_bodies_quant();
         for id in ids {
             self.building_hp_update(id, [0.0; 3], None);
             // The brownie quant 0x4c9150 (from 0x549820): full health sets
@@ -1595,17 +1585,12 @@ pub fn piece_fall_ms(drop: f32) -> i64 {
 }
 
 /// One piece of a building def, as its damage breaks it: the def, its
-/// flags, the bone's position in the building model and the piece model's
-/// volumes that take random points when its physics starts.
+/// flags and the bone's position in the building model.
 #[derive(Debug, Clone)]
 pub struct SitePiece {
     pub def: String,
     pub flags: m2_world::pieces::PieceFlags,
     pub bone: [f32; 3],
-    /// Box volumes (half sizes) of the piece's model.
-    pub boxes: Vec<[f32; 3]>,
-    /// Its trunk cylinder, if it has one.
-    pub cylinder: Option<[f32; 2]>,
 }
 
 /// A building's pieces as its falls and rises left them (saved).
@@ -1623,25 +1608,6 @@ pub struct PieceSite {
     pub upgrades: bool,
     pub health: bool,
     pub pieces: Vec<SitePiece>,
-}
-
-/// xTraceable CalculateRandomPoints (traceable.dll 0x1000b710) for an eBox
-/// of half sizes `h`: until 16 points are inside, three synced draws (z, y,
-/// x) make a point in the box's bounds, kept when strictly inside [O for
-/// the loop, as the cylinder's; I: the box test is strict, so a draw on
-/// the lower face (probability 2^-24) is retried]. Returns the draws.
-pub fn box_random_points(h: [f32; 3], mut next: impl FnMut() -> u32) -> u32 {
-    let axis = |s: u32, k: usize| ((s >> 8) as f64 * (h[k] as f64 * 2.0) as f32 as f64 * 5.960_464_5e-8 - h[k] as f64) as f32;
-    let (mut kept, mut draws) = (0, 0);
-    while kept < 16 {
-        let (s1, s2, s3) = (next(), next(), next());
-        draws += 3;
-        let p = [axis(s3, 0), axis(s2, 1), axis(s1, 2)];
-        if (0..3).all(|k| -h[k] < p[k] && p[k] < h[k]) {
-            kept += 1;
-        }
-    }
-    draws
 }
 
 impl World {
@@ -1666,10 +1632,7 @@ impl World {
                 let Some(ppath) = self.defs.def_path(&pname) else { continue };
                 let pinfo = m2_render::scene::DefInfo::load(&vfs, Some(&ppath));
                 let keys = pinfo.piece.map(|p| p.keys).unwrap_or_default();
-                let pd = self.defs.get(&vfs, &pname);
-                let boxes = pd.as_ref().map(|d| d.sel_volumes.iter().map(|v| v.half).collect()).unwrap_or_default();
-                let cylinder = pd.as_ref().and_then(|d| d.fall_cylinder);
-                pieces.push(SitePiece { flags: m2_world::pieces::PieceFlags::new(&pname, keys), def: pname, bone: m.pos, boxes, cylinder });
+                pieces.push(SitePiece { flags: m2_world::pieces::PieceFlags::new(&pname, keys), def: pname, bone: m.pos });
             }
             Some(Rc::new(PieceSite { has_static: b.has_static, upgrades: b.upgrades, health: b.health, pieces }))
         })();
@@ -1688,10 +1651,9 @@ impl World {
     /// boxes]; its zone timer polls in the next quant. [I] The pieces'
     /// state is taken from the building's health and stage (all
     /// built, as the renderer starts them) until its first fall, then kept
-    /// ([`PieceMemo`]); the pieces' later fall,
-    /// rest and dust (0x540f60, whose draw at 0x541356 waits on the rigid
-    /// body coming to rest) are not modelled.
-    pub(super) fn building_piece_fall(&mut self, id: Id, last: f32, pct: f32, point: Option<[f32; 3]>) {
+    /// ([`PieceMemo`]). Each broken piece then falls as a rigid body
+    /// ([`super::piecebody`]) until its rest test and draw (0x540f60).
+    pub(super) fn building_piece_fall(&mut self, id: Id, last: f32, pct: f32, hit: [f32; 3], point: Option<[f32; 3]>) {
         use m2_world::pieces::{self, BuildingState};
         let Some(e) = self.ents.get(&id) else { return };
         let (name, pos, z, fwd, upgrade, from, in_build, scale) = (e.def.name.clone(), e.pos, e.z, e.fwd, e.upgrade.unwrap_or(0) as i32, e.site.unwrap_or(100.0), e.in_build, e.def.scale);
@@ -1731,19 +1693,43 @@ impl World {
                 continue;
             }
             let p = &site.pieces[i];
-            if self.pieces_sampled.insert(p.def.clone()) {
+            // The body's inputs: the first piece of a def to simulate draws
+            // its volumes' 16 random points each (UpdateBody, once per
+            // model) [R fight13-38644: 432 draws for 8 pieces with 9
+            // boxes]; a def a save before 51 sampled draws them privately.
+            let first = self.pieces_sampled.insert(p.def.clone());
+            if !self.piece_mass.contains_key(&p.def) {
+                let path = self.defs.def_path(&p.def);
+                let vfs = self.vfs.clone();
+                let mut own = m2_sim::num::Lcg::new(0x5eed_0f51);
+                let mut poly = m2_sim::num::Lcg::new(0x9017_0f51);
                 let rng = &mut self.rng;
-                for h in &p.boxes {
-                    box_random_points(*h, || rng.next_raw());
-                }
-                if let Some([r, hh]) = p.cylinder {
-                    m2_game::buildings::spawn::effects::cylinder_random_points(r, hh, || rng.next_raw());
+                let m = path.and_then(|path| {
+                    if first {
+                        super::piecebody::piece_mass(&vfs, &path, scale, || rng.next_raw(), || poly.next_raw())
+                    } else {
+                        super::piecebody::piece_mass(&vfs, &path, scale, || own.next_raw(), || poly.next_raw())
+                    }
+                });
+                if let Some(m) = m {
+                    self.piece_mass.insert(p.def.clone(), m);
                 }
             }
             let now = self.now();
             self.piece_zone_draws.push(now);
-            let at = world([p.bone[0], p.bone[1], 0.0]);
-            self.piece_rests.push((now + piece_fall_ms(p.bone[2] * scale), at));
+            let at = world(p.bone);
+            let mm = [f[0] * scale, f[1] * scale, 0.0, -f[1] * scale, f[0] * scale, 0.0, 0.0, 0.0, scale, at[0], at[1], at[2]];
+            // 0x542f80: the direction (`hit`, already unit) times the fall's
+            // factor [O, R av2i].
+            let j = m2_game::buildings::building::piece_impulse(hit, last, pct);
+            let delta = self.clock.delta as f32;
+            let body = self.piece_mass.get(&p.def).map(|m| super::piecebody::break_body(m, mm, j, Some(point), delta));
+            let ground = world([p.bone[0], p.bone[1], 0.0]);
+            self.piece_bodies.push(match body {
+                Some(b) => super::piecebody::PieceBody { owner: id as u64, index: i as u32, def: p.def.clone(), body: Some(b), broke: now, start: mm, flips: [0; 6], until: [0; 6], rested: None, rest_at: None, at },
+                // No model: the straight fall.
+                None => super::piecebody::PieceBody { owner: id as u64, index: i as u32, ..super::piecebody::PieceBody::legacy(now + piece_fall_ms(p.bone[2] * scale), ground) },
+            });
         }
     }
 
