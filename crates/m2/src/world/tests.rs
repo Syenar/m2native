@@ -831,6 +831,45 @@ fn install_research_at_a_guild() {
     assert!(w.invent_available(other, "magic_call_to_arms") && !w.invent_available(guild, "magic_call_to_arms"));
 }
 
+/// The store's type 1 (0x484c60): every name is an invention commodity of
+/// the shipped shops, and the research button (0x6225a0 -> 0x6019d0(3) ->
+/// CommodityInvention vt+0x38 0x444c50) hides it unless the micropayment
+/// states allow it; the Kingdom Bot's check (`invent_offer`, 0x673120) does
+/// not ask the store [O].
+#[test]
+fn install_store_inventions_need_the_store() {
+    let Some(mut w) = single_01(3) else { return };
+    w.quant(TICK_MS);
+    let k = w.player.unwrap();
+    let _ = w.kingdoms.list[k].add(Treasure::Money, 50000.0);
+    let c = w.ents.values().find(|e| e.alive && e.def.name == "castle" && e.kingdom == Some(k)).map(|e| e.pos).expect("castle");
+    for (i, name) in build::STORE_INVENTIONS.into_iter().enumerate() {
+        let sellers: Vec<String> = w
+            .shops
+            .all(CommodityType::Inventions)
+            .filter(|(_, c)| matches!(&c.kind, CommodityKind::Invention { invention, .. } if invention == name))
+            .map(|(s, _)| s.entity_id.clone())
+            .collect();
+        assert_eq!(sellers.len(), 1, "{name}: {sellers:?}");
+        let b = w.spawn_building_at(&sellers[0], m2_sim::loco::V2::new(c.x - 60.0 + 10.0 * i as f32, c.y + 40.0), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        assert_ne!(w.invent_offer(b, name).offer, build::Offer::Hidden, "{name}");
+        let check = w.invent_check(b, name);
+        if build::micropayment_shown(name) {
+            assert_eq!(check, w.invent_offer(b, name), "{name}");
+        } else {
+            assert_eq!(check.offer, build::Offer::Hidden, "{name}");
+        }
+        // Another research of the same seller is untouched.
+        let other = w.shops.by_entity(&sellers[0]).unwrap().list(CommodityType::Inventions).iter().find_map(|c| match &c.kind {
+            CommodityKind::Invention { invention, .. } if !build::STORE_INVENTIONS.contains(&invention.as_str()) => Some(invention.clone()),
+            _ => None,
+        });
+        if let Some(o) = other {
+            assert_eq!(w.invent_check(b, &o), w.invent_offer(b, &o), "{o}");
+        }
+    }
+}
+
 /// Research against a real-game recording (`tools/oracle/record_research.js`):
 /// `M2_RESEARCH_RECORDING` names one or more `m2oracle-<pid>-research*.jsonl`
 /// (`;`-separated). Each recorded order (`apply`: money before/after) is

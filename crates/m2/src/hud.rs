@@ -1716,7 +1716,7 @@ pub fn control_state(w: &World, owner: Id, c: &ControlDef) -> OfferState {
         // [I: what that changes was not read].
         Some("CheckBuildUpgradebleAction" | "CheckBuildUpgradebleActionSmithy") => w.upgrade_offer(owner),
         Some("CheckRecruitAction") => w.hire_offer(owner, &c.userdata),
-        Some("CheckInventionAction") => w.invent_offer(owner, c.userdata.trim()),
+        Some("CheckInventionAction") => w.invent_check(owner, c.userdata.trim()),
         Some("CheckBuildInZoneAction") => w.site_offer(owner, c.userdata.trim()),
         Some("CheckUpgradeUnitAction") => w.unit_upgrade_offer(owner, c.userdata.trim()),
         // CheckBuildSpellAction (vt 0x8a9b24, execute 0x627c70): with
@@ -1724,7 +1724,7 @@ pub fn control_state(w: &World, owner: Id, c: &ControlDef) -> OfferState {
         // CheckActivateBuildSpellAction (0x6296d0 at 0xacf860). The button's
         // second appearance (no userdata) shows once the invention is made
         // [I: the appearance switch was not traced].
-        Some("CheckBuildSpellAction") if !c.userdata.trim().is_empty() => w.invent_offer(owner, c.userdata.trim()),
+        Some("CheckBuildSpellAction") if !c.userdata.trim().is_empty() => w.invent_check(owner, c.userdata.trim()),
         Some("CheckBuildSpellAction" | "CheckActivateMTowerAction") => w.temp_action_offer(owner),
         Some("CheckGatherPartyAction") => {
             // 0x4f6800 → 0x4f64e0: the tavern can start a casting (the

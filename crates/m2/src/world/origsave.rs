@@ -33,7 +33,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use m2_origsave::OrigSave;
 use m2_sdl::{Node, Value};
 use m2_vfs::Vfs;
@@ -147,6 +147,9 @@ impl World {
     /// are not in its saves).
     pub fn from_original(vfs: Arc<Vfs>, save: &OrigSave, water: f32, seed: u32) -> Result<Loaded> {
         let dir = map_dir(&vfs, save)?;
+        if let Some(why) = super::build::save_store_refusal(&[&save.map, &save.mission]) {
+            bail!("{why}");
+        }
         let mut w = World::load_docs(vfs, &dir, &[save.map.clone(), save.mission.clone()], water, seed)?;
         let mut notes = Vec::new();
 

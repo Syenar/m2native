@@ -663,8 +663,8 @@ impl World {
     /// invention (0x449800, at most 4) are asked whether they show
     /// (vt[0x38]); one that does not and is sold by the same shop
     /// (+0x110 -> +0x288 against the commodity's own) hides the commodity
-    /// [O]. An invention commodity shows when its version does [I: its own
-    /// vt[0x38] is not traced].
+    /// [O]. An invention commodity's vt[0x38] is 0x444c50
+    /// ([`Self::invention_commodity_shown`]).
     fn prereq_inventions_shown(&self, seller: Id, p: &Prerequisites) -> bool {
         let Some(shop) = self.ents.get(&seller).and_then(|s| self.shops.by_entity(&s.def.name)) else { return true };
         p.inventions.iter().all(|inv| {
@@ -672,8 +672,22 @@ impl World {
                 .iter()
                 .filter(|c| matches!(&c.kind, CommodityKind::Invention { invention, .. } if invention.eq_ignore_ascii_case(inv)))
                 .take(4)
-                .all(|c| self.commodity_ok(c))
+                .all(|c| self.invention_commodity_shown(c))
         })
+    }
+
+    /// CommodityInvention vt+0x38 (0x444c50, vtable slot 0x885d6c where
+    /// the other commodities have 0x58c8b0) [O]: in game the store filter
+    /// on the invention's name ([`STORE_INVENTIONS`]), then the commodity's
+    /// own visibility 0x58c8b0, then 0x486aa0 and the prerequisites' slot
+    /// 0x1c on its prerequisites (an invention commodity has none in the
+    /// shipped shops [I], so they pass).
+    pub fn invention_commodity_shown(&self, c: &Commodity) -> bool {
+        let store = match &c.kind {
+            CommodityKind::Invention { invention, .. } => micropayment_shown(invention),
+            _ => true,
+        };
+        store && self.commodity_ok(c)
     }
 
     pub(crate) fn seller_commodity(&self, seller: Id, t: CommodityType, f: impl Fn(&Commodity) -> bool) -> Option<&Commodity> {
@@ -1400,6 +1414,30 @@ impl World {
 /// guild 0xfffe hidden [R].
 pub const MICROPAYMENT_BUILDINGS: [&str; 2] = ["guild_ice_mage", "guild_death_knight"];
 
+/// The table's type 1 (0x484c60): six spells and the smithy's tier-4
+/// equipment, all invention commodities here (guild_mage magic_blizzard,
+/// guild_marksman magic_aoe_burn, guild_elf magic_magic_rust, guild_dwarf
+/// magic_range_weakness, guild_beastmaster magic_summon_beast, guild_priest
+/// magic_mass_heal, smithy plate_4 / leather_4 / cloth_4 / bows_4 /
+/// staffs_4 / swords_4 in the shipped shops). CommodityInvention's
+/// visibility (vt+0x38, 0x444c50) asks 0x484ae0(invention name, 1) in game
+/// (eScene +0x504) first: not allowed with the strict flag hides it [O].
+/// Same states and the same rule without a recorded file as the buildings.
+pub const STORE_INVENTIONS: [&str; 12] = [
+    "magic_aoe_burn",
+    "magic_mass_heal",
+    "magic_summon_beast",
+    "magic_blizzard",
+    "magic_magic_rust",
+    "magic_range_weakness",
+    "swords_4",
+    "staffs_4",
+    "bows_4",
+    "plate_4",
+    "leather_4",
+    "cloth_4",
+];
+
 /// One recorded line: building, shop state, the filter's result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShopState {
@@ -1437,9 +1475,10 @@ fn micropayment_states() -> Option<&'static [ShopState]> {
         .as_deref()
 }
 
-/// Whether building `raw` passes the filter with these recorded states.
+/// Whether building or invention `raw` passes the filter with these
+/// recorded states (names of the two tables do not overlap).
 pub fn micropayment_shown_in(states: Option<&[ShopState]>, raw: &str) -> bool {
-    if !MICROPAYMENT_BUILDINGS.iter().any(|b| b.eq_ignore_ascii_case(raw)) {
+    if !MICROPAYMENT_BUILDINGS.iter().chain(STORE_INVENTIONS.iter()).any(|b| b.eq_ignore_ascii_case(raw)) {
         return true;
     }
     states.and_then(|s| s.iter().find(|e| e.name.eq_ignore_ascii_case(raw))).is_some_and(|e| e.shown)
@@ -1447,6 +1486,56 @@ pub fn micropayment_shown_in(states: Option<&[ShopState]>, raw: &str) -> bool {
 
 pub fn micropayment_shown(raw: &str) -> bool {
     micropayment_shown_in(micropayment_states(), raw)
+}
+
+/// A table entry the game takes by its state alone (0x7f56a0 is 0x9b7a or
+/// 0x1013, no 0x485320): the shop missions of the single mission list
+/// (0x608670) and the applied patches of a save (0x4df8a0) [O]. Recorded
+/// `NAME STATE` lines decide; without one the entry is not bought.
+pub fn store_state_allows_in(states: Option<&[ShopState]>, name: &str) -> bool {
+    states.and_then(|s| s.iter().find(|e| e.name.eq_ignore_ascii_case(name))).is_some_and(|e| matches!(e.state, 0x1013 | 0x9b7a))
+}
+
+pub fn store_state_allows(name: &str) -> bool {
+    store_state_allows_in(micropayment_states(), name)
+}
+
+/// The table's type 4 (0x484c60): the visual patches.
+pub const STORE_PATCHES: [&str; 3] = ["alternative_castle", "evil_pack", "graft_pack"];
+
+/// The store check of a saved game (0x4df8a0, run by 0x4dfc40 on the map
+/// file, then on the mission file): a top-level `entity RAW ...` whose raw
+/// the filter refuses (0x484ae0(raw, 3), e.g. a death knight guild not
+/// bought), or an `applied_patch` of the `visual_patches_manager` that is
+/// listed in type 4 (0x484bf0) with a state other than 0x9b7a / 0x1013,
+/// refuses the load ("If you want load this saved game, please by " and
+/// the entity raw, result -1) [O]. The recorded states stand in for the
+/// licence store as in [`micropayment_shown_in`].
+pub fn save_store_refusal_in(states: Option<&[ShopState]>, docs: &[&m2_sdl::Document]) -> Option<String> {
+    for d in docs {
+        for n in d.nodes() {
+            if n.name == "entity" {
+                if let Some(raw) = n.value(0).and_then(|v| v.as_str()).filter(|r| !micropayment_shown_in(states, r)) {
+                    return Some(format!("If you want load this saved game, please by {raw}"));
+                }
+            } else if n.name == "visual_patches_manager" {
+                for p in n.children().filter(|c| c.name == "applied_patch") {
+                    let Some(name) = p.value(0).and_then(|v| v.as_str()) else { continue };
+                    if !STORE_PATCHES.iter().any(|q| q.eq_ignore_ascii_case(name)) {
+                        continue;
+                    }
+                    if !store_state_allows_in(states, name) {
+                        return Some(format!("If you want load this saved game, please by {name}"));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn save_store_refusal(docs: &[&m2_sdl::Document]) -> Option<String> {
+    save_store_refusal_in(micropayment_states(), docs)
 }
 
 #[cfg(test)]
@@ -1462,6 +1551,31 @@ mod micropayment_tests {
         assert!(!micropayment_shown_in(None, "guild_ice_mage"));
         assert!(micropayment_shown_in(None, "guild_warrior"));
         assert!(parse_micropayment("guild_ice_mage 0x1013")[0].shown);
+        // Type 1: the six spells and the tier-4 equipment.
+        assert!(!micropayment_shown_in(None, "magic_blizzard"));
+        assert!(!micropayment_shown_in(None, "Swords_4"));
+        assert!(micropayment_shown_in(None, "swords_3"));
+        assert!(micropayment_shown_in(None, "magic_lightning"));
+        assert!(micropayment_shown_in(Some(&parse_micropayment("magic_blizzard 0x9b7a")), "magic_blizzard"));
+    }
+
+    #[test]
+    fn saves_with_store_content_are_refused() {
+        let doc = |t: &str| m2_sdl::parse(t.as_bytes()).unwrap();
+        let rec = parse_micropayment("guild_ice_mage 0x9b7a 1\nguild_death_knight 0xfffe 0\nevil_pack 0x1013\n");
+        let plain = doc("{entity castle 7 {x 1}}\n{entity guild_ice_mage 8}");
+        assert_eq!(save_store_refusal_in(Some(&rec), &[&plain]), None);
+        assert!(save_store_refusal_in(None, &[&plain]).is_some(), "no file: the ice mage guild is not bought");
+        let dk = doc("{entity castle 7}\n{entity guild_death_knight 9}");
+        assert_eq!(save_store_refusal_in(Some(&rec), &[&plain, &dk]).as_deref(), Some("If you want load this saved game, please by guild_death_knight"));
+        let patch = doc("{visual_patches_manager {applied_patch evil_pack} {applied_patch some_mod}}");
+        assert_eq!(save_store_refusal_in(Some(&rec), &[&patch]), None);
+        assert!(save_store_refusal_in(None, &[&patch]).is_some());
+        // The shop missions take the state alone.
+        let maps = parse_micropayment("pp01 0x9b7a 0\npp03 0xfffe 1\n");
+        assert!(store_state_allows_in(Some(&maps), "pp01"));
+        assert!(!store_state_allows_in(Some(&maps), "pp03"));
+        assert!(!store_state_allows_in(None, "pp05"));
     }
 }
 

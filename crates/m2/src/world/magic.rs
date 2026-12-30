@@ -103,6 +103,23 @@ impl World {
         OfferState { offer: if ok { Offer::Active } else { Offer::Inactive }, cost: Some(info.price) }
     }
 
+    /// The research button's state action (0x6225a0 -> 0x602310): the
+    /// seller's invention commodity looked up by 0x6019d0(3) must pass its
+    /// vt+0x38 with the strict flag (0x444c50: the store filter of the
+    /// table's type 1, then 0x58c8b0) [O], then [`Self::invent_offer`].
+    /// Only the button asks the store: the Kingdom Bot's research step
+    /// (0x673120: vt+0x30, then InventUserAction 0x634d20, which looks the
+    /// commodity up by 0x58a8f0 and does not call vt+0x38) does not [O].
+    pub fn invent_check(&self, building: Id, name: &str) -> OfferState {
+        let shown = self
+            .seller_commodity(building, CommodityType::Inventions, |c| matches!(&c.kind, CommodityKind::Invention { invention, .. } if invention.eq_ignore_ascii_case(name)))
+            .is_some_and(|c| self.invention_commodity_shown(c));
+        if !shown {
+            return OfferState::HIDDEN;
+        }
+        self.invent_offer(building, name)
+    }
+
     /// The invention could be researched at `building` but for the money:
     /// 0x644990 (CanInvent 0x642170 without the treasury: not invented, not
     /// in research, every parent invented, the building level). The shop's

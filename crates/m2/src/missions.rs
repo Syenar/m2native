@@ -82,13 +82,16 @@ pub fn title(vfs: &Vfs, loc: &m2_ui::Localization, dir: &str) -> String {
 
 /// The list as the game builds it: the scan of `map/single_missions`
 /// (alphabetical; [I] the pak order eSelect returns), then the shop's
-/// missions found in the install ([U] whether a Steam install owns them; the
-/// Collection ships them, so they are listed).
+/// missions: 0x608670 walks the catalogue's type-2 entries (kind 1 or 3)
+/// and adds `/map/<path>` only when the entry's state (0x7f56a0) is 0x1013
+/// or 0x9b7a [O]. The state comes from `micropayment.txt` (`pp01 0x9b7a`
+/// lines, [`crate::world::build::store_state_allows`]); without it the
+/// shop missions stay out, as on an install with nothing bought [I].
 pub fn single_missions(vfs: &Vfs, loc: &m2_ui::Localization) -> Vec<MissionEntry> {
     let mut mis: Vec<&str> = vfs.names().into_iter().filter(|n| n.starts_with("map/single_missions/") && n.ends_with(".mi")).collect();
     mis.sort();
     let mut out: Vec<MissionEntry> = mis.iter().filter_map(|m| entry(vfs, loc, m, false)).collect();
-    for p in SHOP_MISSIONS {
+    for p in SHOP_MISSIONS.into_iter().filter(|p| crate::world::build::store_state_allows(p)) {
         let mi = format!("map/{p}/{p}.mi");
         if vfs.exists(&mi) {
             out.extend(entry(vfs, loc, &mi, true));
