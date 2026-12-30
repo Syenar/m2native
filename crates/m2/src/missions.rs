@@ -88,10 +88,15 @@ pub fn title(vfs: &Vfs, loc: &m2_ui::Localization, dir: &str) -> String {
 /// lines, [`crate::world::build::store_state_allows`]); without it the
 /// shop missions found in the install are all listed [I].
 pub fn single_missions(vfs: &Vfs, loc: &m2_ui::Localization) -> Vec<MissionEntry> {
+    single_missions_with(vfs, loc, crate::world::build::store_state_allows)
+}
+
+/// [`single_missions`] with the shop missions' store test given.
+pub fn single_missions_with(vfs: &Vfs, loc: &m2_ui::Localization, allows: impl Fn(&str) -> bool) -> Vec<MissionEntry> {
     let mut mis: Vec<&str> = vfs.names().into_iter().filter(|n| n.starts_with("map/single_missions/") && n.ends_with(".mi")).collect();
     mis.sort();
     let mut out: Vec<MissionEntry> = mis.iter().filter_map(|m| entry(vfs, loc, m, false)).collect();
-    for p in SHOP_MISSIONS.into_iter().filter(|p| crate::world::build::store_state_allows(p)) {
+    for p in SHOP_MISSIONS.into_iter().filter(|p| allows(p)) {
         let mi = format!("map/{p}/{p}.mi");
         if vfs.exists(&mi) {
             out.extend(entry(vfs, loc, &mi, true));
@@ -188,6 +193,55 @@ mod tests {
         assert_eq!(s1.location(), "single_missions/single_01:single_01");
         assert!(l.iter().all(|e| vfs.exists(&format!("{}/.heightmap", e.dir))), "every listed mission has a map");
         eprintln!("{names:?}");
+    }
+
+    /// Run r69 (record_store.js; record_guitree.js "missions" on the open
+    /// Single Mission list): `M2_R69_STORE` names the store recording
+    /// (`m2oracle-<pid>-store.jsonl`), `M2_R69_GTREE` the guitree dump.
+    /// The list's rows are the port's list with the recorded states, in
+    /// order, and every recorded filter answer (0x484ae0) is the port's for
+    /// the names it gates.
+    #[test]
+    fn install_store_and_mission_list_match_run_69() {
+        let (Ok(store), Ok(gtree)) = (std::env::var("M2_R69_STORE"), std::env::var("M2_R69_GTREE")) else { return };
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = m2_ui::Gui::load(&vfs).unwrap();
+        use crate::world::build::{micropayment_shown_in, store_state_allows_in, ShopState, MICROPAYMENT_BUILDINGS, STORE_INVENTIONS};
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&store).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let states: Vec<ShopState> = lines
+            .iter()
+            .filter(|v| v["ev"] == "state")
+            .map(|v| {
+                let state = v["ret"].as_i64().unwrap() as u32;
+                ShopState { name: v["name"].as_str().unwrap().to_owned(), state, shown: matches!(state, 0x1013 | 0x9b7a) }
+            })
+            .collect();
+        assert!(!states.is_empty(), "no states in {store}");
+        for v in lines.iter().filter(|v| v["ev"] == "filter") {
+            let name = v["name"].as_str().unwrap();
+            if MICROPAYMENT_BUILDINGS.iter().chain(STORE_INVENTIONS.iter()).any(|n| n.eq_ignore_ascii_case(name)) {
+                assert_eq!(micropayment_shown_in(Some(&states), name), v["ret"].as_i64() == Some(1), "{name}");
+            }
+        }
+        // The recorded list: the Label texts under LIST_mission.
+        fn labels(n: &serde_json::Value, inside: bool, out: &mut Vec<String>) {
+            let inside = inside || n["name"] == "LIST_mission";
+            if inside {
+                if let Some(t) = n["text"].as_str().filter(|t| !t.is_empty()) {
+                    out.push(plain(t));
+                }
+            }
+            for k in n["kids"].as_array().into_iter().flatten() {
+                labels(k, inside, out);
+            }
+        }
+        let dump: serde_json::Value = std::fs::read_to_string(&gtree).unwrap().lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v["label"] == "missions").expect("a `missions` dump");
+        let mut rec = Vec::new();
+        for r in dump["roots"].as_array().into_iter().flatten() {
+            labels(r, false, &mut rec);
+        }
+        let port: Vec<String> = single_missions_with(&vfs, &gui.loc, |p| store_state_allows_in(Some(&states), p)).iter().map(|e| plain(gui.loc.resolve(&e.title))).collect();
+        assert_eq!(rec, port);
     }
 
     /// The twelve multiplayer missions with their titles, types and places.
