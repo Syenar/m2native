@@ -202,10 +202,12 @@ pub fn piece_mass(vfs: &m2_vfs::Vfs, def_path: &str, scale: f32, mut next: impl 
 /// matrix `m` (entity +0x30) from `base`'s random points:
 /// - each volume's world is its frame times its bone (0x10091a60) and the
 ///   bones' locals (0x10018130) down to the entity, all 0x10019690 [O];
-/// - the entity's `scale` applies once more below `m`, which may carry it
-///   too [R av2j: house1's 0.9 pieces sum their volumes at 0.81 under a
-///   scaled matrix and at 0.9 under a piece re-broken while unscaled; the
-///   step that applies it is [I]];
+/// - the entity's `scale` (+0x60) applies once more below `m`, which may
+///   carry it too: OnPlacementChange 0x10003940 copies +0x30, scales its
+///   rows by +0x60 (Matrix33::Scale) and makes that the root bone's local
+///   (eBone::MatrixBase 0x100182e0), the root having no parent [O]
+///   [R av2j: house1's 0.9 pieces sum their volumes at 0.81 under a
+///   scaled matrix and at 0.9 under a piece re-broken while unscaled];
 /// - the centre, the inverse of `m` and the inertia are
 ///   [`pieces::mass_props_at`].
 pub fn piece_mass_at(vfs: &m2_vfs::Vfs, def_path: &str, base: &PieceMass, scale: f32, m: [f32; 12]) -> Option<pieces::MassProps> {
