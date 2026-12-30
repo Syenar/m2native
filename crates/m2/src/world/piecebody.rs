@@ -15,8 +15,10 @@
 //!   through the centre [O].
 //! * Each quant: the volumes' boundary points under the land make ground
 //!   contacts (SimulateBody 0x10075eb0, `rigid::ground_contacts`) with the
-//!   land's and the volume's materials, the contact quant solves them
-//!   (0x10071210), every body integrates (0x10073430).
+//!   land's and the volume's materials; every two pieces' volumes that
+//!   intersect make a contact (`piece_contacts`: traceable.dll's GJK and
+//!   penetration through [`m2_sim::solid`], friction 0); the contact quant
+//!   solves them (0x10071210), every body integrates (0x10073430).
 //! * The rest test (0x540f60 → 0x540100 for the velocity's and the spin's
 //!   six components): a component above 0.05 whose sign flips more than 3
 //!   times, each flip within 0.05 s of the last; then one synced draw
@@ -43,9 +45,13 @@
 //! 1029.92 for the ogre's 500 damage on a 700 hp house and the collapse].
 //!
 //! [I]: the land's material (the Dummy's: `ground` is not in
-//! materials.set); contacts between pieces are not made (in av2i 892 of
-//! 9,460 contacts were body-body, friction 0 and restitution 0.002 [R]);
-//! the order of the steps within the quant; a polyhedron volume's points
+//! materials.set); which pairs of pieces the scene tests and in which
+//! order (here every pair whose reach overlaps, the earlier piece first,
+//! after the ground contacts; in av2i 892 of 9,460 contacts were
+//! body-body, friction 0 and restitution 0.002 [R]), the 42 directions of
+//! the penetration test (filled at load; an icosahedron's vertices and
+//! edge midpoints here) and the def's material for every volume; the
+//! order of the steps within the quant; a polyhedron volume's points
 //! (drawn when the game loads the model, not modelled) come from a
 //! private generator.
 
@@ -70,6 +76,30 @@ pub struct PieceMass {
     pub points: Vec<[f32; 3]>,
     pub friction: f32,
     pub restitution: f32,
+    /// The volumes as traceable.dll shapes with their frames in the
+    /// piece's space (scale applied), for the contacts between pieces.
+    #[serde(default)]
+    pub shapes: Vec<(m2_sim::solid::Convex, [f32; 12])>,
+    /// Each volume's random points (recentred, in its own frame) as the
+    /// generator drew them, so that a piece's mass can be worked out per
+    /// instance as UpdateBody does ([`piece_mass_at`]) without drawing.
+    #[serde(default)]
+    pub random: Vec<Vec<[f32; 3]>>,
+}
+
+/// A model volume's shape for traceable.dll.
+fn convex(s: &Shape) -> m2_sim::solid::Convex {
+    use m2_sim::solid::Convex;
+    match s {
+        Shape::Box(h) => Convex::Box(*h),
+        Shape::Cylinder { r, hh } => Convex::Cylinder { r: *r, hh: *hh },
+        Shape::Sphere(r) => Convex::Sphere(*r),
+        Shape::Polyhedron(p) => Convex::Poly(p.verts.clone()),
+    }
+}
+
+fn flat(x: &m2_world::Matrix34) -> [f32; 12] {
+    [x.rows[0][0], x.rows[0][1], x.rows[0][2], x.rows[1][0], x.rows[1][1], x.rows[1][2], x.rows[2][0], x.rows[2][1], x.rows[2][2], x.pos[0], x.pos[1], x.pos[2]]
 }
 
 /// One broken piece (saved).
@@ -138,13 +168,14 @@ pub fn piece_mass(vfs: &m2_vfs::Vfs, def_path: &str, scale: f32, mut next: impl 
     let sk = m2_world::Skeleton::parse(&doc);
     let world = sk.world();
     let k = m2_world::Matrix34 { rows: [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, scale]], pos: [0.0; 3] };
-    let (mut vols, mut points) = (Vec::new(), Vec::new());
+    let (mut vols, mut points, mut shapes, mut random) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut material = def.default_material.clone();
     for v in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {
         let Some(mut shape) = Shape::of(v) else { continue };
         let bone = v.children().find(|c| c.name.eq_ignore_ascii_case("bone")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_str).unwrap_or("");
         let bw = sk.find(bone).and_then(|i| world.get(i).copied()).unwrap_or(m2_world::Matrix34::IDENTITY);
         let frame = super::defs::volume_frame(v).then(&bw).then(&k);
+        shapes.push((convex(&shape), flat(&frame)));
         let mut pts = match shape {
             Shape::Polyhedron(_) => shape.random_points(100_000, &mut poly),
             _ => shape.random_points(100_000, &mut next),
@@ -159,12 +190,13 @@ pub fn piece_mass(vfs: &m2_vfs::Vfs, def_path: &str, scale: f32, mut next: impl 
             material.get_or_insert_with(|| m.to_owned());
         }
         let density = v.children().find(|c| c.name.eq_ignore_ascii_case("density")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_f64).unwrap_or(1.0) as f32;
+        random.push(pts.clone());
         vols.push(MassVolume { rows: frame.rows, pos: frame.pos, weight: density * shape.cubature(), points: pts });
     }
     let mass = def.mass.unwrap_or(1.0);
     let m = pieces::mass_props(&vols, mass)?;
     let Physics { friction, restitution } = material.as_deref().map_or(pieces::DUMMY, |t| mats.physics(t));
-    Some(PieceMass { mass, com: m.com, inertia: m.inertia, points, friction, restitution })
+    Some(PieceMass { mass, com: m.com, inertia: m.inertia, points, friction, restitution, shapes, random })
 }
 
 /// [`piece_mass`] for one instance at entity matrix `m` (rows with the
@@ -227,7 +259,7 @@ pub fn piece_mass_at(vfs: &m2_vfs::Vfs, def_path: &str, m: [f32; 12], mut next: 
     }
     let p = pieces::mass_props_at(&vols, &world, &r, mass)?;
     let Physics { friction, restitution } = material.as_deref().map_or(pieces::DUMMY, |t| mats.physics(t));
-    Some(PieceMass { mass, com: p.com, inertia: p.inertia, points, friction, restitution })
+    Some(PieceMass { mass, com: p.com, inertia: p.inertia, points, friction, restitution, shapes: Vec::new(), random: Vec::new() })
 }
 
 /// A new body for a piece of `mass` at world matrix `m` (rows with the
@@ -286,6 +318,45 @@ pub fn flip_test(p: &mut PieceBody, i: usize, v: f32, now: i64) -> bool {
     p.flips[i] > 3
 }
 
+/// The contacts between two pieces' bodies (`a`, `b` index `bodies`):
+/// for each pair of their volumes that intersect (0x10053ed0 →
+/// `eVolume::Collide` 0x10091b20 → traceable.dll `xTraceable::Intersecting`
+/// 0x1000bd70, [`m2_sim::solid`]), where the penetration's normal does not
+/// point along the centres' direction (0x10053c50: the pair's
+/// (b − a)/|b − a| · normal < 0), 0x10053990's generic contact
+/// (0x100530f0): point and normal of the penetration, its depth at most
+/// 0.5, friction 0, restitution the smaller of the two (0x100568d0) [O].
+/// Returns (point, normal, depth, restitution).
+fn piece_contacts(bodies: &[Body], a: usize, b: usize, ma: &PieceMass, mb: &PieceMass, dirs: &[[f32; 3]]) -> Vec<([f32; 3], [f32; 3], f32, f32)> {
+    use m2_sim::solid::{intersecting, Placed};
+    let (wa, wb) = (bodies[a].world(), bodies[b].world());
+    let reach = |m: &PieceMass, w: &[f32; 12]| {
+        let s = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt().max(1.0);
+        m.points.iter().map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()).fold(0.0f32, f32::max) * s
+    };
+    let d = [wb[9] - wa[9], wb[10] - wa[10], wb[11] - wa[11]];
+    let l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    let r = reach(ma, &wa) + reach(mb, &wb);
+    if l2 > r * r {
+        return Vec::new();
+    }
+    // 0x10053ed0: the centres' direction, K when they coincide.
+    let k = if l2 <= 1e-10 { [0.0, 0.0, 1.0] } else { d.map(|x| x / l2.sqrt()) };
+    let (_, e) = m2_sim::contact::combine(m2_sim::contact::Material { friction: ma.friction, restitution: ma.restitution }, m2_sim::contact::Material { friction: mb.friction, restitution: mb.restitution });
+    let mut out = Vec::new();
+    for (sa, fa) in &ma.shapes {
+        let pa = Placed { shape: sa, m: pieces::m34_mul(fa, &wa) };
+        for (sb, fb) in &mb.shapes {
+            let pb = Placed { shape: sb, m: pieces::m34_mul(fb, &wb) };
+            let Some(p) = intersecting(&pa, &pb, dirs) else { continue };
+            if k[0] * p.normal[0] + k[1] * p.normal[1] + k[2] * p.normal[2] < 0.0 {
+                out.push((p.point, p.normal, p.depth.min(0.5), e));
+            }
+        }
+    }
+    out
+}
+
 impl super::World {
     /// The pieces' quant: ground contacts, the contact quant, every body's
     /// step, then each piece extender's rest test and draw. Old saves'
@@ -310,6 +381,16 @@ impl super::World {
                 let land = m2_sim::contact::Material { friction: pieces::DUMMY.friction, restitution: pieces::DUMMY.restitution };
                 for g in &gc {
                     list.push(m2_sim::contact::ground(&mut bodies, k, g, land, vol));
+                }
+            }
+            let dirs = m2_sim::solid::directions();
+            for (ka, &ia) in idx.iter().enumerate() {
+                for (kb, &ib) in idx.iter().enumerate().skip(ka + 1) {
+                    let (Some(ma), Some(mb)) = (self.piece_mass.get(&self.piece_bodies[ia].def), self.piece_mass.get(&self.piece_bodies[ib].def)) else { continue };
+                    for c in piece_contacts(&bodies, ka, kb, ma, mb, &dirs) {
+                        let (p, n, d, e) = c;
+                        list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(ka), Some(kb)], p, n, d, 0.0, e));
+                    }
                 }
             }
             m2_sim::contact::quant(list, &mut bodies, dt);
@@ -460,10 +541,52 @@ mod tests {
     }
 
     #[test]
+    fn a_box_resting_on_another_is_held_up() {
+        let pts: Vec<[f32; 3]> = (0..8).map(|i| [if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }, if i & 4 == 0 { -1.0 } else { 1.0 }]).collect();
+        let m = PieceMass { mass: 300.0, com: [0.0; 3], inertia: [50.0; 3], points: pts.clone(), friction: 10.0, restitution: 0.002, shapes: vec![(m2_sim::solid::Convex::Box([1.0; 3]), [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])], random: Vec::new() };
+        let mk = |z: f32| {
+            let mut b = Body { gravity: [0.0, 0.0, -9.81], ang_damp: 2.0, mass: m.mass, inertia: m.inertia, dirty: true, ..Default::default() };
+            b.set_world(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, z]);
+            b.derive();
+            b
+        };
+        let mut bodies = vec![mk(1.0), mk(3.0)];
+        let land = m2_sim::contact::Material { friction: 1.0, restitution: 0.3 };
+        let vol = m2_sim::contact::Material { friction: 10.0, restitution: 0.002 };
+        let dirs = m2_sim::solid::directions();
+        let mut touched = 0;
+        for _ in 0..20 {
+            let mut list = Vec::new();
+            for k in 0..2 {
+                let w = bodies[k].world();
+                let wp: Vec<[f32; 3]> = pts.iter().map(|q| [q[0] + w[9], q[1] + w[10], q[2] + w[11]]).collect();
+                let gc = m2_sim::rigid::ground_contacts(&wp, |_, _| 0.0, |_, _| [0.0, 0.0, 1.0]);
+                for g in &gc {
+                    list.push(m2_sim::contact::ground(&mut bodies, k, g, land, vol));
+                }
+            }
+            let cs = piece_contacts(&bodies, 0, 1, &m, &m, &dirs);
+            touched += cs.len();
+            for (p, n, d, e) in cs {
+                list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(0), Some(1)], p, n, d, 0.0, e));
+            }
+            m2_sim::contact::quant(list, &mut bodies, 0.05);
+            for b in &mut bodies {
+                b.integrate(0.05);
+            }
+        }
+        assert!(touched > 0);
+        // A second of contacts: without them the top box would fall through
+        // the lower one to the ground (z 1). (One point a volume pair, as the game makes: left
+        // longer, the top box tips off.)
+        assert!(bodies[1].pos[2] > 2.5, "{:?}", bodies[1].pos);
+    }
+
+    #[test]
     fn a_box_falls_and_settles_on_flat_land() {
         let h = 0.5f32;
         let pts: Vec<[f32; 3]> = (0..8).map(|i| [if i & 1 == 0 { -h } else { h }, if i & 2 == 0 { -h } else { h }, if i & 4 == 0 { -h } else { h }]).collect();
-        let m = PieceMass { mass: 300.0, com: [0.0; 3], inertia: [50.0; 3], points: pts.clone(), friction: 10.0, restitution: 0.002 };
+        let m = PieceMass { mass: 300.0, com: [0.0; 3], inertia: [50.0; 3], points: pts.clone(), friction: 10.0, restitution: 0.002, shapes: Vec::new(), random: Vec::new() };
         let mut b = break_body(&m, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 3.0], [0.0; 3], None, 0.05);
         let land = m2_sim::contact::Material { friction: 1.0, restitution: 0.3 };
         let vol = m2_sim::contact::Material { friction: 10.0, restitution: 0.002 };

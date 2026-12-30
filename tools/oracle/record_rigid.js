@@ -36,6 +36,17 @@
 //       the threshold exe 0x00a0b84c and the opacity +0x28
 //   {ev:"mp", t, e, cw:[3], m:[12]}  0x100766f0 entry: the centre in world
 //       space and the entity matrix UpdateBody inverts
+//   {ev:"col", t, n, e0, e1, rv, pen:[7]}  eVolume::Collide 0x10091b20
+//       (static cdecl: volume, volume, ePenetration*), +0x18 the entity;
+//       pen = point, normal, depth on exit
+//   {ev:"isx", t, n, a:{vt,p}, b:{vt,p}, ma:[12], mb:[12], rv, pen:[7]}
+//       traceable.dll xTraceable::Intersecting 0x1000bd70 (objA, objB,
+//       Matrix34 A, B, ePenetration*): vt = the shape's vtable (module
+//       offset), p = its +0x38..+0x40 (box half sizes; cylinder half height
+//       and radius; sphere radius), a polyhedron's verts (+0x50..+0x54, at
+//       most 64) as v; the first 20000 calls
+//   {ev:"dirs", d:[126]}  the 42 directions at traceable 0x100128c0 (filled
+//       at load), once, after the first Intersecting
 //   body-body contacts: "ct" rows with b1 not null
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
@@ -162,6 +173,49 @@ Interceptor.attach(ptr(0x5400a0), {
   onEnter() {
     const x = this.context.ecx, e = ownerOf(x);
     log({ ev: 'pend', t: now(), ext: x.toString(), ra: this.returnAddress.toString(), z: e ? u(e.add(0x5c)) : null, low: u(ptr(0xa0b84c)), op: u(x.add(0x28)), rng: rng() });
+  },
+});
+// eVolume::Collide 0x10091b20 and traceable.dll's Intersecting
+// 0x1000bd70: the body-body contact inputs and outputs [O].
+let ncol = 0, nisx = 0, dirsDone = false;
+Interceptor.attach(s(0x10091b20), {
+  onEnter(a) {
+    this.n = ++ncol;
+    try { this.e0 = a[0].add(0x18).readPointer().toString(); this.e1 = a[1].add(0x18).readPointer().toString(); } catch (e) {}
+    this.pen = a[2];
+  },
+  onLeave(rv) {
+    const r = rv.toInt32() & 0xff;
+    let pen = null;
+    if (r) { try { pen = us(this.pen, 7); } catch (e) {} }
+    log({ ev: 'col', t: now(), n: this.n, e0: this.e0, e1: this.e1, rv: r, pen });
+  },
+});
+const trc = Process.getModuleByName('traceable.dll');
+const tr = (va) => trc.base.add(va - 0x10000000);
+const shapeOf = (o) => {
+  try {
+    const vt = o.readPointer(), r = { vt: '0x' + vt.sub(trc.base).add(0x10000000).toString(16), p: us(o.add(0x38), 3) };
+    const b = o.add(0x50).readPointer(), e = o.add(0x54).readPointer();
+    const n = e.sub(b).toInt32() / 12;
+    if (n > 0 && n <= 64 && !b.isNull()) r.v = us(b, n * 3);
+    return r;
+  } catch (x) { return null; }
+};
+Interceptor.attach(tr(0x1000bd70), {
+  onEnter(a) {
+    this.n = ++nisx;
+    if (this.n > 20000) return;
+    try { this.o = { a: shapeOf(a[0]), b: shapeOf(a[1]), ma: us(a[2], 12), mb: us(a[3], 12) }; } catch (e) {}
+    this.pen = a[4];
+  },
+  onLeave(rv) {
+    if (!dirsDone) { dirsDone = true; try { log({ ev: 'dirs', d: us(tr(0x100128c0), 126) }); } catch (e) {} }
+    if (this.n > 20000 || !this.o) return;
+    const r = rv.toInt32() & 0xff;
+    let pen = null;
+    if (r) { try { pen = us(this.pen, 7); } catch (e) {} }
+    log(Object.assign({ ev: 'isx', t: now(), n: this.n, rv: r, pen }, this.o));
   },
 });
 log({ ev: 'start', scene: scn.base.toString(), low: u(ptr(0xa0b84c)) });

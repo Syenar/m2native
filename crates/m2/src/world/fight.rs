@@ -1092,10 +1092,13 @@ impl World {
             }
         }
         // A hit building runs its health check with the hit direction
-        // (0x548fc0): no piece draws unless the attacker stands on it.
+        // (0x548fc0): the attacker's +0x30, its matrix's first row (+0x54
+        // is the matrix's position) [O 0x54b120]: its facing [R av2i: the
+        // ogre's J (0.771, -0.637) against (0.645, -0.764) towards the
+        // piece].
         if let (Some(a), Some(t)) = (self.ents.get(&id), self.ents.get(&target)) {
             if t.kind == super::Kind::Building && !killed {
-                let hit = [t.pos.x - a.pos.x, t.pos.y - a.pos.y, 0.0];
+                let hit = [a.fwd.x, a.fwd.y, 0.0];
                 // The pieces break nearest the attacker first (+0x54..+0x5c).
                 let at = [a.pos.x, a.pos.y, a.z];
                 self.building_hp_update(target, hit, Some(at));
