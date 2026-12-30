@@ -860,7 +860,7 @@ impl Hud {
         self.panels.cursor = (x, y);
         // A panel drag keeps the mouse to itself until the release (the GUI
         // manager answers it handled, 0x7942d0) [O].
-        let over = self.win.input.drag.is_some() || self.win.hit(x, y).is_some_and(|p| !p.is_empty());
+        let mut over = self.win.input.drag.is_some() || self.win.hit(x, y).is_some_and(|p| !p.is_empty());
         let mut ev = self.win.handle(input);
         // The entity card's tax counters (PANEL_taxing): a step sends the
         // counter's new caption to the listener 0x5d9430 [O].
@@ -899,8 +899,12 @@ impl Hud {
             }
         }
         // LIST_magic rows: a press is MT_ITEM_SELECTED, BeginSpellCastAction.
-        if let Input::Down { x, y, .. } = input {
-            if let Some(i) = self.win.list_item_at("LIST_magic", x, y) {
+        // The list is transparent, so the window's own hit test misses it:
+        // the mouse over a spell is the interface's all the same, else the
+        // press would also cast the spell at the world behind the icon.
+        if let Some(i) = self.win.list_item_at("LIST_magic", x, y) {
+            over = true;
+            if let Input::Down { button: m2_ui::MouseButton::Left, .. } = input {
                 ev.push(UiEvent::Message { action: Some("BeginSpellCastAction".into()), message: "MT_MOUSELCLICK".into(), component: format!("LIST_magic#{i}") });
             }
         }
@@ -2408,6 +2412,41 @@ mod unit_upgrade_tests {
         let sp = hud.win.root.find("spellpanel").unwrap();
         assert!(sp.visible());
         assert_eq!(sp.props.int("width"), 90);
+    }
+
+    /// A press on a spell of the magic panel is the interface's: it arms the
+    /// spell and does not reach the world behind the icon, where it would
+    /// cast the spell at once ("cannot cast magic_heal: NoTarget").
+    #[test]
+    fn install_spell_press_stays_in_the_panel() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/campaign_01/11_tutorial", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        w.invent(k, "magic_recon");
+        w.invent(k, "magic_heal");
+        for selected in [None, w.player_castle()] {
+            for (sw, sh) in [(1920, 1080), (1280, 720)] {
+                let mut hud = Hud::new(&gui, &vfs, sw, sh).unwrap();
+                hud.update(&w, selected);
+                hud.fill_magic(&gui, &vfs, &w);
+                hud.win.layout(sw, sh);
+                for (i, name) in hud.spells.clone().iter().enumerate() {
+                    let list = hud.win.root.find("LIST_magic").unwrap();
+                    let r = list.children.iter().find(|c| c.name == format!("item{i}")).unwrap().find("spell_icon").unwrap().client;
+                    // The whole icon, edges included.
+                    for (x, y) in [(r.x + r.w / 2, r.y + r.h / 2), (r.x + 1, r.y + 1), (r.x + r.w - 2, r.y + r.h - 2)] {
+                        let (evs, over) = hud.input(Input::Down { x, y, button: m2_ui::MouseButton::Left });
+                        let acts: Vec<HudAction> = evs.iter().map(|e| hud.action(e)).collect();
+                        assert!(acts.contains(&HudAction::BeginSpell(name.clone())), "{name} at {x},{y}: {acts:?}");
+                        assert!(over, "the press on {name} at {x},{y} went through to the world");
+                        hud.input(Input::Up { x, y, button: m2_ui::MouseButton::Left });
+                    }
+                }
+            }
+        }
     }
 
     #[test]
