@@ -159,6 +159,168 @@ impl Shape {
     }
 }
 
+impl Shape {
+    /// CalculateBBox: the bounds CalculateRandomPoints draws in (box and
+    /// sphere ±, cylinder (-r, -r, -hh)..(r, r, hh), polyhedron its
+    /// vertices' 0x10007090) [O].
+    pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
+        match self {
+            Shape::Box(h) => (h.map(|v| -v), *h),
+            Shape::Cylinder { r, hh } => ([-r, -r, -hh], [*r, *r, *hh]),
+            Shape::Sphere(r) => ([-r; 3], [*r; 3]),
+            Shape::Polyhedron(p) => p.bbox(),
+        }
+    }
+
+    /// The point test of CalculateRandomPoints (the shape's
+    /// Intersecting(transform, point, out) == inside): a box strictly
+    /// inside its half sizes [I: strict], a cylinder |z| < hh and
+    /// sqrt(x² + y²) < r (0x1000a450) [O], a sphere |p| < r [I], a
+    /// polyhedron [`effects::Polyhedron::inside`].
+    ///
+    /// [`effects::Polyhedron::inside`]: crate::buildings::spawn::effects::Polyhedron::inside
+    pub fn inside(&self, p: [f32; 3]) -> bool {
+        match self {
+            Shape::Box(h) => (0..3).all(|k| -h[k] < p[k] && p[k] < h[k]),
+            Shape::Cylinder { r, hh } => {
+                let d = libm::sqrt((p[0] as f64 * p[0] as f64 + p[1] as f64 * p[1] as f64) as f32 as f64);
+                -hh < p[2] && p[2] < *hh && (*r as f64) > d
+            }
+            Shape::Sphere(r) => {
+                let d = libm::sqrt(p[0] as f64 * p[0] as f64 + p[1] as f64 * p[1] as f64 + p[2] as f64 * p[2] as f64);
+                d < *r as f64
+            }
+            Shape::Polyhedron(q) => q.inside(p),
+        }
+    }
+
+    /// xTraceable::eObject::CalculateRandomPoints (traceable 0x1000b710)
+    /// [O]: until 16 points are kept, three synced draws (z, y, x) make the
+    /// point `(s >> 8) · size · 2^-24 + min` per axis (one rounding: x87),
+    /// kept when [`Shape::inside`]. `cap` bounds the tries of a shape that
+    /// keeps nothing (the game loops for ever).
+    pub fn random_points(&self, cap: u32, mut next: impl FnMut() -> u32) -> Vec<[f32; 3]> {
+        let (lo, hi) = self.bounds();
+        let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+        let axis = |s: u32, k: usize| ((s >> 8) as f64 * size[k] as f64 * (5.960_464_5e-8f32 as f64) + lo[k] as f64) as f32;
+        let mut out = Vec::with_capacity(16);
+        let mut tries = 0;
+        while out.len() < 16 && tries < cap {
+            let (s1, s2, s3) = (next(), next(), next());
+            tries += 1;
+            let p = [axis(s3, 0), axis(s2, 1), axis(s1, 2)];
+            if self.inside(p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// ePolyhedron::Load (0x10008410) after its random points: the points'
+    /// mean `m` (summed in order, times 1 / n) is taken off every vertex
+    /// and every point [O; I: the sums kept as floats], so the shape (and
+    /// its GetBoundaryPoints) moves by the draws. Other shapes stay put.
+    /// Returns `m`.
+    pub fn recentre(&mut self, points: &mut [[f32; 3]]) -> [f32; 3] {
+        let Shape::Polyhedron(p) = self else { return [0.0; 3] };
+        let mean = points_mean(points);
+        for v in p.verts.iter_mut().chain(points.iter_mut()) {
+            *v = [v[0] - mean[0], v[1] - mean[1], v[2] - mean[2]];
+        }
+        for f in p.faces.iter_mut() {
+            for v in f.iter_mut() {
+                *v = [v[0] - mean[0], v[1] - mean[1], v[2] - mean[2]];
+            }
+        }
+        mean
+    }
+}
+
+/// The mean of a polyhedron's random points as 0x10008410 takes it.
+pub fn points_mean(points: &[[f32; 3]]) -> [f32; 3] {
+    let mut s = [0.0f32; 3];
+    for q in points {
+        s = [s[0] + q[0], q[1] + s[1], q[2] + s[2]];
+    }
+    let k = 1.0 / points.len().max(1) as f32;
+    [k * s[0], s[1] * k, k * s[2]]
+}
+
+/// A volume as the body's mass sums see it: its frame in the piece
+/// entity's space (row-vector rows, then position; the model volume's own
+/// frame, then its bone's, then the entity's scale [R av2h: the pieces'
+/// 0.9]), density × cubature and its shape's random points.
+#[derive(Clone, Debug)]
+pub struct MassVolume {
+    pub rows: [[f32; 3]; 3],
+    pub pos: [f32; 3],
+    pub weight: f32,
+    pub points: Vec<[f32; 3]>,
+}
+
+/// What UpdateBody (0x100751b0) gives eRigidBody::Build and
+/// SetComPosition [O].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MassProps {
+    pub mass: f32,
+    /// Body +0x1b4: the centre of mass in the entity's space.
+    pub com: [f32; 3],
+    /// Body +0x84: the principal inertia.
+    pub inertia: [f32; 3],
+    /// Body +0x1f8: the largest |offset| of any point from the centre, per
+    /// axis (0x100766f0's +0x4c).
+    pub extent: [f32; 3],
+}
+
+/// UpdateBody's mass properties from the volumes and the def's mass [O]:
+/// - the centre: Σ weight · volume position / Σ weight (0x10076610);
+/// - per point q (volume frame, less the centre) of each volume, weight /
+///   points: (qy² + qz², qx² + qz², qx² + qy²) summed (0x100766f0);
+/// - the inertia that sum times 1 / Σ weight times the mass.
+///
+/// `None` with no volume weight (UpdateBody then takes the entity's +0x54
+/// and a box 0x10073130, not modelled). [I] The sums of the inertia are
+/// kept in extended precision and rounded once (bit for bit on av2h's
+/// object10, see the test); the game's centre is taken in world space and
+/// moved into the entity's, which the port does not round through.
+pub fn mass_props(vols: &[MassVolume], mass: f32) -> Option<MassProps> {
+    let st = |x: f64| x as f32 as f64;
+    let (mut m, mut c) = (0.0f64, [0.0f64; 3]);
+    for v in vols {
+        let w = v.weight as f64;
+        m = st(m + w);
+        c = [st(c[0] + v.pos[0] as f64 * w), st(v.pos[1] as f64 * w + c[1]), st(v.pos[2] as f64 * w + c[2])];
+    }
+    if m <= 0.0 {
+        return None;
+    }
+    let inv = st(1.0 / m);
+    let com = [(c[0] * inv) as f32, (c[1] * inv) as f32, (inv * c[2]) as f32];
+    let mut sum = [0.0f64; 3];
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for v in vols {
+        if v.points.is_empty() {
+            continue;
+        }
+        let wp = st(v.weight as f64 / v.points.len() as f64);
+        let r = &v.rows;
+        for p in &v.points {
+            let p = p.map(|x| x as f64);
+            let q: [f64; 3] = std::array::from_fn(|k| r[2][k] as f64 * p[2] + r[0][k] as f64 * p[0] + p[1] * r[1][k] as f64 + v.pos[k] as f64 - com[k] as f64);
+            for k in 0..3 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+            sum[0] += (q[1] * q[1] + q[2] * q[2]) * wp;
+            sum[1] += (q[0] * q[0] + q[2] * q[2]) * wp;
+            sum[2] += (q[0] * q[0] + q[1] * q[1]) * wp;
+        }
+    }
+    let inertia = sum.map(|s| (s * inv * mass as f64) as f32);
+    let extent = std::array::from_fn(|k| if lo[k] > hi[k] { 0.0 } else { lo[k].abs().max(hi[k].abs()) as f32 });
+    Some(MassProps { mass, com, inertia, extent })
+}
+
 /// One volume of a piece model.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PieceVolume {
@@ -233,6 +395,53 @@ mod tests {
             ],
         };
         assert!((Shape::Polyhedron(unit).cubature() - 1.0 / 6.0).abs() < 1e-6);
+    }
+
+    /// av2h-32640's object10_base_peasant_house1 (body 0x4db40c58): its
+    /// box's 16 points from generator state 998327551 (found by stepping
+    /// back 1,712 draws from its first SimulateBody's) give the recorded
+    /// mass and inertia bit for bit, the centre of mass within 2e-6 [R].
+    #[test]
+    fn object10_mass_properties_match_av2h() {
+        let shape = Shape::Box([0.190892f32 * 0.5, 1.9824f32 * 0.5, 0.727345f32 * 0.5]);
+        let mut s = 998327551u32;
+        let pts = shape.random_points(1000, || {
+            s = s.wrapping_mul(0x7FF8_A3ED).wrapping_add(0x2AA0_1D31);
+            s
+        });
+        assert_eq!(pts.len(), 16);
+        // The volume's frame, its bone's (y mirrored), the entity's 0.9.
+        let k = 0.9f32;
+        let v = MassVolume { rows: [[-k, 0.0, 0.0], [0.0, k, 0.0], [0.0, 0.0, k]], pos: [-0.0297 * k, -0.2159 * k, -0.1969 * k], weight: shape.cubature(), points: pts };
+        let m = mass_props(&[v], 300.0).unwrap();
+        assert_eq!(m.inertia.map(f32::to_bits), [1118127880, 1092475276, 1117008703]);
+        assert_eq!(m.mass.to_bits(), 1133903872);
+        let want = [3168466737u32, 3192322278, 3191174829].map(f32::from_bits);
+        // The centre is the volume's: the frame above is the model's to four
+        // places, the game's bone chain gives it within 2e-6 (the inertia is
+        // about the centre, so it does not see this).
+        assert!((0..3).all(|i| (m.com[i] - want[i]).abs() < 2e-6), "{:?} {want:?}", m.com);
+    }
+
+    #[test]
+    fn a_polyhedron_moves_by_its_points_mean() {
+        let p = crate::buildings::spawn::effects::Polyhedron {
+            verts: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            faces: vec![
+                [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+                [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+            ],
+        };
+        let mut shape = Shape::Polyhedron(p);
+        let mut pts = vec![[0.25, 0.25, 0.25], [0.5, 0.0, 0.25]];
+        let m = shape.recentre(&mut pts);
+        assert_eq!(m, [0.375, 0.125, 0.25]);
+        let Shape::Polyhedron(p) = &shape else { unreachable!() };
+        assert_eq!(p.verts[1], [0.625, -0.125, -0.25]);
+        assert_eq!(pts[0], [-0.125, 0.125, 0.0]);
+        assert_eq!(Shape::Box([1.0; 3]).recentre(&mut pts), [0.0; 3]);
     }
 
     /// The installed data: materials.set's two materials, the land's

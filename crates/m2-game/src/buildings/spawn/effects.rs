@@ -207,7 +207,7 @@ mod tests {
 pub fn cylinder_random_points(r: f32, h: f32, mut next: impl FnMut() -> u32) -> u32 {
     let hh = h * 0.5;
     let (min, size) = ([-r, -r, -hh], [r - -r, r - -r, hh - -hh]);
-    let axis = |s: u32, k: usize| ((s >> 8) as f64 * size[k] as f64 * 5.960_464_5e-8 + min[k] as f64) as f32;
+    let axis = |s: u32, k: usize| ((s >> 8) as f64 * size[k] as f64 * (5.960_464_5e-8f32 as f64) + min[k] as f64) as f32;
     let (mut kept, mut draws) = (0, 0);
     while kept < 16 {
         let (s1, s2, s3) = (next(), next(), next());
@@ -352,19 +352,26 @@ fn segment_distance(u: [f64; 3], w: [f64; 3], q: [f64; 3]) -> f32 {
 /// points of its bounds pass [`Polyhedron::inside`], three draws a try (z,
 /// y, x) [O]. Returns the draws made; `cap` bounds the tries of a shape
 /// nothing passes (the game would loop for ever).
-pub fn polyhedron_random_points(p: &Polyhedron, cap: u32, mut next: impl FnMut() -> u32) -> u32 {
+pub fn polyhedron_random_points(p: &Polyhedron, cap: u32, next: impl FnMut() -> u32) -> u32 {
+    polyhedron_points(p, cap, next).0
+}
+
+/// [`polyhedron_random_points`] with the points kept, for the shape's
+/// re-centring on their mean (0x10008410, `pieces::points_mean`) [O].
+pub fn polyhedron_points(p: &Polyhedron, cap: u32, mut next: impl FnMut() -> u32) -> (u32, Vec<[f32; 3]>) {
     let (lo, hi) = p.bbox();
     let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
-    let axis = |s: u32, k: usize| ((s >> 8) as f64 * size[k] as f64 * 5.960_464_5e-8 + lo[k] as f64) as f32;
-    let (mut kept, mut draws) = (0, 0);
-    while kept < 16 && draws < cap * 3 {
+    let axis = |s: u32, k: usize| ((s >> 8) as f64 * size[k] as f64 * (5.960_464_5e-8f32 as f64) + lo[k] as f64) as f32;
+    let (mut kept, mut draws) = (Vec::with_capacity(16), 0);
+    while kept.len() < 16 && draws < cap * 3 {
         let (s1, s2, s3) = (next(), next(), next());
         draws += 3;
-        if p.inside([axis(s3, 0), axis(s2, 1), axis(s1, 2)]) {
-            kept += 1;
+        let q = [axis(s3, 0), axis(s2, 1), axis(s1, 2)];
+        if p.inside(q) {
+            kept.push(q);
         }
     }
-    draws
+    (draws, kept)
 }
 
 #[cfg(test)]

@@ -98,7 +98,11 @@ use super::{fight, fog, Ent, Id, World};
 /// 49: then the researched part of the SpellBooks.
 /// 50: then the units that carry the grave's volume (`World::graves`); a
 /// save below 50 gives it to the dead units in phases 3 to 6.
-pub const STATE_VERSION: u32 = 50;
+/// 51: then the broken pieces' rigid bodies (`World::piece_bodies`) and
+/// the piece defs' body inputs (`World::piece_mass`); the pieces' list of
+/// straight-fall rests is written empty. A save below 51 rests each of
+/// those falls when it lands, with no body.
+pub const STATE_VERSION: u32 = 51;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
 
@@ -246,7 +250,7 @@ pub fn state_head_version(bytes: &[u8]) -> Result<(String, u32, u32)> {
 impl World {
     /// The world's state as save bytes.
     pub fn state(&self) -> Result<Vec<u8>> {
-        self.state_as(None, true)
+        self.state_as(None, true, false)
     }
 
     /// A STATE_VERSION 34 save, the networks whole; with `strip` the shadows
@@ -268,18 +272,25 @@ impl World {
                 }
             }
         }
-        self.state_as(Some(&shadow), false)
+        self.state_as(Some(&shadow), false, false)
     }
 
     /// A STATE_VERSION 35 save: no door fades.
     #[cfg(test)]
     pub fn state_v35(&self) -> Result<Vec<u8>> {
-        self.state_as(None, false)
+        self.state_as(None, false, false)
+    }
+
+    /// A STATE_VERSION 50 save: the pieces as straight falls resting where
+    /// and when their bodies are (in a second), no bodies.
+    #[cfg(test)]
+    pub fn state_v50(&self) -> Result<Vec<u8>> {
+        self.state_as(None, true, true)
     }
 
     /// With `v34` the version 34 layout and these shadows; without `fades`
     /// version 35.
-    fn state_as(&self, v34: Option<&[super::nav::Shadow]>, fades: bool) -> Result<Vec<u8>> {
+    fn state_as(&self, v34: Option<&[super::nav::Shadow]>, fades: bool, v50: bool) -> Result<Vec<u8>> {
         let whole = v34.is_some() && self.nav.edited;
         let out = StateOut {
             version: if v34.is_some() {
@@ -290,6 +301,8 @@ impl World {
                 36
             } else if self.nav.legacy_grass {
                 37
+            } else if v50 {
+                50
             } else {
                 STATE_VERSION
             },
@@ -356,7 +369,8 @@ impl World {
         let bytes = postcard::to_extend(&self.script.global_unlocked, bytes).map_err(|e| anyhow!("save state: {e}"))?;
         // Only the pieces of buildings still there.
         let memo: BTreeMap<Id, super::build::PieceMemo> = self.piece_memo.iter().filter(|(id, _)| self.ents.contains_key(id)).map(|(k, v)| (*k, v.clone())).collect();
-        let bytes = postcard::to_extend(&(memo, &self.pieces_sampled, &self.piece_zone_draws, &self.piece_rests, &self.death_poses), bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        let no_rests: Vec<(i64, [f32; 3])> = if v50 { self.piece_bodies.iter().map(|p| (p.rest_at.unwrap_or(self.now() + 1000), p.at)).collect() } else { Vec::new() };
+        let bytes = postcard::to_extend(&(memo, &self.pieces_sampled, &self.piece_zone_draws, &no_rests, &self.death_poses), bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.anim_runs, bytes).map_err(|e| anyhow!("save state: {e}"))?;
         // STATE_VERSION 48: the dead units' UnitDeath phases, then the
         // perks' tick residue by unit.
@@ -365,7 +379,12 @@ impl World {
         // STATE_VERSION 49: the researched part of the SpellBooks.
         let bytes = postcard::to_extend(&self.spell_books, bytes).map_err(|e| anyhow!("save state: {e}"))?;
         // STATE_VERSION 50: the units that carry the grave's volume.
-        postcard::to_extend(&self.graves, bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&self.graves, bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        if v50 {
+            return Ok(bytes);
+        }
+        // STATE_VERSION 51: the pieces' bodies and the piece defs' inputs.
+        postcard::to_extend(&(&self.piece_bodies, &self.piece_mass), bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -467,7 +486,15 @@ impl World {
             (None, rest)
         };
         // The units that carry the grave's volume (50).
-        let graves: Option<std::collections::BTreeSet<Id>> = if s.version >= 50 { Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state graves: {e}"))?) } else { None };
+        let (graves, rest): (Option<std::collections::BTreeSet<Id>>, &[u8]) = if s.version >= 50 {
+            let (g, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state graves: {e}"))?;
+            (Some(g), rest)
+        } else {
+            (None, rest)
+        };
+        // The pieces' bodies (51).
+        type Bodies = (Vec<super::piecebody::PieceBody>, BTreeMap<String, super::piecebody::PieceMass>);
+        let bodies: Option<Bodies> = if s.version >= 51 { Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state piece bodies: {e}"))?) } else { None };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
         }
@@ -593,7 +620,10 @@ impl World {
         self.magic = s.magic;
         self.script.restore(s.script);
         self.script.global_unlocked = global_unlocked;
-        (self.piece_memo, self.pieces_sampled, self.piece_zone_draws, self.piece_rests, self.death_poses) = pieces;
+        let rests;
+        (self.piece_memo, self.pieces_sampled, self.piece_zone_draws, rests, self.death_poses) = pieces;
+        // A save below 51: its falls rest when they land, bodiless.
+        (self.piece_bodies, self.piece_mass) = bodies.unwrap_or_else(|| (rests.into_iter().map(|(t, at)| super::piecebody::PieceBody::legacy(t, at)).collect(), BTreeMap::new()));
         self.anim_runs = anim_runs;
         // A save below 48: the dead units' phases from their death times,
         // no tick residue [I].

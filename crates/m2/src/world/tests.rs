@@ -5844,7 +5844,7 @@ fn fight13_draws_follow_the_game() {
             assert_eq!(w.piece_zone_draws.len(), 8);
             let rng = w.rng.counter;
             w = World::restore(w.vfs.clone(), water, &w.state().expect("save")).expect("load");
-            assert_eq!((w.piece_zone_draws.len(), w.pieces_sampled.len(), w.piece_rests.len(), w.rng.counter), (8, 8, 8, rng));
+            assert_eq!((w.piece_zone_draws.len(), w.pieces_sampled.len(), w.piece_bodies.len(), w.rng.counter), (8, 8, 8, rng));
         }
         // The ogre's swing, as its FSM rows have it.
         let ogre = w.ents.values().find(|e| e.def.name == "boss_ogre").unwrap();
@@ -7040,4 +7040,45 @@ fn install_single_03_autofog_opens_the_touching_chain() {
         assert!(!f.fogged(k, z.center.x, z.center.y), "{c} explored");
     }
     eprintln!("autofog chain opened {t} ms ({q} quants) after the spawn, {closed} closed zones before");
+}
+
+/// Broken pieces fall as rigid bodies (STATE_VERSION 51) and save whole; a
+/// STATE_VERSION 50 save of the same moment (its falls still to rest, no
+/// bodies) loads them as bodiless rests that draw and go when due.
+#[test]
+fn install_piece_bodies_fall_and_old_saves_rest() {
+    let Some(mut w) = single_01(1) else { return };
+    w.quant(TICK_MS);
+    let ids: Vec<(Id, String)> = w.ents.values().filter(|e| e.def.is_building()).map(|e| (e.id, e.def.name.clone())).collect();
+    let id = ids.into_iter().find(|(_, n)| w.piece_site(n).is_some_and(|s| !s.pieces.is_empty())).map(|(i, _)| i).expect("a building with pieces");
+    w.building_piece_fall(id, 100.0, 5.0, [1.0, 0.0, 0.0], None);
+    let n = w.piece_bodies.len();
+    assert!(n > 0, "pieces broke");
+    assert!(w.piece_bodies.iter().all(|p| p.body.is_some()), "every piece simulates");
+    let z0: Vec<f32> = w.piece_bodies.iter().map(|p| p.at[2]).collect();
+    w.quant(TICK_MS);
+    w.quant(TICK_MS);
+    assert!(w.piece_bodies.iter().zip(&z0).any(|(p, z)| p.at[2] < *z), "the pieces fall");
+    // The current layout keeps the bodies bit for bit.
+    let b = World::restore(w.vfs.clone(), 0.0, &w.state().expect("save")).expect("load");
+    assert_eq!(b.piece_bodies, w.piece_bodies);
+    assert_eq!(b.piece_mass, w.piece_mass);
+    // A version 50 save: the same pieces as rests a second away.
+    let old = w.state_v50().expect("v50 save");
+    let mut c = World::restore(w.vfs.clone(), 0.0, &old).expect("v50 load");
+    assert_eq!(c.piece_bodies.len(), w.piece_bodies.len());
+    assert!(c.piece_bodies.iter().all(|p| p.body.is_none() && p.rest_at.is_some()), "old saves' pieces rest bodiless");
+    assert!(c.piece_mass.is_empty());
+    let rng = c.rng.counter;
+    for _ in 0..(1500 / TICK_MS) {
+        c.quant(TICK_MS);
+    }
+    assert!(c.piece_bodies.is_empty(), "every rest came due");
+    assert!(c.rng.counter.wrapping_sub(rng) >= n as u32, "one draw per rest");
+    // The pieces stand 8 s from the break, fade 6 s and go (sooner when
+    // their rest draw has bit 8).
+    for _ in 0..(15_000 / TICK_MS) {
+        w.quant(TICK_MS);
+    }
+    assert!(w.piece_bodies.is_empty(), "gone after 14 s");
 }

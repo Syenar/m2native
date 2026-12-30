@@ -26,6 +26,15 @@
 //       eSimulatorRigidBody::UpdateBody 0x100751b0 on exit (it reruns on
 //       notify 0 and NC_MassChanged 0x12: OnNotify 0x10075610); ext =
 //       body +0x1f8 (the volumes' largest point offsets)
+//   {ev:"brk", t, ext, e, j:[3], hit:[3], pos:[3]}  piece break 0x53fdb0
+//       (thiscall: impulse, hit point) on entry, the piece's position
+//   {ev:"imp", t, e, at:[3], j:[3], ra}  xEntity::ImpulsiveForce 0x1005d580
+//       (cdecl: entity, point, impulse) on entry
+//   {ev:"pend", t, ext, ra, z, low, op}  SimulationEnd by the piece
+//       extender (0x5400a0) on entry: its return address (0x541356's draw
+//       or the height test at the end of 0x540f60), the piece's z (+0x5c),
+//       the threshold exe 0x00a0b84c and the opacity +0x28
+//   body-body contacts: "ct" rows with b1 not null
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const out = new File(dir + '/m2oracle-' + Process.id + '-rigid.jsonl', 'w');
@@ -128,4 +137,22 @@ Interceptor.attach(s(0x100751b0), {
     if (!b.isNull()) log({ ev: 'ub', t: now(), sim: this.sim.toString(), body: b.toString(), mass: u(b.add(0x80)), inertia: us(b.add(0x84), 3), com: us(b.add(0x1b4), 3), ext: us(b.add(0x1f8), 3) });
   },
 });
-log({ ev: 'start', scene: scn.base.toString() });
+const safe = (p) => { try { return us(p, 3); } catch (e) { return null; } };
+// eExtender::Owner (scene.dll export) is MOV EAX, [ECX+0x14] [O REA].
+const ownerOf = (ext) => { try { return ext.add(0x14).readPointer(); } catch (e) { return null; } };
+Interceptor.attach(ptr(0x53fdb0), {
+  onEnter(a) {
+    const x = this.context.ecx, e = ownerOf(x);
+    log({ ev: 'brk', t: now(), ext: x.toString(), e: e ? e.toString() : null, name: e ? nameOf(e) : null, j: safe(a[0]), hit: safe(a[1]), pos: e ? us(e.add(0x54), 3) : null, rng: rng() });
+  },
+});
+Interceptor.attach(s(0x1005d580), {
+  onEnter(a) { log({ ev: 'imp', t: now(), e: a[0].toString(), at: us(a[1], 3), j: us(a[2], 3), ra: this.returnAddress.toString() }); },
+});
+Interceptor.attach(ptr(0x5400a0), {
+  onEnter() {
+    const x = this.context.ecx, e = ownerOf(x);
+    log({ ev: 'pend', t: now(), ext: x.toString(), ra: this.returnAddress.toString(), z: e ? u(e.add(0x5c)) : null, low: u(ptr(0xa0b84c)), op: u(x.add(0x28)), rng: rng() });
+  },
+});
+log({ ev: 'start', scene: scn.base.toString(), low: u(ptr(0xa0b84c)) });

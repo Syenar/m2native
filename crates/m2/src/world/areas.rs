@@ -168,7 +168,7 @@ pub fn static_areas(all: &Instances, defs: &mut Defs, vfs: &m2_vfs::Vfs, ground:
                 owner = Some(l.parent);
                 at = l.parent;
             }
-            out.push(StaticArea { id, owner, b: bounds(&d.boundary, &m), obb: false, ent: false });
+            out.push(StaticArea { id, owner, b: bounds(&d.boundary.borrow(), &m), obb: false, ent: false });
             // The model's obb2 areas, or a buildground dummy's own
             // (`m2_world::Entity::build_ground`, model space unscaled).
             let k = d.scale;
