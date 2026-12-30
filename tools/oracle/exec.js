@@ -309,6 +309,29 @@ function special(cmd) {
     else if (cmd === 'pausetoggle') new NativeFunction(ptr(0x5cb440), 'void', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 'thiscall', { exceptions: 'propagate' })(ptr(0), ptr(0), ptr(0), ptr(0), ptr(0)); // RET 0x10
     return cmd + ' user=' + sw.add(4).readU8() + ' zero=' + sw.add(5).readU8() + ' script=' + sw.add(8).readFloat() + ' ' + special('clock');
   }
+  // `enthint NAME`: the entity hint over the first living unit whose name
+  // holds NAME, else the first building of the scene building list
+  // (0xacad98) whose name does: HintPanel 0x5c4dd0 (thiscall on the
+  // HintPanel, GameWindow +0x98; the entity, 1 = take the entity
+  // pre/hold times +0x138/+0x13c, 0 = no "only if known" test) as the
+  // game's hover over an entity does [O, REA decompile-all 0x5c4dd0; the
+  // second argument read as the timing pick, gaps.md hint row]. Dump
+  // PANEL_hint a few frames later.
+  if ((m = /^enthint\s+(\S+)$/.exec(cmd))) {
+    let e = living(m[1])[0] || null;
+    if (!e) {
+      const bl = seGet(ptr(0xacad98));
+      for (let p = bl.add(0x38).readPointer(), end = bl.add(0x3c).readPointer(); p.compare(end) < 0 && !e; p = p.add(4)) {
+        const b = p.readPointer(); if (!b.isNull() && (nameOf(b) || '').indexOf(m[1]) >= 0) e = b;
+      }
+    }
+    if (!e) return 'enthint: no ' + m[1];
+    const g = new NativeFunction(ptr(0x620cc0), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
+    try {
+      new NativeFunction(ptr(0x5c4dd0), 'void', ['pointer', 'pointer', 'uint32', 'uint32'], 'thiscall', { exceptions: 'propagate' })(g.add(0x98).readPointer(), e, 1, 0);
+    } catch (x) { return 'enthint failed: ' + x; }
+    return 'enthint ' + nameOf(e) + ' ' + e.add(0xa8).readU16();
+  }
   // `hintpanel 0xCTL`: HintPanel::ShowInterfaceHint 0x5c5010 (thiscall on
   // the HintPanel, GameWindow +0x98; the sender control, whose `tag`
   // 0x5c4ad0 parses) as hovering the control does [O, REA]; take CTL
@@ -674,7 +697,13 @@ function special(cmd) {
   // the request key 0x634d00 -> 0x6376a0 made at action +0x10, `IMG_`raw,
   // raw, price) only when the price check 0x477d30 passes [O, REA
   // decompile-all]; run 69 found the node but no record 20 frames after
-  // two recruits [R r69a]. Records are keyed by that request key, not the
+  // two recruits [R r69a]: the action's apply 0x636560 takes the record
+  // out again (0x5b0a30(id, key, 1): erase by key from the node's vector)
+  // and hands the request to the production queue (SE 0xacb9bc, 0x57eec0)
+  // [O, REA decompile-all]; the invention apply 0x635000 does the same
+  // (0x57eee0), and 0x5aff80 (from the event handler 0x5b0760 and the
+  // cancel 0x636060) erases by key too. So a record only lives between
+  // the action's construction and its apply. Records are keyed by that request key, not the
   // raw name, so `cancelprod BLD hero_mage` matches neither 0x5af970 nor
   // the queue's 0x57ddb0 (entry +0x14); read the queue with `queue ID`
   // and cancel with `cancelq ID i`.

@@ -24,7 +24,7 @@
 //   {ev:"filter", name, type, ret}           0x484ae0
 // and micropayment.txt (`NAME STATE` per table entry whose state was seen,
 // the file m2 reads, world/build.rs) in m2's own config folder
-// (%APPDATA%/m2native, when it exists), else in the recording folder.
+// (%APPDATA%/m2native, created when missing), else in the recording folder.
 // Nothing is written to the game folder or the profile.
 'use strict';
 const DIR = Process.getTmpDir();
