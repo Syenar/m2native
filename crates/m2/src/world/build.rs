@@ -1496,8 +1496,11 @@ pub fn store_state_allows_in(states: Option<&[ShopState]>, name: &str) -> bool {
     states.and_then(|s| s.iter().find(|e| e.name.eq_ignore_ascii_case(name))).is_some_and(|e| matches!(e.state, 0x1013 | 0x9b7a))
 }
 
+/// As [`store_state_allows_in`] with the player's file; without the file
+/// every entry passes (the shop missions stay listed) [I: until the
+/// install's own store is read].
 pub fn store_state_allows(name: &str) -> bool {
-    store_state_allows_in(micropayment_states(), name)
+    micropayment_states().is_none_or(|s| store_state_allows_in(Some(s), name))
 }
 
 /// The table's type 4 (0x484c60): the visual patches.
@@ -1534,8 +1537,10 @@ pub fn save_store_refusal_in(states: Option<&[ShopState]>, docs: &[&m2_sdl::Docu
     None
 }
 
+/// As [`save_store_refusal_in`] with the player's file; without the file
+/// no save is refused [I: until the install's own store is read].
 pub fn save_store_refusal(docs: &[&m2_sdl::Document]) -> Option<String> {
-    save_store_refusal_in(micropayment_states(), docs)
+    micropayment_states().and_then(|s| save_store_refusal_in(Some(s), docs))
 }
 
 #[cfg(test)]
