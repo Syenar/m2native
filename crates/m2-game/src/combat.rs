@@ -61,6 +61,32 @@ pub fn level_of(def: &EntityDef) -> Level {
     }
 }
 
+/// The micropayment shop's "hero_actions_pp03" items: the SellingItemsDB
+/// defaults (0x484c60, group 5) list these nine pp_03 actions, and the
+/// ActionManager's def reader (0x70d3d0) drops a def action named in that
+/// group unless the store reports it bought (0x484b80, then 0x484ae0:
+/// product 0x9b7a or 0x1013 and 0x485320) [O]. The 1C store is a dead
+/// service, so none is ever bought: a fresh hero_warrior has no
+/// warrior_antiknockback_buff [R r58, r60] and the super_mage no
+/// mage_summon_serpent [R r68a], though resource_patch.pak's defs list them.
+/// ActionManager::Add (0x70d110, an upgrade or a purchase) does not ask.
+pub const STORE_ACTIONS: [&str; 9] = [
+    "beastmaster_honeyarrow_attack",
+    "cleric_wizdom_buff",
+    "darkpriest_summon_vampire",
+    "hunter_aoe_attack",
+    "mage_summon_serpent",
+    "marksman_fireshield_buff",
+    "priest_hot_heal",
+    "rogue_wound_attack",
+    "warrior_antiknockback_buff",
+];
+
+/// The def reader leaves this action out (see [`STORE_ACTIONS`]).
+pub fn store_gated(action: &str) -> bool {
+    STORE_ACTIONS.iter().any(|a| a.eq_ignore_ascii_case(action))
+}
+
 /// The action names of the def's `ActionManager` (`{actions {action {name
 /// "x"}}...}`), in def order.
 pub fn actions_of(def: &EntityDef) -> Vec<String> {
@@ -874,6 +900,7 @@ mod tests {
     fn install_warrior() {
         let Some((vfs, d)) = def("hero_warrior") else { return };
         assert_eq!(actions_of(&d), ["warrior_basic_attack", "warrior_taunt", "warrior_antiknockback_buff"]);
+        assert_eq!(actions_of(&d).iter().filter(|a| !store_gated(a)).collect::<Vec<_>>(), ["warrior_basic_attack", "warrior_taunt"]);
         assert_eq!(level_of(&d), Level::new(1, 100, 0.0));
         let db = ActionsDb::load(&vfs).unwrap();
         let a = db.get("warrior_basic_attack").unwrap();

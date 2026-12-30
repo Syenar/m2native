@@ -910,7 +910,9 @@ impl Defs {
         let upgrades = def.component("Upgrades").map(m2_game::buildings::upgrades::UpgradesDef::from_node);
         let slot_values: Vec<f32> = upgrades.as_ref().map(|u| u.slots.iter().map(|s| s.building_value).collect()).unwrap_or_default();
         let mut actions: Vec<ActionDef> = actions_of(&def).iter().filter_map(|a| self.actions.get(a).cloned()).collect();
-        let mut actions_on = vec![true; actions.len()];
+        // The store's pp_03 hero actions stay in the list (their places
+        // are saved per index) but out of the ActionManager (0x70d3d0).
+        let mut actions_on: Vec<bool> = actions.iter().map(|a| !m2_game::combat::store_gated(&a.name)).collect();
         for name in upgrades.iter().flat_map(|u| u.slots.iter()).flat_map(|s| s.add_action.iter()) {
             if !actions.iter().any(|a| a.name.eq_ignore_ascii_case(name)) {
                 if let Some(a) = self.actions.get(name) {

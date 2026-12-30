@@ -1155,10 +1155,10 @@ mod tests {
     /// warriors guild's recruit, record_guitree.js): `inventory_LIST` the
     /// worn sword and armour (`img_sword0`, `img_armor0`), `action_LIST`
     /// `IMG_warrior_basic_attack` and `IMG_warrior_taunt`, no perks; the
-    /// guild sells nothing (its Goods page empty). The port lists
-    /// `warrior_antiknockback_buff` third, which the game's list did not
-    /// show: not its `system` flag (static +0x5c, 0x4a6590 [O]), which it
-    /// does not set; why is not known [U].
+    /// guild sells nothing (its Goods page empty). The def's third,
+    /// `warrior_antiknockback_buff`, is a micropayment store item the def
+    /// reader drops (0x70d3d0, `combat::STORE_ACTIONS` [O]), so the list
+    /// has the two only.
     #[test]
     fn install_hero_card_lists_match_run_58() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -1171,7 +1171,7 @@ mod tests {
         let at = w.ents[&guild].pos;
         let hero = w.spawn_unit_at("hero_warrior", at, Some(k), None).unwrap();
         let icons = |v: &[ListItem]| v.iter().map(|r| r.vars.iter().find(|(n, _)| n == "obj_icon").map(|(_, v)| format!("{v:?}")).unwrap_or_default()).collect::<Vec<_>>();
-        assert_eq!(icons(&Panels::action_rows(&gui, &w, hero))[..2], [r#"Str("IMG_warrior_basic_attack")"#, r#"Str("IMG_warrior_taunt")"#]);
+        assert_eq!(icons(&Panels::action_rows(&gui, &w, hero)), [r#"Str("IMG_warrior_basic_attack")"#, r#"Str("IMG_warrior_taunt")"#]);
         assert!(Panels::perk_rows(&gui, &w, hero).is_empty());
         assert!(Panels::merchandise(&m2_ui::dynamic::Menus::default(), &w, guild).is_empty());
         let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
