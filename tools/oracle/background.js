@@ -153,4 +153,24 @@ for (const n of ['OutputDebugStringA', 'OutputDebugStringW']) {
   } });
 }
 
+// Losing activation pauses the game [O, REA app-decomp / kai-decomp]:
+// app.dll's eWindow::WndProc (export, 0x10011d80) hands WM_ACTIVATE to
+// eWindow::Proc (0x10011bf0), which takes active = LOWORD(wParam) != 0 and
+// not minimized and on a change sends eEvent 0x12; MainGameWindow
+// (0x625060) then pauses in single player and shows PANEL_PAUSE, or skips a
+// cut-scene. The faked GetForegroundWindow/GetActiveWindow do not stop the
+// message, so an inactive WM_ACTIVATE is rewritten to WA_ACTIVE at the
+// WndProc's entry, and each rewrite is reported.
+{
+  const app = Process.getModuleByName('app.dll');
+  let inactive = 0;
+  Interceptor.attach(app.getExportByName('?WndProc@eWindow@xMsw@xApp@@KGJPAUHWND__@@IIJ@Z'), { onEnter(a) {
+    if (a[1].toUInt32() !== 6) return; // WM_ACTIVATE
+    const wp = a[2].toUInt32();
+    if ((wp & 0xffff) !== 0) return;
+    a[2] = ptr(1); // WA_ACTIVE, not minimized
+    send({ activate: 'inactive WM_ACTIVATE rewritten to active', wparam: wp, count: ++inactive });
+  } });
+}
+
 send({ background: true });

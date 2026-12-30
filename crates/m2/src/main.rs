@@ -2316,6 +2316,14 @@ impl ApplicationHandler for App {
                 }
                 g.window.request_redraw();
             }
+            // Activation (WM_ACTIVATE → eEvent 0x12 → MainGameWindow
+            // 0x625060): pause or skip the cut-scene, game::focus_changed.
+            WindowEvent::Focused(active) => {
+                let auto_pause = self.settings.bool("game_specific/auto_pause");
+                if let Screen::Game(g, _) = &mut self.screen {
+                    g.activation_changed(active, auto_pause);
+                }
+            }
             WindowEvent::ModifiersChanged(m) => {
                 self.modifiers = m.state();
                 // Holding Alt shows every health bar (0x628570).

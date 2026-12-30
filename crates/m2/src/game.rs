@@ -666,6 +666,19 @@ impl Game {
         }
     }
 
+    /// The window gained or lost activation (WM_ACTIVATE): see
+    /// [`focus_changed`]; a cut-scene is skipped as by Escape, else
+    /// GAME_WINDOW's `PANEL_PAUSE_vis` takes the pause state.
+    pub fn activation_changed(&mut self, active: bool, auto_pause: bool) {
+        match focus_changed(&mut self.world, active, auto_pause, self.mp.is_some()) {
+            Some(FocusOutcome::Skip) => self.command(Command::SkipCinematic),
+            Some(FocusOutcome::PausePanel(v)) => {
+                self.hud.win.set_var("PANEL_PAUSE_vis", m2_ui::Value::Bool(v));
+            }
+            None => {}
+        }
+    }
+
     /// Queue a player command (pause, speed, recruit) for the next quant.
     pub fn command(&mut self, c: Command) {
         self.inputs.push(c.encode());
@@ -1327,9 +1340,90 @@ pub fn fog_hidden(scene: &Scene, fogged: impl Fn(f32, f32) -> bool) -> Vec<bool>
     hidden
 }
 
+/// The pause owner of a focus loss (the game's MainGameWindow pause object,
+/// 0x476270/0x4762c0), apart from the player's own (1).
+pub const FOCUS_PAUSE: u32 = 2;
+
+/// What a change of activation does besides the clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FocusOutcome {
+    /// Skip the cut-scene (CSSManager 0x5518d0: state 1 → `{m2Rewind}`).
+    Skip,
+    /// GAME_WINDOW's `PANEL_PAUSE_vis` (0x61fab0).
+    PausePanel(bool),
+}
+
+/// A change of window activation [O, REA]: app.dll's eWindow::Proc
+/// (0x10011bf0) on WM_ACTIVATE takes active = LOWORD(wParam) ≠ 0 and not
+/// minimized; on a change eWindowStd::OnActive (0x100131f0) sends eEvent
+/// 0x12 with it. MainGameWindow's OnEvent (0x625060), with GAME_WINDOW
+/// shown and the options' `auto_pause` set (M2Options +0x34: game_specific
+/// +0x28, registered as `auto_pause` by 0x65ed80 [I] on the base offset):
+/// in a cut-scene (CSSManager +0x20 ≠ 0) it calls 0x5518d0, which skips one
+/// still playing (state 1, either way the focus goes); otherwise the
+/// object at +0x4c (vtable 0x8a9578) gets slot 0 (0x61fb40) on losing
+/// activation, slot 1 (0x61fb70) on regaining it: in single player
+/// BeginPause / EndPause (0x476270 / 0x4762c0; multiplayer neither), then
+/// 0x61fab0 sets `PANEL_PAUSE_vis` to the clock's paused state, false in
+/// multiplayer. It is not the in-game menu.
+pub fn focus_changed(w: &mut World, active: bool, auto_pause: bool, mp: bool) -> Option<FocusOutcome> {
+    if !auto_pause {
+        return None;
+    }
+    if let Some(c) = &w.script.cinematic {
+        return (!c.skipping).then_some(FocusOutcome::Skip);
+    }
+    if !mp {
+        if active {
+            w.clock.end_pause(FOCUS_PAUSE);
+        } else {
+            w.clock.begin_pause(FOCUS_PAUSE);
+        }
+    }
+    Some(FocusOutcome::PausePanel(!mp && w.clock.paused()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Losing and regaining activation [O, REA 0x625060 / 0x61fb40 /
+    /// 0x61fb70 / 0x61fab0]: single player pauses and shows PANEL_PAUSE,
+    /// keeps the player's own pause on return; multiplayer neither pauses
+    /// nor shows it; `auto_pause` off does nothing; a cut-scene is skipped
+    /// instead, once.
+    #[test]
+    fn install_focus_loss_pauses_like_the_game() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        assert_eq!(focus_changed(&mut w, false, false, false), None);
+        assert!(!w.clock.paused());
+        assert_eq!(focus_changed(&mut w, false, true, false), Some(FocusOutcome::PausePanel(true)));
+        assert!(w.clock.paused());
+        assert_eq!(focus_changed(&mut w, true, true, false), Some(FocusOutcome::PausePanel(false)));
+        assert!(!w.clock.paused());
+        // The player's own pause stays, and so does the panel.
+        w.command(&Command::Pause(true));
+        assert_eq!(focus_changed(&mut w, false, true, false), Some(FocusOutcome::PausePanel(true)));
+        assert_eq!(focus_changed(&mut w, true, true, false), Some(FocusOutcome::PausePanel(true)));
+        assert!(w.clock.paused());
+        w.command(&Command::Pause(false));
+        // Multiplayer: no pause, the panel forced off.
+        assert_eq!(focus_changed(&mut w, false, true, true), Some(FocusOutcome::PausePanel(false)));
+        assert!(!w.clock.paused());
+        // A cut-scene playing is skipped; one already skipping is left.
+        w.script.cinematic = Some(crate::world::mstate::Cinematic { name: "c".into(), until: 1_000_000, start: 0, skipping: false });
+        assert_eq!(focus_changed(&mut w, false, true, false), Some(FocusOutcome::Skip));
+        assert!(!w.clock.paused());
+        w.skip_cinematic();
+        assert_eq!(focus_changed(&mut w, true, true, false), None);
+        // GAME_WINDOW has the PANEL_PAUSE_vis variable the game sets.
+        let gui = Gui::load(&vfs).unwrap();
+        let mut hud = crate::hud::Hud::new(&gui, &vfs, 1280, 725).unwrap();
+        assert!(hud.win.set_var("PANEL_PAUSE_vis", m2_ui::Value::Bool(true)));
+    }
 
     #[test]
     fn fog_hides_listed_entities_only() {
