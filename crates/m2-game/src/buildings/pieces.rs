@@ -1,0 +1,276 @@
+//! What a building piece's rigid body is made of, read from the data as
+//! scene.dll reads it (REA decompile of scene.dll / traceable.dll) [O]:
+//!
+//! * eMaterials::GM_Create (0x10096080) reads `/set/materials.set`, one
+//!   material a node, tag = its name; eMP_Physics::Load (0x10095d20) reads
+//!   `{physics {friction f} {restitution e}}`. A material without physics,
+//!   and a tag the file lacks (eMaterials::Get 0x10096290 → Dummy
+//!   0x10096020), take eMP_Physics::dummy (0x101aa620: 1.0, 0.3) [O].
+//! * the def's `{"volumes" {defaultmaterial "rock"} ..}` (eVolumes +0x18)
+//!   and `{"simulator" .. {mass m}}`;
+//! * the model's `{"volumes" {"name" {box X Y Z} | {cylinder R H} |
+//!   {sphere R} | {polyhedron "hex"}  {bone ..} {Position ..} | {matrix34
+//!   ..} [{density d}] [{material m}]}}` (volume data 0x10093d30; density
+//!   +0x84 defaults to 1.0, 0x10094190; no shipped model sets one) [O].
+//!
+//! The shape's virtual +0xc is GetBoundaryPoints(transform, points) (box
+//! 0x10009910, cylinder 0x1000a990, sphere 0x10006b70, polyhedron
+//! 0x10008390) [O]; its +0x1c is the cubature this module computes.
+//!
+//! The body (eSimulatorRigidBody::UpdateBody 0x100751b0) [O]: mass from
+//! Mass (notify 0x25); centre of mass the cubature-weighted volume centres
+//! (0x10076610); inertia from each shape's 16 random points (traceable
+//! 0x1000b710, cached on the shape) weighted density × cubature / count
+//! about that centre (0x100766f0), scaled by mass / Σ density × cubature.
+
+use crate::sdl::{child, f32_of, str_of};
+use m2_sdl::{Node, Value};
+
+/// eMP_Physics (0x10056150: friction +4, restitution +8).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Physics {
+    pub friction: f32,
+    pub restitution: f32,
+}
+
+/// eMP_Physics::dummy at scene.dll 0x101aa620 (bytes `0000803f 9a99993e`)
+/// [O]: what a material without a `physics` block, or an unknown tag,
+/// gives.
+pub const DUMMY: Physics = Physics { friction: 1.0, restitution: 0.3 };
+
+/// `/set/materials.set` by tag (case kept: eTag compares exactly) [O].
+#[derive(Clone, Debug, Default)]
+pub struct Materials {
+    pub by_tag: Vec<(String, Physics)>,
+}
+
+impl Materials {
+    pub fn parse(src: &[u8]) -> Result<Materials, m2_sdl::ParseError> {
+        let doc = m2_sdl::parse(src)?;
+        let by_tag = doc
+            .nodes()
+            .map(|n| {
+                let p = child(n, "physics").map(|p| Physics {
+                    friction: f32_of(p, "friction").unwrap_or(DUMMY.friction),
+                    restitution: f32_of(p, "restitution").unwrap_or(DUMMY.restitution),
+                });
+                (n.name.clone(), p.unwrap_or(DUMMY))
+            })
+            .collect();
+        Ok(Materials { by_tag })
+    }
+
+    pub fn load(vfs: &m2_vfs::Vfs) -> Option<Materials> {
+        Materials::parse(&vfs.read("set/materials.set").ok()?).ok()
+    }
+
+    /// eMaterials::Find by tag, else the Dummy's physics.
+    pub fn physics(&self, tag: &str) -> Physics {
+        self.by_tag.iter().find(|(t, _)| t == tag).map_or(DUMMY, |(_, p)| *p)
+    }
+}
+
+/// A contact's friction and restitution: the larger friction and the
+/// smaller restitution of the two materials (0x10056860 / 0x100568d0) [O].
+pub fn combine(a: Physics, b: Physics) -> Physics {
+    Physics { friction: a.friction.max(b.friction), restitution: a.restitution.min(b.restitution) }
+}
+
+/// A piece def's physics: `volumes` `defaultmaterial` and `simulator`
+/// `mass`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PieceDef {
+    pub default_material: Option<String>,
+    pub mass: Option<f32>,
+}
+
+impl PieceDef {
+    pub fn parse(src: &[u8]) -> Result<PieceDef, m2_sdl::ParseError> {
+        let doc = m2_sdl::parse(src)?;
+        let mut d = PieceDef::default();
+        for e in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("entity")) {
+            for x in e.children() {
+                if x.name.eq_ignore_ascii_case("volumes") {
+                    d.default_material = str_of(x, "defaultmaterial").or(d.default_material.take());
+                } else if x.name.eq_ignore_ascii_case("simulator") {
+                    d.mass = f32_of(x, "mass").or(d.mass);
+                }
+            }
+        }
+        Ok(d)
+    }
+}
+
+/// An xTraceable shape as its Load builds it [O].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    /// eBox(Vec3) 0x10009c50: half sizes X/2, Y/2, Z/2 (+0x38..+0x40).
+    Box([f32; 3]),
+    /// eCylinder(R, H) 0x1000a840: radius (+0x3c), half height (+0x38).
+    Cylinder { r: f32, hh: f32 },
+    /// eSphere(R) 0x10006a50.
+    Sphere(f32),
+    Polyhedron(crate::buildings::spawn::effects::Polyhedron),
+}
+
+impl Shape {
+    /// The shape node of a model volume.
+    pub fn of(v: &Node) -> Option<Shape> {
+        let fl = |n: &Node| n.values().filter_map(Value::as_f64).map(|x| x as f32).collect::<Vec<f32>>();
+        if let Some(b) = child(v, "box").map(fl).filter(|b| b.len() >= 3) {
+            Some(Shape::Box([b[0] * 0.5, b[1] * 0.5, b[2] * 0.5]))
+        } else if let Some(c) = child(v, "cylinder").map(fl).filter(|c| c.len() >= 2) {
+            Some(Shape::Cylinder { r: c[0], hh: c[1] * 0.5 })
+        } else if let Some(r) = child(v, "sphere").map(fl).and_then(|f| f.first().copied()) {
+            Some(Shape::Sphere(r))
+        } else {
+            child(v, "polyhedron").and_then(|c| c.value(0)).and_then(Value::as_str).and_then(crate::buildings::spawn::effects::Polyhedron::from_hex).map(Shape::Polyhedron)
+        }
+    }
+
+    /// The shape's +0x1c, as its constructor computes it [O]: a box
+    /// `hz·hy·hx·8` (0x10009c50), a cylinder `hh·r·r·2π` (0x1000a840, i.e.
+    /// twice its volume), a sphere `r³·π` (0x10006a50, three quarters of
+    /// its volume); a polyhedron Σ d·area/3 over its triangles (0x10008410;
+    /// [I] about the vertices' mean, the game's origin being its random
+    /// points' mean: the same for a convex shape up to rounding).
+    pub fn cubature(&self) -> f32 {
+        match self {
+            Shape::Box(h) => h[2] * h[1] * h[0] * 8.0,
+            Shape::Cylinder { r, hh } => hh * r * r * 6.283_185_5,
+            Shape::Sphere(r) => r * r * r * std::f32::consts::PI,
+            Shape::Polyhedron(p) => {
+                let n = p.verts.len().max(1) as f64;
+                let c = [0, 1, 2].map(|k| p.verts.iter().map(|v| v[k] as f64).sum::<f64>() / n);
+                let mut sum = 0.0f64;
+                for f in &p.faces {
+                    let [a, b, cc] = f.map(|v| [v[0] as f64 - c[0], v[1] as f64 - c[1], v[2] as f64 - c[2]]);
+                    let (u, w) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]]);
+                    let x = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+                    let len = libm::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+                    if len > 0.0 {
+                        let d = ((x[0] * a[0] + x[1] * a[1] + x[2] * a[2]) / len).abs();
+                        sum += d * len * 0.5 / 3.0;
+                    }
+                }
+                sum as f32
+            }
+        }
+    }
+}
+
+/// One volume of a piece model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PieceVolume {
+    pub name: String,
+    pub bone: String,
+    /// `matrix34` (rows, then position) or `Position` alone.
+    pub frame: [f32; 12],
+    pub shape: Shape,
+    /// `density`, default 1.0 (0x10094190) [O].
+    pub density: f32,
+    /// `material`, else the def's `defaultmaterial`.
+    pub material: Option<String>,
+}
+
+impl PieceVolume {
+    /// density × cubature: the volume's weight in the centre of mass and
+    /// inertia sums (0x10076610, 0x100766f0) [O].
+    pub fn weight(&self) -> f32 {
+        self.density * self.shape.cubature()
+    }
+}
+
+/// The `{"volumes"}` of a model (.mdl) that have a shape.
+pub fn model_volumes(src: &[u8]) -> Result<Vec<PieceVolume>, m2_sdl::ParseError> {
+    let doc = m2_sdl::parse(src)?;
+    let fl = |n: &Node| n.values().filter_map(Value::as_f64).map(|x| x as f32).collect::<Vec<f32>>();
+    let mut out = Vec::new();
+    for v in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {
+        let Some(shape) = Shape::of(v) else { continue };
+        let mut frame = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        if let Some(m) = child(v, "matrix34").map(fl).filter(|m| m.len() >= 12) {
+            frame.copy_from_slice(&m[..12]);
+        } else if let Some(p) = child(v, "position").map(fl).filter(|p| p.len() >= 3) {
+            frame[9..].copy_from_slice(&p[..3]);
+        }
+        out.push(PieceVolume {
+            name: v.name.clone(),
+            bone: str_of(v, "bone").unwrap_or_default(),
+            frame,
+            shape,
+            density: f32_of(v, "density").unwrap_or(1.0),
+            material: str_of(v, "material"),
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn materials_fall_back_to_the_dummy() {
+        let m = Materials::parse(br#"{"rock" {physics {friction 10.0} {restitution 0.002}}} {"dummy"}"#).unwrap();
+        assert_eq!(m.physics("rock"), Physics { friction: 10.0, restitution: 0.002 });
+        assert_eq!(m.physics("dummy"), DUMMY);
+        assert_eq!(m.physics("ground"), DUMMY);
+    }
+
+    #[test]
+    fn shapes_have_the_games_cubature() {
+        assert_eq!(Shape::Box([0.5, 1.0, 2.0]).cubature(), 8.0);
+        assert_eq!(Shape::Cylinder { r: 1.0, hh: 0.5 }.cubature(), 6.283_185_5 * 0.5);
+        assert_eq!(Shape::Sphere(1.0).cubature(), std::f32::consts::PI);
+        let unit = crate::buildings::spawn::effects::Polyhedron {
+            verts: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            faces: vec![
+                [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+                [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+            ],
+        };
+        assert!((Shape::Polyhedron(unit).cubature() - 1.0 / 6.0).abs() < 1e-6);
+    }
+
+    /// The installed data: materials.set's two materials, the land's
+    /// `material` names falling to the Dummy, and peasant_house1's
+    /// object10 piece (mass 300 in av2h-32640's body records [R]).
+    #[test]
+    fn install_piece_physics_reads_the_data() {
+        let Some(vfs) = crate::install::vfs() else { return };
+        let m = Materials::load(&vfs).unwrap();
+        assert_eq!(m.physics("rock"), Physics { friction: 10.0, restitution: 0.002 });
+        assert_eq!(m.physics("wood"), Physics { friction: 5.0, restitution: 0.001 });
+        // The land types' `material`s: `ground`, `underwater`, `water` and
+        // `sand` are not in materials.set (the Dummy); the expansion's
+        // `road` and five more are `rock` [data].
+        for f in ["set/land_ii_types.set", "set/land_ii_types+.set"] {
+            let Ok(src) = vfs.read(f) else { continue };
+            for n in m2_sdl::parse(&src).unwrap().nodes() {
+                if let Some(t) = str_of(n, "material") {
+                    let want = if t == "rock" { m.physics("rock") } else { DUMMY };
+                    assert!(["ground", "underwater", "water", "sand", "rock"].contains(&t.as_str()), "{f} {}: {t}", n.name);
+                    assert_eq!(m.physics(&t), want, "{f} {}", n.name);
+                }
+            }
+        }
+        // av2h's ground contacts: friction 10, restitution 0.002 [R].
+        assert_eq!(combine(m.physics("ground"), m.physics("rock")), Physics { friction: 10.0, restitution: 0.002 });
+        let p = "entity/buildings/peasant_house1/object10_base_peasant_house1/object10_base_peasant_house1";
+        let d = PieceDef::parse(&vfs.read(&format!("{p}.def")).unwrap()).unwrap();
+        assert_eq!(d, PieceDef { default_material: Some("rock".into()), mass: Some(300.0) });
+        let v = model_volumes(&vfs.read(&format!("{p}.mdl")).unwrap()).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!((v[0].name.as_str(), v[0].bone.as_str(), v[0].density, v[0].material.as_deref()), ("object10", "object10", 1.0, None));
+        assert_eq!(v[0].shape, Shape::Box([0.190892 * 0.5, 1.9824 * 0.5, 0.727345 * 0.5]));
+        assert_eq!(v[0].frame, [-1.0, 0.0, 0.0, -0.0, -1.0, 0.0, 0.0, 0.0, 1.0, -0.0297, 0.2159, -0.1969]);
+        // The castle's base: two boxes and a cylinder, all with a shape.
+        let c = "entity/buildings/castle/object01_l0_base_castle/object01_l0_base_castle";
+        let v = model_volumes(&vfs.read(&format!("{c}.mdl")).unwrap()).unwrap();
+        assert_eq!(v.iter().map(|v| matches!(v.shape, Shape::Cylinder { .. })).collect::<Vec<_>>(), [false, true, false]);
+        assert!(v.iter().all(|v| v.weight() > 0.0));
+    }
+}
