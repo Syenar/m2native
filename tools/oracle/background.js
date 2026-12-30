@@ -173,4 +173,25 @@ for (const n of ['OutputDebugStringA', 'OutputDebugStringW']) {
   } });
 }
 
+// Keyboard and mouse come only through DirectInput [O, REA app-decomp]:
+// xHid::eDxBased (app.dll) sets cooperative level 6 (non-exclusive,
+// foreground; CooperativeLevel 0x10010460, Init 0x10010530) and its
+// Update (0x100105e0) reads up to 20 buffered events a frame and hands
+// them to the device; eWindow::Proc takes no key messages. With
+// GetForegroundWindow faked above, DirectInput may count the hidden game as
+// the foreground window [I] and pass the real keyboard and mouse to it, so a
+// key pressed in another program (Escape: event 0x6ddd3c → GameStateLevel
+// 0x455980 → IngameMenuWindow 0x61eb70) would reach the game. The runs
+// drive the game through its handlers only, so Update is replaced by one
+// that reads nothing (thiscall, one bool argument, RET 4; the callers
+// 0x10010a20 / 0x10010fc0 ignore its result).
+{
+  const app = Process.getModuleByName('app.dll');
+  let told = false;
+  Interceptor.replace(app.getExportByName('?Update@eDxBased@xHid@@QAE_N_N@Z'), new NativeCallback(function (self, flag) {
+    if (!told) { told = true; send({ input: 'DirectInput keyboard/mouse reads dropped' }); }
+    return 0;
+  }, 'int', ['pointer', 'int'], 'thiscall'));
+}
+
 send({ background: true });

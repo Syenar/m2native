@@ -276,3 +276,28 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod mp_cinematics {
+    /// No multiplayer mission plays a cut-scene or a linked camera
+    /// trajectory (no `css.play` / `camera.linked_trajectory` in any
+    /// `map/multiplayer_missions` file, where every campaign mission and
+    /// single_01 has them), so the cut-scene skip a focus change or Escape
+    /// makes (CSSManager 0x551950 / 0x5518d0, no multiplayer test [O])
+    /// never happens there, and the port dropping `SkipCinematic` in
+    /// multiplayer loses nothing.
+    #[test]
+    fn install_no_multiplayer_mission_plays_a_cutscene() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let has = |pre: &str| {
+            vfs.names().into_iter().filter(|n| n.starts_with(pre)).any(|n| {
+                vfs.read(n).is_ok_and(|b| {
+                    let s = String::from_utf8_lossy(&b);
+                    s.contains("css.play") || s.contains("camera.linked_trajectory")
+                })
+            })
+        };
+        assert!(has("map/single_missions/single_01/"));
+        assert!(!has("map/multiplayer_missions/"));
+    }
+}

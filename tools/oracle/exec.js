@@ -114,9 +114,12 @@ function hookMousePos() {
   Interceptor.attach(fn, { onEnter(a) { this.out = a[0]; }, onLeave() { if (mousePos) { this.out.writeS32(mousePos[0]); this.out.add(4).writeS32(mousePos[1]); } } });
 }
 const holdKeys = new Map(); let camHooked = false;
+const upKeys = new Set();
 function hookCamKeys() {
   if (camHooked) return; camHooked = true;
-  Interceptor.attach(ptr(0x4cb950), { onEnter(a) { if (!holdKeys.size || a[0].isNull()) return; for (const [k, n] of holdKeys) { a[0].add(0xc + k).writeU8(0x80); if (n <= 1) holdKeys.delete(k); else holdKeys.set(k, n - 1); } } });
+  // A key whose frames ran out is written up again: with background.js
+  // dropping DirectInput reads nothing else clears the state byte.
+  Interceptor.attach(ptr(0x4cb950), { onEnter(a) { if (a[0].isNull()) return; for (const k of upKeys) a[0].add(0xc + k).writeU8(0); upKeys.clear(); for (const [k, n] of holdKeys) { a[0].add(0xc + k).writeU8(0x80); if (n <= 1) { holdKeys.delete(k); upKeys.add(k); } else holdKeys.set(k, n - 1); } } });
 }
 function uiKey(code, flags) { const e = Memory.alloc(0x40); inCtor(e, 1); e.writeU16(flags); e.add(4).writeU32(code); inProc(e); }
 function special(cmd) {
