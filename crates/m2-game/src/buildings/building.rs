@@ -328,6 +328,18 @@ pub fn piece_direction(hit: [f32; 3], rng: &mut Lcg) -> [f32; 3] {
     [st(v[0] as f64 * inv), st(v[1] as f64 * inv), st(v[2] as f64 * inv)]
 }
 
+/// The impulse a breaking piece gets (0x542f80 after [`piece_direction`], 0x543194): the unit
+/// direction times 256, or, when the percent fell by `d = last - pct` (an f32 store), times
+/// `(d^0.33 + 1) * 256` (`_CIpow` 0x7f39d0 with the double at 0x897588, 1.0 at 0x87ff80, 256 at
+/// 0x8974d0), in x87 precision, each component stored as f32 [O]. [R av2i-45456] the ogre's
+/// 500 damage on a 700 hp peasant_house1 (d = 71.43) gives |J| 1303.17, the collapse after it
+/// (d = 28.57) 1029.92.
+pub fn piece_impulse(dir: [f32; 3], last: f32, pct: f32) -> [f32; 3] {
+    let d = st(last as f64 - pct as f64);
+    let k = if d > 0.0 { (libm::pow(d as f64, 0.33f32 as f64) + 1.0) * 256.0 } else { 256.0 };
+    dir.map(|x| st(x as f64 * k))
+}
+
 /// One grass cell in the margin ring around a new building's construct box (0x545cc4):
 /// one synced draw, percent = trunc(0.5 * ((r >> 8) % 200)), cleared when below
 /// m2GrassRemoveProb. The 0.5 factor is inferred from the x87 stack. Returns `true` when cleared.
@@ -420,6 +432,17 @@ pub fn quants_to_complete(start: f32, max: f32, peasants: u32, delta: f32, s: &B
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn piece_impulses_grow_with_the_fall() {
+        // [R av2i-45456] the ogre's two blows on peasant_house1.
+        let dir = piece_direction([1004.78, -829.86, 0.0], &mut Lcg::new(1));
+        let len = |v: [f32; 3]| (v.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>()).sqrt();
+        let pct = st(100.0 - 500.0 / 7.0);
+        assert!((len(piece_impulse(dir, 100.0, pct)) - 1303.171).abs() < 0.01);
+        assert!((len(piece_impulse(dir, pct, 0.0)) - 1029.923).abs() < 0.01);
+        assert_eq!(piece_impulse([0.0, 0.0, 1.0], 50.0, 60.0), [0.0, 0.0, 256.0]);
+    }
+
     #[test]
     fn fire_thresholds() {
         assert_eq!(fire_change(80.0, 40.0, false, 0), FireChange::Start(vec![50, 75]));

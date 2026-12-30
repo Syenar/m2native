@@ -1061,7 +1061,7 @@ impl World {
         let u = t.update(&hp, e.in_build, hit, false, &mut |_, _, _| {}, &mut self.rng);
         e.hp_last = t.last;
         match u.change {
-            m2_game::buildings::building::HpChange::Falling => self.building_piece_fall(id, u.prev, u.percent, hit, point),
+            m2_game::buildings::building::HpChange::Falling => self.building_piece_fall(id, u.prev, u.percent, u.impulse, point),
             m2_game::buildings::building::HpChange::Rising => self.building_piece_rise(id, u.prev, u.percent),
             _ => {}
         }
@@ -1600,8 +1600,9 @@ impl World {
             self.piece_zone_draws.push(now);
             let at = world(p.bone);
             let mm = [f[0] * scale, f[1] * scale, 0.0, -f[1] * scale, f[0] * scale, 0.0, 0.0, 0.0, scale, at[0], at[1], at[2]];
-            let l = (hit[0] * hit[0] + hit[1] * hit[1] + hit[2] * hit[2]).sqrt();
-            let j = if l > 0.0 { hit.map(|x| x / l * super::piecebody::HIT_IMPULSE) } else { [0.0; 3] };
+            // 0x542f80: the direction (`hit`, already unit) times the fall's
+            // factor [O, R av2i].
+            let j = m2_game::buildings::building::piece_impulse(hit, last, pct);
             let delta = self.clock.delta as f32;
             let body = self.piece_mass.get(&p.def).map(|m| super::piecebody::break_body(m, mm, j, Some(point), delta));
             let ground = world([p.bone[0], p.bone[1], 0.0]);

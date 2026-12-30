@@ -34,6 +34,8 @@
 //       extender (0x5400a0) on entry: its return address (0x541356's draw
 //       or the height test at the end of 0x540f60), the piece's z (+0x5c),
 //       the threshold exe 0x00a0b84c and the opacity +0x28
+//   {ev:"mp", t, e, cw:[3], m:[12]}  0x100766f0 entry: the centre in world
+//       space and the entity matrix UpdateBody inverts
 //   body-body contacts: "ct" rows with b1 not null
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
@@ -135,6 +137,13 @@ Interceptor.attach(s(0x100751b0), {
   onLeave() {
     const b = this.sim.add(0x20).readPointer();
     if (!b.isNull()) log({ ev: 'ub', t: now(), sim: this.sim.toString(), body: b.toString(), mass: u(b.add(0x80)), inertia: us(b.add(0x84), 3), com: us(b.add(0x1b4), 3), ext: us(b.add(0x1f8), 3) });
+  },
+});
+// 0x100766f0 (thiscall: world centre*, entity matrix*, entity) on entry:
+// UpdateBody's per-instance inputs [O].
+Interceptor.attach(s(0x100766f0), {
+  onEnter(a) {
+    try { log({ ev: 'mp', t: now(), e: a[2].toString(), cw: us(a[0], 3), m: us(a[1], 12) }); } catch (e) {}
   },
 });
 const safe = (p) => { try { return us(p, 3); } catch (e) { return null; } };

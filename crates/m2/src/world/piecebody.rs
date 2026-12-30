@@ -36,10 +36,13 @@
 //! has it; the pieces' points are drawn once per def (48 draws a box on a
 //! def's first break, none after).
 //!
-//! [I]: the impulse's size ([`HIT_IMPULSE`]: av2i's falls gave 1303.2 for
-//! the partial breaks and 1029.9 for the collapse, the same J for every
-//! piece of a fall, along the attacker's facing, z 0; its source is not
-//! traced); the land's material (the Dummy's: `ground` is not in
+//! The impulse is 0x542f80's: the hit direction (0x548fc0 reads the
+//! attacker's +0x30, its matrix's first row) made unit, times
+//! `(d^0.33 + 1) * 256` for a fall of d percent
+//! (`m2_game::buildings::building::piece_impulse`) [O, R av2i: 1303.17 and
+//! 1029.92 for the ogre's 500 damage on a 700 hp house and the collapse].
+//!
+//! [I]: the land's material (the Dummy's: `ground` is not in
 //! materials.set); contacts between pieces are not made (in av2i 892 of
 //! 9,460 contacts were body-body, friction 0 and restitution 0.002 [R]);
 //! the order of the steps within the quant; a polyhedron volume's points
@@ -49,12 +52,6 @@
 use m2_game::buildings::pieces::{self, MassVolume, Physics, Shape};
 use m2_sim::rigid::Body;
 use serde::{Deserialize, Serialize};
-
-/// The impulse a hit gives a breaking piece, along the hit direction [I:
-/// av2h-32640's falls on map 13 gave 1303, 1030, 1123 and 640 along the
-/// giant ogre's facing; 0x548fc0 passes its damage message's +0x30, not
-/// traced to its source].
-pub const HIT_IMPULSE: f32 = 1030.0;
 
 /// A broken piece stands this long from the break (0x53fdb0: +0x90 =
 /// FUN_00420760(8.0)) [O] ...
@@ -168,6 +165,69 @@ pub fn piece_mass(vfs: &m2_vfs::Vfs, def_path: &str, scale: f32, mut next: impl 
     let m = pieces::mass_props(&vols, mass)?;
     let Physics { friction, restitution } = material.as_deref().map_or(pieces::DUMMY, |t| mats.physics(t));
     Some(PieceMass { mass, com: m.com, inertia: m.inertia, points, friction, restitution })
+}
+
+/// [`piece_mass`] for one instance at entity matrix `m` (rows with the
+/// scale, then the position): each volume's world matrix is its frame
+/// times its bones' locals times `m` (0x10091a60, 0x10018130, all
+/// 0x10019690), and UpdateBody works from those (`mass_props_at`) [O].
+/// The inverse is of the unscaled matrix [R av2i: house1's 0.9 pieces].
+/// [R av2i] not yet bit-exact (inertia within 2.4e-5 relative, 1 of 71
+/// defs exact; the def-frame [`piece_mass`] is within 1.5e-5): the
+/// recorder's matrix is a quant late and the bone chain's order is [I];
+/// record_rigid.js's `mp` rows give the exact inputs on the next run. Not
+/// used by the world until it matches.
+#[allow(dead_code)]
+pub fn piece_mass_at(vfs: &m2_vfs::Vfs, def_path: &str, m: [f32; 12], mut next: impl FnMut() -> u32, mut poly: impl FnMut() -> u32) -> Option<PieceMass> {
+    use pieces::{m34_mul, M34};
+    let dir = def_path.rsplit_once('/').map_or("", |p| p.0);
+    let stem = def_path.rsplit('/').next()?.trim_end_matches(".def");
+    let doc = m2_sdl::parse(&vfs.read(&format!("{dir}/{stem}.mdl")).ok()?).ok()?;
+    let def = pieces::PieceDef::parse(&vfs.read(def_path).ok()?).ok()?;
+    let mats = pieces::Materials::load(vfs).unwrap_or_default();
+    let sk = m2_world::Skeleton::parse(&doc);
+    let m34 = |x: &m2_world::Matrix34| -> M34 { [x.rows[0][0], x.rows[0][1], x.rows[0][2], x.rows[1][0], x.rows[1][1], x.rows[1][2], x.rows[2][0], x.rows[2][1], x.rows[2][2], x.pos[0], x.pos[1], x.pos[2]] };
+    // Bone worlds: each local then its parent's world, the top bone's parent the entity.
+    let mut bw: Vec<M34> = Vec::with_capacity(sk.bones.len());
+    for b in &sk.bones {
+        let parent = b.parent.and_then(|i| bw.get(i).copied()).unwrap_or(m);
+        bw.push(m34_mul(&m34(&b.local), &parent));
+    }
+    let (mut vols, mut world, mut points) = (Vec::new(), Vec::new(), Vec::new());
+    let mut material = def.default_material.clone();
+    for v in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {
+        let Some(mut shape) = Shape::of(v) else { continue };
+        let bone = v.children().find(|c| c.name.eq_ignore_ascii_case("bone")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_str).unwrap_or("");
+        let parent = sk.find(bone).and_then(|i| bw.get(i).copied()).unwrap_or(m);
+        let w = m34_mul(&m34(&super::defs::volume_frame(v)), &parent);
+        let mut pts = match shape {
+            Shape::Polyhedron(_) => shape.random_points(100_000, &mut poly),
+            _ => shape.random_points(100_000, &mut next),
+        };
+        shape.recentre(&mut pts);
+        let bpts: Vec<[f32; 3]> = match &shape {
+            Shape::Polyhedron(p) => p.verts.clone(),
+            _ => super::defs::boundary_points_of(v),
+        };
+        points.extend(bpts.into_iter().map(|p| pieces::m34_point(&p, &w)));
+        if let Some(t) = v.children().find(|c| c.name.eq_ignore_ascii_case("material")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_str) {
+            material.get_or_insert_with(|| t.to_owned());
+        }
+        let density = v.children().find(|c| c.name.eq_ignore_ascii_case("density")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_f64).unwrap_or(1.0) as f32;
+        vols.push(MassVolume { rows: [[0.0; 3]; 3], pos: [0.0; 3], weight: density * shape.cubature(), points: pts });
+        world.push(w);
+    }
+    let mass = def.mass.unwrap_or(1.0);
+    // [R av2i] the inverse is the entity's unscaled matrix: the house1
+    // pieces (scale 0.9) keep the scale in their entity-space inertia.
+    let sc = (m[6] as f64 * m[6] as f64 + m[7] as f64 * m[7] as f64 + m[8] as f64 * m[8] as f64).sqrt();
+    let mut r = m;
+    for x in &mut r[..9] {
+        *x = (*x as f64 / sc) as f32;
+    }
+    let p = pieces::mass_props_at(&vols, &world, &r, mass)?;
+    let Physics { friction, restitution } = material.as_deref().map_or(pieces::DUMMY, |t| mats.physics(t));
+    Some(PieceMass { mass, com: p.com, inertia: p.inertia, points, friction, restitution })
 }
 
 /// A new body for a piece of `mass` at world matrix `m` (rows with the
@@ -304,6 +364,78 @@ impl super::World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Replay of run av2i-45456 (13_giant_ogre, record_rigid.js): every
+    /// piece def's first break draws its points from the generator state
+    /// the break left (`brk` rng), and `piece_mass` from the shipped model
+    /// gives the mass, centre and inertia UpdateBody logged (`ub`), the
+    /// mass exactly, the inertia and centre to 1e-4 relative [R].
+    #[test]
+    fn av2i_piece_bodies_match_the_game() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/av2i-45456/m2oracle-45456-rigid.jsonl") else { return };
+        let rows: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let f = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap() as u32);
+        let v3 = |v: &serde_json::Value| [f(&v[0]), f(&v[1]), f(&v[2])];
+        let index = m2_render::scene::DefIndex::new(&vfs);
+        let mut seen = std::collections::BTreeSet::new();
+        let (mut checked, mut exact, mut skipped) = (0, 0, Vec::new());
+        let (mut worst, mut worst_at) = (0f32, 0f32);
+        for (i, r) in rows.iter().enumerate() {
+            if r["ev"] != "brk" || r["j"].is_null() {
+                continue;
+            }
+            let name = r["name"].as_str().unwrap().to_owned();
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            // Its UpdateBody (before the next break), and its body's matrix.
+            let rest = &rows[i + 1..];
+            let end = rest.iter().position(|o| o["ev"] == "brk").unwrap_or(rest.len());
+            let Some(ub) = rest[..end].iter().find(|o| o["ev"] == "ub") else {
+                skipped.push(name);
+                continue;
+            };
+            let Some(body) = rest.iter().find(|o| o["ev"] == "body" && o["body"] == ub["body"]) else {
+                skipped.push(name);
+                continue;
+            };
+            let m: Vec<f32> = body["m"].as_array().unwrap().iter().map(f).collect();
+            let scale = (m[6] * m[6] + m[7] * m[7] + m[8] * m[8]).sqrt();
+            let Some(path) = index.path(&name) else {
+                skipped.push(name);
+                continue;
+            };
+            let mut g = m2_sim::num::Lcg { state: r["rng"][0].as_u64().unwrap() as u32, counter: 0 };
+            let mut poly = m2_sim::num::Lcg::new(1);
+            let mm: [f32; 12] = std::array::from_fn(|k| m[k]);
+            let mut g2 = g.clone();
+            let mut poly2 = poly.clone();
+            if let Some(at) = piece_mass_at(&vfs, path, mm, || g2.next_raw(), || poly2.next_raw()) {
+                let bits = |v: [f32; 3]| v.map(f32::to_bits);
+                if bits(at.inertia) == bits(v3(&ub["inertia"])) && bits(at.com) == bits(v3(&ub["com"])) {
+                    exact += 1;
+                }
+                let gi = v3(&ub["inertia"]);
+                let gs = gi.iter().fold(0f32, |a, x| a.max(x.abs()));
+                worst_at = (0..3).fold(worst_at, |w: f32, k| w.max((at.inertia[k] - gi[k]).abs() / gs));
+            }
+            let Some(pm) = piece_mass(&vfs, path, scale, || g.next_raw(), || poly.next_raw()) else {
+                skipped.push(name);
+                continue;
+            };
+            let (mass, inertia, com) = (f(&ub["mass"]), v3(&ub["inertia"]), v3(&ub["com"]));
+            assert_eq!(pm.mass, mass, "{name} mass");
+            let close = |a: f32, b: f32, s: f32| (a - b).abs() <= 1e-4 * s.max(1.0);
+            let s = inertia.iter().fold(0f32, |a, x| a.max(x.abs()));
+            worst = (0..3).fold(worst, |w: f32, k| w.max((pm.inertia[k] - inertia[k]).abs() / s));
+            assert!((0..3).all(|k| close(pm.inertia[k], inertia[k], s)), "{name} inertia {:?} game {inertia:?}", pm.inertia);
+            assert!((0..3).all(|k| close(pm.com[k], com[k], 1.0)), "{name} centre {:?} game {com:?}", pm.com);
+            checked += 1;
+        }
+        eprintln!("{checked} checked; inertia worst rel. error {worst:e} per def, {worst_at:e} per instance; {exact} bit-exact per instance; skipped {skipped:?}");
+        assert!(checked >= 40, "{checked} checked, skipped {skipped:?}");
+    }
 
     #[test]
     fn the_flip_test_needs_four_quick_flips() {

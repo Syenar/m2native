@@ -296,6 +296,14 @@ pub fn mass_props(vols: &[MassVolume], mass: f32) -> Option<MassProps> {
     }
     let inv = st(1.0 / m);
     let com = [(c[0] * inv) as f32, (c[1] * inv) as f32, (inv * c[2]) as f32];
+    inertia_about(vols, mass, com, inv)
+}
+
+/// The inertia loop of 0x100766f0: each volume's points through its
+/// frame, about `com`, weighted by weight / count, over `inv` = 1 / total
+/// weight, times `mass` [O].
+fn inertia_about(vols: &[MassVolume], mass: f32, com: [f32; 3], inv: f64) -> Option<MassProps> {
+    let st = |x: f64| x as f32 as f64;
     let mut sum = [0.0f64; 3];
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
     for v in vols {
@@ -319,6 +327,109 @@ pub fn mass_props(vols: &[MassVolume], mass: f32) -> Option<MassProps> {
     let inertia = sum.map(|s| (s * inv * mass as f64) as f32);
     let extent = std::array::from_fn(|k| if lo[k] > hi[k] { 0.0 } else { lo[k].abs().max(hi[k].abs()) as f32 });
     Some(MassProps { mass, com, inertia, extent })
+}
+
+/// A Matrix34 as scene.dll stores it: three rows, then the position.
+pub type M34 = [f32; 12];
+
+/// scene.dll 0x10019690: `a` then `b` (rows of `a` turned by `b`, its
+/// position moved by `b`), each element summed in x87 precision in the
+/// listed order and stored as f32 [O].
+pub fn m34_mul(a: &M34, b: &M34) -> M34 {
+    let (a, b) = (a.map(|x| x as f64), b.map(|x| x as f64));
+    let st = |x: f64| x as f32;
+    let p = m34_point(&[a[9] as f32, a[10] as f32, a[11] as f32], &b.map(|x| x as f32));
+    [
+        st(b[6] * a[2] + a[0] * b[0] + a[1] * b[3]),
+        st(b[1] * a[0] + b[7] * a[2] + a[1] * b[4]),
+        st(b[2] * a[0] + b[8] * a[2] + a[1] * b[5]),
+        st(a[4] * b[3] + b[6] * a[5] + a[3] * b[0]),
+        st(b[1] * a[3] + b[4] * a[4] + b[7] * a[5]),
+        st(b[2] * a[3] + b[5] * a[4] + b[8] * a[5]),
+        st(a[8] * b[6] + a[6] * b[0] + a[7] * b[3]),
+        st(a[6] * b[1] + a[7] * b[4] + a[8] * b[7]),
+        st(a[6] * b[2] + a[7] * b[5] + a[8] * b[8]),
+        p[0],
+        p[1],
+        p[2],
+    ]
+}
+
+/// scene.dll 0x10019600: point `p` moved by `m` [O].
+pub fn m34_point(p: &[f32; 3], m: &M34) -> [f32; 3] {
+    let (p, m) = (p.map(|x| x as f64), m.map(|x| x as f64));
+    [
+        (p[0] * m[0] + m[6] * p[2] + m[3] * p[1] + m[9]) as f32,
+        (m[7] * p[2] + m[1] * p[0] + m[4] * p[1] + m[10]) as f32,
+        (m[8] * p[2] + m[2] * p[0] + m[5] * p[1] + m[11]) as f32,
+    ]
+}
+
+/// scene.dll 0x10019580 (3×3 part 0x10019410): the inverse, or `None` when
+/// |det| <= 1e-5 [O].
+pub fn m34_invert(m: &M34) -> Option<M34> {
+    let q = m.map(|x| x as f64);
+    let det = (q[7] * q[3] - q[6] * q[4]) * q[2] + ((q[4] * q[8] - q[7] * q[5]) * q[0] - (q[3] * q[8] - q[6] * q[5]) * q[1]);
+    let det = det as f32;
+    if !(det.abs() > 1e-5) {
+        return None;
+    }
+    let k = (1.0 / det as f64) as f32 as f64;
+    let st = |x: f64| x as f32;
+    let mut r = [
+        st((q[4] * q[8] - q[7] * q[5]) * k),
+        st(-((q[1] * q[8] - q[7] * q[2]) * k)),
+        st((q[1] * q[5] - q[2] * q[4]) * k),
+        st(-((q[3] * q[8] - q[6] * q[5]) * k)),
+        st((q[0] * q[8] - q[6] * q[2]) * k),
+        st(-((q[0] * q[5] - q[3] * q[2]) * k)),
+        st((q[7] * q[3] - q[6] * q[4]) * k),
+        st(-((q[7] * q[0] - q[6] * q[1]) * k)),
+        st((q[4] * q[0] - q[3] * q[1]) * k),
+        0.0,
+        0.0,
+        0.0,
+    ];
+    let i = r.map(|x| x as f64);
+    r[9] = st(-(i[0] * q[9] + i[3] * q[10] + i[6] * q[11]));
+    r[10] = st(-(i[1] * q[9] + i[4] * q[10] + i[7] * q[11]));
+    r[11] = st(-(i[2] * q[9] + i[5] * q[10] + i[8] * q[11]));
+    Some(r)
+}
+
+/// UpdateBody 0x100751b0 for one instance: `world` holds each volume's
+/// world matrix (eVolume +0x20, 0x10091a60), `entity` the entity's matrix
+/// (+0x30). The centre is the weighted mean of the volumes' world
+/// positions (0x10076610) moved into the entity's space by its inverse;
+/// the inertia sums the points through each volume's world matrix times
+/// that inverse (0x100766f0) [O]. The result differs from the def-frame
+/// [`mass_props`] in the last bits [R av2i].
+pub fn mass_props_at(vols: &[MassVolume], world: &[M34], entity: &M34, mass: f32) -> Option<MassProps> {
+    let st = |x: f64| x as f32 as f64;
+    let (mut m, mut c) = (0.0f64, [0.0f64; 3]);
+    for (v, w34) in vols.iter().zip(world) {
+        let w = v.weight as f64;
+        m = st(m + w);
+        c = [st(c[0] + w34[9] as f64 * w), st(w34[10] as f64 * w + c[1]), st(w34[11] as f64 * w + c[2])];
+    }
+    if m <= 0.0 {
+        return None;
+    }
+    let inv = st(1.0 / m);
+    let cw = [(c[0] * inv) as f32, (c[1] * inv) as f32, (inv * c[2]) as f32];
+    let ie = m34_invert(entity)?;
+    let com = m34_point(&cw, &ie);
+    let local: Vec<MassVolume> = vols
+        .iter()
+        .zip(world)
+        .map(|(v, w34)| {
+            let l = m34_mul(w34, &ie);
+            MassVolume { rows: [[l[0], l[1], l[2]], [l[3], l[4], l[5]], [l[6], l[7], l[8]]], pos: [l[9], l[10], l[11]], weight: v.weight, points: v.points.clone() }
+        })
+        .collect();
+    let mut p = inertia_about(&local, mass, com, inv)?;
+    p.com = com;
+    Some(p)
 }
 
 /// One volume of a piece model.
