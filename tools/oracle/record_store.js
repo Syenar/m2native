@@ -13,13 +13,19 @@
 // an activation code, 0x9b7a code activated (0x7f6770 / 0x7f9040), 8 when
 // the store is off [O].
 //
-// Lines of <tmp>/m2oracle-<pid>-store.jsonl:
-//   {ev:"table", type, i, kind, key, name, t3c}   once per entry, at load
-//   {ev:"state", key, ret}                        0x7f56a0 (first per key
-//                                                 and result)
-//   {ev:"filter", name, type, ret}                0x484ae0
-// and <tmp>/m2oracle-<pid>-micropayment.txt: `NAME STATE` per table entry
-// whose state was seen, the file m2 reads (world/build.rs).
+// Only item names and states leave the process: the product keys are
+// used in memory to tie a state to its table entry and are never written,
+// and nothing of the store's records or codes is read. Lines of
+// <tmp>/m2oracle-<pid>-store.jsonl (the recording folder):
+//   {ev:"table", type, i, kind, name, t3c}   once per entry, at load
+//   {ev:"state", name, ret}                  0x7f56a0 (first per entry and
+//                                            result; entries not in the
+//                                            table are not logged)
+//   {ev:"filter", name, type, ret}           0x484ae0
+// and micropayment.txt (`NAME STATE` per table entry whose state was seen,
+// the file m2 reads, world/build.rs) in m2's own config folder
+// (%APPDATA%/m2native, when it exists), else in the recording folder.
+// Nothing is written to the game folder or the profile.
 'use strict';
 const DIR = Process.getTmpDir();
 const out = new File(DIR + '/m2oracle-' + Process.id + '-store.jsonl', 'w');
@@ -35,10 +41,17 @@ function sstr(p) {
 }
 const hex = (p, n) => { try { return Array.from(new Uint8Array(p.readByteArray(n))).map((b) => (b < 16 ? '0' : '') + b.toString(16)).join(''); } catch (e) { return null; } };
 const names = {}, states = {};
+const HOME = Process.getHomeDir ? Process.getHomeDir() : null;
+const CONF = HOME ? HOME + '/AppData/Roaming/m2native/micropayment.txt' : null;
+let confOk = null;
 function writeFile() {
   const lines = Object.keys(states).filter((k) => names[k]).map((k) => names[k] + ' 0x' + (states[k] >>> 0).toString(16));
+  const text = '# micropayment states of this install (record_store.js)\n' + lines.join('\n') + '\n';
+  if (CONF && confOk !== false) {
+    try { const f = new File(CONF, 'w'); f.write(text); f.close(); confOk = true; return; } catch (e) { confOk = false; }
+  }
   const f = new File(DIR + '/m2oracle-' + Process.id + '-micropayment.txt', 'w');
-  f.write('# micropayment states of this install (record_store.js)\n' + lines.join('\n') + '\n');
+  f.write(text);
   f.close();
 }
 let dumped = false;
@@ -52,7 +65,7 @@ function dump(table) {
       const e = blk.add(8 + i * 0x40);
       const key = hex(e.add(0x10), 16), name = sstr(e.add(0x20));
       if (key && name) names[key] = name;
-      log({ ev: 'table', type: t, i, kind: e.readS32(), key, name, t3c: e.add(0x3c).readS32() });
+      log({ ev: 'table', type: t, i, kind: e.readS32(), name, t3c: e.add(0x3c).readS32() });
     }
   }
   dumped = true;
@@ -63,7 +76,10 @@ Interceptor.attach(ptr(0x7f56a0), {
   onEnter(a) { this.key = hex(a[0], 16); },
   onLeave(r) {
     const v = r.toInt32();
-    if (this.key && states[this.key] !== v) { states[this.key] = v; log({ ev: 'state', key: this.key, ret: v }); writeFile(); }
+    if (this.key && states[this.key] !== v) {
+      states[this.key] = v;
+      if (names[this.key]) { log({ ev: 'state', name: names[this.key], ret: v }); writeFile(); }
+    }
   },
 });
 Interceptor.attach(ptr(0x484ae0), {
