@@ -517,6 +517,55 @@ mod tests {
         assert!(checked >= 40, "{checked} checked, skipped {skipped:?}");
     }
 
+    /// Run av2j-29540 (13_giant_ogre, record_rigid.js with `mp`): each
+    /// break's UpdateBody (`ub`) from the entity matrix 0x100766f0 inverted
+    /// (`mp` m) and the def's points (its first break's generator state),
+    /// through [`piece_mass_at`].
+    #[test]
+    fn av2j_piece_mass_per_instance() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/av2j-29540/m2oracle-29540-rigid.jsonl") else { return };
+        let rows: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let f = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap() as u32);
+        let v3 = |v: &serde_json::Value| [f(&v[0]), f(&v[1]), f(&v[2])];
+        let index = m2_render::scene::DefIndex::new(&vfs);
+        let mut first: std::collections::HashMap<String, u32> = Default::default();
+        let (mut n, mut exact, mut com_exact, mut worst) = (0, 0, 0, 0f32);
+        for (i, r) in rows.iter().enumerate() {
+            if r["ev"] != "brk" || r["j"].is_null() {
+                continue;
+            }
+            let name = r["name"].as_str().unwrap().to_owned();
+            let state = *first.entry(name.clone()).or_insert(r["rng"][0].as_u64().unwrap() as u32);
+            let rest = &rows[i + 1..];
+            let end = rest.iter().position(|o| o["ev"] == "brk").unwrap_or(rest.len());
+            let Some(mp) = rest[..end].iter().find(|o| o["ev"] == "mp" && o["e"] == r["e"]) else { continue };
+            let Some(ub) = rest[..end].iter().find(|o| o["ev"] == "ub") else { continue };
+            let Some(path) = index.path(&name) else { continue };
+            let m: [f32; 12] = std::array::from_fn(|k| f(&mp["m"][k]));
+            let mut g = m2_sim::num::Lcg { state, counter: 0 };
+            let mut poly = m2_sim::num::Lcg::new(1);
+            let Some(at) = piece_mass_at(&vfs, path, m, || g.next_raw(), || poly.next_raw()) else { continue };
+            n += 1;
+            let (gi, gc) = (v3(&ub["inertia"]), v3(&ub["com"]));
+            let bits = |v: [f32; 3]| v.map(f32::to_bits);
+            if bits(at.inertia) == bits(gi) {
+                exact += 1;
+            }
+            if bits(at.com) == bits(gc) {
+                com_exact += 1;
+            }
+            let s = gi.iter().fold(0f32, |a, x| a.max(x.abs()));
+            let e = (0..3).fold(0f32, |w, k| w.max((at.inertia[k] - gi[k]).abs() / s));
+            if e > worst {
+                worst = e;
+                eprintln!("{name}: inertia {:?} game {gi:?}; com {:?} game {gc:?}", at.inertia, at.com);
+            }
+        }
+        eprintln!("{n} instances: inertia bit for bit {exact}, centre {com_exact}; worst rel. {worst:e}");
+        assert!(n > 0);
+    }
+
     #[test]
     fn the_flip_test_needs_four_quick_flips() {
         let mut p = PieceBody::legacy(0, [0.0; 3]);
