@@ -46,7 +46,7 @@ const names = {}, states = {};
 // CreateDirectoryW when missing (an existing folder is fine).
 function envVar(name) {
   try {
-    const get = new NativeFunction(Module.getExportByName('kernel32.dll', 'GetEnvironmentVariableW'), 'uint32', ['pointer', 'pointer', 'uint32']);
+    const get = new NativeFunction(Process.getModuleByName('kernel32.dll').getExportByName('GetEnvironmentVariableW'), 'uint32', ['pointer', 'pointer', 'uint32']);
     const buf = Memory.alloc(2 * 1024);
     const n = get(Memory.allocUtf16String(name), buf, 1024);
     return n > 0 && n < 1024 ? buf.readUtf16String(n) : null;
@@ -58,7 +58,7 @@ const CONF_DIR = APPDATA ? APPDATA.replace(/\\/g, '/') + '/m2native' : null;
 const CONF = CONF_DIR ? CONF_DIR + '/micropayment.txt' : null;
 function ensureConfDir() {
   try {
-    const mk = new NativeFunction(Module.getExportByName('kernel32.dll', 'CreateDirectoryW'), 'int', ['pointer', 'pointer']);
+    const mk = new NativeFunction(Process.getModuleByName('kernel32.dll').getExportByName('CreateDirectoryW'), 'int', ['pointer', 'pointer']);
     mk(Memory.allocUtf16String(CONF_DIR.replace(/\//g, '\\')), ptr(0));
   } catch (e) { /* the write below falls back to <tmp> */ }
 }
