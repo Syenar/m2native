@@ -84,8 +84,10 @@ pub fn title(vfs: &Vfs, loc: &m2_ui::Localization, dir: &str) -> String {
 /// (alphabetical; [I] the pak order eSelect returns), then the shop's
 /// missions: 0x608670 walks the catalogue's type-2 entries (kind 1 or 3)
 /// and adds `/map/<path>` only when the entry's state (0x7f56a0) is 0x1013
-/// or 0x9b7a [O]. The state comes from `micropayment.txt` (`pp01 0x9b7a`
-/// lines, [`crate::world::build::store_state_allows`]); without it the
+/// or 0x9b7a [O]. The entry's name is the path, `pp01/pp01` (the
+/// catalogue's type-2 names as run 69 recorded them [R r69a-42184]). The
+/// state comes from `micropayment.txt` (`pp01/pp01 0x9b7a` lines,
+/// [`crate::world::build::store_state_allows`]); without it the
 /// shop missions found in the install are all listed [I].
 pub fn single_missions(vfs: &Vfs, loc: &m2_ui::Localization) -> Vec<MissionEntry> {
     single_missions_with(vfs, loc, crate::world::build::store_state_allows)
@@ -96,7 +98,7 @@ pub fn single_missions_with(vfs: &Vfs, loc: &m2_ui::Localization, allows: impl F
     let mut mis: Vec<&str> = vfs.names().into_iter().filter(|n| n.starts_with("map/single_missions/") && n.ends_with(".mi")).collect();
     mis.sort();
     let mut out: Vec<MissionEntry> = mis.iter().filter_map(|m| entry(vfs, loc, m, false)).collect();
-    for p in SHOP_MISSIONS.into_iter().filter(|p| allows(p)) {
+    for p in SHOP_MISSIONS.into_iter().filter(|p| allows(&format!("{p}/{p}"))) {
         let mi = format!("map/{p}/{p}.mi");
         if vfs.exists(&mi) {
             out.extend(entry(vfs, loc, &mi, true));
@@ -223,11 +225,13 @@ mod tests {
                 assert_eq!(micropayment_shown_in(Some(&states), name), v["ret"].as_i64() == Some(1), "{name}");
             }
         }
-        // The recorded list: the Label texts under LIST_mission.
+        // The recorded list: the `mission_name` captions of LIST_mission's
+        // rows (item0, item1...), from the last dump that has rows (the
+        // list fills only once GameStateSelectMissionDialog is up).
         fn labels(n: &serde_json::Value, inside: bool, out: &mut Vec<String>) {
             let inside = inside || n["name"] == "LIST_mission";
-            if inside {
-                if let Some(t) = n["text"].as_str().filter(|t| !t.is_empty()) {
+            if inside && n["name"] == "mission_name" {
+                if let Some(t) = n["p"]["caption"].as_str().filter(|t| !t.is_empty()) {
                     out.push(plain(t));
                 }
             }
@@ -235,11 +239,21 @@ mod tests {
                 labels(k, inside, out);
             }
         }
-        let dump: serde_json::Value = std::fs::read_to_string(&gtree).unwrap().lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v["label"] == "missions").expect("a `missions` dump");
-        let mut rec = Vec::new();
-        for r in dump["roots"].as_array().into_iter().flatten() {
-            labels(r, false, &mut rec);
-        }
+        let rec = std::fs::read_to_string(&gtree)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["label"].as_str().is_some_and(|l| l.starts_with("missions")))
+            .map(|dump| {
+                let mut rec = Vec::new();
+                for r in dump["roots"].as_array().into_iter().flatten() {
+                    labels(r, false, &mut rec);
+                }
+                rec
+            })
+            .filter(|rec| !rec.is_empty())
+            .last()
+            .expect("a `missions` dump with rows");
         let port: Vec<String> = single_missions_with(&vfs, &gui.loc, |p| store_state_allows_in(Some(&states), p)).iter().map(|e| plain(gui.loc.resolve(&e.title))).collect();
         assert_eq!(rec, port);
     }

@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(video_path("IMG_MSG_MAIN_ADVISOR"), None);
     }
 
-    /// The tutorial's five `{Video ..}` boxes play their clip in
+    /// The tutorial's `{Video ..}` boxes play their clip in
     /// `PANEL_video` (0x5df660 -> 0x639fb0).
     #[test]
     fn install_tutorial_box_plays_its_clip() {
@@ -186,6 +186,41 @@ mod tests {
         let mut gui = gui;
         let list = q.draw(&mut gui, &vfs, (1280, 720));
         assert!(list.cmds.iter().any(|c| matches!(c, DrawCmd::Image { key, .. } if key == VIDEO_KEY)), "no clip drawn");
+    }
+
+    /// Run 69 (r69b, campaign_01/11_tutorial, record_guitree.js): the two
+    /// start boxes of `mission_started` (#11_GenericName with
+    /// #11_D0_Message_text1 / text2 and the clips 11_start_01 / 02) as the
+    /// game showed them, GAME_MSG with the title, the text in `win_text`
+    /// and `PANEL_video` shown. `M2_R69B_GTREE` names the dump.
+    #[test]
+    fn install_tutorial_start_boxes_match_run_69() {
+        let Ok(gtree) = std::env::var("M2_R69B_GTREE") else { return };
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let Ok(gui) = Gui::load(&vfs) else { return };
+        let dumps: Vec<serde_json::Value> = std::fs::read_to_string(&gtree).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        fn find<'a>(n: &'a serde_json::Value, name: &str) -> Option<&'a serde_json::Value> {
+            if n["name"] == name {
+                return Some(n);
+            }
+            n["kids"].as_array().into_iter().flatten().find_map(|k| find(k, name))
+        }
+        for (label, text, clip) in [("tut-box1", "#11_D0_Message_text1", "11_start_01"), ("tut-box2", "#11_D0_Message_text2", "11_start_02")] {
+            let dump = dumps.iter().rev().find(|d| d["label"] == label).unwrap_or_else(|| panic!("no {label} dump"));
+            let msg = dump["roots"].as_array().into_iter().flatten().find(|r| r["name"] == "GAME_MSG").expect("GAME_MSG");
+            let cap = |n: &str| find(msg, n).and_then(|c| c["p"]["caption"].as_str()).unwrap_or("").to_owned();
+            let rec_title = cap("win_title_text4");
+            let rec_text = find(msg, "win_text").and_then(|w| find(w, "label")).and_then(|c| c["p"]["caption"].as_str()).unwrap_or("").to_owned();
+            assert_eq!(find(msg, "PANEL_video").map(|v| v["p"]["visible"].as_i64()), Some(Some(1)), "{label}");
+            let mut q = MsgBoxes::default();
+            q.push(Message { title: "#11_GenericName".into(), text: text.into(), picture: format!("{VIDEO_PICTURE}{clip}"), waits: true });
+            q.resize(1280, 720);
+            let win = q.window(&gui, &vfs).expect("GAME_MSG");
+            assert_eq!(win.root.find("win_title_text4").unwrap().props.str("caption"), rec_title, "{label} title");
+            assert_eq!(win.root.find("win_text").unwrap().props.str("caption"), rec_text, "{label} text");
+            assert!(win.root.find("PANEL_video").is_some());
+            assert!(q.video.is_some(), "{label}: {clip} did not open");
+        }
     }
 
     #[test]

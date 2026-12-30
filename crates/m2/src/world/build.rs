@@ -1577,10 +1577,10 @@ mod micropayment_tests {
         assert_eq!(save_store_refusal_in(Some(&rec), &[&patch]), None);
         assert!(save_store_refusal_in(None, &[&patch]).is_some());
         // The shop missions take the state alone.
-        let maps = parse_micropayment("pp01 0x9b7a 0\npp03 0xfffe 1\n");
-        assert!(store_state_allows_in(Some(&maps), "pp01"));
-        assert!(!store_state_allows_in(Some(&maps), "pp03"));
-        assert!(!store_state_allows_in(None, "pp05"));
+        let maps = parse_micropayment("pp01/pp01 0x9b7a 0\npp03/pp03 0xfffe 1\n");
+        assert!(store_state_allows_in(Some(&maps), "pp01/pp01"));
+        assert!(!store_state_allows_in(Some(&maps), "pp03/pp03"));
+        assert!(!store_state_allows_in(None, "pp05/pp05"));
     }
 }
 

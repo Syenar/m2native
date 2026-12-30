@@ -1716,13 +1716,16 @@ pub fn control_state(w: &World, owner: Id, c: &ControlDef) -> OfferState {
         // 0x6026c0; when that shows the button and the smithy's upgrade
         // (+0x208, 0x602670) is 2, it asks the store for plate_4,
         // leather_4, cloth_4, bows_4, staffs_4, swords_4 (0x484ae0(n, 1)) and,
-        // none allowed, the button's cost becomes 0; the state stays [O,
-        // REA instructions ev_73e2d527…].
+        // none allowed, it passes 0 on (read as the cost [O, REA
+        // instructions ev_73e2d527…]); in run 69 (single_01, no tier-4
+        // item allowed, all six answers 0) the button was hidden at
+        // upgrade 2 (`BUTTONWITHTEXT_4_smithy_main_dynamic` visible 0, its
+        // caption still 2500), so the 0 is the shown flag [R r69a-42184].
         Some("CheckBuildUpgradebleActionSmithy") => {
             let mut st = w.upgrade_offer(owner);
             let last = w.ents.get(&owner).is_some_and(|e| e.upgrade.unwrap_or(0) == 2);
             if st.offer != Offer::Hidden && last && !["plate_4", "leather_4", "cloth_4", "bows_4", "staffs_4", "swords_4"].iter().any(|n| crate::world::build::micropayment_shown(n)) {
-                st.cost = Some(0.0);
+                st = OfferState::HIDDEN;
             }
             st
         }
@@ -2438,12 +2441,11 @@ mod unit_upgrade_tests {
         for level in 0..3 {
             w.ents.get_mut(&smithy).unwrap().upgrade = Some(level);
             let (st, base) = (control_state(&w, smithy, &up), control_state(&w, smithy, &plain));
-            assert_eq!(st.offer, base.offer, "level {level}");
             let bought = ["plate_4", "leather_4", "cloth_4", "bows_4", "staffs_4", "swords_4"].iter().any(|n| crate::world::build::micropayment_shown(n));
             if level == 2 && base.offer != Offer::Hidden && !bought {
-                assert_eq!(st.cost, Some(0.0));
+                assert_eq!(st.offer, Offer::Hidden);
             } else {
-                assert_eq!(st.cost, base.cost, "level {level}");
+                assert_eq!((st.offer, st.cost), (base.offer, base.cost), "level {level}");
             }
         }
     }
