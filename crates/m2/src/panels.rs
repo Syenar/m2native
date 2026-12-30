@@ -1397,6 +1397,17 @@ mod tests {
         p.card = Some((market3, Tab::Merchandise));
         p.fill_card(&mut win, &gui, &vfs, &w);
         assert_eq!(rows(&win, "merchandise_LIST"), [("IMG_SELL_POTION_MANA".to_owned(), String::new())]);
+        // [R run r70-18224, record_guitree.js "card-merch"]: single_01's
+        // own warriors' guild after magic_call_to_arms, page 6 (Goods,
+        // pages 11010111): one row `IMG_ORDER_CALL_TO_ARMS` over the eight
+        // empty slots.
+        let guild = w.ents.values().find(|e| e.alive && e.def.name.eq_ignore_ascii_case("guild_warrior")).map(|e| e.id).expect("single_01's warriors' guild");
+        w.ents.get_mut(&guild).unwrap().kingdom = Some(k);
+        w.invent_at(guild, "magic_call_to_arms");
+        p.card = Some((guild, Tab::Merchandise));
+        p.fill_card(&mut win, &gui, &vfs, &w);
+        assert_eq!(rows(&win, "merchandise_LIST"), [("IMG_ORDER_CALL_TO_ARMS".to_owned(), String::new())]);
+        assert_eq!(win.root.find("merchandise_bg_LIST").unwrap().children.iter().filter(|c| c.name.starts_with("item")).count(), 8);
     }
 
     /// The planned run's hero card (single_01's super_mage, given gold to

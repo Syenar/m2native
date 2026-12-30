@@ -2217,6 +2217,39 @@ mod tests {
         assert_eq!(p.client.y + p.client.h, 768 - 280, "anchored at the bottom");
     }
 
+    /// [R run r70-18224, exec.js `hintpanel` on
+    /// BUTTONWITHTEXT_2_castle_main_dynamic, dump "hint-btn"]: a header-only
+    /// hint (`Guilds`, no hot key, no about) gives a 22-high header and the
+    /// panel at its 50 minimum; every other section hidden, put at 22, 0 high.
+    #[test]
+    fn install_header_only_hint_matches_run_70() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        // Fonts load on first draw; the measure needs them here.
+        gui.font(&vfs, "minion_med_caption_c");
+        let mut hud = Hud::new(&gui, &vfs, 1024, 768).unwrap();
+        hud.win.set_var("hint_header_name", Value::Str(r#"<font face="minion_med_caption_c" color="white">Guilds</font>"#.into()));
+        for v in ["hint_header_hotkey_text", "hint_primary_about_text", "hint_secondary_text", "hint_footer_text"] {
+            hud.win.set_var(v, Value::Str(String::new()));
+        }
+        set_panel_visible(&mut hud.win, "PANEL_hint", true);
+        hud.win.layout(1024, 768);
+        for n in ["panel_hint_header_name", "panel_hint_header_hotkey_text"] {
+            let f = hud.win.root.find(n).unwrap().props.str("font");
+            gui.font(&vfs, &f);
+        }
+        layout_hint_panel(&mut hud.win, &gui);
+        hud.win.layout(1024, 768);
+        let p = hud.win.root.children.iter().find(|c| c.name == "PANEL_hint").unwrap();
+        assert_eq!((p.props.int("width"), p.props.int("height")), (250, 50));
+        let head = p.find("panel_hint_header").unwrap();
+        assert_eq!((head.props.int("top"), head.props.int("height"), head.visible()), (0, 22, true));
+        for s in ["panel_hint_primary", "panel_hint_secondary", "panel_hint_footer", "defence_LIST", "defenceEx_LIST"] {
+            let c = p.find(s).unwrap();
+            assert_eq!((c.props.int("top"), c.props.int("height"), c.visible()), (22, 0, false), "{s}");
+        }
+    }
+
     /// The castle's action panel: the build categories, a category's
     /// buildings with their prices, a building to place, and back.
     #[test]
@@ -2362,6 +2395,26 @@ mod unit_upgrade_tests {
         assert_eq!(tex, "magic_heal");
         assert!(crate::panels::has_texture(&gui, &tex));
         assert!(!crate::panels::has_texture(&gui, "BUT_magic_heal"));
+    }
+
+    /// [R run r70-18224, single_01, record_guitree.js "magic-spell-sel" and
+    /// "magic-spell-castle", before the in-game menu came up]: with
+    /// magic_call_to_arms researched at the map's warriors' guild (exec.js
+    /// `invent`) LIST_magic stays empty and `spellpanel` hidden.
+    #[test]
+    fn install_call_to_arms_gives_no_magic_row_as_run_70() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let guild = w.ents.values().find(|e| e.alive && e.def.name.eq_ignore_ascii_case("guild_warrior")).map(|e| e.id).unwrap();
+        w.ents.get_mut(&guild).unwrap().kingdom = Some(k);
+        w.invent_at(guild, "magic_call_to_arms");
+        let mut hud = Hud::new(&gui, &vfs, 1280, 725).unwrap();
+        hud.fill_magic(&gui, &vfs, &w);
+        assert!(hud.spells.is_empty(), "{:?}", hud.spells);
     }
 
     /// The magic panel at the start of 13_giant_ogre with no spell [R run
