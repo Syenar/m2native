@@ -22,6 +22,10 @@
 //       OnContact and the eContact constructor (see the hooks below)
 //   {ev:"rest", t, ext, rng}            piece extender 0x540f60 whose
 //       +0x8c (at rest) turned on in the call (the synced draw 0x541356)
+//   {ev:"ub", t, sim, body, mass, inertia:[3], com:[3], ext:[3]}
+//       eSimulatorRigidBody::UpdateBody 0x100751b0 on exit (it reruns on
+//       notify 0 and NC_MassChanged 0x12: OnNotify 0x10075610); ext =
+//       body +0x1f8 (the volumes' largest point offsets)
 'use strict';
 const dir = Process.getTmpDir ? Process.getTmpDir() : '.';
 const out = new File(dir + '/m2oracle-' + Process.id + '-rigid.jsonl', 'w');
@@ -116,5 +120,12 @@ Interceptor.attach(s(0x10070a80), {
 Interceptor.attach(ptr(0x540f60), {
   onEnter() { this.x = this.context.ecx; this.r0 = this.x.add(0x8c).readU8(); },
   onLeave() { if (!this.r0 && this.x.add(0x8c).readU8()) log({ ev: 'rest', t: now(), ext: this.x.toString(), rng: rng() }); },
+});
+Interceptor.attach(s(0x100751b0), {
+  onEnter() { this.sim = this.context.ecx; },
+  onLeave() {
+    const b = this.sim.add(0x20).readPointer();
+    if (!b.isNull()) log({ ev: 'ub', t: now(), sim: this.sim.toString(), body: b.toString(), mass: u(b.add(0x80)), inertia: us(b.add(0x84), 3), com: us(b.add(0x1b4), 3), ext: us(b.add(0x1f8), 3) });
+  },
 });
 log({ ev: 'start', scene: scn.base.toString() });

@@ -157,13 +157,16 @@ impl Contact {
             let w = bd.ang.map(f);
             let v = bd.vel.map(f);
             let n = self.get3(0xe0);
+            // w × r is stored (0x100773b5.., 0x100775c5..); v + it stays
+            // on the stack; the sums run as the listing adds them.
+            let c = [st(r[2] * w[1] - r[1] * w[2]), st(w[2] * r[0] - r[2] * w[0]), st(r[1] * w[0] - w[1] * r[0])];
+            let u = [v[0] + f(c[0]), v[1] + f(c[1]), v[2] + f(c[2])];
             if frictionless {
-                let u = (v[2] + (r[1] * w[0] - w[1] * r[0])) * n[2] + n[1] * (v[1] + (w[2] * r[0] - r[2] * w[0])) + n[0] * (v[0] + (r[2] * w[1] - r[1] * w[2]));
-                let vn = if i == 0 { u + self.g(0xc) } else { self.g(0xc) - u };
+                let un = u[1] * n[1] + u[2] * n[2] + u[0] * n[0];
+                let vn = if i == 0 { un + self.g(0xc) } else { self.g(0xc) - un };
                 self.s(0xc, vn);
             } else {
-                let u = [v[0] + (r[2] * w[1] - r[1] * w[2]), v[1] + (r[0] * w[2] - r[2] * w[0]), v[2] + (w[0] * r[1] - r[0] * w[1])];
-                let gh = if 0.0 < dt {
+                let g = if 0.0 < dt {
                     let h = f(dt) * 0.5;
                     [f(bd.gravity[0]) * h, f(bd.gravity[1]) * h, f(bd.gravity[2]) * h]
                 } else {
@@ -171,14 +174,16 @@ impl Contact {
                 };
                 let t1 = self.get3(0xec);
                 let t2 = self.get3(0xf8);
-                let un = n[0] * u[0] + n[1] * u[1] + n[2] * u[2];
-                let u1 = t1[0] * u[0] + t1[0] * gh[0] + t1[1] * u[1] + t1[2] * u[2] + t1[1] * gh[1] + t1[2] * gh[2];
-                let u2 = gh[0] * t2[0] + gh[1] * t2[1] + t2[2] * gh[2] + t2[2] * u[2] + t2[1] * u[1] + t2[0] * u[0];
+                let un = n[2] * u[2] + n[1] * u[1] + n[0] * u[0];
+                let u1 = t1[2] * g[2] + t1[1] * g[1] + t1[2] * u[2] + t1[1] * u[1] + t1[0] * g[0] + t1[0] * u[0];
+                let a = t2[2] * g[2] + t2[1] * g[1] + t2[2] * u[2] + t2[1] * u[1];
                 if i == 0 {
+                    let u2 = a + t2[0] * u[0] + t2[0] * g[0];
                     self.s(0xc, un + self.g(0xc));
                     self.s(0x10, u1 + self.g(0x10));
                     self.s(0x14, u2 + self.g(0x14));
                 } else {
+                    let u2 = a + t2[0] * g[0] + t2[0] * u[0];
                     self.s(0xc, self.g(0xc) - un);
                     self.s(0x10, self.g(0x10) - u1);
                     self.s(0x14, self.g(0x14) - u2);
@@ -209,7 +214,11 @@ impl Contact {
                 let a = self.get3(o);
                 let mi = 0x60 + i * 0x24;
                 let q = |k: usize| self.g(mi + k * 4);
-                let v = (a[1] * q(1) + q(2) * a[2] + q(0) * a[0]) * a[0] + a[1] * (q(3) * a[0] + q(4) * a[1] + q(5) * a[2]) + a[2] * (q(6) * a[0] + q(7) * a[1] + q(8) * a[2]);
+                // 0x1007809d..: I⁻¹ a row by row, then a · it.
+                let r0 = q(0) * a[0] + q(2) * a[2] + q(1) * a[1];
+                let r1 = q(5) * a[2] + q(4) * a[1] + q(3) * a[0];
+                let r2 = q(8) * a[2] + q(7) * a[1] + q(6) * a[0];
+                let v = r0 * a[0] + r1 * a[1] + r2 * a[2];
                 self.s(0x194 + i * 4, v);
                 self.s(0x18, v + self.g(0x18));
                 self.s(0x18, 1.0 / m(i) + self.g(0x18));
@@ -362,7 +371,8 @@ impl Contact {
             }
         };
         if self.g(200) == 0.0 {
-            let j = p3 / self.g(0x18);
+            // FSTP [esp+0x30]: the impulse is a stored float.
+            let j = f(st(p3 / self.g(0x18)));
             let n = self.get3(0xe0);
             for i in 0..2 {
                 let Some(b) = self.body[i] else { continue };
@@ -373,9 +383,10 @@ impl Contact {
                 dv[i * 3] = st(n[0] * inv);
                 dv[i * 3 + 1] = st(n[1] * inv);
                 dv[i * 3 + 2] = st(n[2] * inv);
-                dw[i * 3] = st(q(0) * a[0] + q(1) * a[1] + q(2) * a[2]);
-                dw[i * 3 + 1] = st(q(3) * a[0] + q(4) * a[1] + q(5) * a[2]);
-                dw[i * 3 + 2] = st(a[0] * q(6) + a[1] * q(7) + q(8) * a[2]);
+                // Sums as the listing adds them (0x10078357..): last column first.
+                dw[i * 3] = st(q(2) * a[2] + q(1) * a[1] + q(0) * a[0]);
+                dw[i * 3 + 1] = st(q(5) * a[2] + q(4) * a[1] + q(3) * a[0]);
+                dw[i * 3 + 2] = st(q(8) * a[2] + q(7) * a[1] + q(6) * a[0]);
                 push(bodies, b, &dv[i * 3..i * 3 + 3], &dw[i * 3..i * 3 + 3]);
             }
             return (dv, dw);
@@ -404,9 +415,10 @@ impl Contact {
         let t1 = self.get3(0xec);
         let t2 = self.get3(0xf8);
         let p = [
-            st(n[0] * jn + t2[0] * jt2 + t1[0] * jt1),
-            st(n[1] * jn + t1[1] * jt1 + t2[1] * jt2),
-            st(n[2] * jn + t1[2] * jt1 + t2[2] * jt2),
+            // 0x10078605..: (t1·jt1 + t2·jt2) + n·jn.
+            st(t1[0] * jt1 + t2[0] * jt2 + n[0] * jn),
+            st(t1[1] * jt1 + t2[1] * jt2 + n[1] * jn),
+            st(t1[2] * jt1 + t2[2] * jt2 + n[2] * jn),
         ];
         let pp = p.map(f);
         if let (Some(b0), Some(b1)) = (self.body[0], self.body[1]) {
@@ -419,9 +431,9 @@ impl Contact {
             let b = pp[0] * r[2] - r[0] * pp[2];
             let c = r[0] * pp[1] - pp[0] * r[1];
             let q = |o: usize| self.g(o);
-            dw[0] = st(q(0x60) * a + q(0x64) * b + q(0x68) * c);
-            dw[1] = st(a * q(0x6c) + q(0x70) * b + q(0x74) * c);
-            dw[2] = st(a * q(0x78) + c * q(0x80) + q(0x7c) * b);
+            dw[0] = st(q(0x68) * c + q(0x64) * b + q(0x60) * a);
+            dw[1] = st(q(0x74) * c + q(0x70) * b + q(0x6c) * a);
+            dw[2] = st(q(0x7c) * b + q(0x80) * c + q(0x78) * a);
             push(bodies, b0, &dv[0..3], &dw[0..3]);
             let k = -1.0 / f(bodies[b1].mass);
             dv[3] = st(k * pp[0]);
@@ -431,17 +443,17 @@ impl Contact {
             let a = pp[1] * r[2] - pp[2] * r[1];
             let b = r[0] * pp[2] - pp[0] * r[2];
             let c = pp[0] * r[1] - r[0] * pp[1];
-            dw[3] = st(q(0x84) * a + q(0x88) * b + q(0x8c) * c);
-            dw[4] = st(a * q(0x90) + q(0x94) * b + q(0x98) * c);
-            dw[5] = st(a * q(0x9c) + c * q(0xa4) + q(0xa0) * b);
+            dw[3] = st(q(0x8c) * c + q(0x88) * b + q(0x84) * a);
+            dw[4] = st(q(0x98) * c + q(0x94) * b + q(0x90) * a);
+            dw[5] = st(q(0xa0) * b + q(0xa4) * c + q(0x9c) * a);
             push(bodies, b1, &dv[3..6], &dw[3..6]);
             return (dv, dw);
         }
         let i = usize::from(self.body[1].is_some());
         let Some(b) = self.body[i] else { return (dv, dw) };
         let m = |k: usize| self.g(0x14c + i * 0x24 + k * 4);
-        dw[i * 3] = st(m(0) * jn + m(3) * jt1 + m(6) * jt2);
-        dw[i * 3 + 1] = st(m(1) * jn + m(4) * jt1 + m(7) * jt2);
+        dw[i * 3] = st(m(6) * jt2 + m(3) * jt1 + m(0) * jn);
+        dw[i * 3 + 1] = st(m(7) * jt2 + m(4) * jt1 + m(1) * jn);
         dw[i * 3 + 2] = st(jt2 * m(8) + m(5) * jt1 + m(2) * jn);
         let k = 1.0 / f(bodies[b].mass);
         dv[i * 3] = st(pp[0] * k);
@@ -452,15 +464,22 @@ impl Contact {
     }
 
     /// The velocity change an applied impulse made at this contact's side
-    /// `s` (lever arm r): dv + dw × r, rounded as the solver's stack floats.
-    fn point_change(&self, s: usize, dv: &[f32], dw: &[f32]) -> [f64; 3] {
+    /// `s` (lever arm r): dv + dw × r as the solver's update loop
+    /// (0x1007918b.., 0x100792b3..) keeps it: x is stored, y and z stay on
+    /// the stack for the normal; the tangents read all three stored. dw × r's
+    /// y is stored before adding dv, but its x when this contact's second
+    /// body is the applied contact's first (0x100792b3).
+    /// Returns (for the normal, stored).
+    fn point_change(&self, s: usize, x_first: bool, dv: &[f32], dw: &[f32]) -> ([f64; 3], [f64; 3]) {
         let r = self.get3(0xa8 + s * 0xc);
-        let (v, w) = (dv.iter().map(|&x| f(x)).collect::<Vec<_>>(), dw.iter().map(|&x| f(x)).collect::<Vec<_>>());
-        [
-            f(st(v[0] + (w[1] * r[2] - w[2] * r[1]))),
-            f(st(v[1] + (w[2] * r[0] - w[0] * r[2]))),
-            f(st(v[2] + (w[0] * r[1] - w[1] * r[0]))),
-        ]
+        let v = [f(dv[0]), f(dv[1]), f(dv[2])];
+        let w = [f(dw[0]), f(dw[1]), f(dw[2])];
+        let cx = w[1] * r[2] - w[2] * r[1];
+        let cy = w[2] * r[0] - w[0] * r[2];
+        let cz = w[0] * r[1] - w[1] * r[0];
+        let (ux, uy) = if !x_first { (f(st(cx + v[0])), v[1] + f(st(cy))) } else { (f(st(v[0] + f(st(cx)))), cy + v[1]) };
+        let uz = cz + v[2];
+        ([ux, uy, uz], [ux, f(st(uy)), f(st(uz))])
     }
 }
 
@@ -506,13 +525,13 @@ pub fn solve(cs: &mut [Contact], bodies: &mut [Body], relax: f32, dt: f32, slop:
                 } else {
                     continue;
                 };
-                let u = c.point_change(s, &dv[side * 3..side * 3 + 3], &dw[side * 3..side * 3 + 3]);
+                let (u, ur) = c.point_change(s, s == 1 && side == 0, &dv[side * 3..side * 3 + 3], &dw[side * 3..side * 3 + 3]);
                 let n = c.get3(0xe0);
-                let un = n[0] * u[0] + u[2] * n[2] + n[1] * u[1];
+                let un = u[2] * n[2] + u[1] * n[1] + n[0] * u[0];
                 let fr = c.g(200) != 0.0;
                 let (t1, t2) = (c.get3(0xec), c.get3(0xf8));
-                let u1 = t1[0] * u[0] + t1[1] * u[1] + t1[2] * u[2];
-                let u2 = t2[0] * u[0] + t2[1] * u[1] + t2[2] * u[2];
+                let u1 = t1[2] * ur[2] + t1[1] * ur[1] + t1[0] * ur[0];
+                let u2 = t2[2] * ur[2] + t2[1] * ur[1] + t2[0] * ur[0];
                 if s == 0 {
                     c.s(0xc, un + c.g(0xc));
                     if fr {
