@@ -2424,6 +2424,62 @@ mod unit_upgrade_tests {
         assert_eq!(sp.props.int("width"), 90);
     }
 
+    /// Run 69 (r69a-42184, single_01): the map's mage guild, handed to the
+    /// player by the script, selected before any research, rich (90k
+    /// gold): `M2_R69_GTREE` names the guitree recording (dump `mage`), and
+    /// `M2NATIVE_MICROPAYMENT` should name the run's micropayment.txt so
+    /// the store inventions have the run's states. Every
+    /// `BUTTONWITHTEXT_N_guild_mage_main_dynamic` is shown or hidden as in
+    /// the game, with the game's cost caption when shown (the recording:
+    /// all 11 shown).
+    #[test]
+    fn install_mage_guild_buttons_match_run_69() {
+        let Ok(gtree) = std::env::var("M2_R69_GTREE") else { return };
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 90000.0).unwrap();
+        let mage = w.ents.values().find(|e| e.alive && e.def.name.eq_ignore_ascii_case("guild_mage")).map(|e| e.id).expect("single_01's mage guild");
+        w.ents.get_mut(&mage).unwrap().kingdom = Some(k);
+        let dump: serde_json::Value = std::fs::read_to_string(&gtree).unwrap().lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v["label"] == "mage").expect("a `mage` dump");
+        fn find<'a>(n: &'a serde_json::Value, name: &str) -> Option<&'a serde_json::Value> {
+            if n["name"] == name {
+                return Some(n);
+            }
+            n["kids"].as_array().into_iter().flatten().find_map(|k| find(k, name))
+        }
+        let place = dump["roots"].as_array().into_iter().flatten().find_map(|r| find(r, "place_but_action")).expect("place_but_action");
+        let rec: Vec<(String, bool, String)> = place["kids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["name"].as_str().is_some_and(|n| n.ends_with("_guild_mage_main_dynamic")))
+            .map(|c| {
+                let cap = c["kids"].as_array().into_iter().flatten().find_map(|t| t["p"]["caption"].as_str()).unwrap_or("").to_owned();
+                (c["name"].as_str().unwrap().to_owned(), c["p"]["visible"].as_i64() == Some(1), cap)
+            })
+            .collect();
+        assert!(!rec.is_empty());
+        let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+        hud.update(&w, Some(mage));
+        let p = hud.win.root.find("place_but_action").unwrap();
+        let port: Vec<(String, bool, String)> = p.children.iter().map(|c| (c.name.clone(), c.visible(), c.props.str("text"))).collect();
+        // The game names a control `BUTTONWITHTEXT_<n>_<group>_dynamic`, n
+        // from 1 in the group's order; the port's are `<group>_<n-1>_...`.
+        assert_eq!(rec.len(), port.len(), "{rec:?} / {port:?}");
+        for (i, (name, vis, cap)) in rec.iter().enumerate() {
+            assert!(name.starts_with(&format!("BUTTONWITHTEXT_{}_", i + 1)), "{name}");
+            let (_, pv, pc) = &port[i];
+            assert_eq!(*pv, *vis, "{name}: shown");
+            if *vis {
+                assert_eq!(pc, cap, "{name}: cost");
+            }
+        }
+    }
+
     #[test]
     fn install_smithy_upgrade_asks_the_store_for_tier_4() {
         let Some(vfs) = m2_game::install::vfs() else { return };

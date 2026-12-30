@@ -669,6 +669,15 @@ function special(cmd) {
     } catch (x) { return m[1] + ' failed: ' + x; }
   }
   // `prodlist ID`: the production requests of building object id ID as
+  // the HUD keeps them. RecruitHeroUserAction's ctor 0x636300 (from
+  // 0x5aee20, what `recruit` calls) adds such a record (0x5b0920: the id,
+  // the request key 0x634d00 -> 0x6376a0 made at action +0x10, `IMG_`raw,
+  // raw, price) only when the price check 0x477d30 passes [O, REA
+  // decompile-all]; run 69 found the node but no record 20 frames after
+  // two recruits [R r69a]. Records are keyed by that request key, not the
+  // raw name, so `cancelprod BLD hero_mage` matches neither 0x5af970 nor
+  // the queue's 0x57ddb0 (entry +0x14); read the queue with `queue ID`
+  // and cancel with `cancelq ID i`.
   // 0x5af970 walks them (the list 0x620cc0() +0x94, map find 0x5b1400 on
   // its +0x20 by id, end at +0x24, records of 0x5c bytes at node +0x14..+0x18: key string, +0x54
   // price, +0x58).

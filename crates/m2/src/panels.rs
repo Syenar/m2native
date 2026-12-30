@@ -308,7 +308,15 @@ impl Panels {
                 if x.def.hero || x.fighter.rpg.as_ref().is_some_and(|r| r.hero) {
                     entry(format!("hero{id}"), block("#ui_Log_herojoin", &name), image_of(gui, &x.def.name), Some(*id), None)
                 } else if x.has_class("building") || x.kind == Kind::Building {
-                    entry(format!("join{id}"), block("#ui_Log_buildingjoin", &name), image_of(gui, &x.def.name), Some(*id), None)
+                    // [R r69a-42184, record_bldrows.js on 0x5cf930]: the mage
+                    // guild single_01's script hands over came out
+                    // `#ui_Log_buildingjoin<block> #guild_mage_name</block>`,
+                    // the build row's name form (a space, then the type's
+                    // name; the personal name before it is [I]), with no
+                    // image and no advisor line.
+                    let personal = w.heroes.names.get(id).cloned().unwrap_or_default();
+                    let ty = gui.loc.get(&format!("#{}_name", x.def.name)).unwrap_or("");
+                    entry(format!("join{id}"), block("#ui_Log_buildingjoin", &format!("{personal} {ty}")), None, Some(*id), None)
                 } else {
                     return;
                 }
@@ -1624,7 +1632,11 @@ mod tests {
         // so `IMG_<invention>` as written.
         let cleric = w.spawn_building_at("guild_cleric", m2_sim::loco::V2::new(at.x + 20.0, at.y + 20.0), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
         let market = w.spawn_building_at("market", m2_sim::loco::V2::new(at.x - 20.0, at.y + 20.0), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
-        for (b, inv, img) in [(cleric, "magic_heal", "IMG_MAGIC_HOLY_HEAL"), (cleric, "magic_ressurect", "IMG_magic_ressurect"), (market, "sell_artefact_of_regeneration", "IMG_SELL_ARTEFACT_OF_REGENERATION")] {
+        // [R r69a-42184]: magic_lightning at the mage guild,
+        // `#ui_Log_research<block>#magic_lightning_name</block>` with
+        // IMG_MAGIC_LIGHTNING.
+        let mage_guild = w.spawn_building_at("guild_mage", m2_sim::loco::V2::new(at.x + 60.0, at.y - 60.0), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        for (b, inv, img) in [(mage_guild, "magic_lightning", "IMG_MAGIC_LIGHTNING"), (cleric, "magic_heal", "IMG_MAGIC_HOLY_HEAL"), (cleric, "magic_ressurect", "IMG_magic_ressurect"), (market, "sell_artefact_of_regeneration", "IMG_SELL_ARTEFACT_OF_REGENERATION")] {
             p.log_event(&gui, &w, &Event::Invented { name: inv.into(), building: b });
             let row = p.log.last().unwrap();
             assert_eq!((row.text.as_str(), row.image.as_deref()), (format!("{}<block>{}</block>", gui.loc.resolve("#ui_Log_research"), entity_name(&gui, inv)).as_str(), Some(img)));
@@ -1671,6 +1683,14 @@ mod tests {
         assert_eq!(p.voices.len(), nv);
         p.log_event(&gui, &w, &Event::KingdomChanged { id: castle, kingdom: k });
         assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_buildingjoin")), "{:?}", p.log.last());
+        // [R r69a-42184]: a guild that joins, `<block> #guild_mage_name</block>`,
+        // no image, no advisor line.
+        let mage = w.spawn_building_at("guild_mage", m2_sim::loco::V2::new(at.x - 60.0, at.y - 60.0), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        let nv = p.voices.len();
+        p.log_event(&gui, &w, &Event::KingdomChanged { id: mage, kingdom: k });
+        let row = p.log.last().unwrap();
+        assert_eq!((row.text.clone(), row.image.clone()), (format!("{}<block> {}</block>", gui.loc.resolve("#ui_Log_buildingjoin"), gui.loc.resolve("#guild_mage_name")), None));
+        assert_eq!(p.voices.len(), nv);
         p.log_event(&gui, &w, &Event::LordCame(hero));
         assert!(p.log.last().unwrap().text.starts_with(gui.loc.resolve("#ui_Log_lord")));
         assert_eq!(p.log.iter().filter(|e| e.key == format!("hero{hero}")).count(), 1);

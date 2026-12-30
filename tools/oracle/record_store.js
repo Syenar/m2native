@@ -41,13 +41,33 @@ function sstr(p) {
 }
 const hex = (p, n) => { try { return Array.from(new Uint8Array(p.readByteArray(n))).map((b) => (b < 16 ? '0' : '') + b.toString(16)).join(''); } catch (e) { return null; } };
 const names = {}, states = {};
+// m2's config folder (m2-launch Config::default_path on Windows):
+// %APPDATA%/m2native, else <home>/AppData/Roaming/m2native. Created with
+// CreateDirectoryW when missing (an existing folder is fine).
+function envVar(name) {
+  try {
+    const get = new NativeFunction(Module.getExportByName('kernel32.dll', 'GetEnvironmentVariableW'), 'uint32', ['pointer', 'pointer', 'uint32']);
+    const buf = Memory.alloc(2 * 1024);
+    const n = get(Memory.allocUtf16String(name), buf, 1024);
+    return n > 0 && n < 1024 ? buf.readUtf16String(n) : null;
+  } catch (e) { return null; }
+}
 const HOME = Process.getHomeDir ? Process.getHomeDir() : null;
-const CONF = HOME ? HOME + '/AppData/Roaming/m2native/micropayment.txt' : null;
+const APPDATA = envVar('APPDATA') || (HOME ? HOME + '/AppData/Roaming' : null);
+const CONF_DIR = APPDATA ? APPDATA.replace(/\\/g, '/') + '/m2native' : null;
+const CONF = CONF_DIR ? CONF_DIR + '/micropayment.txt' : null;
+function ensureConfDir() {
+  try {
+    const mk = new NativeFunction(Module.getExportByName('kernel32.dll', 'CreateDirectoryW'), 'int', ['pointer', 'pointer']);
+    mk(Memory.allocUtf16String(CONF_DIR.replace(/\//g, '\\')), ptr(0));
+  } catch (e) { /* the write below falls back to <tmp> */ }
+}
 let confOk = null;
 function writeFile() {
   const lines = Object.keys(states).filter((k) => names[k]).map((k) => names[k] + ' 0x' + (states[k] >>> 0).toString(16));
   const text = '# micropayment states of this install (record_store.js)\n' + lines.join('\n') + '\n';
   if (CONF && confOk !== false) {
+    if (confOk === null) ensureConfDir();
     try { const f = new File(CONF, 'w'); f.write(text); f.close(); confOk = true; return; } catch (e) { confOk = false; }
   }
   const f = new File(DIR + '/m2oracle-' + Process.id + '-micropayment.txt', 'w');
