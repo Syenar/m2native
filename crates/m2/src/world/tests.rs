@@ -5988,12 +5988,12 @@ fn install_treasury_row_steps_xrnd_std_in_every_mode() {
     let mut v45 = headless.state().expect("save");
     assert_eq!(v45[0] as u32, super::save::STATE_VERSION);
     v45[0] = 45;
-    // Drop the day and the 47, 48, 49 and 50 trailers after it (no fights,
-    // swings, freed healths, pieces, death animations, subset switches,
-    // UnitDeath phases, tick residue, spell books or graves here: one empty-collection byte
-    // each).
+    // Drop the day and the 47 to 51 trailers after it (no fights, swings,
+    // freed healths, pieces, death animations, subset switches, UnitDeath
+    // phases, tick residue, spell books, graves, piece bodies or piece
+    // masses here: one empty-collection byte each).
     let day = postcard::to_allocvec(&headless.treasury_row_day).unwrap().len();
-    v45.truncate(v45.len() - day - 13);
+    v45.truncate(v45.len() - day - 15);
     assert_eq!(World::restore(vfs, 0.0, &v45).expect("load v45").treasury_row_day, 0);
 }
 

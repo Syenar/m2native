@@ -211,6 +211,13 @@ pub fn piece_mass(vfs: &m2_vfs::Vfs, def_path: &str, scale: f32, mut next: impl 
 /// - the centre, the inverse of `m` and the inertia are
 ///   [`pieces::mass_props_at`].
 pub fn piece_mass_at(vfs: &m2_vfs::Vfs, def_path: &str, base: &PieceMass, scale: f32, m: [f32; 12]) -> Option<pieces::MassProps> {
+    let (vols, world) = instance_volumes(vfs, def_path, base, scale, m)?;
+    pieces::mass_props_at(&vols, &world, &m, base.mass)
+}
+
+/// [`piece_mass_at`]'s volumes (weights, random points) and their world
+/// matrices (eVolume +0x20).
+fn instance_volumes(vfs: &m2_vfs::Vfs, def_path: &str, base: &PieceMass, scale: f32, m: [f32; 12]) -> Option<(Vec<MassVolume>, Vec<pieces::M34>)> {
     use pieces::{m34_mul, M34};
     let dir = def_path.rsplit_once('/').map_or("", |p| p.0);
     let stem = def_path.rsplit('/').next()?.trim_end_matches(".def");
@@ -234,7 +241,7 @@ pub fn piece_mass_at(vfs: &m2_vfs::Vfs, def_path: &str, base: &PieceMass, scale:
         vols.push(MassVolume { rows: [[0.0; 3]; 3], pos: [0.0; 3], weight: density * shape.cubature(), points });
         world.push(m34_mul(&m34(&super::defs::volume_frame(v)), &parent));
     }
-    pieces::mass_props_at(&vols, &world, &m, base.mass)
+    Some((vols, world))
 }
 
 /// A new body for a piece of `mass` at world matrix `m` (rows with the
@@ -553,6 +560,52 @@ mod tests {
             }
         }
         eprintln!("{n} instances: inertia bit for bit {exact}, centre {com_exact}, world centre {cw_exact} (worst {cw_worst:e}); worst rel. {worst:e}");
+        assert!(n > 0);
+    }
+
+    /// Run av2k-56988 (13_giant_ogre, record_rigid.js with `mv`): each
+    /// volume's world matrix as 0x100766f0 reads it (eVolume +0x20, from
+    /// UpdateTransform 0x10091a60) against [`instance_volumes`].
+    #[test]
+    fn av2k_volume_worlds() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/av2k-56988/m2oracle-56988-rigid.jsonl") else { return };
+        let rows: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let f = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap() as u32);
+        let index = m2_render::scene::DefIndex::new(&vfs);
+        let mut scale: std::collections::HashMap<String, f32> = Default::default();
+        let (mut n, mut exact, mut worst) = (0, 0, 0f32);
+        for (i, r) in rows.iter().enumerate() {
+            if r["ev"] != "brk" || r["j"].is_null() {
+                continue;
+            }
+            let name = r["name"].as_str().unwrap().to_owned();
+            let rest = &rows[i + 1..];
+            let end = rest.iter().position(|o| o["ev"] == "brk").unwrap_or(rest.len());
+            let Some(k) = rest[..end].iter().position(|o| o["ev"] == "mp" && o["e"] == r["e"]) else { continue };
+            let m: [f32; 12] = std::array::from_fn(|j| f(&rest[k]["m"][j]));
+            let mv: Vec<[f32; 12]> = rest[k + 1..end].iter().take_while(|o| o["ev"] == "mv").map(|o| std::array::from_fn(|j| f(&o["w"][j]))).collect();
+            let Some(path) = index.path(&name) else { continue };
+            let sc = *scale.entry(r["e"].as_str().unwrap().to_owned()).or_insert_with(|| (m[6] * m[6] + m[7] * m[7] + m[8] * m[8]).sqrt());
+            let mut g = m2_sim::num::Lcg::new(1);
+            let mut poly = m2_sim::num::Lcg::new(1);
+            let Some(base) = piece_mass(&vfs, path, sc, || g.next_raw(), || poly.next_raw()) else { continue };
+            let Some((_, world)) = instance_volumes(&vfs, path, &base, sc, m) else { continue };
+            assert_eq!(world.len(), mv.len(), "{name} volumes");
+            for (a, b) in world.iter().zip(&mv) {
+                n += 1;
+                if a.map(f32::to_bits) == b.map(f32::to_bits) {
+                    exact += 1;
+                } else {
+                    let e = (0..12).fold(0f32, |w, j| w.max((a[j] - b[j]).abs()));
+                    if e > worst {
+                        worst = e;
+                        eprintln!("{name}: {a:?}\n  game {b:?}");
+                    }
+                }
+            }
+        }
+        eprintln!("{n} volumes: {exact} bit for bit, worst {worst:e}");
         assert!(n > 0);
     }
 
