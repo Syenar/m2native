@@ -11,6 +11,8 @@
 // Each control carries `p`, its property values by name (caption, text,
 // visible, left, top, width, height, ...; see props()). Reads memory and
 // calls only the property-name lookup 0x77bff0 for names it already has.
+// Each root climb guards its parent read: r71-43096 hit an access
+// violation at 0xb813020 there and every dump failed until it was wrapped.
 'use strict';
 const DIR = Process.getTmpDir();
 const cls = (o) => { try { const vt = o.readPointer(); if (vt.compare(ptr(0x400000)) < 0 || vt.compare(ptr(0xb00000)) > 0) return null; return vt.sub(4).readPointer().add(0xc).readPointer().add(8).readCString(); } catch (e) { return null; } };
@@ -82,7 +84,7 @@ function deepRoots(top) {
   const seen = new Set([top.toString()]), q = [top], roots = new Map();
   let n = 0;
   const want = (c) => c && /GUI@@|@Ui@Game@@|@Game@@/.test(c);
-  const push = (v) => { const c = cls(v); if (!want(c)) return; if (/@GUI@@$/.test(c)) { let r = v; for (let i = 0; i < 40; i++) { const p = r.add(0x58).readPointer(); const pc = cls(p); if (!pc || !/@GUI@@$/.test(pc)) break; r = p; } roots.set(r.toString(), r); } if (!seen.has(v.toString())) { seen.add(v.toString()); q.push(v); } };
+  const push = (v) => { const c = cls(v); if (!want(c)) return; if (/@GUI@@$/.test(c)) { let r = v; for (let i = 0; i < 40; i++) { let p; try { p = r.add(0x58).readPointer(); } catch (e) { break; } const pc = cls(p); if (!pc || !/@GUI@@$/.test(pc)) break; r = p; } roots.set(r.toString(), r); } if (!seen.has(v.toString())) { seen.add(v.toString()); q.push(v); } };
   while (q.length && n++ < 3000) {
     const o = q.shift();
     for (let off = 4; off < 0x300; off += 4) {
@@ -110,7 +112,7 @@ function dump(label) {
       if (!c) continue;
       if (/@GUI@@$/.test(c)) {
         // climb to the root
-        let r = v; for (let i = 0; i < 40; i++) { const p = r.add(0x58).readPointer(); const pc = cls(p); if (!pc || !/@GUI@@$/.test(pc)) break; r = p; }
+        let r = v; for (let i = 0; i < 40; i++) { let p; try { p = r.add(0x58).readPointer(); } catch (e) { break; } const pc = cls(p); if (!pc || !/@GUI@@$/.test(pc)) break; r = p; }
         roots.set(r.toString(), r);
       } else if (d < 3 && /@Ui@Game@@$/.test(c)) q.push([v, d + 1]);
     }
