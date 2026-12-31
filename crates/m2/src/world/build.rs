@@ -915,16 +915,25 @@ impl World {
         v
     }
 
-    /// DeleteProductionRequestUserAction (ctor 0x636060): the request is
-    /// found by the building's id and the name (0x5af970), the player's
-    /// kingdom is refunded the price the request holds (+0x54; with no
-    /// request found, the shop's current price 0x57ddb0 / 0x57c6a0) through
-    /// 0x656080 when it is at least 1e-5, a request with +0x58 clear also
-    /// lowers a per-building count (map on extender 0xacfbbc, 0x5800a0;
-    /// meaning not traced), and the request is erased (0x5b0a30) [O]. The
-    /// port refunds the shop's price of the hero or the
-    /// invention [I: the request's stored price is that price unless the
-    /// shop changed it meanwhile].
+    /// DeleteProductionRequestUserAction (ctor 0x636060, vtable 0x8abbdc,
+    /// apply slot 3 0x636230) [O, REA kai-decomp]. The ctor finds the
+    /// request by the building's id and the name (0x5af970) and keeps its
+    /// price (+0x54; with no request found, the shop's current price
+    /// 0x57ddb0 / 0x57c6a0) at action +0x24; when that is at least 1e-5 it
+    /// adds it to the local player's *reservable* money (0x656080,
+    /// kingdom +0x4054c, not the treasury) so the UI can spend it at once.
+    /// The apply takes it off again (0x656080 with -price) and cancels the
+    /// request in the production manager (0x57e5f0): the treasury refund
+    /// happens there, in the seller's cancel 0x58a710, and only while the
+    /// seller still holds the order (IsDone 0x57bd50 false): commodity
+    /// vt+0x18 (the price for the seller owner's kingdom, i.e. the current
+    /// price) is added to the order's purse (0x4b17a0 / AddAll 0x4b1380,
+    /// which through Kingdom::Add also raises the reservable money). A
+    /// request with +0x58 clear also lowers a per-building count (map on
+    /// extender 0xacfbbc, 0x5800a0; meaning not traced), and the UI record
+    /// is erased (0x5b0a30 / 0x5b0ba0). The port refunds the shop's current
+    /// price of the hero or the invention while it is still queued, as the
+    /// seller cancel does; the reservable money is not modelled per action.
     pub fn cancel_production(&mut self, building: Id, index: usize) -> bool {
         let Some(e) = self.ents.get(&building).filter(|e| e.alive) else { return false };
         let Some(k) = e.kingdom else { return false };

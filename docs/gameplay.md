@@ -2932,6 +2932,8 @@ Code: `m2_game::buildings::hire`. Addresses are Majesty2.exe VAs.
    - When the front is done: pop it, send 0x6ad184 {uid, seller}, and start the next front. At most one completion per queue per quant.
    - [R] The PM is a scene manager, so it sees a completion one quant after the seller. `tools/oracle/record_pmlag.js` on single_01 with the Kingdom Bot (pid 996, 6 minutes, 16 PM orders): every IsDone (0x57bd50) first returned true exactly one PM quant (0x57df70) after the seller's TradeOrderWithCallback (0x5890b0) reached progress >= 1, always at a later `eQuantImpl::current`.
 6. **Cancel 0x57e5f0** [O]: seller cancel 0x58a710 (commodity vt[15] release, economy refund 0x4b17a0/0x4b1380), then erase 0x57ff40, then 0x6ad185. The request dtor does not cancel the order.
+   - Called from DeleteProductionRequestUserAction's apply 0x636230 (vtable 0x8abbdc slot 3) [O]. The treasury refund is only this seller cancel (commodity vt+0x18, the current price for the seller owner's kingdom, AddAll into the order's purse), and only while the seller still holds the order (IsDone 0x57bd50 false); a finished order refunds nothing.
+   - The action's own 0x656080 calls only move the *reservable* money (kingdom +0x4054c): the ctor 0x636060 adds the request's stored price (+0x54) for the local player at once, and the apply takes it off again before cancelling, so the reservable money ends where the refund's Kingdom::Add leaves it.
 7. **Progress 0x57bdf0** [O]:
    - type 2: holder elapsed/life × 100;
    - otherwise: order progress × 100, or 100 once started and gone.
