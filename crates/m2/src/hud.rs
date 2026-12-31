@@ -2250,6 +2250,44 @@ mod tests {
         }
     }
 
+    /// [R run r71-43096, single_01, record_guitree "hint-cleric"] The
+    /// hint of the castle's Cleric recruit button (HintPanel::
+    /// ShowInterfaceHint 0x5c5010 on it): header "Cleric" top 0 height 22,
+    /// the two "- ..." lines of the about text top 22 height 54, the
+    /// price top 76 height 22, the empty footer hidden at top 98 with
+    /// height 0, and the panel 250 x 108.
+    #[test]
+    fn install_three_section_hint_matches_run_71() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let mut gui = Gui::load(&vfs).unwrap();
+        gui.font(&vfs, "minion_med_caption_c");
+        gui.font(&vfs, "minion_small_c");
+        let mut hud = Hud::new(&gui, &vfs, 1024, 768).unwrap();
+        hud.win.set_var("hint_header_name", Value::Str(r#"<font face="minion_med_caption_c" color = "style_header_colour">Cleric</font>"#.into()));
+        hud.win.set_var("hint_primary_about_text", Value::Str(concat!(
+            r#"<block align="TAL_LEFT"><font face="minion_small_c" color="M2_TEXT_DEFAULT">- can heal</font></block>"#,
+            r#"<block align="TAL_LEFT"><font face="minion_small_c" color="M2_TEXT_DEFAULT">- best of all heroes in battles against the undead</font></block>"#).into()));
+        hud.win.set_var("hint_secondary_text", Value::Str(r#"<block><font face="minion_med_caption_c">$</font><font face="minion_med_caption_c" color="green">350</font></block>"#.into()));
+        for v in ["hint_header_hotkey_text", "hint_footer_text"] {
+            hud.win.set_var(v, Value::Str(String::new()));
+        }
+        set_panel_visible(&mut hud.win, "PANEL_hint", true);
+        hud.win.layout(1024, 768);
+        for n in ["panel_hint_header_name", "panel_hint_header_hotkey_text", "panel_hint_primary_about_text", "panel_hint_secomdary_text", "panel_hint_footer_text"] {
+            let f = hud.win.root.find(n).unwrap().props.str("font");
+            gui.font(&vfs, &f);
+        }
+        layout_hint_panel(&mut hud.win, &gui);
+        hud.win.layout(1024, 768);
+        let p = hud.win.root.children.iter().find(|c| c.name == "PANEL_hint").unwrap();
+        let sec = |n: &str| { let c = p.find(n).unwrap(); (c.props.int("top"), c.props.int("height"), c.visible()) };
+        assert_eq!(sec("panel_hint_header"), (0, 22, true));
+        assert_eq!(sec("panel_hint_primary"), (22, 54, true));
+        assert_eq!(sec("panel_hint_secondary"), (76, 22, true));
+        assert_eq!(sec("panel_hint_footer"), (98, 0, false));
+        assert_eq!((p.props.int("width"), p.props.int("height")), (250, 108));
+    }
+
     /// The castle's action panel: the build categories, a category's
     /// buildings with their prices, a building to place, and back.
     #[test]
@@ -2531,6 +2569,31 @@ mod unit_upgrade_tests {
                 assert_eq!(pc, cap, "{name}: cost");
             }
         }
+    }
+
+    /// [R run r71-43096, single_01, record_guitree "cleric-btns"]: a
+    /// guild_cleric the player built (exec.js `buildat`, then `bldhp` to
+    /// full) with magic_heal researched there (`invent`), selected while
+    /// rich: buttons 1, 2, 4, 5 and 6 of `guild_cleric_main` shown with the
+    /// costs 350, 200, 200, 1000 and 1000, button 3 hidden.
+    #[test]
+    fn install_cleric_guild_buttons_match_run_71() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 90000.0).unwrap();
+        let cleric = w.spawn_building_at("guild_cleric", m2_sim::loco::V2::new(-10.0, 80.0), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        w.invent_at(cleric, "magic_heal");
+        let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+        hud.update(&w, Some(cleric));
+        assert_eq!(hud.menu.group, "guild_cleric_main");
+        let p = hud.win.root.find("place_but_action").unwrap();
+        let port: Vec<(bool, String)> = p.children.iter().map(|c| (c.visible(), if c.visible() { c.props.str("text") } else { String::new() })).collect();
+        let game: Vec<(bool, String)> = [(true, "350"), (true, "200"), (false, ""), (true, "200"), (true, "1000"), (true, "1000")].iter().map(|&(v, c)| (v, c.to_owned())).collect();
+        assert_eq!(port, game);
     }
 
     #[test]
