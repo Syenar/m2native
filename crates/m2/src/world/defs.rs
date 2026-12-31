@@ -162,8 +162,7 @@ pub struct DefData {
     pub sel_volumes: Vec<SelVolume>,
     /// Every model volume's boundary points (`xEntity::GetBoundaryPoints`
     /// with VA_NONE, scene.dll 0x10091ce0), model space in the bind pose,
-    /// the def scale applied: see [`boundary_points`]. A polyhedron's
-    /// points move once its type loads ([`DefData::recentre_polyhedra`]).
+    /// the def scale applied: see [`boundary_points`].
     pub boundary: std::cell::RefCell<Vec<[f32; 3]>>,
     /// Per `polyhedra` entry: where its vertices start in `boundary` and
     /// the volume's frame into model space (scale applied).
@@ -308,21 +307,6 @@ pub struct DefData {
 }
 
 impl DefData {
-    /// ePolyhedron::Load (traceable 0x10008410) [O]: after its 16 random
-    /// points the shape's vertices move by the points' mean (`means`, one
-    /// per `polyhedra` entry, in order), and with them its boundary points
-    /// (GetBoundaryPoints 0x10008390 walks the moved vertices).
-    pub fn recentre_polyhedra(&self, means: &[[f32; 3]]) {
-        let mut b = self.boundary.borrow_mut();
-        for ((p, (at, frame)), m) in self.polyhedra.iter().zip(&self.poly_frames).zip(means) {
-            for (k, v) in p.verts.iter().enumerate() {
-                if let Some(o) = at.checked_add(k).and_then(|i| b.get_mut(i)) {
-                    *o = frame.transform([v[0] - m[0], v[1] - m[1], v[2] - m[2]]);
-                }
-            }
-        }
-    }
-
     /// The door bone of upgrade level `level` (model space), see `doors`.
     pub fn door_at(&self, level: i64) -> Option<[f32; 3]> {
         self.doors.iter().find(|(l, _)| *l == level).map(|(_, p)| *p)

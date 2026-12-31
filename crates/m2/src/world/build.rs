@@ -1732,7 +1732,16 @@ impl World {
             // factor [O, R av2i].
             let j = m2_game::buildings::building::piece_impulse(hit, last, pct);
             let delta = self.clock.delta as f32;
-            let body = self.piece_mass.get(&p.def).map(|m| super::piecebody::break_body(m, mm, j, Some(point), delta));
+            // UpdateBody's centre and inertia for this instance, from the
+            // def's random points (no draws) [R av2j].
+            let path = self.defs.def_path(&p.def);
+            let body = self.piece_mass.get(&p.def).map(|m| {
+                let at = path.as_deref().and_then(|path| super::piecebody::piece_mass_at(&self.vfs, path, m, scale, mm));
+                match at {
+                    Some(at) => super::piecebody::break_body(&super::piecebody::PieceMass { com: at.com, inertia: at.inertia, ..m.clone() }, mm, j, Some(point), delta),
+                    None => super::piecebody::break_body(m, mm, j, Some(point), delta),
+                }
+            });
             let ground = world([p.bone[0], p.bone[1], 0.0]);
             self.piece_bodies.push(match body {
                 Some(b) => super::piecebody::PieceBody { owner: id as u64, index: i as u32, def: p.def.clone(), body: Some(b), broke: now, start: mm, flips: [0; 6], until: [0; 6], rested: None, rest_at: None, at },

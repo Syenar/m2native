@@ -270,6 +270,9 @@ pub struct MassProps {
     /// Body +0x1f8: the largest |offset| of any point from the centre, per
     /// axis (0x100766f0's +0x4c).
     pub extent: [f32; 3],
+    /// UpdateBody's centre in world space (0x10076610 / Σ weight); the
+    /// def-frame [`mass_props`] leaves it zero.
+    pub world: [f32; 3],
 }
 
 /// UpdateBody's mass properties from the volumes and the def's mass [O]:
@@ -319,14 +322,15 @@ fn inertia_about(vols: &[MassVolume], mass: f32, com: [f32; 3], inv: f64) -> Opt
                 lo[k] = lo[k].min(q[k]);
                 hi[k] = hi[k].max(q[k]);
             }
-            sum[0] += (q[1] * q[1] + q[2] * q[2]) * wp;
-            sum[1] += (q[0] * q[0] + q[2] * q[2]) * wp;
-            sum[2] += (q[0] * q[0] + q[1] * q[1]) * wp;
+            // 0x100766f0 keeps the sums in the result (f32 stores).
+            sum[0] = st((q[1] * q[1] + q[2] * q[2]) * wp + sum[0]);
+            sum[1] = st((q[0] * q[0] + q[2] * q[2]) * wp + sum[1]);
+            sum[2] = st((q[0] * q[0] + q[1] * q[1]) * wp + sum[2]);
         }
     }
     let inertia = sum.map(|s| (s * inv * mass as f64) as f32);
     let extent = std::array::from_fn(|k| if lo[k] > hi[k] { 0.0 } else { lo[k].abs().max(hi[k].abs()) as f32 });
-    Some(MassProps { mass, com, inertia, extent })
+    Some(MassProps { mass, com, inertia, extent, world: [0.0; 3] })
 }
 
 /// A Matrix34 as scene.dll stores it: three rows, then the position.
@@ -418,7 +422,8 @@ pub fn mass_props_at(vols: &[MassVolume], world: &[M34], entity: &M34, mass: f32
     let inv = st(1.0 / m);
     let cw = [(c[0] * inv) as f32, (c[1] * inv) as f32, (inv * c[2]) as f32];
     let ie = m34_invert(entity)?;
-    let com = m34_point(&cw, &ie);
+    // 0x100766f0's own centre (0x10019600) for the inertia ...
+    let centre = m34_point(&cw, &ie);
     let local: Vec<MassVolume> = vols
         .iter()
         .zip(world)
@@ -427,8 +432,16 @@ pub fn mass_props_at(vols: &[MassVolume], world: &[M34], entity: &M34, mass: f32
             MassVolume { rows: [[l[0], l[1], l[2]], [l[3], l[4], l[5]], [l[6], l[7], l[8]]], pos: [l[9], l[10], l[11]], weight: v.weight, points: v.points.clone() }
         })
         .collect();
-    let mut p = inertia_about(&local, mass, com, inv)?;
-    p.com = com;
+    let mut p = inertia_about(&local, mass, centre, inv)?;
+    p.world = cw;
+    // ... and SetComPosition's (0x100737f0, its sums in another order)
+    // for the body's +0x1b4 [O].
+    let (c, q) = (cw.map(|x| x as f64), ie.map(|x| x as f64));
+    p.com = [
+        (q[6] * c[2] + q[3] * c[1] + c[0] * q[0] + q[9]) as f32,
+        (q[4] * c[1] + q[7] * c[2] + c[0] * q[1] + q[10]) as f32,
+        (q[5] * c[1] + q[8] * c[2] + c[0] * q[2] + q[11]) as f32,
+    ];
     Some(p)
 }
 
