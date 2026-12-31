@@ -36,9 +36,21 @@
 //       the threshold exe 0x00a0b84c and the opacity +0x28
 //   {ev:"mp", t, e, cw:[3], m:[12]}  0x100766f0 entry: the centre in world
 //       space and the entity matrix UpdateBody inverts
+//   {ev:"mv", t, v, w:[12], inv:[12], dens, cub, np, p0:[3]}  each volume
+//       0x100766f0 turns into entity space (its 0x10019690 call: arg 1 =
+//       volume +0x20, the world UpdateTransform made; arg 2 = the inverse):
+//       the volume, its density (+0xc → +0x84), its object's cubature
+//       (+0x1c → +0x1c), random point count and first point
 //   {ev:"col", t, n, e0, e1, rv, pen:[7]}  eVolume::Collide 0x10091b20
-//       (static cdecl: volume, volume, ePenetration*), +0x18 the entity;
-//       pen = point, normal, depth on exit
+//       (static cdecl: volume, volume, ePenetration*), +0x18 the volume's
+//       bone (0x10091a60 [O REA]; e0/e1 keep the old field names);
+//       pen = point, normal, depth on exit; v0/v1 the volumes (an `mv`
+//       row's v, after its entity's `mp` row, names the owner), w0/w1 the
+//       volumes' world positions (+0x44, as 0x10076610 sums them), o0/o1
+//       the shape objects (+0x1c)
+//   {ev:"pr", t, e0, e1, n0, n1}  the pair routine 0x10053ed0 (fastcall:
+//       ECX = pair, [0] and [1] its entities) on entry, so col rows that
+//       follow belong to that pair in that order
 //   {ev:"isx", t, n, a:{vt,p}, b:{vt,p}, ma:[12], mb:[12], rv, pen:[7]}
 //       traceable.dll xTraceable::Intersecting 0x1000bd70 (objA, objB,
 //       Matrix34 A, B, ePenetration*): vt = the shape's vtable (module
@@ -157,6 +169,19 @@ Interceptor.attach(s(0x100766f0), {
     try { log({ ev: 'mp', t: now(), e: a[2].toString(), cw: us(a[0], 3), m: us(a[1], 12) }); } catch (e) {}
   },
 });
+// 0x10019690 called from inside 0x100766f0 (0x100766f0..0x10076a30).
+const mpLo = s(0x100766f0), mpHi = s(0x10076a30);
+Interceptor.attach(s(0x10019690), {
+  onEnter(a) {
+    const ra = this.returnAddress;
+    if (ra.compare(mpLo) < 0 || ra.compare(mpHi) >= 0) return;
+    try {
+      const v = a[1].sub(0x20), o = v.add(0x1c).readPointer(), pb = o.add(0x10).readPointer();
+      const np = pb.isNull() ? 0 : o.add(0x14).readPointer().sub(pb).toInt32() / 12;
+      log({ ev: 'mv', t: now(), v: v.toString(), w: us(a[1], 12), inv: us(a[2], 12), dens: u(v.add(0xc).readPointer().add(0x84)), cub: u(o.add(0x1c)), np, p0: np ? us(pb, 3) : null });
+    } catch (e) {}
+  },
+});
 const safe = (p) => { try { return us(p, 3); } catch (e) { return null; } };
 // eExtender::Owner (scene.dll export) is MOV EAX, [ECX+0x14] [O REA].
 const ownerOf = (ext) => { try { return ext.add(0x14).readPointer(); } catch (e) { return null; } };
@@ -181,14 +206,26 @@ let ncol = 0, nisx = 0, dirsDone = false;
 Interceptor.attach(s(0x10091b20), {
   onEnter(a) {
     this.n = ++ncol;
-    try { this.e0 = a[0].add(0x18).readPointer().toString(); this.e1 = a[1].add(0x18).readPointer().toString(); } catch (e) {}
+    try {
+      this.e0 = a[0].add(0x18).readPointer().toString(); this.e1 = a[1].add(0x18).readPointer().toString();
+      this.x = { v0: a[0].toString(), v1: a[1].toString(), w0: us(a[0].add(0x44), 3), w1: us(a[1].add(0x44), 3), o0: a[0].add(0x1c).readPointer().toString(), o1: a[1].add(0x1c).readPointer().toString() };
+    } catch (e) {}
     this.pen = a[2];
   },
   onLeave(rv) {
     const r = rv.toInt32() & 0xff;
     let pen = null;
     if (r) { try { pen = us(this.pen, 7); } catch (e) {} }
-    log({ ev: 'col', t: now(), n: this.n, e0: this.e0, e1: this.e1, rv: r, pen });
+    log(Object.assign({ ev: 'col', t: now(), n: this.n, e0: this.e0, e1: this.e1, rv: r, pen }, this.x || {}));
+  },
+});
+// 0x10053ed0 (fastcall, ECX = the pair: [0], [1] its entities) [O REA].
+Interceptor.attach(s(0x10053ed0), {
+  onEnter() {
+    try {
+      const p = this.context.ecx, e0 = p.readPointer(), e1 = p.add(4).readPointer();
+      log({ ev: 'pr', t: now(), e0: e0.toString(), e1: e1.toString(), n0: e0.isNull() ? null : nameOf(e0), n1: e1.isNull() ? null : nameOf(e1) });
+    } catch (e) {}
   },
 });
 const trc = Process.getModuleByName('traceable.dll');

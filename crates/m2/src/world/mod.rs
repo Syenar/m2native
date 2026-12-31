@@ -1316,9 +1316,17 @@ impl World {
         for (first, poly, ld) in &spawn_order {
             let views = ld.sprite_views;
             if let Some(d) = poly {
-                // Each then moves by its points' mean (0x10008410) [O].
-                let means: Vec<[f32; 3]> = d.polyhedra.iter().map(|p| m2_game::buildings::pieces::points_mean(&m2_game::buildings::spawn::effects::polyhedron_points(p, 100_000, || rng.next_raw()).1)).collect();
-                d.recentre_polyhedra(&means);
+                // ePolyhedron::Load 0x10008410 then moves the vertices by
+                // the points' mean and keeps it as the shape's Offset
+                // (+0x7c, ePolyhedron::Offset) [O]; the static areas stay
+                // where the model put them [R storage13b: 2,235 of 2,236
+                // boxes with the vertices unmoved, 2,169 moved]; why they
+                // do not follow is [I] (the volumes' world matrices carry no
+                // Offset [R av2k], and the bodies' shapes keep the moved
+                // vertices, as Intersecting gets them [R av2j]).
+                for p in &d.polyhedra {
+                    m2_game::buildings::spawn::effects::polyhedron_points(p, 100_000, || rng.next_raw());
+                }
             }
             let mut n = if *first { views } else { 0 } + 2 * views;
             if old_order {
@@ -1333,8 +1341,7 @@ impl World {
         for _ in 0..fx_starts {
             rng.next_raw();
         }
-        // The map's static areas, from the boundaries as the polyhedra
-        // moved them.
+        // The map's static areas, from the boundaries.
         let mut static_areas = areas::static_areas(&all, &mut defs, &vfs, &map_ground);
         for a in &mut static_areas {
             a.ent = ents.contains_key(&(a.id as Id));

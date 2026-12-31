@@ -12,6 +12,11 @@
 //! error), 0x10011328 = 1.02, 0x1001132c = 1e-5 (absolute error) before each
 //! test; 0x10011334 = 2⁻²³, 0x10011338 = FLT_MAX, 0x10011384 = 1e-10,
 //! 0x1000d5cc = 1e30 [O read_bytes].
+//!
+//! [R av2j-29540] all 20,000 recorded Intersecting calls (13_giant_ogre:
+//! boxes, cylinders, polyhedra) give the game's result, and all 4,460
+//! penetrations its point, normal and depth bit for bit
+//! (tests/solid_oracle.rs).
 // The x87 compares keep their NaN cases (`!(a < b)`).
 #![allow(clippy::needless_range_loop, clippy::neg_cmp_op_on_partial_ord)]
 

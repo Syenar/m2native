@@ -198,67 +198,50 @@ pub fn piece_mass(vfs: &m2_vfs::Vfs, def_path: &str, scale: f32, mut next: impl 
     Some(PieceMass { mass, com: m.com, inertia: m.inertia, points, friction, restitution, shapes, random })
 }
 
-/// [`piece_mass`] for one instance at entity matrix `m` (rows with the
-/// scale, then the position): each volume's world matrix is its frame
-/// times its bones' locals times `m` (0x10091a60, 0x10018130, all
-/// 0x10019690), and UpdateBody works from those (`mass_props_at`) [O].
-/// The inverse is of the unscaled matrix [R av2i: house1's 0.9 pieces].
-/// [R av2i] not yet bit-exact (inertia within 2.4e-5 relative, 1 of 71
-/// defs exact; the def-frame [`piece_mass`] is within 1.5e-5): the
-/// recorder's matrix is a quant late and the bone chain's order is [I];
-/// record_rigid.js's `mp` rows give the exact inputs on the next run. Not
-/// used by the world until it matches.
-#[allow(dead_code)]
-pub fn piece_mass_at(vfs: &m2_vfs::Vfs, def_path: &str, m: [f32; 12], mut next: impl FnMut() -> u32, mut poly: impl FnMut() -> u32) -> Option<PieceMass> {
+/// [`piece_mass`] for one instance, as UpdateBody works it out at entity
+/// matrix `m` (entity +0x30) from `base`'s random points:
+/// - each volume's world is its frame times its bone (0x10091a60) and the
+///   bones' locals (0x10018130) down to the entity, all 0x10019690 [O];
+/// - the entity's `scale` (+0x60) applies once more below `m`, which may
+///   carry it too: OnPlacementChange 0x10003940 copies +0x30, scales its
+///   rows by +0x60 (Matrix33::Scale) and makes that the root bone's local
+///   (eBone::MatrixBase 0x100182e0), the root having no parent [O]
+///   [R av2j: house1's 0.9 pieces sum their volumes at 0.81 under a
+///   scaled matrix and at 0.9 under a piece re-broken while unscaled];
+/// - the centre, the inverse of `m` and the inertia are
+///   [`pieces::mass_props_at`].
+pub fn piece_mass_at(vfs: &m2_vfs::Vfs, def_path: &str, base: &PieceMass, scale: f32, m: [f32; 12]) -> Option<pieces::MassProps> {
+    let (vols, world) = instance_volumes(vfs, def_path, base, scale, m)?;
+    pieces::mass_props_at(&vols, &world, &m, base.mass)
+}
+
+/// [`piece_mass_at`]'s volumes (weights, random points) and their world
+/// matrices (eVolume +0x20).
+fn instance_volumes(vfs: &m2_vfs::Vfs, def_path: &str, base: &PieceMass, scale: f32, m: [f32; 12]) -> Option<(Vec<MassVolume>, Vec<pieces::M34>)> {
     use pieces::{m34_mul, M34};
     let dir = def_path.rsplit_once('/').map_or("", |p| p.0);
     let stem = def_path.rsplit('/').next()?.trim_end_matches(".def");
     let doc = m2_sdl::parse(&vfs.read(&format!("{dir}/{stem}.mdl")).ok()?).ok()?;
-    let def = pieces::PieceDef::parse(&vfs.read(def_path).ok()?).ok()?;
-    let mats = pieces::Materials::load(vfs).unwrap_or_default();
     let sk = m2_world::Skeleton::parse(&doc);
     let m34 = |x: &m2_world::Matrix34| -> M34 { [x.rows[0][0], x.rows[0][1], x.rows[0][2], x.rows[1][0], x.rows[1][1], x.rows[1][2], x.rows[2][0], x.rows[2][1], x.rows[2][2], x.pos[0], x.pos[1], x.pos[2]] };
+    let top = m34_mul(&[scale, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0], &m);
     // Bone worlds: each local then its parent's world, the top bone's parent the entity.
     let mut bw: Vec<M34> = Vec::with_capacity(sk.bones.len());
     for b in &sk.bones {
-        let parent = b.parent.and_then(|i| bw.get(i).copied()).unwrap_or(m);
+        let parent = b.parent.and_then(|i| bw.get(i).copied()).unwrap_or(top);
         bw.push(m34_mul(&m34(&b.local), &parent));
     }
-    let (mut vols, mut world, mut points) = (Vec::new(), Vec::new(), Vec::new());
-    let mut material = def.default_material.clone();
+    let (mut vols, mut world) = (Vec::new(), Vec::new());
     for v in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {
-        let Some(mut shape) = Shape::of(v) else { continue };
+        let Some(shape) = Shape::of(v) else { continue };
         let bone = v.children().find(|c| c.name.eq_ignore_ascii_case("bone")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_str).unwrap_or("");
-        let parent = sk.find(bone).and_then(|i| bw.get(i).copied()).unwrap_or(m);
-        let w = m34_mul(&m34(&super::defs::volume_frame(v)), &parent);
-        let mut pts = match shape {
-            Shape::Polyhedron(_) => shape.random_points(100_000, &mut poly),
-            _ => shape.random_points(100_000, &mut next),
-        };
-        shape.recentre(&mut pts);
-        let bpts: Vec<[f32; 3]> = match &shape {
-            Shape::Polyhedron(p) => p.verts.clone(),
-            _ => super::defs::boundary_points_of(v),
-        };
-        points.extend(bpts.into_iter().map(|p| pieces::m34_point(&p, &w)));
-        if let Some(t) = v.children().find(|c| c.name.eq_ignore_ascii_case("material")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_str) {
-            material.get_or_insert_with(|| t.to_owned());
-        }
+        let parent = sk.find(bone).and_then(|i| bw.get(i).copied()).unwrap_or(top);
         let density = v.children().find(|c| c.name.eq_ignore_ascii_case("density")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_f64).unwrap_or(1.0) as f32;
-        vols.push(MassVolume { rows: [[0.0; 3]; 3], pos: [0.0; 3], weight: density * shape.cubature(), points: pts });
-        world.push(w);
+        let points = base.random.get(vols.len())?.clone();
+        vols.push(MassVolume { rows: [[0.0; 3]; 3], pos: [0.0; 3], weight: density * shape.cubature(), points });
+        world.push(m34_mul(&m34(&super::defs::volume_frame(v)), &parent));
     }
-    let mass = def.mass.unwrap_or(1.0);
-    // [R av2i] the inverse is the entity's unscaled matrix: the house1
-    // pieces (scale 0.9) keep the scale in their entity-space inertia.
-    let sc = (m[6] as f64 * m[6] as f64 + m[7] as f64 * m[7] as f64 + m[8] as f64 * m[8] as f64).sqrt();
-    let mut r = m;
-    for x in &mut r[..9] {
-        *x = (*x as f64 / sc) as f32;
-    }
-    let p = pieces::mass_props_at(&vols, &world, &r, mass)?;
-    let Physics { friction, restitution } = material.as_deref().map_or(pieces::DUMMY, |t| mats.physics(t));
-    Some(PieceMass { mass, com: p.com, inertia: p.inertia, points, friction, restitution, shapes: Vec::new(), random: Vec::new() })
+    Some((vols, world))
 }
 
 /// A new body for a piece of `mass` at world matrix `m` (rows with the
@@ -489,9 +472,11 @@ mod tests {
             let mut g = m2_sim::num::Lcg { state: r["rng"][0].as_u64().unwrap() as u32, counter: 0 };
             let mut poly = m2_sim::num::Lcg::new(1);
             let mm: [f32; 12] = std::array::from_fn(|k| m[k]);
-            let mut g2 = g.clone();
-            let mut poly2 = poly.clone();
-            if let Some(at) = piece_mass_at(&vfs, path, mm, || g2.next_raw(), || poly2.next_raw()) {
+            let Some(pm) = piece_mass(&vfs, path, scale, || g.next_raw(), || poly.next_raw()) else {
+                skipped.push(name);
+                continue;
+            };
+            if let Some(at) = piece_mass_at(&vfs, path, &pm, scale, mm) {
                 let bits = |v: [f32; 3]| v.map(f32::to_bits);
                 if bits(at.inertia) == bits(v3(&ub["inertia"])) && bits(at.com) == bits(v3(&ub["com"])) {
                     exact += 1;
@@ -500,10 +485,6 @@ mod tests {
                 let gs = gi.iter().fold(0f32, |a, x| a.max(x.abs()));
                 worst_at = (0..3).fold(worst_at, |w: f32, k| w.max((at.inertia[k] - gi[k]).abs() / gs));
             }
-            let Some(pm) = piece_mass(&vfs, path, scale, || g.next_raw(), || poly.next_raw()) else {
-                skipped.push(name);
-                continue;
-            };
             let (mass, inertia, com) = (f(&ub["mass"]), v3(&ub["inertia"]), v3(&ub["com"]));
             assert_eq!(pm.mass, mass, "{name} mass");
             let close = |a: f32, b: f32, s: f32| (a - b).abs() <= 1e-4 * s.max(1.0);
@@ -515,6 +496,117 @@ mod tests {
         }
         eprintln!("{checked} checked; inertia worst rel. error {worst:e} per def, {worst_at:e} per instance; {exact} bit-exact per instance; skipped {skipped:?}");
         assert!(checked >= 40, "{checked} checked, skipped {skipped:?}");
+    }
+
+    /// Run av2j-29540 (13_giant_ogre, record_rigid.js with `mp`): each
+    /// break's UpdateBody (`ub`) from the entity matrix 0x100766f0 inverted
+    /// (`mp` m) and the def's points (its first break's generator state),
+    /// through [`piece_mass_at`].
+    #[test]
+    fn av2j_piece_mass_per_instance() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/av2j-29540/m2oracle-29540-rigid.jsonl") else { return };
+        let rows: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let f = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap() as u32);
+        let v3 = |v: &serde_json::Value| [f(&v[0]), f(&v[1]), f(&v[2])];
+        let index = m2_render::scene::DefIndex::new(&vfs);
+        let mut first: std::collections::HashMap<String, u32> = Default::default();
+        // An entity's scale: its matrix's at its first UpdateBody.
+        let mut scale: std::collections::HashMap<String, f32> = Default::default();
+        let (mut n, mut exact, mut com_exact, mut worst) = (0, 0, 0, 0f32);
+        let (mut cw_exact, mut cw_worst) = (0, 0f32);
+        for (i, r) in rows.iter().enumerate() {
+            if r["ev"] != "brk" || r["j"].is_null() {
+                continue;
+            }
+            let name = r["name"].as_str().unwrap().to_owned();
+            let state = *first.entry(name.clone()).or_insert(r["rng"][0].as_u64().unwrap() as u32);
+            let rest = &rows[i + 1..];
+            let end = rest.iter().position(|o| o["ev"] == "brk").unwrap_or(rest.len());
+            let Some(k) = rest[..end].iter().position(|o| o["ev"] == "mp" && o["e"] == r["e"]) else { continue };
+            // The UpdateBody exit that follows this entity's 0x100766f0.
+            let (mp, Some(ub)) = (&rest[k], rest[k..].iter().find(|o| o["ev"] == "ub")) else { continue };
+            let Some(path) = index.path(&name) else { continue };
+            let m: [f32; 12] = std::array::from_fn(|k| f(&mp["m"][k]));
+            let sc = *scale.entry(r["e"].as_str().unwrap().to_owned()).or_insert_with(|| (m[6] * m[6] + m[7] * m[7] + m[8] * m[8]).sqrt());
+            let mut g = m2_sim::num::Lcg { state, counter: 0 };
+            let mut poly = m2_sim::num::Lcg::new(1);
+            let Some(base) = piece_mass(&vfs, path, sc, || g.next_raw(), || poly.next_raw()) else { continue };
+            let Some(at) = piece_mass_at(&vfs, path, &base, sc, m) else { continue };
+            n += 1;
+            let (gi, gc) = (v3(&ub["inertia"]), v3(&ub["com"]));
+            let (cw, gcw) = (at.world, v3(&mp["cw"]));
+            if cw.map(f32::to_bits) == gcw.map(f32::to_bits) {
+                cw_exact += 1;
+            } else {
+                let e = (0..3).fold(0f32, |w, k| w.max((cw[k] - gcw[k]).abs()));
+                if e > cw_worst {
+                    cw_worst = e;
+                    eprintln!("{name}: world centre {cw:?} game {gcw:?}");
+                }
+            }
+            let bits = |v: [f32; 3]| v.map(f32::to_bits);
+            if bits(at.inertia) == bits(gi) {
+                exact += 1;
+            }
+            if bits(at.com) == bits(gc) {
+                com_exact += 1;
+            }
+            let s = gi.iter().fold(0f32, |a, x| a.max(x.abs()));
+            let e = (0..3).fold(0f32, |w, k| w.max((at.inertia[k] - gi[k]).abs() / s));
+            if e > worst {
+                worst = e;
+                eprintln!("{name}: inertia {:?} game {gi:?}; com {:?} game {gc:?}", at.inertia, at.com);
+            }
+        }
+        eprintln!("{n} instances: inertia bit for bit {exact}, centre {com_exact}, world centre {cw_exact} (worst {cw_worst:e}); worst rel. {worst:e}");
+        assert!(n > 0);
+    }
+
+    /// Run av2k-56988 (13_giant_ogre, record_rigid.js with `mv`): each
+    /// volume's world matrix as 0x100766f0 reads it (eVolume +0x20, from
+    /// UpdateTransform 0x10091a60) against [`instance_volumes`].
+    #[test]
+    fn av2k_volume_worlds() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/av2k-56988/m2oracle-56988-rigid.jsonl") else { return };
+        let rows: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let f = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap() as u32);
+        let index = m2_render::scene::DefIndex::new(&vfs);
+        let mut scale: std::collections::HashMap<String, f32> = Default::default();
+        let (mut n, mut exact, mut worst) = (0, 0, 0f32);
+        for (i, r) in rows.iter().enumerate() {
+            if r["ev"] != "brk" || r["j"].is_null() {
+                continue;
+            }
+            let name = r["name"].as_str().unwrap().to_owned();
+            let rest = &rows[i + 1..];
+            let end = rest.iter().position(|o| o["ev"] == "brk").unwrap_or(rest.len());
+            let Some(k) = rest[..end].iter().position(|o| o["ev"] == "mp" && o["e"] == r["e"]) else { continue };
+            let m: [f32; 12] = std::array::from_fn(|j| f(&rest[k]["m"][j]));
+            let mv: Vec<[f32; 12]> = rest[k + 1..end].iter().take_while(|o| o["ev"] == "mv").map(|o| std::array::from_fn(|j| f(&o["w"][j]))).collect();
+            let Some(path) = index.path(&name) else { continue };
+            let sc = *scale.entry(r["e"].as_str().unwrap().to_owned()).or_insert_with(|| (m[6] * m[6] + m[7] * m[7] + m[8] * m[8]).sqrt());
+            let mut g = m2_sim::num::Lcg::new(1);
+            let mut poly = m2_sim::num::Lcg::new(1);
+            let Some(base) = piece_mass(&vfs, path, sc, || g.next_raw(), || poly.next_raw()) else { continue };
+            let Some((_, world)) = instance_volumes(&vfs, path, &base, sc, m) else { continue };
+            assert_eq!(world.len(), mv.len(), "{name} volumes");
+            for (a, b) in world.iter().zip(&mv) {
+                n += 1;
+                if a.map(f32::to_bits) == b.map(f32::to_bits) {
+                    exact += 1;
+                } else {
+                    let e = (0..12).fold(0f32, |w, j| w.max((a[j] - b[j]).abs()));
+                    if e > worst {
+                        worst = e;
+                        eprintln!("{name}: {a:?}\n  game {b:?}");
+                    }
+                }
+            }
+        }
+        eprintln!("{n} volumes: {exact} bit for bit, worst {worst:e}");
+        assert!(n > 0);
     }
 
     #[test]
