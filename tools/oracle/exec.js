@@ -1033,6 +1033,14 @@ function special(cmd) {
   // xFog::ForceRestoreFogmapFromSystemMemory), so `explore` shows on screen.
   if (cmd === 'fogrestore') { fogRestore(); return 'fog map restored'; }
   // `clock`: the game clock (eQuantControl +0x40, ms) and the castle's health.
+  // `gold`: the player's kingdom treasury read from memory, not the label:
+  // the kingdom (SE 0xacfeec, list +0x18 at index +0x24) is a TreasureKeeper
+  // with money f32 at +4, and its reservable money f32 at +0x4054c
+  // (AddReservable 0x656080) [O, REA kai-decomp].
+  if (cmd === 'gold') {
+    const ks = seGet(ptr(0xacfeec)); const k = ks.add(0x18).readPointer().add(4 * ks.add(0x24).readS32()).readPointer();
+    return 'gold ' + k.add(4).readFloat() + ' reservable ' + k.add(0x4054c).readFloat();
+  }
   if (cmd === 'clock') {
     const c = castle(); const h = ext(c, HEALTH);
     return 'clock ' + (quants ? quants.add(0x40).readU32() : -1) + ' castle ' + h.add(0x1c).readFloat().toFixed(3) + ' of ' + h.add(0x24).readFloat();
