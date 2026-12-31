@@ -1037,6 +1037,15 @@ function special(cmd) {
   // the kingdom (SE 0xacfeec, list +0x18 at index +0x24) is a TreasureKeeper
   // with money f32 at +4, and its reservable money f32 at +0x4054c
   // (AddReservable 0x656080) [O, REA kai-decomp].
+  // `logfocus 0xROW`: what selecting an event-log row does: EventFocusEntity
+  // 0x5cfc40, thiscall on the row (the `ecx` record_bldrows.js logs for a
+  // `logrow`), no stack arguments, plain RET [O, REA instructions]: with an
+  // entity at row +0x5c it sends 0x6ad0f0 and calls 0x63e620(entity).
+  if ((m = /^logfocus\s+(0x[0-9a-f]+)$/i.exec(cmd))) {
+    const row = ptr(m[1]); const ent = row.add(0x5c).readPointer();
+    new NativeFunction(ptr(0x5cfc40), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(row);
+    return 'logfocus ' + m[1] + ' entity ' + ent;
+  }
   if (cmd === 'gold') {
     const ks = seGet(ptr(0xacfeec)); const k = ks.add(0x18).readPointer().add(4 * ks.add(0x24).readS32()).readPointer();
     return 'gold ' + k.add(4).readFloat() + ' reservable ' + k.add(0x4054c).readFloat();
