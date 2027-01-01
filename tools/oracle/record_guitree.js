@@ -40,8 +40,15 @@ function kids(o) {
 // std::string name; returns the id, registering unknown names). Each
 // property object's RTTI names its value type.
 const RAW = false;
-// Children are walked until this many nodes have been seen.
-const MAX_NODES = 20000;
+// Children are walked until this many nodes have been seen in one root
+// (each root has its own budget: with one budget for the whole dump, r72
+// and r74's in-game dumps spent it on the ~130 loaded windows, every one
+// `visible` 1 as a property, and GAME_WINDOW came out as a bare node with
+// no children [R r74-27080 "prod-list"]).
+const MAX_NODES = 8000;
+// Roots walked first, in this order (then the top window's own, then the
+// rest): what the dumps are usually taken for.
+const FIRST = ['GAME_WINDOW', 'ENTITY_CARD', 'SYSTEM_MSG', 'GAME_MSG'];
 const NAMES = ['caption', 'text', 'visible', 'enabled', 'left', 'top', 'width', 'height', 'value', 'max_value', 'checked', 'active', 'hint', 'texture', 'font', 'font_color', 'align', 'name', 'state', 'selected', 'count', 'progress', 'down_texture', 'highlight_texture', 'disabled_texture'];
 const msvcp = Process.getModuleByName('MSVCP80.dll');
 const strCtor = new NativeFunction(msvcp.getExportByName('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z'), 'pointer', ['pointer', 'pointer'], 'thiscall');
@@ -117,9 +124,9 @@ function dump(label) {
       } else if (d < 3 && /@Ui@Game@@$/.test(c)) q.push([v, d + 1]);
     }
   }
-  const raw = {}; let nodes = 0;
+  const raw = {}; let nodes = 0, inRoot = 0;
   function walk(o, d) {
-    nodes++;
+    nodes++; inRoot++;
     const c = cls(o);
     const n = { a: o.toString(), cls: c ? c.replace(/^\.\?AV|@@$/g, '') : null, name: sstr(o.add(4)), p: c && /@GUI@@$/.test(c) ? props(o) : undefined };
     // GUI::Label (ctor 0x7c9460) keeps the shown, localized text as a
@@ -131,7 +138,7 @@ function dump(label) {
     // +0x1794: what is drawn, where `left` (the property) may differ.
     if (c && /@GUI@@$/.test(c)) { try { n.r = [0, 1, 2, 3].map((i) => o.add(0x1784 + 4 * i).readS32()); n.rc = [0, 1].map((i) => o.add(0x1794 + 4 * i).readS32()); } catch (e) {} }
     if (RAW) raw[n.a] = { self: hex(o, 0xa0) };
-    if (d < 40 && nodes < MAX_NODES) { const k = kids(o); if (k.length) n.kids = k.map((x) => walk(x, d + 1)); }
+    if (d < 40 && inRoot < MAX_NODES) { const k = kids(o); if (k.length) n.kids = k.map((x) => walk(x, d + 1)); }
     return n;
   }
   // `label roots=0x..,0x..` adds roots found earlier (e.g. by a full
@@ -145,8 +152,13 @@ function dump(label) {
   // (font_test, AFTERMATH, ...) GAME_WINDOW came out with no children and
   // no ENTITY_CARD [R].
   const shown = (r) => { try { const v = props(r).visible; return v === undefined || v === 1 || v === true || v === '1'; } catch (e) { return true; } };
-  const ordered = [...roots.values()].map((r, i) => [r, i, shown(r) ? 0 : 1]).sort((x, y) => x[2] - y[2] || x[1] - y[1]).map((x) => x[0]);
-  const out = ordered.map((r) => walk(r, 0));
+  // `label only=NAME,NAME` walks just those roots (a dump of every loaded
+  // window takes about a minute in game).
+  const only = /\sonly=(\S+)/.exec(label);
+  const want = only ? new Set(only[1].split(',').map((x) => x.toUpperCase())) : null;
+  const rank = (r) => { const nm = (sstr(r.add(4)) || '').toUpperCase(); const i = FIRST.indexOf(nm); return i >= 0 ? i : FIRST.length + (shown(r) ? 0 : 1); };
+  const ordered = [...roots.values()].filter((r) => !want || want.has((sstr(r.add(4)) || '').toUpperCase())).map((r, i) => [r, i, rank(r)]).sort((x, y) => x[2] - y[2] || x[1] - y[1]).map((x) => x[0]);
+  const out = ordered.map((r) => { inRoot = 0; return walk(r, 0); });
   const f = new File(DIR + '/m2oracle-' + Process.id + '-gtree.jsonl', 'a');
   f.write(JSON.stringify({ label, now: Date.now(), top: cls(top), nodes, roots: out, raw }) + '\n'); f.close();
   return nodes;
@@ -169,5 +181,5 @@ function service() {
   busy = false;
 }
 try { Interceptor.attach(Process.getModuleByName('scene.dll').getExportByName('?DeltaQuants@eQuantControl@xScene@@QAEXH@Z'), { onEnter() { service(); } }); } catch (e) {}
-for (const nm of ['PeekMessageA', 'PeekMessageW']) { try { Interceptor.attach(Process.getModuleByName('user32.dll').getExportByName(nm), { onEnter() { service(); } }); } catch (e) {} }
+for (const nm of ['PeekMessageA', 'PeekMessageW', 'TranslateMessage']) { try { Interceptor.attach(Process.getModuleByName('user32.dll').getExportByName(nm), { onEnter() { service(); } }); } catch (e) {} }
 send({ gtree_recorder: req });
