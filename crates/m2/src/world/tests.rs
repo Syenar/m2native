@@ -5873,14 +5873,15 @@ fn fight_clips_box_as_the_game_13_fight13() {
 #[test]
 fn av2k_pieces_closed_loop() {
     let Some(vfs) = m2_game::install::vfs() else { return };
-    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/av2k-56988/m2oracle-56988-rigid.jsonl") else { return };
+    let rec = std::env::var("M2_RIGID_REC").unwrap_or_else(|_| "D:/m2native/target/oracle-recordings/av2k-56988/m2oracle-56988-rigid.jsonl".into());
+    let Ok(text) = std::fs::read_to_string(rec) else { return };
     let rows: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let f = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap() as u32);
     let fa = |v: &serde_json::Value, o: usize, n: usize| -> Vec<f32> { (0..n).map(|i| f(&v[o + i])).collect() };
     let t = |r: &serde_json::Value| r["t"].as_i64().unwrap_or(0);
     let b0 = rows.iter().position(|r| r["ev"] == "brk" && !r["j"].is_null()).unwrap();
     let t0 = t(&rows[b0]);
-    let t_end = rows.iter().filter(|r| r["ev"] == "brk" && t(r) > t0).map(t).next().unwrap();
+    let t_end = rows.iter().filter(|r| r["ev"] == "brk" && t(r) > t0).map(t).next().unwrap_or(t0 + 10_000);
     // The batch: each break row, its matrix (`mp`) and body (`ub`).
     struct P {
         name: String,
@@ -6100,6 +6101,24 @@ fn av2k_pieces_closed_loop() {
                     })
                     .collect();
                 let game: std::collections::BTreeSet<&str> = game.iter().map(|s| s.as_str()).collect();
+                // The game's box of this piece's area this quant (`au`, a
+                // recording with the area hooks), and its partners' (`cl`).
+                let bx = |v: &serde_json::Value| -> [f32; 6] { std::array::from_fn(|i| f(&v[i])) };
+                let d6 = |a: &[f32; 6], b: &[f32; 6]| (0..6).fold(0f32, |m, i| m.max((a[i] - b[i]).abs()));
+                // (the quant before's `au`: each body's area follows its step)
+                let pq = quants.iter().map(|q| q.0).filter(|&x| x < tq).max().unwrap_or(t0);
+                let aus: Vec<[f32; 6]> = rows.iter().filter(|r| r["ev"] == "au" && t(r) == pq && r["o"] == p.e.as_str()).map(|r| bx(&r["box"])).collect();
+                if std::env::var_os("M2_DBG_BOXES").is_some() && !aus.is_empty() {
+                    eprintln!("box {} at {tq}: port {mb:?}; game {:?} (off {:?})", p.name, aus, aus.iter().map(|g| d6(g, &mb)).collect::<Vec<_>>());
+                    for c in rows.iter().filter(|r| r["ev"] == "cl" && t(r) == tq && r["q"] == p.e.as_str() && !r["ab"].is_null()) {
+                        let o = c["o"].as_str().unwrap_or("");
+                        let Some(n) = rows.iter().find_map(|r| if r["ev"] == "pr" && r["e1"] == o { r["n1"].as_str() } else if r["ev"] == "pr" && r["e0"] == o { r["n0"].as_str() } else { None }) else { continue };
+                        let n = n.to_ascii_lowercase();
+                        let g = bx(&c["ab"]);
+                        let port = sb.iter().find(|(_, m)| *m == n).map(|(b, _)| *b);
+                        eprintln!("  partner {n}: game {g:?} port {port:?} off {:?} meets by port box {}", port.map(|b| d6(&b, &g)), crate::world::piecebody::boxes_meet(&mb, &g));
+                    }
+                }
                 partner_quants.0 += 1;
                 partner_quants.1 += (mine == game) as usize;
                 if mine != game && std::env::var_os("M2_DBG_PARTNERS").is_some() {

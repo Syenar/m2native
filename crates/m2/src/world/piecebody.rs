@@ -214,12 +214,23 @@ pub fn piece_mass(vfs: &m2_vfs::Vfs, def_path: &str, scale: f32, mut next: impl 
     Some(PieceMass { mass, com: m.com, inertia: m.inertia, points, friction, restitution, shapes, random })
 }
 
-/// The box of `m`'s boundary points at world matrix `w`: min x, y, z,
-/// then max (eZones::ConstructBoundary 0x100978f0: GetBoundaryPoints
-/// through the entity matrix, CalculateBox3) [O].
+/// The piece's area box at world matrix `w`: min x, y, z, then max. The
+/// area's shape is the box of the boundary points in the piece's own space,
+/// and the storage takes the world box of its eight corners [R av2m-32208:
+/// `au` and the partners' `cl` boxes; a turned piece's box is wider than
+/// its points' world box] (eZones::UpdateArea 0x10096af0 transforms the
+/// zone's shape by the entity matrix [O]).
 pub fn boundary_box(m: &PieceMass, w: &[f32; 12]) -> [f32; 6] {
-    let mut b = [f32::MAX, f32::MAX, f32::MAX, f32::MIN, f32::MIN, f32::MIN];
+    let mut l = [f32::MAX, f32::MAX, f32::MAX, f32::MIN, f32::MIN, f32::MIN];
     for q in &m.points {
+        for i in 0..3 {
+            l[i] = l[i].min(q[i]);
+            l[3 + i] = l[3 + i].max(q[i]);
+        }
+    }
+    let mut b = [f32::MAX, f32::MAX, f32::MAX, f32::MIN, f32::MIN, f32::MIN];
+    for c in 0..8 {
+        let q = [l[if c & 1 != 0 { 3 } else { 0 }], l[if c & 2 != 0 { 4 } else { 1 }], l[if c & 4 != 0 { 5 } else { 2 }]];
         let p = [q[0] * w[0] + q[1] * w[3] + q[2] * w[6] + w[9], q[0] * w[1] + q[1] * w[4] + q[2] * w[7] + w[10], q[0] * w[2] + q[1] * w[5] + q[2] * w[8] + w[11]];
         for i in 0..3 {
             b[i] = b[i].min(p[i]);
@@ -435,6 +446,13 @@ impl super::World {
             let mut list = Vec::new();
             let dbg = std::env::var_os("M2_DBG_CONTACTS").is_some();
             let mut seen: Vec<String> = Vec::new();
+            // The areas' boxes: each body's follows its step (the quant
+            // before), the standing pieces' their placement; the storage
+            // pairs the areas whose boxes meet and Collide walks only those
+            // [O eStorage::Collide 0x1010d400; R av2m-32208: the walked
+            // standing partners are exactly the boxes that meet].
+            let boxes: Vec<Option<[f32; 6]>> = idx.iter().enumerate().map(|(k, &i)| self.piece_mass.get(&self.piece_bodies[i].def).map(|m| boundary_box(m, &bodies[k].world()))).collect();
+            let sboxes: Vec<[f32; 6]> = statics.iter().map(|(m, sw, _)| boundary_box(m, sw)).collect();
             // Each entity's quant in turn [O]: its zones' QuantBefore
             // (0x10097680) collides it with what its points found, the pair
             // going to the area with the lower storage slot (the earlier
@@ -449,6 +467,9 @@ impl super::World {
                         continue;
                     }
                     let Some(mb) = self.piece_mass.get(&self.piece_bodies[ib].def) else { continue };
+                    if !matches!((boxes[k], boxes[kb]), (Some(a), Some(b)) if boxes_meet(&a, &b)) {
+                        continue;
+                    }
                     for (p, n, d, e) in piece_contacts(bodies[k].world(), bodies[kb].world(), m, mb, &dirs) {
                         if dbg {
                             seen.push(format!("body {k}-{kb} p {p:?} n {n:?} d {d}"));
@@ -456,7 +477,10 @@ impl super::World {
                         list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(k), Some(kb)], p, n, d, 0.0, e));
                     }
                 }
-                for (sm, sw, _) in statics.iter().filter(|_| swept) {
+                for ((sm, sw, _), sbx) in statics.iter().zip(&sboxes).filter(|_| swept) {
+                    if !boxes[k].is_some_and(|b| boxes_meet(&b, sbx)) {
+                        continue;
+                    }
                     for (p, n, d, e) in piece_contacts(bodies[k].world(), *sw, m, sm, &dirs) {
                         if dbg {
                             seen.push(format!("static {k} p {p:?} n {n:?} d {d}"));
