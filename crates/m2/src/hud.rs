@@ -1287,7 +1287,13 @@ impl Hud {
         }
         let fields = m2_ui::hint::parse_tag(&about);
         let field = |k: &str| m2_ui::hint::tag_field(&fields, k).map(|v| gui.loc.resolve(v).to_owned());
-        let header = field("name").unwrap_or(name);
+        let mut header = field("name").unwrap_or(name);
+        // A kingdom spell's commodity (0x4dd920: in the spell table) adds
+        // `#magic_info` ("Your Majesty's spell") to the header [O; R run
+        // r85-34312].
+        if !d.userdata.trim().is_empty() && w.spells.get(d.userdata.trim()).is_some() {
+            header.push_str(gui.loc.get("#magic_info").unwrap_or(""));
+        }
         // A commodity's button (a hero to hire, an invention, a spell: its
         // userdata names the commodity): 0x5c2350 fills what is still empty
         // with the commodity's name (0x46eae0) and its `#<id>_desc`
@@ -1296,15 +1302,55 @@ impl Hud {
         // section (0x5c1c80, gold: `$` then the sum, green when
         // affordable, red when not), the footer left empty [O, REA
         // kai-decomp; R run r84-6304, the Mage recruit button].
-        let desc = gui.loc.get(&format!("#{}_desc", d.userdata.trim())).filter(|_| !d.userdata.trim().is_empty()).map(str::to_owned);
+        let ud = d.userdata.trim();
+        let desc = gui.loc.get(&format!("#{ud}_desc")).filter(|_| !ud.is_empty()).map(str::to_owned);
+        let price = |extra: &mut String| {
+            if let Ok(v) = cost.trim().parse::<f32>() {
+                let colour = if w.treasury(w.player) >= v { "green" } else { "red" };
+                extra.push_str(&format!(r#"<block><font face="minion_med_caption_c">$</font><font face="minion_med_caption_c" color="{colour}">{}</font></block>"#, v as i64));
+            }
+        };
+        // The building's own upgrade button (0x5c2350's entity branch): the
+        // header is the building's name; a damaged building shows
+        // `#props_building_damaged`, one at its top level `#props_maxlevel`,
+        // else the about is `#but_upgrade_hint_name` and the secondary its
+        // requirements and price (0x53c370, 0x5c1c80) [O; R run r85-34312:
+        // "is being repaired" on the mage guild's and the castle's].
+        if d.state_action.as_deref() == Some("CheckBuildUpgradebleAction") {
+            let e = self.sel.and_then(|id| w.ents.get(&id))?;
+            let header = crate::panels::entity_name(gui, &e.def.name);
+            let props = |k: &str| gui.loc.get(k).unwrap_or("").to_owned();
+            let (primary, extra) = if e.hp < e.max_hp {
+                (String::new(), props("#props_building_damaged"))
+            } else if w.upgrade_offer(e.id).offer == Offer::Hidden {
+                (String::new(), props("#props_maxlevel"))
+            } else {
+                let mut x = String::new();
+                price(&mut x);
+                (props("#but_upgrade_hint_name"), x)
+            };
+            return Some((i, [header, String::new(), primary, extra, String::new()]));
+        }
         let (primary, extra, footer) = match desc {
             Some(desc) => {
                 let primary = field("about").unwrap_or(desc);
                 let mut extra = field("extra").unwrap_or_default();
-                if let Ok(v) = cost.trim().parse::<f32>() {
-                    let colour = if w.treasury(w.player) >= v { "green" } else { "red" };
-                    extra.push_str(&format!(r#"<block><font face="minion_med_caption_c">$</font><font face="minion_med_caption_c" color="{colour}">{}</font></block>"#, v as i64));
+                // 0x5c1c80 type 2: each building requirement not met,
+                // `#props_<name>` with `_<level>` above level 1 (as
+                // `#props_guild_mage_3`, "wizards guild 3 lv." in red) [O;
+                // R run r85-34312], before the price.
+                if let Some(owner) = self.sel {
+                    for b in Hud::commodity_buildings(w, owner, ud) {
+                        let k = w.ents.get(&owner).and_then(|e| e.kingdom);
+                        let met = k.is_some_and(|k| w.prerequisites_met(k, Some(owner), &m2_game::economy::trading::Prerequisites { buildings: vec![b.clone()], ..Default::default() }));
+                        if !met {
+                            let (name, level) = crate::world::build::split_level(&b);
+                            let key = match level { Some(l) if l > 1 => format!("#props_{name}_{l}"), _ => format!("#props_{name}") };
+                            extra.push_str(gui.loc.get(&key).unwrap_or(""));
+                        }
+                    }
                 }
+                price(&mut extra);
                 (primary, extra, String::new())
             }
             None => {
@@ -1319,6 +1365,39 @@ impl Hud {
             }
         };
         Some((i, [header, field("hotkey").unwrap_or_default(), primary, extra, footer]))
+    }
+
+    /// The building requirements of the commodity `id` that `owner`
+    /// sells: an invention's `buildings`, a unit's `buildings`, or the
+    /// others' prerequisites.
+    fn commodity_buildings(w: &World, owner: Id, id: &str) -> Vec<String> {
+        use m2_game::economy::trading::{CommodityKind as K, CommodityType as T};
+        for t in [T::Units, T::Inventions, T::Buildings] {
+            let Some(c) = w.seller_commodity(owner, t, |c| match &c.kind {
+                K::Unit { entity, .. } => entity.eq_ignore_ascii_case(id),
+                K::Invention { invention, .. } => invention.eq_ignore_ascii_case(id),
+                _ => c.name.eq_ignore_ascii_case(id),
+            }) else { continue };
+            return match &c.kind {
+                // The invention's building level asks the seller itself
+                // (CanInvent 0x642170's level test) [I: seen as
+                // `#props_guild_mage_3` on Thunderstorm, R run r85-34312].
+                K::Invention { buildings, invention, .. } => {
+                    let mut v = buildings.clone();
+                    if let (Some(i), Some(s)) = (w.invention_db.find(invention), w.ents.get(&owner)) {
+                        let level = w.invention_db.items[i].building_level as i64;
+                        if level > 1 {
+                            v.push(format!("{}_{level}", s.def.name));
+                        }
+                    }
+                    v
+                }
+                K::Unit { buildings, .. } => buildings.iter().cloned().collect(),
+                K::Building { prerequisites, .. } | K::Action { prerequisites, .. } | K::Potion { prerequisites, .. } | K::Weapon { prerequisites, .. } | K::Armour { prerequisites, .. } | K::Elixir { prerequisites, .. } => prerequisites.buildings.clone(),
+                _ => Vec::new(),
+            };
+        }
+        Vec::new()
     }
 
     /// ShowInterfaceHint (0x5c5010) for the control under the cursor: its
@@ -2401,6 +2480,64 @@ mod tests {
         gui.font(&vfs, "minion_small_c");
         layout_hint_panel(&mut hud.win, &gui);
         assert!(!hud.win.root.find("panel_hint_footer").unwrap().visible());
+    }
+
+    /// [R run r85-34312, single_01, record_guitree "hint-N"/"hintB-N"]
+    /// The mage guild's other buttons through HintPanel::ShowInterfaceHint
+    /// 0x5c5010: a kingdom spell's header gains `#magic_info` ("Your
+    /// Majesty's spell", Lightning Bolt), a hero spell's does not
+    /// (Fireball); a requirement not met comes before the price
+    /// (Thunderstorm: "wizards guild 3 lv." then $2000); poor, the price is
+    /// red; the guild's upgrade button while damaged shows only its name
+    /// and "is being repaired". Footers empty throughout.
+    #[test]
+    fn install_mage_guild_hints_match_run_85() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        use m2_game::economy::treasure::Keeper;
+        w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 90000.0).unwrap();
+        let mage = w.ents.values().find(|e| e.alive && e.def.name.eq_ignore_ascii_case("guild_mage")).map(|e| e.id).unwrap();
+        w.ents.get_mut(&mage).unwrap().kingdom = Some(k);
+        let mut hud = Hud::new(&gui, &vfs, 3840, 2160).unwrap();
+        hud.update(&w, Some(mage));
+        hud.win.layout(3840, 2160);
+        let hint = |hud: &mut Hud, w: &World, pick: &dyn Fn(&ControlDef) -> bool| -> Option<[String; 5]> {
+            let i = hud.menu.controls.iter().position(|c| pick(c))?;
+            let b = hud.win.root.find("place_but_action").unwrap().children[i].client;
+            hud.panels.cursor = (b.x + b.w / 2, b.y + b.h / 2);
+            hud.control_hint(&gui, w).map(|(_, c)| c)
+        };
+        let red = |t: &str| format!(r#"<block align="TAL_LEFT"><font face="minion_small_c" color="Red">{t}</font></block>"#);
+        let money = |c: &str, v: i64| format!(r#"<block><font face="minion_med_caption_c">$</font><font face="minion_med_caption_c" color="{c}">{v}</font></block>"#);
+        let info = r#"<block align="TAL_LEFT"><font face="minion_med_caption_c" color = "hname">Your Majesty's spell</font></block>"#;
+        let lb = hint(&mut hud, &w, &|c| c.userdata.trim() == "magic_lightning").expect("lightning bolt");
+        eprintln!("{lb:?}");
+        assert_eq!(lb[0], format!(r#"<font face="minion_med_caption_c" color = "style_header_colour">Lightning Bolt</font>{info}"#));
+        assert_eq!(lb[3], money("green", 200));
+        assert_eq!(lb[4], "");
+        let ts = hint(&mut hud, &w, &|c| c.userdata.trim() == "magic_tunderstorm").expect("thunderstorm");
+        eprintln!("{ts:?}");
+        assert_eq!(ts[3], format!("{}{}", red("wizards guild 3 lv."), money("green", 2000)));
+        let fb = hint(&mut hud, &w, &|c| c.userdata.trim() == "mage_fireball_attack").expect("fireball");
+        eprintln!("{fb:?}");
+        assert_eq!(fb[0], r#"<font face="minion_med_caption_c" color = "style_header_colour">Fireball</font>"#);
+        assert_eq!(fb[3], money("green", 200));
+        // The guild damaged: its upgrade button.
+        let e = w.ents.get_mut(&mage).unwrap();
+        e.hp = e.max_hp - 1.0;
+        let up = hint(&mut hud, &w, &|c| c.state_action.as_deref() == Some("CheckBuildUpgradebleAction")).expect("upgrade");
+        eprintln!("{up:?}");
+        assert_eq!(up[0], r#"<font face="minion_med_caption_c" color = "style_header_colour">Wizards Guild</font>"#);
+        assert_eq!((up[2].as_str(), up[3].clone(), up[4].as_str()), ("", red("is being repaired"), ""));
+        // Poor: the Mage's price in red.
+        let t = w.treasury(Some(k));
+        w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 10.0 - t).unwrap();
+        let mg = hint(&mut hud, &w, &|c| c.userdata.trim() == "hero_mage").expect("mage");
+        assert_eq!(mg[3], money("red", 500));
     }
 
     /// The castle's action panel: the build categories, a category's
