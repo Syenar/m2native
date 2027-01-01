@@ -5931,6 +5931,22 @@ fn av2k_pieces_closed_loop() {
     let memo = super::build::PieceMemo { built: names.iter().map(|n| bn.contains(n.as_str()) || partners.contains(n)).collect(), broken: names.iter().map(|n| bn.contains(n.as_str())).collect() };
     eprintln!("house {house}: {} pieces broken, {} standing partners ({} matched in the site)", ps.len(), partners.len(), memo.built.iter().zip(&memo.broken).filter(|(b, k)| **b && !**k).count());
     w.piece_memo.insert(house, memo);
+    // The standing pieces are placed as the break places a piece: check
+    // that placement on the broken ones against the game's matrices.
+    {
+        let h = &w.ents[&house];
+        let (pos, z, fwd, scale) = (h.pos, h.z, h.fwd, h.def.scale);
+        let l = (fwd.x * fwd.x + fwd.y * fwd.y).sqrt();
+        let fw = [fwd.x / l, fwd.y / l];
+        for p in &ps {
+            let i = names.iter().position(|n| *n == p.name).unwrap();
+            let b = site.pieces[i].bone;
+            let (x, y, zz) = (b[0] * scale, b[1] * scale, b[2] * scale);
+            let mm = [fw[0] * scale, fw[1] * scale, 0.0, -fw[1] * scale, fw[0] * scale, 0.0, 0.0, 0.0, scale, pos.x + fw[0] * x - fw[1] * y, pos.y + fw[1] * x + fw[0] * y, z + zz];
+            let e = (0..12).fold(0f32, |m, j| m.max((mm[j] - p.m[j]).abs()));
+            eprintln!("placement {}: port vs game matrix, largest difference {e:e}", p.name);
+        }
+    }
     let index = m2_render::scene::DefIndex::new(&vfs);
     let mut poly = m2_sim::num::Lcg::new(0x9017_0f51);
     for p in &ps {
