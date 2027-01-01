@@ -2091,6 +2091,43 @@ mod tests {
         assert!(c("but_replay").visible());
     }
 
+    /// The real defeat screen at 3840x2160 [R run r71-43096, single_01
+    /// lost when the castle fell, record_guitree.js "magic-heal3" with
+    /// AftermathWindow on top]: "Defeat" over `aftermath_lose`, the seven
+    /// rows, one column ("Majesty": 14 days, 97050 gold, 0, 11, 1, 5, 0),
+    /// Proceed and Replay, at the game's places.
+    #[test]
+    fn install_aftermath_defeat_matches_run_71() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 3840, 2160).unwrap();
+        let s = crate::stats::KingdomStats { days: 14, money: 97050.0, own_heroes: 0, enemy_heroes: 11, monsters: 1, own_buildings: 5, enemy_buildings: 0 };
+        hud.finish(&gui, &vfs, false, &[("Majesty".into(), 0xffffffff, s)], false).unwrap();
+        let win = hud.aftermath.as_mut().unwrap();
+        win.layout(3840, 2160);
+        let c = |n: &str| win.root.find(n).unwrap_or_else(|| panic!("{n}"));
+        let rect = |c: &m2_ui::Component| (c.client.x, c.client.y, c.client.w, c.client.h);
+        let text = |c: &m2_ui::Component| gui.loc.resolve(&c.props.str("caption")).to_string();
+        assert_eq!(text(c("win_title_text")), "Defeat");
+        assert!(c("win_title_fr").props.str("texture").eq_ignore_ascii_case("aftermath_lose"));
+        assert_eq!(rect(c("param_LIST")), (1432, 961, 300, 205));
+        let rows: Vec<(i32, i32)> = c("param_LIST")
+            .children
+            .iter()
+            .filter(|x| x.visible() && x.name.strip_prefix("item").is_some_and(|n| n.parse::<usize>().is_ok()))
+            .map(|r| (r.client.x, r.client.y))
+            .collect();
+        assert_eq!(rows, (0..7).map(|i| (1432, 961 + 30 * i)).collect::<Vec<_>>());
+        assert_eq!(text(c("statistic_text1")), "Majesty");
+        let vals: Vec<String> = (1..=7).map(|j| text(c(&format!("statistic_caption_pos{j}")))).collect();
+        assert_eq!(vals, ["14", "97050", "0", "11", "1", "5", "0"]);
+        assert_eq!(rect(c("statistic_caption_pos1")), (1747, 960, 150, 25));
+        // Frames in the dump are `left - left_border` (5): (2064, 1225)
+        // and (1614, 1225) are lefts / tops of (2069, 1230) and (1619, 1230).
+        assert_eq!(rect(c("but_proceed")), (2069, 1230, 150, 25));
+        assert_eq!(rect(c("but_replay")), (1619, 1230, 150, 25));
+    }
+
     /// but_entity_index_open slides the hero list's `right` out by its
     /// width at 800 px/s and back, the rows hidden while out and still
     /// hidden once back (0x5d1300, 0x5d0c10, 0x5d1be0, 0x5d0f80; the real
@@ -2513,6 +2550,34 @@ mod unit_upgrade_tests {
         let sp = hud.win.root.find("spellpanel").unwrap();
         assert!(sp.visible());
         assert_eq!(sp.props.int("width"), 90);
+    }
+
+    /// Two spells [R run r72-8476, single_01, 3840x2160, record_guitree.js
+    /// "magic-2"]: magic_heal at a guild_cleric and magic_lightning at the
+    /// player's own guild_mage (exec.js `invent guild_mage@-70,110`):
+    /// LIST_magic holds heal then lightning, both costing 250, the second
+    /// cell 35 to the right, and `spellpanel` is 125 wide (0x5be220 for two).
+    #[test]
+    fn install_magic_panel_two_spells_match_run_72() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        w.invent(k, "magic_heal");
+        w.invent(k, "magic_lightning");
+        let mut hud = Hud::new(&gui, &vfs, 3840, 2160).unwrap();
+        hud.fill_magic(&gui, &vfs, &w);
+        assert_eq!(hud.spells, ["magic_heal", "magic_lightning"]);
+        let list = hud.win.root.find("LIST_magic").unwrap();
+        let cell = |n: &str| list.children.iter().find(|c| c.name == n).unwrap();
+        for (n, tex) in [("item0", "magic_heal"), ("item1", "magic_lightning")] {
+            assert_eq!(cell(n).find("spell_icon").unwrap().props.str("texture"), tex);
+            assert_eq!(cell(n).find("spell_cost").unwrap().props.str("caption"), "250");
+        }
+        assert_eq!(cell("item1").client.x - cell("item0").client.x, 35);
+        assert_eq!(hud.win.root.find("spellpanel").unwrap().props.int("width"), 125);
     }
 
     /// Run 69 (r69a-42184, single_01): the map's mage guild, handed to the

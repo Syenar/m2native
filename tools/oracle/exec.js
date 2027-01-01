@@ -1116,7 +1116,18 @@ Interceptor.replace(gm, new NativeCallback(function (msg, hwnd, lo, hi) {
   const w = /^wait\s+(\d+)$/.exec(cmd);
   if (w) { frames = 5 - parseInt(w[1], 10); log.push('waiting ' + w[1]); return gmOrig(msg, hwnd, lo, hi); }
   let c2 = cmd;
-  const g = /^gui\s+(\S+)$/.exec(cmd);
+  // `sysno` / `sysyes`: press the shown SYSTEM_MSG's no / yes button through
+  // its own GUI actions `_SysMsg_No` (0x779ad0) / `_SysMsg_Yes`: they close
+  // SYSTEM_MSG and run the action the box was given (0x778960 keeps them at
+  // 0xb43bec / 0xb43c08). The shop's "no connection" box (0x5fe520) gives
+  // ShopLoginWindow_ReplyConnect ("Repeat") and ShopLoginWindow_CancelForce
+  // ("Skip", which also sets 0xace010 so the box is not shown again), so
+  // `sysno` was meant to skip it, but [R r73-7828] it left the box up:
+  // 0x779ad0 (thiscall, 4 stack args, RET 0x10) does nothing when its third
+  // argument is 0 (0x779aeb), and m2ExecuteGUIAction passes 0 there. r69
+  // got past the box with `gui ShopLoginWindow_CancelForce` instead.
+  // okbox (0x5de200) only closes M2MessageBox.
+  const g = /^gui\s+(\S+)$/.exec(cmd) || (cmd === 'sysno' ? [cmd, '_SysMsg_No'] : cmd === 'sysyes' ? [cmd, '_SysMsg_Yes'] : null);
   // `camto NAME [i [dx dy]]`: m2MoveCamera (event 0x6ad0ee with a Vec3,
   // 0x55dc60) to the i-th living unit whose def name holds NAME, shifted by
   // dx, dy (to keep the unit clear of an open message box).

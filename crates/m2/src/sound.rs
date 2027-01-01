@@ -508,6 +508,21 @@ pub struct WorldSound {
     /// Building model bones (model space, lower-case names) and def scale,
     /// per def name.
     bones: HashMap<String, Option<(HashMap<String, [f32; 3]>, f32)>>,
+    /// The advisor's voice lines, see `voice` / `message_voice`.
+    voices: Voices,
+}
+
+/// The two voice notifiers [O, REA rest-b 0x49c590, 0x49c630, 0x49cab0,
+/// 0x49cbb0, 0x49c8a0, 0x49ce20]: a message's line (object 0xa13448) and
+/// an event-log row's line (object 0xa13468).
+#[derive(Default)]
+struct Voices {
+    /// 0xa13448 +0xc: the message line waiting (one slot, the latest wins).
+    msg_queued: Option<String>,
+    /// 0xa13448 +8: the message line speaking, until its channel is quiet.
+    msg_speaking: Option<String>,
+    /// 0xa13468 +8: the row line waiting.
+    row: Option<String>,
 }
 
 fn decour_sounds(vfs: &Vfs) -> (HashMap<String, String>, HashMap<(String, i32), String>) {
@@ -608,7 +623,7 @@ pub fn health_events(old: f32, new: f32, built: bool) -> (Vec<(u8, bool)>, bool)
 impl WorldSound {
     pub fn new(vfs: Arc<Vfs>) -> WorldSound {
         let (weapon_snd, armour_snd) = decour_sounds(&vfs);
-        WorldSound { vfs, index: None, defs: HashMap::new(), ents: HashMap::new(), asks: None, weapon_snd, armour_snd, selected: None, overrides: HashMap::new(), log: None, door_fx: HashMap::new(), bones: HashMap::new() }
+        WorldSound { vfs, index: None, defs: HashMap::new(), ents: HashMap::new(), asks: None, weapon_snd, armour_snd, selected: None, overrides: HashMap::new(), log: None, door_fx: HashMap::new(), bones: HashMap::new(), voices: Voices::default() }
     }
 
     /// Read the map's per-entity `"sound"` nodes (`{dir}/map`). The map's
@@ -751,17 +766,57 @@ impl WorldSound {
         now - (((t + period) as f64) * -1000.0).round_ties_even() as i64
     }
 
-    /// VoiceNotifier (0x49cdc0 -> 0x49c630; an event-log row's advisor line
-    /// through 0x49cfa0 -> 0x49ce20): a `#id` key of two or more characters
-    /// has a voice line music/voice/#id.mp3 on the message channel.
+    /// An event-log row's advisor line (0x49cfa0 -> 0x49ce20): a `#id` key
+    /// of two or more characters is taken only while the message channel
+    /// is quiet (0x49cab0: channel check 0x4947f0; its other test, the row
+    /// notifier's fade time +0x18 below 3.0 (0x9b44d8), holds except on
+    /// the fade's first frame [I]), else dropped; it waits in one slot
+    /// (the latest wins) until no message line waits or speaks (0x49c8a0
+    /// tests 0xa13450 / 0xa13454), then plays music/voice/#id.mp3 on the
+    /// message channel (`update_voices`).
     pub fn voice(&mut self, eng: &mut Engine, key: &str) {
+        if key.len() >= 2 && key.starts_with('#') && !eng.message_playing() {
+            self.voices.row = Some(key.to_owned());
+        }
+    }
+
+    /// A message's advisor line (0x49cdc0 -> 0x49c630): a `#id` key waits
+    /// in one slot (the latest wins) whatever plays; `update_voices` starts
+    /// it once the message channel is quiet and no message line speaks
+    /// (0x49cbb0).
+    fn message_voice(&mut self, key: &str) {
         if key.len() >= 2 && key.starts_with('#') {
-            let path = format!("music/voice/{key}.mp3");
-            if self.vfs.exists(&path) {
-                if let Err(err) = eng.play_message(&path) {
-                    eprintln!("advisor voice {path}: {err}");
-                }
-                self.played("voice", &path, None, INVALID);
+            self.voices.msg_queued = Some(key.to_owned());
+        }
+    }
+
+    fn play_voice(&mut self, eng: &mut Engine, key: &str) {
+        let path = format!("music/voice/{key}.mp3");
+        if self.vfs.exists(&path) {
+            if let Err(err) = eng.play_message(&path) {
+                eprintln!("advisor voice {path}: {err}");
+            }
+            self.played("voice", &path, None, INVALID);
+        }
+    }
+
+    /// The notifiers' updates, once a frame. 0x49cbb0: a waiting message
+    /// line starts when the channel is quiet and none speaks; a speaking one
+    /// ends when its channel is quiet again (the game then tells the message
+    /// box, 0x5de9e0, and fades the ducking back; the fade is not modelled).
+    /// 0x49c8a0: the row line plays when no message line waits or speaks.
+    pub fn update_voices(&mut self, eng: &mut Engine) {
+        if self.voices.msg_speaking.is_none() && !eng.message_playing() {
+            if let Some(k) = self.voices.msg_queued.take() {
+                self.play_voice(eng, &k);
+                self.voices.msg_speaking = Some(k);
+            }
+        } else if self.voices.msg_speaking.is_some() && self.voices.msg_queued.is_none() && !eng.message_playing() {
+            self.voices.msg_speaking = None;
+        }
+        if self.voices.msg_queued.is_none() && self.voices.msg_speaking.is_none() {
+            if let Some(k) = self.voices.row.take() {
+                self.play_voice(eng, &k);
             }
         }
     }
@@ -787,6 +842,7 @@ impl WorldSound {
         if self.asks.is_none() {
             self.asks = Some(Asks::new(eng.defs()));
         }
+        self.update_voices(eng);
         // Entities gone: their sounds end.
         let gone: Vec<Id> = self.ents.keys().filter(|id| !w.ents.contains_key(id) && !self.overrides.contains_key(id)).copied().collect();
         for id in gone {
@@ -1001,7 +1057,7 @@ impl WorldSound {
                 }
             }
             Event::LevelUp(id, _) => self.ask(eng, v, *id, "level_up", now),
-            Event::Message(key) | Event::MessageBox { message: key, .. } => self.voice(eng, key),
+            Event::Message(key) | Event::MessageBox { message: key, .. } => self.message_voice(key),
             Event::CastAt { spell, at } => {
                 let fx = w.spells.get(spell).map(|s| s.player_spell_gfx.clone()).unwrap_or_default();
                 if let Some(p) = eng.defs().effects.playlist(&fx).map(str::to_owned) {
@@ -1241,6 +1297,53 @@ mod tests {
     }
 
     /// Door sounds: units going in and out of homes play the
+    /// The voice notifiers [O, 0x49ce20 / 0x49c8a0 / 0x49cbb0]: a row line
+    /// asked for while a line plays is dropped (run r72-8476: the guild_mage
+    /// row's `#NewBuilding_Adviser_ask` 311 ms after the guild_cleric row's,
+    /// which streamed at 6331 ms, never streamed [R]); a message line waits
+    /// for the channel and keeps a row line back until it has spoken.
+    #[test]
+    fn install_voice_notifiers_drop_and_wait() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let vfs = Arc::new(vfs);
+        let mut eng = m2_audio::engine::Engine::from_vfs(vfs.clone(), m2_audio::manager::SoundConfig::default());
+        let mut ws = WorldSound::new(vfs);
+        ws.log = Some(Vec::new());
+        let voices = |ws: &mut WorldSound| ws.log.as_mut().unwrap().drain(..).filter(|p| p.kind == "voice").map(|p| p.name).collect::<Vec<_>>();
+        ws.voice(&mut eng, "#NewBuilding_Adviser_ask");
+        ws.update_voices(&mut eng);
+        assert_eq!(voices(&mut ws), ["music/voice/#NewBuilding_Adviser_ask.mp3"]);
+        assert!(eng.message_playing());
+        eng.render_offline(48_000 / 3);
+        ws.voice(&mut eng, "#NewBuilding_Adviser_ask");
+        ws.update_voices(&mut eng);
+        assert!(voices(&mut ws).is_empty(), "a row line while one plays is dropped");
+        // A message line waits for the channel.
+        ws.message_voice("#QuestComp_Adviser_text1");
+        ws.update_voices(&mut eng);
+        assert!(voices(&mut ws).is_empty());
+        let mut n = 0;
+        while eng.message_playing() && n < 600 {
+            eng.render_offline(4800);
+            n += 1;
+        }
+        assert!(!eng.message_playing(), "the first line never ended");
+        // The message line speaks; a row line taken now waits behind it.
+        ws.update_voices(&mut eng);
+        assert_eq!(voices(&mut ws), ["music/voice/#QuestComp_Adviser_text1.mp3"]);
+        ws.voices.row = Some("#ResearchComp_Adviser_ask".into());
+        ws.update_voices(&mut eng);
+        assert!(voices(&mut ws).is_empty(), "the row line waits for the message line");
+        let mut n = 0;
+        while eng.message_playing() && n < 600 {
+            eng.render_offline(4800);
+            n += 1;
+        }
+        ws.update_voices(&mut eng);
+        ws.update_voices(&mut eng);
+        assert_eq!(voices(&mut ws), ["music/voice/#ResearchComp_Adviser_ask.mp3"]);
+    }
+
     /// VisualStateManager effects' sounds at the door bone. The recording
     /// of single_01 (record_sound.js) has `misc/door_open` and
     /// `misc/door_close` at the castle at (17.457, 22.884, 9.251) [R].
