@@ -2687,6 +2687,36 @@ mod unit_upgrade_tests {
         }
     }
 
+    /// A new smithy's buttons [R run r81-35676, single_01, record_guitree.js
+    /// "smithycard" after `wsinput` / `selbld`; the smithy placed with
+    /// `buildat` and brought to full health, level 1, the castle at level 2,
+    /// 100000 gold]: seven `BUTTONWITHTEXT_n_smithy_main_dynamic` shown, the
+    /// fourth (the upgrade) costing 1000, the other six 250.
+    #[test]
+    fn install_smithy_buttons_match_run_81() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 100000.0).unwrap();
+        let castle = w.player_castle().unwrap();
+        w.ents.get_mut(&castle).unwrap().upgrade = Some(1);
+        let c = w.ents[&castle].pos;
+        let smithy = w.spawn_building_at("smithy", m2_sim::loco::V2::new(c.x - 20.0, c.y), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+        hud.update(&w, Some(smithy));
+        let p = hud.win.root.find("place_but_action").unwrap();
+        let port: Vec<(bool, String)> = p.children.iter().map(|c| (c.visible(), c.props.str("text"))).collect();
+        let rec = ["250", "250", "250", "1000", "250", "250", "250"];
+        assert!(port.len() >= rec.len(), "{port:?}");
+        for (i, cost) in rec.iter().enumerate() {
+            assert_eq!((port[i].0, port[i].1.as_str()), (true, *cost), "button {}: {port:?}", i + 1);
+        }
+        assert!(port[rec.len()..].iter().all(|b| !b.0), "{port:?}");
+    }
+
     #[test]
     fn install_spell_and_tower_actions() {
         let Some(vfs) = m2_game::install::vfs() else { return };
