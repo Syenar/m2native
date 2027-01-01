@@ -1320,13 +1320,31 @@ impl Hud {
             let e = self.sel.and_then(|id| w.ents.get(&id))?;
             let header = crate::panels::entity_name(gui, &e.def.name);
             let props = |k: &str| gui.loc.get(k).unwrap_or("").to_owned();
-            let (primary, extra) = if e.hp < e.max_hp {
+            // Under construction (0x544290) or upgrading (0x544400) comes
+            // first: `#props_shop_build` [O].
+            let (primary, extra) = if e.in_build {
+                (String::new(), props("#props_shop_build"))
+            } else if e.hp < e.max_hp {
                 (String::new(), props("#props_building_damaged"))
             } else if w.upgrade_offer(e.id).offer == Offer::Hidden {
                 (String::new(), props("#props_maxlevel"))
             } else {
+                // 0x53c370: the price, then the next level's prerequisites
+                // (UpgradePrerequsities, filled by event 0x6ad11a and
+                // listed by its vt+0x18 through 0x4321f0): each building
+                // not met as 0x5c1c80 type 2 [O for the order; the lister's
+                // body is not traced, I].
                 let mut x = String::new();
                 price(&mut x);
+                if let Some(k) = e.kingdom {
+                    for b in w.upgrade_prerequisites(e.id).map(|p| p.buildings).unwrap_or_default() {
+                        if !w.prerequisites_met(k, Some(e.id), &m2_game::economy::trading::Prerequisites { buildings: vec![b.clone()], ..Default::default() }) {
+                            let (name, level) = crate::world::build::split_level(&b);
+                            let key = match level { Some(l) if l > 1 => format!("#props_{name}_{l}"), _ => format!("#props_{name}") };
+                            x.push_str(gui.loc.get(&key).unwrap_or(""));
+                        }
+                    }
+                }
                 (props("#but_upgrade_hint_name"), x)
             };
             return Some((i, [header, String::new(), primary, extra, String::new()]));
@@ -1335,22 +1353,10 @@ impl Hud {
             Some(desc) => {
                 let primary = field("about").unwrap_or(desc);
                 let mut extra = field("extra").unwrap_or_default();
-                // 0x5c1c80 type 2: each building requirement not met,
-                // `#props_<name>` with `_<level>` above level 1 (as
-                // `#props_guild_mage_3`, "wizards guild 3 lv." in red) [O;
-                // R run r85-34312], before the price.
-                if let Some(owner) = self.sel {
-                    for b in Hud::commodity_buildings(w, owner, ud) {
-                        let k = w.ents.get(&owner).and_then(|e| e.kingdom);
-                        let met = k.is_some_and(|k| w.prerequisites_met(k, Some(owner), &m2_game::economy::trading::Prerequisites { buildings: vec![b.clone()], ..Default::default() }));
-                        if !met {
-                            let (name, level) = crate::world::build::split_level(&b);
-                            let key = match level { Some(l) if l > 1 => format!("#props_{name}_{l}"), _ => format!("#props_{name}") };
-                            extra.push_str(gui.loc.get(&key).unwrap_or(""));
-                        }
-                    }
+                match self.sel {
+                    Some(owner) => Hud::commodity_props(gui, w, owner, ud, &mut extra, &price),
+                    None => price(&mut extra),
                 }
-                price(&mut extra);
                 (primary, extra, String::new())
             }
             None => {
@@ -1367,37 +1373,149 @@ impl Hud {
         Some((i, [header, field("hotkey").unwrap_or_default(), primary, extra, footer]))
     }
 
-    /// The building requirements of the commodity `id` that `owner`
-    /// sells: an invention's `buildings`, a unit's `buildings`, or the
-    /// others' prerequisites.
-    fn commodity_buildings(w: &World, owner: Id, id: &str) -> Vec<String> {
+    /// The commodity `id` that `owner` sells, with its type (commodity
+    /// vt+0x1c, the port's [`m2_game::economy::trading::CommodityType`]).
+    fn hint_commodity<'a>(w: &'a World, owner: Id, id: &str) -> Option<(m2_game::economy::trading::CommodityType, &'a m2_game::economy::trading::Commodity)> {
         use m2_game::economy::trading::{CommodityKind as K, CommodityType as T};
-        for t in [T::Units, T::Inventions, T::Buildings] {
-            let Some(c) = w.seller_commodity(owner, t, |c| match &c.kind {
+        [T::Units, T::Inventions, T::Buildings, T::Actions, T::Potions, T::Weapon, T::Armour, T::Elixir, T::Artefact, T::Enchant].into_iter().find_map(|t| {
+            w.seller_commodity(owner, t, |c| match &c.kind {
                 K::Unit { entity, .. } => entity.eq_ignore_ascii_case(id),
                 K::Invention { invention, .. } => invention.eq_ignore_ascii_case(id),
                 _ => c.name.eq_ignore_ascii_case(id),
-            }) else { continue };
-            return match &c.kind {
-                // The invention's building level asks the seller itself
-                // (CanInvent 0x642170's level test) [I: seen as
-                // `#props_guild_mage_3` on Thunderstorm, R run r85-34312].
-                K::Invention { buildings, invention, .. } => {
-                    let mut v = buildings.clone();
-                    if let (Some(i), Some(s)) = (w.invention_db.find(invention), w.ents.get(&owner)) {
-                        let level = w.invention_db.items[i].building_level as i64;
-                        if level > 1 {
-                            v.push(format!("{}_{level}", s.def.name));
-                        }
-                    }
-                    v
-                }
-                K::Unit { buildings, .. } => buildings.iter().cloned().collect(),
-                K::Building { prerequisites, .. } | K::Action { prerequisites, .. } | K::Potion { prerequisites, .. } | K::Weapon { prerequisites, .. } | K::Armour { prerequisites, .. } | K::Elixir { prerequisites, .. } => prerequisites.buildings.clone(),
-                _ => Vec::new(),
-            };
+            })
+            .map(|c| (t, c))
+        })
+    }
+
+    /// The secondary section 0x5c2350 writes for the commodity `ud` sold
+    /// by `owner`, in its order [O, REA kai-decomp 0x5c2350 / 0x5c1c80]:
+    /// an invention the store hides `#props_mission_restricted` (vt+0x38);
+    /// a seller under construction (0x544290), or upgrading (0x544400)
+    /// for all but buildings, `#props_shop_build`; an invention already
+    /// invented at the seller (0x644570) `#props_new_coined`; a full
+    /// production queue (count >= the manager's limit, 0x57e350)
+    /// `#props_queue_full`; an invention already queued there
+    /// `#props_invent_take`; else the commodity's requirement list (vt+0x20)
+    /// through 0x5c1c80. 0x5c2350's third argument (it skips the
+    /// shop_build test when set) is taken as clear [I]; the unit-upgrade
+    /// `#props_hero_to_party` / `#props_hero_in_house` branch (type 2) is
+    /// not ported.
+    fn commodity_props(gui: &Gui, w: &World, owner: Id, ud: &str, extra: &mut String, price: &dyn Fn(&mut String)) {
+        use m2_game::economy::trading::{CommodityKind as K, CommodityType as T, Prerequisites};
+        let props = |k: &str| gui.loc.get(k).unwrap_or("").to_owned();
+        let Some(s) = w.ents.get(&owner) else { return price(extra) };
+        let Some((t, c)) = Hud::hint_commodity(w, owner, ud) else { return price(extra) };
+        if t == T::Inventions && !w.invention_commodity_shown(c) {
+            *extra = props("#props_mission_restricted");
+            return;
         }
-        Vec::new()
+        let Some(k) = s.kingdom else { return price(extra) };
+        let constructing = s.in_build && s.upgrade.unwrap_or(0) == 0;
+        let upgrading = s.in_build && s.upgrade.unwrap_or(0) > 0;
+        if constructing || (t != T::Buildings && upgrading) {
+            extra.push_str(&props("#props_shop_build"));
+            return;
+        }
+        if t == T::Inventions && w.invented_at(owner, ud) {
+            extra.push_str(&props("#props_new_coined"));
+            return;
+        }
+        let queue = w.production_list(owner);
+        if queue.len() >= m2_game::buildings::hire::production::MAX_QUEUE {
+            extra.push_str(&props("#props_queue_full"));
+            return;
+        }
+        if t == T::Inventions && queue.iter().any(|(n, research, _)| *research && n.eq_ignore_ascii_case(ud)) {
+            extra.push_str(&props("#props_invent_take"));
+            return;
+        }
+        // 0x5c1c80 type 2: a building not met, `#props_<name>` with
+        // `_<level>` above level 1 (`#props_guild_mage_3`, "wizards guild 3
+        // lv." in red) [O; R run r85-34312].
+        let building = |extra: &mut String, name: &str, level: Option<i64>, met: bool| {
+            if !met {
+                let key = match level { Some(l) if l > 1 => format!("#props_{name}_{l}"), _ => format!("#props_{name}") };
+                extra.push_str(&props(&key));
+            }
+        };
+        let kingdom_building = |b: &str| w.prerequisites_met(k, None, &Prerequisites { buildings: vec![b.to_owned()], ..Default::default() });
+        match &c.kind {
+            // CommodityInvention's list (0x4454b0): the invention's own
+            // building and level (0x445210: info +0x20, byte +0x3c), met
+            // when the seller could research it but for the money (0x644990,
+            // [`World::invent_available`]); the price; the commodity's
+            // `buildings` (kingdom-wide, 0x486dd0 / 0x5382c0); then its
+            // `buildings count` (0x410a90, type 8, met when the kingdom owns
+            // at least `count` of the building, 0x410c50 / 0x538110) [O].
+            // A count entry without a building is left out [I].
+            K::Invention { invention, buildings, buildings_count } => {
+                if let Some(i) = w.invention_db.find(invention) {
+                    let info = &w.invention_db.items[i];
+                    building(extra, &info.building, Some(info.building_level as i64), w.invent_available(owner, invention));
+                }
+                price(extra);
+                for b in buildings {
+                    let (name, level) = crate::world::build::split_level(b);
+                    building(extra, name, level, kingdom_building(b));
+                }
+                for bc in buildings_count {
+                    let Some(b) = bc.building.as_deref().filter(|b| !b.trim().is_empty()) else { continue };
+                    if (w.owned(k, b).count() as i64) < bc.count {
+                        extra.push_str(&format!("<block>{}</block>", props(&format!("#props_{b}_count_{}", bc.count))));
+                    }
+                }
+            }
+            // The hero's list (0x4410b0): its buildings (0x486dd0), the
+            // guild's limit (type 6, 0x4463b0: `#props_guild_full` for a
+            // unit), then the price [O]. The limit's count is the port's
+            // [`World::hire_offer`] one [I].
+            K::Unit { buildings, max_count, .. } => {
+                for b in buildings {
+                    let (name, level) = crate::world::build::split_level(b);
+                    building(extra, name, level, kingdom_building(b));
+                }
+                if let Some(m) = max_count {
+                    let have = w.ents.values().filter(|e| e.alive && e.home == Some(owner) && e.def.name.eq_ignore_ascii_case(ud)).count() + s.hire.iter().filter(|o| o.name.eq_ignore_ascii_case(ud)).count();
+                    if have as i64 >= *m {
+                        extra.push_str(&props("#props_guild_full"));
+                    }
+                }
+                price(extra);
+            }
+            // The prerequisites (0x4ce800, +0x2f0): an invention (type 3,
+            // `#props_` + its name with `_` as spaces when not invented,
+            // 0x644840), `{gold}` of at least 1 (type 0, `#props_gold %d`
+            // always), `{"heroes count"}` above 0 (type 4, `#props_heroes_%d`
+            // always), the buildings (type 2), the quest (type 5,
+            // `#props_quest` when not won), then the price [O]. How the
+            // text resolves `#props_gold` followed by the sum is [I].
+            K::Building { .. } | K::Action { .. } | K::Potion { .. } | K::Weapon { .. } | K::Armour { .. } | K::Elixir { .. } | K::Artefact { .. } | K::Enchant { .. } => {
+                let p = match &c.kind {
+                    K::Action { prerequisites, .. } | K::Potion { prerequisites, .. } | K::Weapon { prerequisites, .. } | K::Armour { prerequisites, .. } | K::Elixir { prerequisites, .. } | K::Artefact { prerequisites, .. } | K::Enchant { prerequisites, .. } => prerequisites.clone(),
+                    _ => Prerequisites::default(),
+                };
+                for inv in &p.inventions {
+                    if !inv.trim().is_empty() && !w.invented_at(owner, inv) {
+                        extra.push_str(&props(&format!("#props_{}", inv.replace('_', " "))));
+                    }
+                }
+                if let Some(g) = p.gold.filter(|g| *g >= 1.0) {
+                    extra.push_str(&format!("{} {}", props("#props_gold"), g as i64));
+                }
+                if let Some(n) = p.heroes_count.filter(|n| *n > 0) {
+                    extra.push_str(&props(&format!("#props_heroes_{n}")));
+                }
+                for b in &p.buildings {
+                    let (name, level) = crate::world::build::split_level(b);
+                    building(extra, name, level, kingdom_building(b));
+                }
+                if !w.quest_allows(&p) {
+                    extra.push_str(&props("#props_quest"));
+                }
+                price(extra);
+            }
+            _ => price(extra),
+        }
     }
 
     /// ShowInterfaceHint (0x5c5010) for the control under the cursor: its
@@ -2538,6 +2656,65 @@ mod tests {
         w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 10.0 - t).unwrap();
         let mg = hint(&mut hud, &w, &|c| c.userdata.trim() == "hero_mage").expect("mage");
         assert_eq!(mg[3], money("red", 500));
+    }
+
+    /// 0x5c2350's other secondary lines on the mage guild: the guild
+    /// under construction, a full queue, a research already queued, and
+    /// the healthy upgrade button (its about and price).
+    #[test]
+    fn install_mage_guild_props_kinds() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        use m2_game::economy::treasure::Keeper;
+        w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 90000.0).unwrap();
+        let mage = w.ents.values().find(|e| e.alive && e.def.name.eq_ignore_ascii_case("guild_mage")).map(|e| e.id).unwrap();
+        w.ents.get_mut(&mage).unwrap().kingdom = Some(k);
+        let mut hud = Hud::new(&gui, &vfs, 3840, 2160).unwrap();
+        hud.update(&w, Some(mage));
+        hud.win.layout(3840, 2160);
+        let hint = |hud: &mut Hud, w: &World, pick: &dyn Fn(&ControlDef) -> bool| -> Option<[String; 5]> {
+            let i = hud.menu.controls.iter().position(|c| pick(c))?;
+            let b = hud.win.root.find("place_but_action").unwrap().children[i].client;
+            hud.panels.cursor = (b.x + b.w / 2, b.y + b.h / 2);
+            hud.control_hint(&gui, w).map(|(_, c)| c)
+        };
+        let red = |t: &str| format!(r#"<block align="TAL_LEFT"><font face="minion_small_c" color="Red">{t}</font></block>"#);
+        let money = |c: &str, v: i64| format!(r#"<block><font face="minion_med_caption_c">$</font><font face="minion_med_caption_c" color="{c}">{v}</font></block>"#);
+        let is = |u: &'static str| move |c: &ControlDef| c.userdata.trim() == u;
+        // The healthy upgrade button: about and price.
+        let up = hint(&mut hud, &w, &|c| c.state_action.as_deref() == Some("CheckBuildUpgradebleAction")).expect("upgrade");
+        eprintln!("{up:?}");
+        let cost = w.upgrade_offer(mage).cost.unwrap() as i64;
+        assert_eq!(up[2], gui.loc.get("#but_upgrade_hint_name").unwrap());
+        assert!(up[3].starts_with(&money("green", cost)), "{}", up[3]);
+        // A research queued: `research in the queue` on its button.
+        assert!(w.order_research(mage, "magic_lightning"));
+        hud.update(&w, Some(mage));
+        let lb = hint(&mut hud, &w, &is("magic_lightning")).expect("lightning");
+        assert_eq!(lb[3], red("research in the queue"));
+        // Three more orders fill the queue (4): `queue is full` everywhere.
+        let mut n = 1;
+        for inv in ["mage_fireball_attack", "magic_petrify", "magic_blizzard", "mage_freeze_attack"] {
+            if n < 4 && w.order_research(mage, inv) {
+                n += 1;
+            }
+        }
+        while w.production_list(mage).len() < 4 {
+            assert!(w.order_hero(mage, "hero_mage"));
+        }
+        hud.update(&w, Some(mage));
+        let mg = hint(&mut hud, &w, &is("hero_mage")).expect("mage");
+        assert_eq!(mg[3], red("queue is full"));
+        // Under construction: `building in progress` first.
+        let e = w.ents.get_mut(&mage).unwrap();
+        e.in_build = true;
+        e.upgrade = Some(0);
+        let mg = hint(&mut hud, &w, &is("hero_mage")).expect("mage");
+        assert_eq!(mg[3], red("building in progress"));
     }
 
     /// The castle's action panel: the build categories, a category's

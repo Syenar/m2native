@@ -814,14 +814,21 @@ impl World {
         let max = (def.slots.len() as i64).min(cap).min(shop_max.map_or(i64::MAX, |m| m - 1));
         let Some(slot) = def.slots.get(cur as usize).filter(|_| cur < max) else { return OfferState::HIDDEN };
         let cost: f32 = slot.cost.iter().filter(|(r, _)| r.eq_ignore_ascii_case("money")).map(|(_, v)| *v).sum();
-        let pre = self.shops.all(CommodityType::Buildings).find_map(|(_, c)| match &c.kind {
+        let pre = self.upgrade_prerequisites(b);
+        let ok = !e.in_build && self.treasury(Some(k)) >= cost && pre.is_none_or(|p| self.prerequisites_met(k, Some(e.id), &p));
+        OfferState::of(ok, cost)
+    }
+
+    /// The castle shop's `Upgrades prerequsity` of `b`'s next level.
+    pub fn upgrade_prerequisites(&self, b: Id) -> Option<Prerequisites> {
+        let e = self.ents.get(&b)?;
+        let cur = e.upgrade.unwrap_or(0);
+        self.shops.all(CommodityType::Buildings).find_map(|(_, c)| match &c.kind {
             CommodityKind::Building { entity, upgrade_prerequisites, .. } if entity.eq_ignore_ascii_case(&e.def.name) => {
                 upgrade_prerequisites.iter().find(|(l, _)| *l == cur + 1).map(|(_, p)| p.clone())
             }
             _ => None,
-        });
-        let ok = !e.in_build && self.treasury(Some(k)) >= cost && pre.is_none_or(|p| self.prerequisites_met(k, Some(e.id), &p));
-        OfferState::of(ok, cost)
+        })
     }
 
     /// The entity's own upgrade cap (Upgrades +0x210, 0x53bb40 reads it
