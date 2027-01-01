@@ -5832,8 +5832,8 @@ fn fight_clips_box_as_the_game_13_fight13() {
 /// in each of their 9 boxes) and whose eZones timers start in the next
 /// quant (eight scene 0x1001330a draws at 30709). They part at 31095 ms,
 /// where the first piece's rigid body comes to rest (0x541356, one draw):
-/// the pieces' rigid bodies are not modelled (the port's pieces rest
-/// when a straight fall from their height lands, two by 31095). A save and load at 30639 keeps the
+/// the port's rigid bodies (`world::piecebody`) have not rested by then,
+/// one draw short (port 171394, game 171395). A save and load at 30639 keeps the
 /// pieces' state (the zone draws still due). Past that the ogre's swings still follow the game's FSM rows:
 /// the hit at 30639, the clip stopped at 33203 (a quant past its last
 /// frame), the next blow restarted in the attack state with its pick at
@@ -5930,6 +5930,9 @@ fn fight13_draws_follow_the_game() {
         let mine = w.rng.counter as u64 + 2;
         if mine != c {
             assert!(t >= 31_095, "the draws part at {t} ms after {matched} quants (port {mine}, game {c})");
+            if !parted {
+                eprintln!("the draws part at {t} ms after {matched} quants (port {mine}, game {c})");
+            }
             parted = true;
             continue;
         }
