@@ -1191,8 +1191,12 @@ impl Game {
             self.cam.cam = self.cam.home.clone();
             return;
         }
+        // Any other entity: the target goes to its (x, y) at height 0,
+        // not its ground height [R run r83-40536: a guild_warrior at
+        // (-70, 100), ground 9.75 in the port, gave target (-70, 100, 0),
+        // eye 30.04 above it]; the mover behind 0x6ad0f0 is not located [U].
         if let Some(e) = id.and_then(|i| self.world.ents.get(&i)) {
-            self.cam.cam.target = Vec3::new(e.pos.x, e.pos.y, e.z);
+            self.cam.cam.target = Vec3::new(e.pos.x, e.pos.y, 0.0);
         }
     }
 
@@ -1415,6 +1419,28 @@ mod tests {
         let near = |a: f32, b: f32, tol: f32| (a - b).abs() <= tol;
         assert!(near(h.target.x, 13.08, 0.05) && near(h.target.y, 32.03, 0.05) && near(h.target.z, 6.24, 0.05), "{got:?}");
         assert!(near(h.pitch, 0.76, 0.01) && near(h.yaw, 0.31, 0.01) && near(h.distance, 43.6, 0.05), "{got:?}");
+    }
+
+    /// The event log's focus on a fresh build row [R run r83-40536,
+    /// single_01, exec.js `logfocus` on the guild_warrior's
+    /// `#ui_Log_build` row within its 15 s, then `cam`]: the row's +0x5c
+    /// held the building, and the camera target went to (-70, 100, 0),
+    /// the building's ground point, with pitch 0.76, yaw 0.3109 and
+    /// distance 43.6 kept. `Game::focus` puts the target at the
+    /// building's (x, y, z); here the port's ground under it.
+    #[test]
+    fn install_build_row_focus_target_matches_run_83() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut g = Game::load(Arc::new(vfs), &gui, "single_missions/single_01", 1, (3840, 2160)).unwrap();
+        let before = g.cam.cam.clone();
+        let id = g.world.ents.values().find(|e| e.alive && e.def.name.eq_ignore_ascii_case("guild_warrior")).map(|e| e.id).unwrap();
+        g.world.ents.get_mut(&id).unwrap().pos = m2_sim::loco::V2::new(-70.0, 100.0);
+        assert!(g.world.ground(m2_sim::loco::V2::new(-70.0, 100.0)) > 1.0, "the ground is not flat there");
+        g.focus(Some(id));
+        let c = &g.cam.cam;
+        assert_eq!((c.target.x, c.target.y, c.target.z), (-70.0, 100.0, 0.0));
+        assert_eq!((c.pitch, c.yaw, c.distance), (before.pitch, before.yaw, before.distance));
     }
 
     /// Losing and regaining activation [O, REA 0x625060 / 0x61fb40 /
