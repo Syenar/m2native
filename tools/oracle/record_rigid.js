@@ -19,13 +19,24 @@
 //   {ev:"cq", t, n, dt}                 contact quant 0x10071210 (n = list
 //       size on entry, list at this+0x14, 0x1a4 bytes a contact)
 //   {ev:"solve"|"solved", ...}  0x10078fd0 in and out, {ev:"oc"|"ct"}
-//       OnContact and the eContact constructor (see the hooks below)
+//       OnContact and the eContact constructor 0x10070a80 (thiscall: bodies,
+//       point p, normal n, depth d, friction mu, restitution e) [O REA]
 //   {ev:"rest", t, ext, rng}            piece extender 0x540f60 whose
 //       +0x8c (at rest) turned on in the call (the synced draw 0x541356)
 //   {ev:"ub", t, sim, body, mass, inertia:[3], com:[3], ext:[3]}
 //       eSimulatorRigidBody::UpdateBody 0x100751b0 on exit (it reruns on
 //       notify 0 and NC_MassChanged 0x12: OnNotify 0x10075610); ext =
 //       body +0x1f8 (the volumes' largest point offsets)
+//   {ev:"ovl", t, e, name, id, b, own, o, oname, oid, ob, oown, how, n}
+//       BuildingPiece notify 0x5416d0 (thiscall: ECX = the extender) when
+//       its refusal list (+0x1c..+0x20, u16 entity ids) changed: this
+//       piece (owner e, +0xa8 id, broken +0x3a, building +0x40 → own), the
+//       other entity of the NC_Overlap (notify +0xc → +0x14: o, its id,
+//       its BuildingPiece's broken ob and building oown, null when it has
+//       none; 0x417850), how = "push" (the list grew) or "reuse" (a slot
+//       changed), n = the list's length after
+//   {ev:"ovq", ...same}  the same for a notify whose first u32 is 0x1e
+//       (NC_Overlap) with the list unchanged, once per pair and flags
 //   {ev:"brk", t, ext, e, j:[3], hit:[3], pos:[3]}  piece break 0x53fdb0
 //       (thiscall: impulse, hit point) on entry, the piece's position
 //   {ev:"imp", t, e, at:[3], j:[3], ra}  xEntity::ImpulsiveForce 0x1005d580
@@ -162,7 +173,7 @@ Interceptor.attach(s(0x100758f0), {
   onEnter(a) { log({ ev: 'oc', t: now(), sim: this.context.ecx.toString(), p: us(a[0], 3), n: us(a[1], 3), d: a[2].toUInt32(), ml: a[3].toString(), mv: a[4].toString() }); },
 });
 Interceptor.attach(s(0x10070a80), {
-  onEnter(a) { log({ ev: 'ct', t: now(), b0: a[0].toString(), b1: a[1].toString(), d: a[4].toUInt32(), mu: a[5].toUInt32(), e: a[6].toUInt32() }); },
+  onEnter(a) { log({ ev: 'ct', t: now(), b0: a[0].toString(), b1: a[1].toString(), p: us(a[2], 3), n: us(a[3], 3), d: a[4].toUInt32(), mu: a[5].toUInt32(), e: a[6].toUInt32() }); },
 });
 Interceptor.attach(ptr(0x540f60), {
   onEnter() { this.x = this.context.ecx; this.r0 = this.x.add(0x8c).readU8(); },
@@ -198,6 +209,47 @@ Interceptor.attach(s(0x10019690), {
 const safe = (p) => { try { return us(p, 3); } catch (e) { return null; } };
 // eExtender::Owner (scene.dll export) is MOV EAX, [ECX+0x14] [O REA].
 const ownerOf = (ext) => { try { return ext.add(0x14).readPointer(); } catch (e) { return null; } };
+// BuildingPiece notify 0x5416d0: NC_Overlap grows the refusal list
+// IgnoreContact 0x53e5a0 reads [O REA].
+const bpOf = new NativeFunction(ptr(0x417850), 'pointer', ['pointer']);
+const idList = (x) => { const a = [], b = x.add(0x1c).readPointer(), e = x.add(0x20).readPointer(); for (let p = b; p.compare(e) < 0 && a.length < 256; p = p.add(2)) a.push(p.readU16()); return a; };
+const ovqSeen = new Set();
+Interceptor.attach(ptr(0x5416d0), {
+  onEnter(a) {
+    try {
+      const x = this.context.ecx;
+      this.x = x; this.l0 = idList(x); this.n = a[0];
+    } catch (e) { this.x = null; }
+  },
+  onLeave() {
+    if (!this.x) return;
+    try {
+      const x = this.x, l1 = idList(x);
+      const changed = l1.length !== this.l0.length || l1.some((v, i) => v !== this.l0[i]);
+      let kind = null;
+      try { kind = this.n.readU32(); } catch (e) {}
+      if (!changed && kind !== 0x1e) return;
+      const e = ownerOf(x);
+      let o = null;
+      try { o = this.n.add(0xc).readPointer().add(0x14).readPointer(); } catch (err) {}
+      let obp = null;
+      try { if (o && !o.isNull()) { obp = bpOf(o); if (obp.isNull()) obp = null; } } catch (err) {}
+      const r = {
+        ev: changed ? 'ovl' : 'ovq', t: now(), e: e ? e.toString() : null, name: e ? nameOf(e) : null, id: e ? e.add(0xa8).readU16() : null,
+        b: x.add(0x3a).readU8(), own: x.add(0x40).readPointer().toString(),
+        o: o ? o.toString() : null, oname: o ? nameOf(o) : null, oid: o ? o.add(0xa8).readU16() : null,
+        ob: obp ? obp.add(0x3a).readU8() : null, oown: obp ? obp.add(0x40).readPointer().toString() : null,
+        how: changed ? (l1.length > this.l0.length ? 'push' : 'reuse') : null, n: l1.length, l: changed ? l1 : undefined,
+      };
+      if (!changed) {
+        const k = [r.e, r.o, r.b, r.ob].join();
+        if (ovqSeen.has(k)) return;
+        ovqSeen.add(k);
+      }
+      log(r);
+    } catch (e) {}
+  },
+});
 Interceptor.attach(ptr(0x53fdb0), {
   onEnter(a) {
     const x = this.context.ecx, e = ownerOf(x);

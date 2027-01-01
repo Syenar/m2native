@@ -5938,6 +5938,33 @@ fn av2k_pieces_closed_loop() {
     // note_piece_overlaps).
     w.note_piece_overlaps(house, &memo.built);
     eprintln!("refused piece pairs: {}", w.piece_ignore.len());
+    // Against the game's overlap adds (`ovl` rows, av2q on): the pairs of
+    // the house's pieces that overlapped while unbroken.
+    {
+        let own = rows.iter().find(|r| r["ev"] == "ovl" && broken.contains(r["e"].as_str().unwrap_or(""))).and_then(|r| r["own"].as_str());
+        if let Some(own) = own {
+            let mut game = std::collections::BTreeSet::new();
+            let mut pieces = std::collections::BTreeSet::new();
+            for r in rows.iter().filter(|r| r["ev"] == "ovl" && r["own"].as_str() == Some(own) && r["oown"].as_str() == Some(own)) {
+                let idx = |k: &str| r[k].as_str().and_then(|n| names.iter().position(|m| m.eq_ignore_ascii_case(n)));
+                if let (Some(a), Some(b)) = (idx("name"), idx("oname")) {
+                    game.insert((a.min(b) as u32, a.max(b) as u32));
+                    pieces.insert(a as u32);
+                    pieces.insert(b as u32);
+                }
+            }
+            let pv: Vec<u32> = pieces.iter().copied().collect();
+            let mut port = std::collections::BTreeSet::new();
+            for (k, &a) in pv.iter().enumerate() {
+                for &b in &pv[k + 1..] {
+                    if w.pieces_overlap(house as u64, a, b) {
+                        port.insert((a, b));
+                    }
+                }
+            }
+            eprintln!("overlap adds: {} pieces, game {} pairs, port {}, both {}; game only {:?}; port only {:?}", pv.len(), game.len(), port.len(), game.intersection(&port).count(), game.difference(&port).map(|&(a, b)| (&names[a as usize], &names[b as usize])).collect::<Vec<_>>(), port.difference(&game).map(|&(a, b)| (&names[a as usize], &names[b as usize])).collect::<Vec<_>>());
+        }
+    }
     // Against the game's IgnoreContact results (`ign` rows, av2p on):
     // the pairs of the batch and its house's pieces it met.
     {

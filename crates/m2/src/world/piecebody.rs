@@ -133,12 +133,11 @@ pub struct PieceBody {
     pub rest_at: Option<i64>,
     /// Where the dust rises (the body's position).
     pub at: [f32; 3],
-    /// Its zones have been swept into the storage's pairs: the eZones
-    /// timer's first poll (the quant after the break) inserts the areas
-    /// and the storage sweep after it makes their pairs, so a piece meets
-    /// other pieces from its second simulated quant on [R av2k-56988: the
-    /// batch's first contacts come a quant after its first steps, and with
-    /// this the port's first steps are the game's].
+    /// Kept for the save layout; it gates nothing. The pieces pair from
+    /// their first simulated quant: the batch's first step has its pairs
+    /// and hits, and in av2k/av2p makes no contacts only because
+    /// IgnoreContact refuses every hit (8 of 8 in av2p), while in av2q 10
+    /// of its 18 hits make contacts [R av2p-23600, av2q-39672].
     pub swept: bool,
 }
 
@@ -351,9 +350,7 @@ pub fn flip_test(p: &mut PieceBody, i: usize, v: f32, now: i64) -> bool {
 /// The contacts between two pieces' bodies (`a`, `b` index `bodies`):
 /// for each pair of their volumes that intersect (0x10053ed0 →
 /// `eVolume::Collide` 0x10091b20 → traceable.dll `xTraceable::Intersecting`
-/// 0x1000bd70, [`m2_sim::solid`]), where the penetration's normal does not
-/// point along the centres' direction (0x10053c50: the pair's
-/// (b − a)/|b − a| · normal < 0), 0x10053990's generic contact
+/// 0x1000bd70, [`m2_sim::solid`]), 0x10053990's generic contact
 /// (0x100530f0): point and normal of the penetration, its depth at most
 /// 0.5, friction 0, restitution the smaller of the two (0x100568d0) [O].
 /// Returns (point, normal, depth, restitution).
@@ -369,18 +366,20 @@ fn piece_contacts(wa: [f32; 12], wb: [f32; 12], ma: &PieceMass, mb: &PieceMass, 
     if l2 > r * r {
         return Vec::new();
     }
-    // 0x10053ed0: the centres' direction, K when they coincide.
-    let k = if l2 <= 1e-10 { [0.0, 0.0, 1.0] } else { d.map(|x| x / l2.sqrt()) };
     let (_, e) = m2_sim::contact::combine(m2_sim::contact::Material { friction: ma.friction, restitution: ma.restitution }, m2_sim::contact::Material { friction: mb.friction, restitution: mb.restitution });
     let mut out = Vec::new();
     for (sa, fa) in &ma.shapes {
         let pa = Placed { shape: sa, m: pieces::m34_mul(fa, &wa) };
         for (sb, fb) in &mb.shapes {
             let pb = Placed { shape: sb, m: pieces::m34_mul(fb, &wb) };
+            // 0x10053c50 keeps a hit whose normal faces along the
+            // entities' direction (+0x5c) only when the pair's +0x58 flag
+            // (both zones' +0xc0 byte 4, 0x10053ed0) is set [O]; it is 0
+            // for every piece hit, so each penetration is a contact
+            // [R av2p-23600, av2q-39672: 4268 of 4268 hits g 0; 455 of
+            // their 3073 contacts face along it].
             let Some(p) = intersecting(&pa, &pb, dirs) else { continue };
-            if k[0] * p.normal[0] + k[1] * p.normal[1] + k[2] * p.normal[2] < 0.0 {
-                out.push((p.point, p.normal, p.depth.min(0.5), e));
-            }
+            out.push((p.point, p.normal, p.depth.min(0.5), e));
         }
     }
     out
@@ -455,7 +454,7 @@ impl super::World {
     /// they stand: their standing areas' boxes meet and a volume pair's
     /// Collide finds the overlap [O eStorage, eVolume::Collide]. Cached
     /// (model data, not saved).
-    fn pieces_overlap(&mut self, owner: u64, a: u32, b: u32) -> bool {
+    pub(super) fn pieces_overlap(&mut self, owner: u64, a: u32, b: u32) -> bool {
         if a == b || a == u32::MAX || b == u32::MAX {
             return false;
         }
@@ -523,19 +522,36 @@ impl super::World {
             // standing partners are exactly the boxes that meet].
             let boxes: Vec<Option<[f32; 6]>> = idx.iter().enumerate().map(|(k, &i)| self.piece_mass.get(&self.piece_bodies[i].def).map(|m| boundary_box(m, &bodies[k].world()))).collect();
             let sboxes: Vec<[f32; 6]> = statics.iter().map(|(m, sw, _, _)| boundary_box(m, sw)).collect();
+            // The volumes' world frames the contacts use: a piece's first
+            // simulated quant still has the frames of where it stood (the
+            // volumes' world transforms follow the entity's matrix only
+            // after its first step), later ones its body's [R av2p-23600:
+            // at the batch's first Collide the volumes lie where the piece
+            // stood (the entity scale once), object11's small box 0.08 off
+            // the break's matrix; the port's hits there with
+            // nati_object37 and object20 are misses in the game].
+            let cw: Vec<[f32; 12]> = idx.iter().enumerate().map(|(k, &i)| {
+                let (o, n, swept) = (self.piece_bodies[i].owner, self.piece_bodies[i].index, self.piece_bodies[i].swept);
+                if swept { None } else { self.standing_piece(o, n).map(|(_, w, _)| w) }.unwrap_or_else(|| bodies[k].world())
+            }).collect();
             // Each entity's quant in turn [O]: its zones' QuantBefore
             // (0x10097680) collides it with what its points found, the pair
-            // going to the area with the lower storage slot (the earlier
-            // piece here, then the standing pieces [I: their slots]), then
+            // going to the area with the lower storage slot (the piece
+            // earlier in the part order, then the standing pieces [I:
+            // their slots]), then
             // its simulator's SimulateBody adds the ground contacts
             // [R av2k-56988: each body's `pr` rows, then its `sb`].
             for (k, &i) in idx.iter().enumerate() {
                 if !self.piece_mass.contains_key(&self.piece_bodies[i].def) {
                     continue;
                 }
-                let swept = self.piece_bodies[i].swept;
-                for (kb, &ib) in idx.iter().enumerate().skip(k + 1) {
-                    if !swept || !(self.piece_bodies[ib].swept) {
+                // The pair goes to the piece with the lower storage slot,
+                // which follows the building's part order, not the order
+                // the pieces broke [R av2k/av2p/av2q: 28-15, 28-35, 35-12,
+                // 35-15, 39-13, 38-11, 12-15 are collided in the first
+                // one's quant, each in all three].
+                for (kb, &ib) in idx.iter().enumerate() {
+                    if kb == k || (self.piece_bodies[ib].owner, self.piece_bodies[ib].index) < (self.piece_bodies[i].owner, self.piece_bodies[i].index) {
                         continue;
                     }
                     if !matches!((boxes[k], boxes[kb]), (Some(a), Some(b)) if boxes_meet(&a, &b)) {
@@ -547,14 +563,14 @@ impl super::World {
                     }
                     let Some(mb) = self.piece_mass.get(&self.piece_bodies[ib].def) else { continue };
                     let Some(m) = self.piece_mass.get(&self.piece_bodies[i].def) else { continue };
-                    for (p, n, d, e) in piece_contacts(bodies[k].world(), bodies[kb].world(), m, mb, &dirs) {
+                    for (p, n, d, e) in piece_contacts(cw[k], cw[kb], m, mb, &dirs) {
                         if dbg {
                             seen.push(format!("body {k}-{kb} p {p:?} n {n:?} d {d}"));
                         }
                         list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(k), Some(kb)], p, n, d, 0.0, e));
                     }
                 }
-                for ((sm, sw, _, (so, si)), sbx) in statics.iter().zip(&sboxes).filter(|_| swept) {
+                for ((sm, sw, sname, (so, si)), sbx) in statics.iter().zip(&sboxes) {
                     if !boxes[k].is_some_and(|b| boxes_meet(&b, sbx)) {
                         continue;
                     }
@@ -563,9 +579,10 @@ impl super::World {
                         continue;
                     }
                     let Some(m) = self.piece_mass.get(&self.piece_bodies[i].def) else { continue };
-                    for (p, n, d, e) in piece_contacts(bodies[k].world(), *sw, m, sm, &dirs) {
+                    for (p, n, d, e) in piece_contacts(cw[k], *sw, m, sm, &dirs) {
                         if dbg {
-                            seen.push(format!("static {k} p {p:?} n {n:?} d {d}"));
+                            let cs = |m: &PieceMass, w: &[f32; 12]| m.shapes.iter().map(|(sh, fr)| { let c = pieces::m34_mul(fr, w); format!("{:?}@{:?}", sh, &c[9..]) }).collect::<Vec<_>>();
+                            seen.push(format!("static {k} {sname} p {p:?} n {n:?} d {d}\n    body vols {:?}\n    static vols {:?}", cs(m, &cw[k]), cs(sm, sw)));
                         }
                         list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(k), None], p, n, d, 0.0, e));
                     }
