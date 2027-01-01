@@ -1737,7 +1737,7 @@ impl World {
             });
             let ground = world([p.bone[0], p.bone[1], 0.0]);
             self.piece_bodies.push(match body {
-                Some(b) => super::piecebody::PieceBody { owner: id as u64, index: i as u32, def: p.def.clone(), body: Some(b), broke: now, start: mm, flips: [0; 6], until: [0; 6], rested: None, rest_at: None, at },
+                Some(b) => super::piecebody::PieceBody { owner: id as u64, index: i as u32, def: p.def.clone(), body: Some(b), broke: now, start: mm, flips: [0; 6], until: [0; 6], rested: None, rest_at: None, at, swept: false },
                 // No model: the straight fall.
                 None => super::piecebody::PieceBody { owner: id as u64, index: i as u32, ..super::piecebody::PieceBody::legacy(now + piece_fall_ms(p.bone[2] * scale), ground) },
             });

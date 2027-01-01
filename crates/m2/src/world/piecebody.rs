@@ -133,13 +133,20 @@ pub struct PieceBody {
     pub rest_at: Option<i64>,
     /// Where the dust rises (the body's position).
     pub at: [f32; 3],
+    /// Its zones have been swept into the storage's pairs: the eZones
+    /// timer's first poll (the quant after the break) inserts the areas
+    /// and the storage sweep after it makes their pairs, so a piece meets
+    /// other pieces from its second simulated quant on [R av2k-56988: the
+    /// batch's first contacts come a quant after its first steps, and with
+    /// this the port's first steps are the game's].
+    pub swept: bool,
 }
 
 impl PieceBody {
     /// A piece from a save before STATE_VERSION 51: it rests at `t` where
     /// the straight fall put it.
     pub fn legacy(t: i64, at: [f32; 3]) -> PieceBody {
-        PieceBody { owner: 0, index: u32::MAX, def: String::new(), body: None, broke: t, start: [0.0; 12], flips: [0; 6], until: [0; 6], rested: None, rest_at: Some(t), at }
+        PieceBody { owner: 0, index: u32::MAX, def: String::new(), body: None, broke: t, start: [0.0; 12], flips: [0; 6], until: [0; 6], rested: None, rest_at: Some(t), at, swept: false }
     }
 
     /// How the piece moved since it broke: rotation (row-major, column
@@ -409,7 +416,11 @@ impl super::World {
             // [R av2k-56988: each body's `pr` rows, then its `sb`].
             for (k, &i) in idx.iter().enumerate() {
                 let Some(m) = self.piece_mass.get(&self.piece_bodies[i].def) else { continue };
+                let swept = self.piece_bodies[i].swept;
                 for (kb, &ib) in idx.iter().enumerate().skip(k + 1) {
+                    if !swept || !(self.piece_bodies[ib].swept) {
+                        continue;
+                    }
                     let Some(mb) = self.piece_mass.get(&self.piece_bodies[ib].def) else { continue };
                     for (p, n, d, e) in piece_contacts(bodies[k].world(), bodies[kb].world(), m, mb, &dirs) {
                         if dbg {
@@ -418,7 +429,7 @@ impl super::World {
                         list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(k), Some(kb)], p, n, d, 0.0, e));
                     }
                 }
-                for (sm, sw) in &statics {
+                for (sm, sw) in statics.iter().filter(|_| swept) {
                     for (p, n, d, e) in piece_contacts(bodies[k].world(), *sw, m, sm, &dirs) {
                         if dbg {
                             seen.push(format!("static {k} p {p:?} n {n:?} d {d}"));
@@ -450,6 +461,7 @@ impl super::World {
                 let p = &mut self.piece_bodies[i];
                 p.body = Some(bodies[k]);
                 p.at = bodies[k].pos;
+                p.swept = true;
             }
         }
         let mut gone = Vec::new();

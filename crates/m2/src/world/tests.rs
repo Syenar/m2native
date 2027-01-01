@@ -5970,7 +5970,7 @@ fn av2k_pieces_closed_loop() {
         };
         b.derive();
         let i = names.iter().position(|n| *n == p.name).unwrap();
-        w.piece_bodies.push(super::piecebody::PieceBody { owner: house as u64, index: i as u32, def: p.name.clone(), body: Some(b), broke: t0, start: p.m, flips: [0; 6], until: [0; 6], rested: None, rest_at: None, at: [p.m[9], p.m[10], p.m[11]] });
+        w.piece_bodies.push(super::piecebody::PieceBody { owner: house as u64, index: i as u32, def: p.name.clone(), body: Some(b), broke: t0, start: p.m, flips: [0; 6], until: [0; 6], rested: None, rest_at: None, at: [p.m[9], p.m[10], p.m[11]], swept: false });
     }
     // The game's quants: the steps of the batch's bodies, with their length.
     let mut quants: Vec<(i64, f32)> = Vec::new();
