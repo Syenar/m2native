@@ -6002,6 +6002,7 @@ fn av2k_pieces_closed_loop() {
     let mut first: Vec<Option<(i64, f32)>> = vec![None; ps.len()];
     let mut exact = vec![0usize; ps.len()];
     let mut port_rest: Vec<Option<i64>> = vec![None; ps.len()];
+    let mut partner_quants = (0usize, 0usize);
     for &(tq, dt) in &quants {
         w.clock.time_ms = tq as u32;
         w.clock.delta = dt;
@@ -6043,13 +6044,13 @@ fn av2k_pieces_closed_loop() {
             // The standing volumes the game met: the nearest port one.
             let ids: Vec<usize> = (0..w.piece_bodies.len()).collect();
             let statics = w.static_pieces(&ids);
-            let sv: Vec<[f32; 12]> = statics.iter().flat_map(|(m, sw)| m.shapes.iter().map(move |(_, fr)| m2_game::buildings::pieces::m34_mul(fr, sw))).collect();
+            let sv: Vec<[f32; 12]> = statics.iter().flat_map(|(m, sw, _)| m.shapes.iter().map(move |(_, fr)| m2_game::buildings::pieces::m34_mul(fr, sw))).collect();
             // Every standing volume the game tested (any result) against
             // the port's standing set, by position.
             let near = |a: &[f32], b: &[f32]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-3);
             let tested: Vec<Vec<f32>> = rows.iter().filter(|r| r["ev"] == "col" && t(r) == tq).map(|r| fa(&r["w1"], 0, 3).to_vec()).collect();
             let (mut hit, mut miss) = (0, 0);
-            for (k, (m, sw)) in statics.iter().enumerate() {
+            for (k, (m, sw, _)) in statics.iter().enumerate() {
                 for (j, (_, fr)) in m.shapes.iter().enumerate() {
                     let c = m2_game::buildings::pieces::m34_mul(fr, sw);
                     if tested.iter().any(|g| near(g, &c[9..])) {
@@ -6075,6 +6076,35 @@ fn av2k_pieces_closed_loop() {
                 }
                 let best = sv.iter().map(|c| (0..3).fold(0f32, |m, i| m.max((c[9 + i] - gw[i]).abs()))).fold(f32::MAX, f32::min);
                 eprintln!("standing volume met at {gw:?}: nearest port volume {best:e} off");
+            }
+        }
+        // The standing partners the game's Collide walks this quant (`pr`
+        // rows, 0x10053ed0) against those whose boundary box meets the
+        // piece's at the pose it steps from (the storage made them at the
+        // end of the quant before) [R: not yet the rule, gaps 266].
+        if tq > quants[0].0 {
+            let ids: Vec<usize> = (0..w.piece_bodies.len()).collect();
+            let statics = w.static_pieces(&ids);
+            let sb: Vec<([f32; 6], &str)> = statics.iter().map(|(m, sw, n)| (crate::world::piecebody::boundary_box(m, sw), n.as_str())).collect();
+            for p in &ps {
+                let Some(b) = w.piece_bodies.iter().find(|b| b.def == p.name && b.broke == t0).and_then(|b| b.body) else { continue };
+                let mb = crate::world::piecebody::boundary_box(&w.piece_mass[&p.name], &b.world());
+                let mine: std::collections::BTreeSet<&str> = sb.iter().filter(|(x, _)| crate::world::piecebody::boxes_meet(&mb, x)).map(|(_, n)| *n).collect();
+                let game: std::collections::BTreeSet<String> = rows
+                    .iter()
+                    .filter(|r| r["ev"] == "pr" && t(r) == tq)
+                    .filter_map(|r| {
+                        let (o, n) = if r["e0"] == p.e.as_str() { (&r["e1"], &r["n1"]) } else if r["e1"] == p.e.as_str() { (&r["e0"], &r["n0"]) } else { return None };
+                        let n = n.as_str()?.to_ascii_lowercase();
+                        (!broken.contains(o.as_str()?) && n.ends_with("peasant_house1")).then_some(n)
+                    })
+                    .collect();
+                let game: std::collections::BTreeSet<&str> = game.iter().map(|s| s.as_str()).collect();
+                partner_quants.0 += 1;
+                partner_quants.1 += (mine == game) as usize;
+                if mine != game && std::env::var_os("M2_DBG_PARTNERS").is_some() {
+                    eprintln!("partners {} at {tq}: port only {:?}, game only {:?}", p.name, mine.difference(&game).collect::<Vec<_>>(), game.difference(&mine).collect::<Vec<_>>());
+                }
             }
         }
         w.piece_bodies_quant();
@@ -6107,6 +6137,7 @@ fn av2k_pieces_closed_loop() {
     for (k, p) in ps.iter().enumerate() {
         eprintln!("{}: {} exact steps, first off {:?}, rest port {:?} game {:?}", p.name, exact[k], first[k], port_rest[k], game_rest(p));
     }
+    eprintln!("standing partners by box: {} of {} piece quants the game's", partner_quants.1, partner_quants.0);
     assert!(exact.iter().all(|&n| n >= 1), "each body's first step is the game's");
 }
 

@@ -214,6 +214,27 @@ pub fn piece_mass(vfs: &m2_vfs::Vfs, def_path: &str, scale: f32, mut next: impl 
     Some(PieceMass { mass, com: m.com, inertia: m.inertia, points, friction, restitution, shapes, random })
 }
 
+/// The box of `m`'s boundary points at world matrix `w`: min x, y, z,
+/// then max (eZones::ConstructBoundary 0x100978f0: GetBoundaryPoints
+/// through the entity matrix, CalculateBox3) [O].
+pub fn boundary_box(m: &PieceMass, w: &[f32; 12]) -> [f32; 6] {
+    let mut b = [f32::MAX, f32::MAX, f32::MAX, f32::MIN, f32::MIN, f32::MIN];
+    for q in &m.points {
+        let p = [q[0] * w[0] + q[1] * w[3] + q[2] * w[6] + w[9], q[0] * w[1] + q[1] * w[4] + q[2] * w[7] + w[10], q[0] * w[2] + q[1] * w[5] + q[2] * w[8] + w[11]];
+        for i in 0..3 {
+            b[i] = b[i].min(p[i]);
+            b[3 + i] = b[3 + i].max(p[i]);
+        }
+    }
+    b
+}
+
+/// Two boxes overlap on every axis (eStorage::Collide 0x1010d400: the
+/// sweep's x and y intervals, then z strictly) [O].
+pub fn boxes_meet(a: &[f32; 6], b: &[f32; 6]) -> bool {
+    (0..3).all(|i| a[i] < b[3 + i] && b[i] < a[3 + i])
+}
+
 /// [`piece_mass`] for one instance, as UpdateBody works it out at entity
 /// matrix `m` (entity +0x30) from `base`'s random points:
 /// - each volume's world is its frame times its bone (0x10091a60) and the
@@ -361,7 +382,7 @@ impl super::World {
     /// built, unbroken piece at its bone as the break places it, its
     /// volumes from the model (the points, unused here, from a private
     /// generator).
-    pub(super) fn static_pieces(&mut self, idx: &[usize]) -> Vec<(PieceMass, [f32; 12])> {
+    pub(super) fn static_pieces(&mut self, idx: &[usize]) -> Vec<(PieceMass, [f32; 12], String)> {
         let mut owners: Vec<u64> = idx.iter().map(|&i| self.piece_bodies[i].owner).collect();
         owners.sort_unstable();
         owners.dedup();
@@ -394,7 +415,7 @@ impl super::World {
                 // [R av2k-56988: the standing volumes the batch met lie
                 // where the scale applies once, the broken pieces' at the
                 // break where it applies twice].
-                out.push((m, [f[0], f[1], 0.0, -f[1], f[0], 0.0, 0.0, 0.0, 1.0, at[0], at[1], at[2]]));
+                out.push((m, [f[0], f[1], 0.0, -f[1], f[0], 0.0, 0.0, 0.0, 1.0, at[0], at[1], at[2]], p.def.to_ascii_lowercase()));
             }
         }
         out
@@ -435,7 +456,7 @@ impl super::World {
                         list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(k), Some(kb)], p, n, d, 0.0, e));
                     }
                 }
-                for (sm, sw) in statics.iter().filter(|_| swept) {
+                for (sm, sw, _) in statics.iter().filter(|_| swept) {
                     for (p, n, d, e) in piece_contacts(bodies[k].world(), *sw, m, sm, &dirs) {
                         if dbg {
                             seen.push(format!("static {k} p {p:?} n {n:?} d {d}"));

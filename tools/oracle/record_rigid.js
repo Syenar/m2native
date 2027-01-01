@@ -57,6 +57,13 @@
 //       o is a broken entity: b6q/b6o = entity +0xb6 bit 0 (Collide's
 //       dedup test on f != 0), ra = the caller (the query loop), rv = the
 //       number of `pr` rows logged inside (a pair made or not)
+//   {ev:"au", t, op, a, o, name, f, m:[2], vt, box:[6]}  a broken entity's
+//       area put in the storage, op "ins" (eStorage::Insert 0x1010d600)
+//       or "upd" (eStorage::Update 0x1010d2f0), thiscall (area) [O REA]:
+//       a = the area (+8 its entity o), f = its flags +0x14, m = its masks
+//       +0xc/+0x10, vt = its shape's (+4) vtable (module offset) and box =
+//       the shape's +4..+0x18 on exit (what GetIntervals 0x10109ff0
+//       reads); the `cl` rows' partner areas carry the same as ab/af/avt
 //   {ev:"isx", t, n, a:{vt,p}, b:{vt,p}, ma:[12], mb:[12], rv, pen:[7]}
 //       traceable.dll xTraceable::Intersecting 0x1000bd70 (objA, objB,
 //       Matrix34 A, B, ePenetration*): vt = the shape's vtable (module
@@ -238,10 +245,27 @@ Interceptor.attach(s(0x10054760), {
       const b6 = (e) => (e.isNull() ? null : e.add(0xb6).readU8() & 1);
       this.on = true; this.p0 = npr;
       this.r = { ev: 'cl', t: now(), q: q.toString(), o: o.toString(), f: pt.readS32(), a: ar.toString(), b6q: b6(q), b6o: b6(o), ra: '0x' + this.returnAddress.sub(scn.base).add(0x10000000).toString(16) };
+      if (!ar.isNull()) { try { const sh = ar.add(4).readPointer(); this.r.af = ar.add(0x14).readU32(); this.r.avt = '0x' + sh.readPointer().sub(scn.base).add(0x10000000).toString(16); this.r.ab = us(sh.add(4), 6); } catch (e) {} }
     } catch (e) {}
   },
   onLeave() { if (this.on) { this.r.rv = npr - this.p0; log(this.r); } },
 });
+// A broken entity's areas into the storage (thiscall: area) [O REA].
+for (const [va, op] of [[0x1010d600, 'ins'], [0x1010d2f0, 'upd']]) {
+  Interceptor.attach(s(va), {
+    onEnter(a) {
+      this.ar = null;
+      try { const ar = a[0], o = ar.add(8).readPointer(); if (broken.has(o.toString())) { this.ar = ar; this.o = o; } } catch (e) {}
+    },
+    onLeave() {
+      if (!this.ar) return;
+      try {
+        const ar = this.ar, sh = ar.add(4).readPointer();
+        log({ ev: 'au', t: now(), op, a: ar.toString(), o: this.o.toString(), name: nameOf(this.o), f: ar.add(0x14).readU32(), m: [ar.add(0xc).readU32(), ar.add(0x10).readU32()], vt: '0x' + sh.readPointer().sub(scn.base).add(0x10000000).toString(16), box: us(sh.add(4), 6) });
+      } catch (e) {}
+    },
+  });
+}
 // 0x10053ed0 (fastcall, ECX = the pair: [0], [1] its entities) [O REA].
 Interceptor.attach(s(0x10053ed0), {
   onEnter() {
