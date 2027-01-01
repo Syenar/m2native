@@ -523,6 +523,25 @@ struct Voices {
     msg_speaking: Option<String>,
     /// 0xa13468 +8: the row line waiting.
     row: Option<String>,
+    /// A message box was closed since the last update (see
+    /// `message_box_closed`).
+    box_closed: bool,
+    /// The game plays the two lines on two channels, the message's on
+    /// 0xa13408 and the row's on 0xa1340c (0x49cbb0 / 0x49c8a0 take a
+    /// reference on each before 0x495860); the port has one `message`
+    /// slot, so this says whose line it holds (true: the row's).
+    row_playing: bool,
+}
+
+impl Voices {
+    /// 0x49cab0's channel test (0x4947f0 on 0xa1340c): a row line sounds.
+    fn row_busy(&self, eng: &Engine) -> bool {
+        self.row_playing && eng.message_playing()
+    }
+    /// 0x49cbb0's end test (0x4947f0 on 0xa13408): a message line sounds.
+    fn message_busy(&self, eng: &Engine) -> bool {
+        !self.row_playing && eng.message_playing()
+    }
 }
 
 fn decour_sounds(vfs: &Vfs) -> (HashMap<String, String>, HashMap<(String, i32), String>) {
@@ -767,31 +786,47 @@ impl WorldSound {
     }
 
     /// An event-log row's advisor line (0x49cfa0 -> 0x49ce20): a `#id` key
-    /// of two or more characters is taken only while the message channel
-    /// is quiet (0x49cab0: channel check 0x4947f0; its other test, the row
-    /// notifier's fade time +0x18 below 3.0 (0x9b44d8), holds except on
-    /// the fade's first frame [I]), else dropped; it waits in one slot
-    /// (the latest wins) until no message line waits or speaks (0x49c8a0
-    /// tests 0xa13450 / 0xa13454), then plays music/voice/#id.mp3 on the
-    /// message channel (`update_voices`).
+    /// of two or more characters is taken only while the row channel
+    /// 0xa1340c is quiet (0x49cab0: channel check 0x4947f0; its other test,
+    /// the row notifier's +0x18 below 3.0 (0x9b44d8), is a fade time that
+    /// 0x49c8a0 holds at 3.0 while the row channel sounds and counts down
+    /// after, so it adds nothing), else dropped; a message line speaking on
+    /// its own channel does not drop it. It waits in one slot (the latest
+    /// wins) until no message line waits or speaks (0x49c8a0 tests the
+    /// message notifier's +8 / +0xc, 0xa13450 / 0xa13454), then plays
+    /// music/voice/#id.mp3 (`update_voices`).
     pub fn voice(&mut self, eng: &mut Engine, key: &str) {
-        if key.len() >= 2 && key.starts_with('#') && !eng.message_playing() {
+        if key.len() >= 2 && key.starts_with('#') && !self.voices.row_busy(eng) {
             self.voices.row = Some(key.to_owned());
         }
     }
 
     /// A message's advisor line (0x49cdc0 -> 0x49c630): a `#id` key waits
-    /// in one slot (the latest wins) whatever plays; `update_voices` starts
-    /// it once the message channel is quiet and no message line speaks
-    /// (0x49cbb0).
+    /// in one slot (the latest wins) whatever plays, and the speaking line
+    /// is let go (0x49c630 empties +8 as it fills +0xc), so the new line
+    /// starts at the next update even while the old one still sounds; the
+    /// start waits only for the row channel (0x49cbb0 tests 0x49cab0).
+    /// (0x49c630's other branch, the string at 0xa13410, comes from a
+    /// closed message box: `message_box_closed`.)
     fn message_voice(&mut self, key: &str) {
         if key.len() >= 2 && key.starts_with('#') {
             self.voices.msg_queued = Some(key.to_owned());
+            self.voices.msg_speaking = None;
         }
     }
 
-    fn play_voice(&mut self, eng: &mut Engine, key: &str) {
+    /// The front message box was closed. Its close 0x5de200 calls
+    /// 0x49cfe0(8), which hands 0x49cdc0 the string at 0xa13410: 0x49c630's
+    /// other branch stops the message channel 0xa13408 and empties both
+    /// message slots [O, REA kai-decomp 0x5de200, rest-b 0x49cfe0,
+    /// 0x49c630]. Applied at the next `update_voices`.
+    pub fn message_box_closed(&mut self) {
+        self.voices.box_closed = true;
+    }
+
+    fn play_voice(&mut self, eng: &mut Engine, key: &str, row: bool) {
         let path = format!("music/voice/{key}.mp3");
+        self.voices.row_playing = row;
         if self.vfs.exists(&path) {
             if let Err(err) = eng.play_message(&path) {
                 eprintln!("advisor voice {path}: {err}");
@@ -801,22 +836,30 @@ impl WorldSound {
     }
 
     /// The notifiers' updates, once a frame. 0x49cbb0: a waiting message
-    /// line starts when the channel is quiet and none speaks; a speaking one
-    /// ends when its channel is quiet again (the game then tells the message
-    /// box, 0x5de9e0, and fades the ducking back; the fade is not modelled).
-    /// 0x49c8a0: the row line plays when no message line waits or speaks.
+    /// line starts when none speaks and the row channel is quiet; a
+    /// speaking one ends when its own channel (0xa13408) is quiet again
+    /// (the game then tells the message box, 0x5de9e0, and fades the
+    /// ducking back; the fade, whose end +0x1c the test also waits for, is
+    /// not modelled). 0x49c8a0: the row line plays when no message line
+    /// waits or speaks.
     pub fn update_voices(&mut self, eng: &mut Engine) {
-        if self.voices.msg_speaking.is_none() && !eng.message_playing() {
-            if let Some(k) = self.voices.msg_queued.take() {
-                self.play_voice(eng, &k);
-                self.voices.msg_speaking = Some(k);
+        if std::mem::take(&mut self.voices.box_closed) {
+            if self.voices.message_busy(eng) {
+                eng.music_stop("message", None, 0.0);
             }
-        } else if self.voices.msg_speaking.is_some() && self.voices.msg_queued.is_none() && !eng.message_playing() {
+            self.voices.msg_queued = None;
+            self.voices.msg_speaking = None;
+        }
+        if self.voices.msg_speaking.is_none() && self.voices.msg_queued.is_some() && !self.voices.row_busy(eng) {
+            let k = self.voices.msg_queued.take().unwrap();
+            self.play_voice(eng, &k, false);
+            self.voices.msg_speaking = Some(k);
+        } else if self.voices.msg_speaking.is_some() && self.voices.msg_queued.is_none() && !self.voices.message_busy(eng) {
             self.voices.msg_speaking = None;
         }
         if self.voices.msg_queued.is_none() && self.voices.msg_speaking.is_none() {
             if let Some(k) = self.voices.row.take() {
-                self.play_voice(eng, &k);
+                self.play_voice(eng, &k, true);
             }
         }
     }
@@ -1342,6 +1385,43 @@ mod tests {
         ws.update_voices(&mut eng);
         ws.update_voices(&mut eng);
         assert_eq!(voices(&mut ws), ["music/voice/#ResearchComp_Adviser_ask.mp3"]);
+        let mut n = 0;
+        while eng.message_playing() && n < 600 {
+            eng.render_offline(4800);
+            n += 1;
+        }
+        // A message line speaking does not drop a row line (the row gate
+        // looks at the row channel only); the row waits behind it.
+        ws.message_voice("#QuestComp_Adviser_text1");
+        ws.update_voices(&mut eng);
+        assert_eq!(voices(&mut ws), ["music/voice/#QuestComp_Adviser_text1.mp3"]);
+        ws.voice(&mut eng, "#NewBuilding_Adviser_ask");
+        assert_eq!(ws.voices.row.as_deref(), Some("#NewBuilding_Adviser_ask"), "taken while the message speaks");
+        // A new message line lets the speaking one go and starts at once.
+        ws.message_voice("#ResearchComp_Adviser_ask");
+        ws.update_voices(&mut eng);
+        assert_eq!(voices(&mut ws), ["music/voice/#ResearchComp_Adviser_ask.mp3"]);
+        let mut n = 0;
+        while eng.message_playing() && n < 600 {
+            eng.render_offline(4800);
+            n += 1;
+        }
+        ws.update_voices(&mut eng);
+        ws.update_voices(&mut eng);
+        assert_eq!(voices(&mut ws), ["music/voice/#NewBuilding_Adviser_ask.mp3"]);
+        let mut n = 0;
+        while eng.message_playing() && n < 600 {
+            eng.render_offline(4800);
+            n += 1;
+        }
+        // Closing the box stops its line at once and lets a held row play.
+        ws.message_voice("#QuestComp_Adviser_text1");
+        ws.update_voices(&mut eng);
+        assert_eq!(voices(&mut ws), ["music/voice/#QuestComp_Adviser_text1.mp3"]);
+        ws.voice(&mut eng, "#ResearchComp_Adviser_ask");
+        ws.message_box_closed();
+        ws.update_voices(&mut eng);
+        assert_eq!(voices(&mut ws), ["music/voice/#ResearchComp_Adviser_ask.mp3"], "the row plays in the same update");
     }
 
     /// VisualStateManager effects' sounds at the door bone. The recording

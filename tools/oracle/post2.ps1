@@ -24,4 +24,4 @@ Write-Output ("profile diff: " + ($d | Measure).Count)
 Write-Output ("saves: " + (Get-ChildItem "$P\0\saves" -Force -ErrorAction SilentlyContinue | Measure).Count)
 $B='D:\m2native\target\sav2-backup\profiles-20261223171255'
 foreach($f in '0\0.profile','.update','profiles.list'){ Write-Output ("$f " + ((Get-FileHash "$P\$f" -Algorithm MD5).Hash -eq (Get-FileHash "$B\$f" -Algorithm MD5).Hash)) }
-Write-Output ("running: " + (Get-Process Majesty2,m2 -ErrorAction SilentlyContinue | Measure).Count)
+Write-Output ("running: " + (@(Get-Process -ErrorAction SilentlyContinue | ? { $_.Name -eq 'Majesty2' -or $_.Name -eq 'm2' -or $_.Name -like 'm2-*' }) | % { "$($_.Name) $($_.Id)" }) -join ', ')

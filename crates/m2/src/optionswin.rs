@@ -395,6 +395,25 @@ mod tests {
         }
     }
 
+    /// The window's frame at 3840x2160 [R run r74-27080, OPTIONS opened by
+    /// OpenOptionsWindowAction from the main menu, record_guitree.js
+    /// "options"]: panel_window (1470,120,900,600), panel_buttons
+    /// (1635,670,570,25), the title "Options".
+    #[test]
+    fn install_options_frame_matches_run_74() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut win = gui.window(&vfs, "OPTIONS").unwrap();
+        win.layout(3840, 2160);
+        let rect = |n: &str| {
+            let c = win.root.find(n).unwrap().client;
+            (c.x, c.y, c.w, c.h)
+        };
+        assert_eq!(rect("panel_window"), (1470, 120, 900, 600));
+        assert_eq!(rect("panel_buttons"), (1635, 670, 570, 25));
+        assert_eq!(gui.loc.resolve(&win.root.find("win_title_text").unwrap().props.str("caption")), "Options");
+    }
+
     #[test]
     fn install_options_window_changes_and_cancels() {
         let Some(vfs) = m2_game::install::vfs() else { return };

@@ -402,12 +402,7 @@ impl BuildingPanels {
             let tex = production_icon(gui, name, *research);
             win.set_var("img_product", Value::Str(tex));
         }
-        let items: Vec<ListItem> = list
-            .iter()
-            .enumerate()
-            .skip(1)
-            .map(|(i, (name, research, _))| ListItem { captions: Vec::new(), textures: Vec::new(), vars: vec![("obj_icon".into(), Value::Str(production_icon(gui, name, *research))), ("tag".into(), Value::Str(i.to_string()))] })
-            .collect();
+        let items = production_rows(gui, &list);
         self.fill(win, gui, vfs, "LIST_production", items, None);
         self.production = building.filter(|_| !list.is_empty()).map(|b| (b, list));
         if let Some(c) = win.root.find_mut("panel_production") {
@@ -755,11 +750,52 @@ pub fn production_icon(gui: &Gui, name: &str, research: bool) -> String {
     cands.iter().find(|t| crate::panels::has_texture(gui, t)).cloned().unwrap_or_else(|| cands[0].clone())
 }
 
+/// The `LIST_production` rows (0x5af5a0) [O, REA kai-decomp]. 0x5b0320
+/// passes the UI records from the second one on (`begin + 0x5c`); the
+/// front is `img_product` and the bar (0x5b0110). Each record (0x5c bytes,
+/// built by 0x5b0e10 from a ProductionOrderRequest) has +0 the request's
+/// string +0x14, +0x1c the icon (0x5af7a0), +0x38 a text, +0x54 the price,
+/// +0x58 the request kind (+0xc). A record of kind 2 makes no row; every
+/// other one makes exactly two vars, `tag` (from +0) then `obj_icon`
+/// (from +0x1c). The kinds are set by the request ctor 0x57cdf0: 0 a hero
+/// hire (RecruitHeroOrderCallback, 0x586110 / 0x57d390), 1 an invention
+/// (InventionOrderCallback, 0x580290 / 0x57d620), 2 a temporary action
+/// (BuyTemporaryActionOrderCallback, 0x581d20 / 0x57d8b0) [O, REA rest-a];
+/// the port keeps temporary actions in their holder (unitup.rs), never in
+/// the production list, so none needs skipping. The tag: DeleteProductionRequest
+/// finds its record by comparing +0 strings from the front (0x5af970); +0
+/// is the game-queue entry's GUID string [R run 44612, gaps row 175]. The
+/// port has no GUIDs: its tag is the request's queue index, unique in the
+/// same way, which the click maps back.
+pub fn production_rows(gui: &Gui, list: &[(String, bool, f32)]) -> Vec<ListItem> {
+    list.iter()
+        .enumerate()
+        .skip(1)
+        .map(|(i, (name, research, _))| ListItem { captions: Vec::new(), textures: Vec::new(), vars: vec![("tag".into(), Value::Str(i.to_string())), ("obj_icon".into(), Value::Str(production_icon(gui, name, *research)))] })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use m2_ui::Component;
     use m2_sim::loco::V2;
+
+    /// 0x5af5a0's row layout: the front is not a row, then one row per
+    /// record with `tag` then `obj_icon`, tags distinct [O].
+    #[test]
+    fn install_production_rows_match_0x5af5a0() {
+        let Some((gui, _vfs, _w)) = world() else { return };
+        assert!(production_rows(&gui, &[]).is_empty());
+        let list = vec![("hero_mage".to_owned(), false, 0.5), ("hero_mage".to_owned(), false, 0.0), ("fireball".to_owned(), true, 0.0)];
+        let rows = production_rows(&gui, &list);
+        assert_eq!(rows.len(), 2);
+        let names: Vec<Vec<&str>> = rows.iter().map(|r| r.vars.iter().map(|v| v.0.as_str()).collect()).collect();
+        assert_eq!(names, vec![vec!["tag", "obj_icon"]; 2]);
+        assert_eq!(rows[0].vars[1].1, Value::Str(production_icon(&gui, "hero_mage", false)));
+        assert_eq!(rows[1].vars[1].1, Value::Str(production_icon(&gui, "fireball", true)));
+        assert_ne!(rows[0].vars[0].1, rows[1].vars[0].1);
+    }
 
     #[test]
     fn money_colour_and_selection_clamp() {

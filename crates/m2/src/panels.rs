@@ -1553,6 +1553,38 @@ mod tests {
         assert_eq!(p.voices[p.voices.len() - 2..], ["#NewQuest_Adviser_text1", "#QuestComp_Adviser_text1"]);
     }
 
+    /// The castle's upgrade row as the open event log shows it [R run
+    /// r81-35676, single_01, record_guitree.js on GAME_WINDOW at 3840x2160
+    /// within the row's 15 s]: one row, item0 (0,1505,54,54), the
+    /// `event_image` IMG_castle (2,1507,54,54), `event_text` (60,1509,500,46)
+    /// with the caption below.
+    #[test]
+    fn install_event_log_row_matches_run_81() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let castle = w.ents.values().find(|e| e.has_class("castle") && e.kingdom == w.player).unwrap().id;
+        w.ents.get_mut(&castle).unwrap().upgrade = Some(1);
+        let mut p = Panels::new();
+        p.log_event(&gui, &w, &Event::Built(castle));
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(3840, 2160);
+        p.fill_log(&mut win, &gui, &vfs, w.now());
+        win.layout(3840, 2160);
+        let list = win.root.find("EVENT_LOG_LIST").unwrap();
+        let items: Vec<&m2_ui::Component> = list.children.iter().filter(|c| c.name.starts_with("item") && c.visible()).collect();
+        assert_eq!(items.len(), 1);
+        let caption = "<font face=\"minion_med_caption_c\">Building upgraded:</font><block> <font face=\"minion_med_caption_c\" color = \"style_header_colour\">Royal Palace</font> <font face=\"minion_med_caption_c\">Level</font> <font face=\"minion_med_caption_c\">2</font></block>";
+        let text = items[0].find("event_text").unwrap();
+        assert_eq!(text.props.str("caption"), caption);
+        assert_eq!(items[0].find("event_image").unwrap().props.str("texture").to_ascii_uppercase(), "IMG_CASTLE");
+        let r = |c: &m2_ui::Component| (c.client.x, c.client.y, c.client.w, c.client.h);
+        assert_eq!(r(items[0]), (0, 1505, 54, 54));
+        assert_eq!(r(text), (60, 1509, 500, 46));
+    }
+
     #[test]
     fn install_panels_fill_from_a_mission() {
         let Some(vfs) = m2_game::install::vfs() else { return };

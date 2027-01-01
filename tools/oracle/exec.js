@@ -502,7 +502,9 @@ function special(cmd) {
   if (cmd === 'wsflag' || cmd === 'wsclear') { const w = ptr(0xacfc34).readPointer(); if (cmd === 'wsclear') w.add(0xd1).writeU8(0); return cmd + ' d1=' + w.add(0xd1).readU8(); }
   if (cmd === 'card') { const ctl = selCtl(); return ctl.isNull() ? 'card: current control is ' + currentControl() : openCard(ctl); }
   // `okbox`: press OK on the shown message box (0x5de200).
-  if (cmd === 'okbox') { closeBox(); return 'okbox'; }
+  // Only while an M2MessageBox is on top, so a run of `okbox` / `wait 3`
+  // lines can close a scripted dialogue chain box by box and then stop.
+  if (cmd === 'okbox') { const t = topWin(); if (String(t.cls).indexOf('M2MessageBox') < 0) return 'okbox: no box, top ' + t.cls + ' ' + t.name; closeBox(); return 'okbox'; }
   // `kaifix`: the Kingdom Bot's special-site branch (0x673e00 at
   // 0x674016, `CALL [vt+4]` of the placer at KingdomAI+0x18) runs the
   // placer callback 0x4a0b30 without the 0x4a0af0 fill the normal branch
@@ -1042,7 +1044,20 @@ function special(cmd) {
   // `logrow`), no stack arguments, plain RET [O, REA instructions]: with an
   // entity at row +0x5c it sends 0x6ad0f0 and calls 0x63e620(entity).
   if ((m = /^logfocus\s+(0x[0-9a-f]+)$/i.exec(cmd))) {
-    const row = ptr(m[1]); const ent = row.add(0x5c).readPointer();
+    // Only a row still in the log's live list: the event log is the game
+    // window's +0xb4 (0x62412e: MOV ECX,[ESI+0xb4]; CALL 0x5cc880 from the
+    // window update 0x623e90), its rows a std::list at +0x30 (sentinel
+    // node; node +0 next, +8 the row) that 0x5cc3c0 adds to and drops the
+    // oldest from, and a row leaving it is deleted [O, REA].
+    const row = ptr(m[1]);
+    const gw = new NativeFunction(ptr(0x620cc0), 'pointer', [], 'mscdecl', { exceptions: 'propagate' })();
+    const elog = gw.add(0xb4).readPointer();
+    if (elog.isNull()) return 'logfocus: no event log';
+    const head = elog.add(0x30).readPointer();
+    let live = false;
+    for (let n = head.readPointer(), k = 0; !n.equals(head) && k < 256; n = n.readPointer(), k++) if (n.add(8).readPointer().equals(row)) { live = true; break; }
+    if (!live) return 'logfocus: ' + m[1] + ' is not in the event log';
+    const ent = row.add(0x5c).readPointer();
     new NativeFunction(ptr(0x5cfc40), 'void', ['pointer'], 'thiscall', { exceptions: 'propagate' })(row);
     return 'logfocus ' + m[1] + ' entity ' + ent;
   }

@@ -1762,8 +1762,11 @@ impl App {
             }
             // A message box takes every mouse event.
             Screen::Game(g, _) if g.boxes.open() => {
-                if g.boxes.input(&self.gui, &self.vfs, input).is_some_and(|m| m.waits) {
-                    g.command(Command::CloseMessage);
+                if let Some(m) = g.boxes.input(&self.gui, &self.vfs, input) {
+                    g.sound.message_box_closed();
+                    if m.waits {
+                        g.command(Command::CloseMessage);
+                    }
                 }
             }
             Screen::Game(g, _) => {
@@ -1812,6 +1815,10 @@ impl App {
                             }
                         }
                         HudAction::LookAt(x, y) => g.look_at(x, y),
+                        HudAction::LogFocus(id) => {
+                            g.sel = Some(id);
+                            g.log_focus(Some(id));
+                        }
                         HudAction::QuestLog | HudAction::Menu | HudAction::Proceed | HudAction::Replay | HudAction::None => {}
                     }
                 }

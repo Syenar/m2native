@@ -660,6 +660,7 @@ impl Game {
     /// script waiting on it goes on (CloseM2MsgBox → Command::CloseMessage).
     pub fn close_box(&mut self) {
         if let Some(m) = self.boxes.close() {
+            self.sound.message_box_closed();
             if m.waits {
                 self.command(Command::CloseMessage);
             }
@@ -1180,9 +1181,34 @@ impl Game {
     }
 
     /// Centre the camera on the selection.
+    /// The player's castle goes back to the start view (`Cam::home`: its
+    /// door bone, pitch, yaw and distance), as the game's focus on the
+    /// castle's log row left it [R run r81-35676, test
+    /// `install_castle_focus_camera_against_run_81`]; other entities keep
+    /// the plain centring, not yet recorded.
     pub fn focus(&mut self, id: Option<Id>) {
+        if id.is_some() && id == self.castle() {
+            self.cam.cam = self.cam.home.clone();
+            return;
+        }
         if let Some(e) = id.and_then(|i| self.world.ents.get(&i)) {
             self.cam.cam.target = Vec3::new(e.pos.x, e.pos.y, e.z);
+        }
+    }
+
+    /// An event log row's focus (EventLogPanel_ItemSelect, EventFocusEntity
+    /// 0x5cfc40): the castle as `focus`; any other entity puts the target
+    /// at its (x, y) at height 0, not its ground height [R run r83-40536:
+    /// a guild_warrior's build row at (-70, 100), ground 9.75 in the port,
+    /// gave target (-70, 100, 0), eye 30.04 above it, pitch, yaw and
+    /// distance kept]. Only this path: the mover behind 0x6ad0f0 is not
+    /// located [U], so other focuses keep the ground height.
+    pub fn log_focus(&mut self, id: Option<Id>) {
+        if id.is_some() && id == self.castle() {
+            return self.focus(id);
+        }
+        if let Some(e) = id.and_then(|i| self.world.ents.get(&i)) {
+            self.cam.cam.target = Vec3::new(e.pos.x, e.pos.y, 0.0);
         }
     }
 
@@ -1386,6 +1412,47 @@ pub fn focus_changed(w: &mut World, active: bool, auto_pause: bool, mp: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The event log's focus on the castle row [R run r81-35676, single_01,
+    /// exec.js `logfocus` (EventFocusEntity 0x5cfc40) then `cam`]: the
+    /// camera settled at target (13.08, 32.03, 6.24), pitch 0.76, yaw 0.31,
+    /// distance 43.6, the castle standing at (15.34, 25.03). Compared here
+    /// with the port's start view (`Cam::home`, SetDefaultCameraPosition
+    /// 0x4cbdf0: the castle's door bone) and with `Game::focus`'s target.
+    #[test]
+    fn install_castle_focus_camera_against_run_81() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let opts = m2_render::LoadOptions::default();
+        let scene = m2_render::load(&vfs, "map/single_missions/single_01", None, &opts).unwrap();
+        let cam = Cam::new(&scene, CameraConfig::load(&vfs));
+        let h = &cam.home;
+        let got = (h.target.x, h.target.y, h.target.z, h.pitch, h.yaw, h.distance);
+        eprintln!("home {got:?}");
+        let near = |a: f32, b: f32, tol: f32| (a - b).abs() <= tol;
+        assert!(near(h.target.x, 13.08, 0.05) && near(h.target.y, 32.03, 0.05) && near(h.target.z, 6.24, 0.05), "{got:?}");
+        assert!(near(h.pitch, 0.76, 0.01) && near(h.yaw, 0.31, 0.01) && near(h.distance, 43.6, 0.05), "{got:?}");
+    }
+
+    /// The event log's focus on a fresh build row [R run r83-40536,
+    /// single_01, exec.js `logfocus` on the guild_warrior's
+    /// `#ui_Log_build` row within its 15 s, then `cam`]: the row's +0x5c
+    /// held the building, and the camera target went to (-70, 100, 0),
+    /// the building's ground point, with pitch 0.76, yaw 0.3109 and
+    /// distance 43.6 kept: `Game::log_focus`.
+    #[test]
+    fn install_build_row_focus_target_matches_run_83() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut g = Game::load(Arc::new(vfs), &gui, "single_missions/single_01", 1, (3840, 2160)).unwrap();
+        let before = g.cam.cam.clone();
+        let id = g.world.ents.values().find(|e| e.alive && e.def.name.eq_ignore_ascii_case("guild_warrior")).map(|e| e.id).unwrap();
+        g.world.ents.get_mut(&id).unwrap().pos = m2_sim::loco::V2::new(-70.0, 100.0);
+        assert!(g.world.ground(m2_sim::loco::V2::new(-70.0, 100.0)) > 1.0, "the ground is not flat there");
+        g.log_focus(Some(id));
+        let c = &g.cam.cam;
+        assert_eq!((c.target.x, c.target.y, c.target.z), (-70.0, 100.0, 0.0));
+        assert_eq!((c.pitch, c.yaw, c.distance), (before.pitch, before.yaw, before.distance));
+    }
 
     /// Losing and regaining activation [O, REA 0x625060 / 0x61fb40 /
     /// 0x61fb70 / 0x61fab0]: single player pauses and shows PANEL_PAUSE,
