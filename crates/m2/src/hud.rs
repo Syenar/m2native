@@ -2091,6 +2091,43 @@ mod tests {
         assert!(c("but_replay").visible());
     }
 
+    /// The real defeat screen at 3840x2160 [R run r71-43096, single_01
+    /// lost when the castle fell, record_guitree.js "magic-heal3" with
+    /// AftermathWindow on top]: "Defeat" over `aftermath_lose`, the seven
+    /// rows, one column ("Majesty": 14 days, 97050 gold, 0, 11, 1, 5, 0),
+    /// Proceed and Replay, at the game's places.
+    #[test]
+    fn install_aftermath_defeat_matches_run_71() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let mut hud = Hud::new(&gui, &vfs, 3840, 2160).unwrap();
+        let s = crate::stats::KingdomStats { days: 14, money: 97050.0, own_heroes: 0, enemy_heroes: 11, monsters: 1, own_buildings: 5, enemy_buildings: 0 };
+        hud.finish(&gui, &vfs, false, &[("Majesty".into(), 0xffffffff, s)], false).unwrap();
+        let win = hud.aftermath.as_mut().unwrap();
+        win.layout(3840, 2160);
+        let c = |n: &str| win.root.find(n).unwrap_or_else(|| panic!("{n}"));
+        let rect = |c: &m2_ui::Component| (c.client.x, c.client.y, c.client.w, c.client.h);
+        let text = |c: &m2_ui::Component| gui.loc.resolve(&c.props.str("caption")).to_string();
+        assert_eq!(text(c("win_title_text")), "Defeat");
+        assert!(c("win_title_fr").props.str("texture").eq_ignore_ascii_case("aftermath_lose"));
+        assert_eq!(rect(c("param_LIST")), (1432, 961, 300, 205));
+        let rows: Vec<(i32, i32)> = c("param_LIST")
+            .children
+            .iter()
+            .filter(|x| x.visible() && x.name.strip_prefix("item").is_some_and(|n| n.parse::<usize>().is_ok()))
+            .map(|r| (r.client.x, r.client.y))
+            .collect();
+        assert_eq!(rows, (0..7).map(|i| (1432, 961 + 30 * i)).collect::<Vec<_>>());
+        assert_eq!(text(c("statistic_text1")), "Majesty");
+        let vals: Vec<String> = (1..=7).map(|j| text(c(&format!("statistic_caption_pos{j}")))).collect();
+        assert_eq!(vals, ["14", "97050", "0", "11", "1", "5", "0"]);
+        assert_eq!(rect(c("statistic_caption_pos1")), (1747, 960, 150, 25));
+        // Frames in the dump are `left - left_border` (5): (2064, 1225)
+        // and (1614, 1225) are lefts / tops of (2069, 1230) and (1619, 1230).
+        assert_eq!(rect(c("but_proceed")), (2069, 1230, 150, 25));
+        assert_eq!(rect(c("but_replay")), (1619, 1230, 150, 25));
+    }
+
     /// but_entity_index_open slides the hero list's `right` out by its
     /// width at 800 px/s and back, the rows hidden while out and still
     /// hidden once back (0x5d1300, 0x5d0c10, 0x5d1be0, 0x5d0f80; the real
