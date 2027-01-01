@@ -48,6 +48,9 @@ pub struct DefData {
     pub flags: Vec<String>,
     pub mover: Option<m2_def::FootMover>,
     pub max_health: f32,
+    /// The `building` component's `population_points` (+0x138), which
+    /// PopulationManager adds to the owner kingdom's maximum (0x6ad110).
+    pub population_points: f32,
     /// The `rpg_params.xml` row (None: no RPG module, e.g. most buildings).
     pub rpg: Option<m2_def::RpgParams>,
     /// Class `hero` (health and dps grow with the level).
@@ -988,6 +991,7 @@ impl Defs {
                 .collect(),
             mover: def.mover,
             max_health,
+            population_points: m2_game::buildings::defs::BuildingDef::from_def(&def).and_then(|b| b.population_points).unwrap_or(0.0),
             rpg: def.rpg.clone(),
             hero,
             name_ext: def.component("Name").is_some(),

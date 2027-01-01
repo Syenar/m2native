@@ -819,6 +819,22 @@ impl World {
         OfferState::of(ok, cost)
     }
 
+    /// PopulationManager free 0x418860 for kingdom `k`: its maximum (the
+    /// `population_points` of its buildings, 0x6ad110) less the hires in
+    /// progress and the members [O]. The port has no PopulationManager: the
+    /// members are taken as the kingdom's living units whose unit commodity
+    /// needs population points, the hires in progress as the queued orders
+    /// of such units [I].
+    pub fn population_free(&self, k: usize) -> i64 {
+        let needs = |raw: &str| {
+            self.shops.all(CommodityType::Units).any(|(_, c)| matches!(&c.kind, CommodityKind::Unit { entity, need_population_points: true, .. } if entity.eq_ignore_ascii_case(raw)))
+        };
+        let max: f32 = self.ents.values().filter(|e| e.alive && e.kind == Kind::Building && e.kingdom == Some(k)).map(|e| e.def.population_points).sum();
+        let members = self.ents.values().filter(|e| e.alive && e.is_unit() && e.kingdom == Some(k) && needs(&e.def.name)).count();
+        let reserved: usize = self.ents.values().filter(|e| e.alive && e.kingdom == Some(k)).map(|e| e.hire.iter().filter(|o| needs(&o.name)).count()).sum();
+        max as i64 - reserved as i64 - members as i64
+    }
+
     /// The castle shop's `Upgrades prerequsity` of `b`'s next level.
     pub fn upgrade_prerequisites(&self, b: Id) -> Option<Prerequisites> {
         let e = self.ents.get(&b)?;
@@ -871,10 +887,15 @@ impl World {
         true
     }
 
-    /// CheckRecruitAction for hero `raw` at `guild`: its price, active when
-    /// the guild is built, the treasury holds the price, the queue has room
-    /// (ProductionManager, [`MAX_QUEUE`]) and the guild's heroes of the type
-    /// with those ordered stay under `Max count` [I].
+    /// CheckRecruitAction for hero `raw` at `guild` (0x6224e0 -> 0x602860)
+    /// [O, REA kai-decomp]: its price; active when the treasury holds it
+    /// (0x6560a0), the guild's queue has room (0x5afca0: the building's
+    /// production queue, hires and research alike, under 4), the heroes of
+    /// the type living at the guild (0x4864b0) plus recruit actions not yet
+    /// applied (0x6358b0, none in the port) plus those queued (0x603540)
+    /// stay under the commodity's `Max count` (+0xd4), the seller can order
+    /// (0x57e430) and the guild is not under construction: an upgrading
+    /// guild (+0x74 with 0x544400) still recruits.
     pub fn hire_offer(&self, guild: Id, raw: &str) -> OfferState {
         let Some(g) = self.ents.get(&guild).filter(|g| g.alive) else { return OfferState::HIDDEN };
         let Some(k) = g.kingdom else { return OfferState::HIDDEN };
@@ -887,9 +908,10 @@ impl World {
         }
         let price = c.money();
         let have = self.ents.values().filter(|e| e.alive && e.home == Some(guild) && e.def.name.eq_ignore_ascii_case(raw)).count() + g.hire.iter().filter(|o| o.name.eq_ignore_ascii_case(raw)).count();
-        let room = g.hire.len() < MAX_QUEUE && max_count.is_none_or(|m| (have as i64) < m);
+        let room = self.production_list(guild).len() < MAX_QUEUE && max_count.is_none_or(|m| (have as i64) < m);
         let extra = buildings.as_ref().is_none_or(|b| self.prerequisites_met(k, None, &Prerequisites { buildings: vec![b.clone()], ..Default::default() }));
-        OfferState::of(!g.in_build && room && extra && self.treasury(Some(k)) >= price, price)
+        let constructing = g.in_build && g.upgrade.unwrap_or(0) == 0;
+        OfferState::of(!constructing && room && extra && self.treasury(Some(k)) >= price, price)
     }
 
     /// RecruitHeroAction: pay and queue the hero; it comes out of the door

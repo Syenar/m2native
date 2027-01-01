@@ -1387,6 +1387,37 @@ impl Hud {
         })
     }
 
+    /// 0x5c2350 for a unit upgrade on a hero's card (commodity type 2):
+    /// the hero has no building (0x413200) and no queue (0x57e350), so
+    /// those checks pass; then the hero's party extender (0x415590,
+    /// extender 0x415170, the one the party panel reads) decides: with its
+    /// flag +0x18 set `#props_hero_in_house` ("is in the building"), else
+    /// with no current task or a CastingTask (the tavern's party casting)
+    /// `#props_hero_to_party` ("joins a party"), either replacing the
+    /// section; otherwise the commodity's list (vt+0x20) [O]. The extender
+    /// is taken as present for a hero in a party or casting, its flag as
+    /// the hero being inside a building [I]; the upgrade's own list is
+    /// left at its price [I].
+    fn unit_upgrade_props(gui: &Gui, w: &World, hero: Id, ud: &str, extra: &mut String, price: &dyn Fn(&mut String)) {
+        let props = |k: &str| gui.loc.get(k).unwrap_or("").to_owned();
+        let upgrade = w.shops.all(m2_game::economy::trading::CommodityType::UnitUpgrade).any(|(_, c)| c.name.eq_ignore_ascii_case(ud));
+        let Some(e) = w.ents.get(&hero).filter(|_| upgrade) else { return price(extra) };
+        let task = e.unit.as_ref().and_then(|u| u.task.as_ref()).and_then(|t| m2_game::tasks::framework::TaskKind::from_name(&format!("{:?}", t.kind))).map(|k| k.type_name());
+        let casting = task == Some("CastingTask");
+        let party = w.heroes.parties.iter().find(|p| p.members().any(|m| m == hero));
+        if party.is_some() || casting {
+            if party.is_some_and(|p| p.in_building) {
+                *extra = props("#props_hero_in_house");
+                return;
+            }
+            if task.is_none() || casting {
+                *extra = props("#props_hero_to_party");
+                return;
+            }
+        }
+        price(extra);
+    }
+
     /// The secondary section 0x5c2350 writes for the commodity `ud` sold
     /// by `owner`, in its order [O, REA kai-decomp 0x5c2350 / 0x5c1c80]:
     /// an invention the store hides `#props_mission_restricted` (vt+0x38);
@@ -1404,6 +1435,9 @@ impl Hud {
         use m2_game::economy::trading::{CommodityKind as K, CommodityType as T, Prerequisites};
         let props = |k: &str| gui.loc.get(k).unwrap_or("").to_owned();
         let Some(s) = w.ents.get(&owner) else { return price(extra) };
+        if s.is_unit() {
+            return Hud::unit_upgrade_props(gui, w, owner, ud, extra, price);
+        }
         let Some((t, c)) = Hud::hint_commodity(w, owner, ud) else { return price(extra) };
         if t == T::Inventions && !w.invention_commodity_shown(c) {
             *extra = props("#props_mission_restricted");
@@ -1474,10 +1508,18 @@ impl Hud {
             // 0x415170 names something) stay under it; queued orders do
             // not count [O]. Which dwellers the list holds is taken as the
             // heroes whose home is the guild [I].
-            K::Unit { buildings, max_count, .. } => {
+            K::Unit { buildings, max_count, need_population_points, .. } => {
                 if let Some(b) = buildings {
                     let (name, level) = crate::world::build::split_level(b);
                     building(extra, name, level, kingdom_building(b));
+                }
+                // PopulationPrerequesity (0x40f770, type 7): a unit that
+                // needs population points with none free (0x40f9c0: the
+                // flag, then free != 0) gets `#props_mks_temple_arch_hero`
+                // ("Temple to Grum-Gog") [O; the free count I, see
+                // `World::population_free`].
+                if !m2_game::buildings::hire::residents::population_prerequisite(*need_population_points, w.population_free(k)) {
+                    extra.push_str(&props("#props_mks_temple_arch_hero"));
                 }
                 if let Some(m) = max_count {
                     let have = w.ents.values().filter(|e| e.alive && e.home == Some(owner) && e.is_unit() && e.has_class("hero")).count();
@@ -2744,6 +2786,105 @@ mod tests {
         e.upgrade = Some(0);
         let mg = hint(&mut hud, &w, &is("hero_mage")).expect("mage");
         assert_eq!(mg[3], red("building in progress"));
+    }
+
+    /// CheckRecruitAction 0x602860 on the mage guild: an upgrading guild
+    /// still recruits, one under construction does not; the queue room
+    /// counts research too (the building's whole production queue); a
+    /// Mage that needs population points with none free shows "Temple to
+    /// Grum-Gog" (0x40f770) before the price.
+    #[test]
+    fn install_mage_recruit_check_follows_0x602860() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        use m2_game::economy::treasure::Keeper;
+        w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 90000.0).unwrap();
+        let mage = w.ents.values().find(|e| e.alive && e.def.name.eq_ignore_ascii_case("guild_mage")).map(|e| e.id).unwrap();
+        w.ents.get_mut(&mage).unwrap().kingdom = Some(k);
+        assert_eq!(w.hire_offer(mage, "hero_mage").offer, Offer::Active);
+        let e = w.ents.get_mut(&mage).unwrap();
+        e.in_build = true;
+        e.upgrade = Some(1);
+        assert_eq!(w.hire_offer(mage, "hero_mage").offer, Offer::Active, "upgrading: 0x544400 lets it recruit");
+        w.ents.get_mut(&mage).unwrap().upgrade = Some(0);
+        assert_eq!(w.hire_offer(mage, "hero_mage").offer, Offer::Inactive, "under construction");
+        let e = w.ents.get_mut(&mage).unwrap();
+        e.in_build = false;
+        e.upgrade = None;
+        // Two researches and two hires fill the queue of four.
+        assert!(w.order_research(mage, "magic_lightning"));
+        assert!(w.order_research(mage, "mage_fireball_attack"));
+        assert_eq!(w.hire_offer(mage, "hero_mage").offer, Offer::Active);
+        assert!(w.order_hero(mage, "hero_mage"));
+        assert!(w.order_hero(mage, "hero_mage"));
+        assert_eq!(w.production_list(mage).len(), 4);
+        assert_eq!(w.hire_offer(mage, "hero_mage").offer, Offer::Inactive, "research counts toward the queue");
+        // The population line.
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 90000.0).unwrap();
+        w.ents.get_mut(&mage).unwrap().kingdom = Some(k);
+        for sh in w.shops.shops.iter_mut() {
+            for c in sh.lists.iter_mut().flatten() {
+                if let m2_game::economy::trading::CommodityKind::Unit { entity, need_population_points, .. } = &mut c.kind {
+                    if entity == "hero_mage" {
+                        *need_population_points = true;
+                    }
+                }
+            }
+        }
+        assert_eq!(w.population_free(k), 0);
+        let mut hud = Hud::new(&gui, &vfs, 3840, 2160).unwrap();
+        hud.update(&w, Some(mage));
+        hud.win.layout(3840, 2160);
+        let i = hud.menu.controls.iter().position(|c| c.userdata.trim() == "hero_mage").unwrap();
+        let b = hud.win.root.find("place_but_action").unwrap().children[i].client;
+        hud.panels.cursor = (b.x + b.w / 2, b.y + b.h / 2);
+        let h = hud.control_hint(&gui, &w).map(|(_, c)| c).unwrap();
+        let red = |t: &str| format!(r#"<block align="TAL_LEFT"><font face="minion_small_c" color="Red">{t}</font></block>"#);
+        let money = |c: &str, v: i64| format!(r#"<block><font face="minion_med_caption_c">$</font><font face="minion_med_caption_c" color="{c}">{v}</font></block>"#);
+        assert_eq!(h[3], format!("{}{}", red("Temple to Grum-Gog"), money("green", 500)));
+    }
+
+    /// A unit upgrade on a hero's card (0x5c2350 type 2): a party hero
+    /// inside a building "is in the building", one casting "joins a party".
+    #[test]
+    fn install_unit_upgrade_party_hints() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let castle = w.player_castle().unwrap();
+        let c = w.ents[&castle].pos;
+        let hero = w.spawn_unit_at("hero_warrior", m2_sim::loco::V2::new(c.x + 12.0, c.y), Some(k), None).unwrap();
+        let props = |key: &str| gui.loc.get(key).unwrap().to_owned();
+        let price = |x: &mut String| x.push_str("$");
+        let upgrade = "warrior_to_blademaster";
+        assert!(w.shops.all(m2_game::economy::trading::CommodityType::UnitUpgrade).any(|(_, c)| c.name.eq_ignore_ascii_case(upgrade)), "the upgrade commodity's name");
+        // Not in a party: the list (here its price).
+        let mut x = String::from("x");
+        Hud::unit_upgrade_props(&gui, &w, hero, upgrade, &mut x, &price);
+        assert_eq!(x, "x$");
+        let mut slots: [crate::world::heroes::Slot; crate::world::heroes::SLOTS] = Default::default();
+        slots[0] = crate::world::heroes::Slot { rank: 0, hero: Some(hero), leader: true, fast: false };
+        w.heroes.parties.push(crate::world::heroes::Party { id: 1, kingdom: k, slots, in_building: false, need_destroy: false, building: None, timer: 0 });
+        if let Some(u) = w.ents.get_mut(&hero).unwrap().unit.as_mut() {
+            u.task = None;
+        }
+        let mut x = String::new();
+        Hud::unit_upgrade_props(&gui, &w, hero, upgrade, &mut x, &price);
+        assert_eq!(x, props("#props_hero_to_party"));
+        w.heroes.parties.last_mut().unwrap().in_building = true;
+        let mut x = String::new();
+        Hud::unit_upgrade_props(&gui, &w, hero, upgrade, &mut x, &price);
+        assert_eq!(x, props("#props_hero_in_house"));
+        let _ = castle;
     }
 
     /// The castle's action panel: the build categories, a category's
