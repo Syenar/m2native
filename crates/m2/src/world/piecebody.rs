@@ -386,50 +386,120 @@ fn piece_contacts(wa: [f32; 12], wb: [f32; 12], ma: &PieceMass, mb: &PieceMass, 
     out
 }
 
+/// Whether any volume of one piece meets one of the other's (eVolume::
+/// Collide's result, no facing test) [O].
+fn volumes_meet(wa: [f32; 12], wb: [f32; 12], ma: &PieceMass, mb: &PieceMass, dirs: &[[f32; 3]]) -> bool {
+    use m2_sim::solid::{intersecting, Placed};
+    ma.shapes.iter().any(|(sa, fa)| {
+        let pa = Placed { shape: sa, m: pieces::m34_mul(fa, &wa) };
+        mb.shapes.iter().any(|(sb, fb)| intersecting(&pa, &Placed { shape: sb, m: pieces::m34_mul(fb, &wb) }, dirs).is_some())
+    })
+}
+
 impl super::World {
+    /// A piece's volumes and its standing matrix: at its bone as the
+    /// break places it, its volumes from the model (the points, unused
+    /// here, from a private generator). None when the building or the
+    /// piece is unknown.
+    fn standing_piece(&mut self, owner: u64, index: u32) -> Option<(PieceMass, [f32; 12], String)> {
+        let id = owner as super::Id;
+        let e = self.ents.get(&id)?;
+        let (name, pos, z, fwd, scale) = (e.def.name.clone(), e.pos, e.z, e.fwd, e.def.scale);
+        let site = self.piece_site(&name)?;
+        let p = site.pieces.get(index as usize)?;
+        let l = (fwd.x * fwd.x + fwd.y * fwd.y).sqrt();
+        let f = if l > 0.0 { [fwd.x / l, fwd.y / l] } else { [1.0, 0.0] };
+        let key = (p.def.clone(), scale.to_bits());
+        if !self.piece_static.contains_key(&key) {
+            let path = self.defs.def_path(&p.def);
+            let mut own = m2_sim::num::Lcg::new(0x5eed_0f52);
+            let mut poly = m2_sim::num::Lcg::new(0x9017_0f52);
+            let m = path.and_then(|path| piece_mass(&self.vfs, &path, scale, || own.next_raw(), || poly.next_raw()));
+            self.piece_static.insert(key.clone(), m);
+        }
+        let m = self.piece_static[&key].clone()?;
+        let (x, y, zz) = (p.bone[0] * scale, p.bone[1] * scale, p.bone[2] * scale);
+        let at = [pos.x + f[0] * x - f[1] * y, pos.y + f[1] * x + f[0] * y, z + zz];
+        // The piece entity's matrix carries no scale while it stands (the
+        // entity scale applies once, in the volumes' frames); only the
+        // break sets the scaled one (0x53fdb0) [R av2k-56988: the standing
+        // volumes the batch met lie where the scale applies once, the
+        // broken pieces' at the break where it applies twice].
+        Some((m, [f[0], f[1], 0.0, -f[1], f[0], 0.0, 0.0, 0.0, 1.0, at[0], at[1], at[2]], p.def.to_ascii_lowercase()))
+    }
+
     /// The standing pieces of the buildings the moving pieces broke from,
     /// as contact partners without bodies [R av2k-56988: pieces collide
     /// with their house's unbroken ones, `ct` with no second body]: each
-    /// built, unbroken piece at its bone as the break places it, its
-    /// volumes from the model (the points, unused here, from a private
-    /// generator).
-    pub(super) fn static_pieces(&mut self, idx: &[usize]) -> Vec<(PieceMass, [f32; 12], String)> {
+    /// built, unbroken piece at its standing matrix, with its site index.
+    pub(super) fn static_pieces(&mut self, idx: &[usize]) -> Vec<(PieceMass, [f32; 12], String, (u64, u32))> {
         let mut owners: Vec<u64> = idx.iter().map(|&i| self.piece_bodies[i].owner).collect();
         owners.sort_unstable();
         owners.dedup();
         let mut out = Vec::new();
         for o in owners {
-            let id = o as super::Id;
-            let Some(e) = self.ents.get(&id) else { continue };
-            let (name, pos, z, fwd, scale) = (e.def.name.clone(), e.pos, e.z, e.fwd, e.def.scale);
-            let (Some(site), Some(memo)) = (self.piece_site(&name), self.piece_memo.get(&id).cloned()) else { continue };
-            let l = (fwd.x * fwd.x + fwd.y * fwd.y).sqrt();
-            let f = if l > 0.0 { [fwd.x / l, fwd.y / l] } else { [1.0, 0.0] };
-            for (i, p) in site.pieces.iter().enumerate() {
-                if !memo.built.get(i).copied().unwrap_or(false) || memo.broken.get(i).copied().unwrap_or(true) {
+            let Some(memo) = self.piece_memo.get(&(o as super::Id)).cloned() else { continue };
+            for i in 0..memo.built.len() {
+                if !memo.built[i] || memo.broken.get(i).copied().unwrap_or(true) {
                     continue;
                 }
-                let key = (p.def.clone(), scale.to_bits());
-                if !self.piece_static.contains_key(&key) {
-                    let path = self.defs.def_path(&p.def);
-                    let mut own = m2_sim::num::Lcg::new(0x5eed_0f52);
-                    let mut poly = m2_sim::num::Lcg::new(0x9017_0f52);
-                    let m = path.and_then(|path| piece_mass(&self.vfs, &path, scale, || own.next_raw(), || poly.next_raw()));
-                    self.piece_static.insert(key.clone(), m);
+                if let Some((m, w, n)) = self.standing_piece(o, i as u32) {
+                    out.push((m, w, n, (o, i as u32)));
                 }
-                let Some(m) = self.piece_static[&key].clone() else { continue };
-                let (x, y, zz) = (p.bone[0] * scale, p.bone[1] * scale, p.bone[2] * scale);
-                let at = [pos.x + f[0] * x - f[1] * y, pos.y + f[1] * x + f[0] * y, z + zz];
-                // The piece entity's matrix carries no scale while it
-                // stands (the entity scale applies once, in the volumes'
-                // frames); only the break sets the scaled one (0x53fdb0)
-                // [R av2k-56988: the standing volumes the batch met lie
-                // where the scale applies once, the broken pieces' at the
-                // break where it applies twice].
-                out.push((m, [f[0], f[1], 0.0, -f[1], f[0], 0.0, 0.0, 0.0, 1.0, at[0], at[1], at[2]], p.def.to_ascii_lowercase()));
             }
         }
         out
+    }
+
+    /// Whether two pieces of one building pass through each other while
+    /// they stand: their standing areas' boxes meet and a volume pair's
+    /// Collide finds the overlap [O eStorage, eVolume::Collide]. Cached
+    /// (model data, not saved).
+    fn pieces_overlap(&mut self, owner: u64, a: u32, b: u32) -> bool {
+        if a == b || a == u32::MAX || b == u32::MAX {
+            return false;
+        }
+        let key = (owner, a.min(b), a.max(b));
+        if let Some(&v) = self.piece_overlap.get(&key) {
+            return v;
+        }
+        let v = match (self.standing_piece(owner, key.1), self.standing_piece(owner, key.2)) {
+            (Some((ma, wa, _)), Some((mb, wb, _))) => boxes_meet(&boundary_box(&ma, &wa), &boundary_box(&mb, &wb)) && volumes_meet(wa, wb, &ma, &mb, &m2_sim::solid::directions()),
+            _ => false,
+        };
+        self.piece_overlap.insert(key, v);
+        v
+    }
+
+    /// The pieces that pass through each other while unbroken stop
+    /// contacting each other. Game::M2CollisionProcessor::IgnoreContact
+    /// (0x53e5a0) refuses a pair when either piece's BuildingPiece list
+    /// (+0x1c, u16 entity ids; 0x53e700) holds the other; the list grows
+    /// on NC_Overlap (BuildingPiece notify 0x1e, 0x5416d0): a piece not
+    /// broken (+0x3a) overlapping a BuildingPiece not broken adds its id;
+    /// it is neither saved (0x540b30) nor read (0x540880), so a load
+    /// rebuilds it from the overlaps of the pieces then unbroken [O REA].
+    /// `standing[i]`: piece i is built and unbroken now; called before
+    /// each fall breaks pieces and after each rise, the moments the set of
+    /// unbroken pieces changes (standing pieces do not move, so their
+    /// overlaps are those of their standing matrices) [R av2p-23600: 72 of
+    /// the 77 refused piece pairs met with a volume hit before either
+    /// broke, none of the 1135 accepted ones did].
+    pub(super) fn note_piece_overlaps(&mut self, owner: super::Id, standing: &[bool]) {
+        let up: Vec<u32> = (0..standing.len()).filter(|&i| standing[i]).map(|i| i as u32).collect();
+        for (k, &a) in up.iter().enumerate() {
+            for &b in &up[k + 1..] {
+                if self.pieces_overlap(owner as u64, a, b) {
+                    self.piece_ignore.insert((owner as u64, a, b));
+                }
+            }
+        }
+    }
+
+    /// Whether the contact between two pieces of one building is refused
+    /// (see [`Self::note_piece_overlaps`]).
+    fn piece_ignored(&self, owner: u64, a: u32, b: u32) -> bool {
+        self.piece_ignore.contains(&(owner, a.min(b), a.max(b)))
     }
 
     /// The pieces' quant: ground contacts, the contact quant, every body's
@@ -452,7 +522,7 @@ impl super::World {
             // [O eStorage::Collide 0x1010d400; R av2m-32208: the walked
             // standing partners are exactly the boxes that meet].
             let boxes: Vec<Option<[f32; 6]>> = idx.iter().enumerate().map(|(k, &i)| self.piece_mass.get(&self.piece_bodies[i].def).map(|m| boundary_box(m, &bodies[k].world()))).collect();
-            let sboxes: Vec<[f32; 6]> = statics.iter().map(|(m, sw, _)| boundary_box(m, sw)).collect();
+            let sboxes: Vec<[f32; 6]> = statics.iter().map(|(m, sw, _, _)| boundary_box(m, sw)).collect();
             // Each entity's quant in turn [O]: its zones' QuantBefore
             // (0x10097680) collides it with what its points found, the pair
             // going to the area with the lower storage slot (the earlier
@@ -460,16 +530,23 @@ impl super::World {
             // its simulator's SimulateBody adds the ground contacts
             // [R av2k-56988: each body's `pr` rows, then its `sb`].
             for (k, &i) in idx.iter().enumerate() {
-                let Some(m) = self.piece_mass.get(&self.piece_bodies[i].def) else { continue };
+                if !self.piece_mass.contains_key(&self.piece_bodies[i].def) {
+                    continue;
+                }
                 let swept = self.piece_bodies[i].swept;
                 for (kb, &ib) in idx.iter().enumerate().skip(k + 1) {
                     if !swept || !(self.piece_bodies[ib].swept) {
                         continue;
                     }
-                    let Some(mb) = self.piece_mass.get(&self.piece_bodies[ib].def) else { continue };
                     if !matches!((boxes[k], boxes[kb]), (Some(a), Some(b)) if boxes_meet(&a, &b)) {
                         continue;
                     }
+                    let (oa, ia, ob, ibx) = (self.piece_bodies[i].owner, self.piece_bodies[i].index, self.piece_bodies[ib].owner, self.piece_bodies[ib].index);
+                    if oa == ob && self.piece_ignored(oa, ia, ibx) {
+                        continue;
+                    }
+                    let Some(mb) = self.piece_mass.get(&self.piece_bodies[ib].def) else { continue };
+                    let Some(m) = self.piece_mass.get(&self.piece_bodies[i].def) else { continue };
                     for (p, n, d, e) in piece_contacts(bodies[k].world(), bodies[kb].world(), m, mb, &dirs) {
                         if dbg {
                             seen.push(format!("body {k}-{kb} p {p:?} n {n:?} d {d}"));
@@ -477,10 +554,15 @@ impl super::World {
                         list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(k), Some(kb)], p, n, d, 0.0, e));
                     }
                 }
-                for ((sm, sw, _), sbx) in statics.iter().zip(&sboxes).filter(|_| swept) {
+                for ((sm, sw, _, (so, si)), sbx) in statics.iter().zip(&sboxes).filter(|_| swept) {
                     if !boxes[k].is_some_and(|b| boxes_meet(&b, sbx)) {
                         continue;
                     }
+                    let (oa, ia) = (self.piece_bodies[i].owner, self.piece_bodies[i].index);
+                    if oa == *so && self.piece_ignored(oa, ia, *si) {
+                        continue;
+                    }
+                    let Some(m) = self.piece_mass.get(&self.piece_bodies[i].def) else { continue };
                     for (p, n, d, e) in piece_contacts(bodies[k].world(), *sw, m, sm, &dirs) {
                         if dbg {
                             seen.push(format!("static {k} p {p:?} n {n:?} d {d}"));
@@ -488,6 +570,7 @@ impl super::World {
                         list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(k), None], p, n, d, 0.0, e));
                     }
                 }
+                let Some(m) = self.piece_mass.get(&self.piece_bodies[i].def) else { continue };
                 let w = bodies[k].world();
                 let pts: Vec<[f32; 3]> = m.points.iter().map(|q| [q[0] * w[0] + q[1] * w[3] + q[2] * w[6] + w[9], q[0] * w[1] + q[1] * w[4] + q[2] * w[7] + w[10], q[0] * w[2] + q[1] * w[5] + q[2] * w[8] + w[11]]).collect();
                 let gc = m2_sim::rigid::ground_contacts(&pts, |x, y| self.ground(m2_sim::loco::V2::new(x, y)), |x, y| {

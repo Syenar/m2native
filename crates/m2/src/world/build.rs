@@ -1676,6 +1676,8 @@ impl World {
         let before: Vec<bool> = parts.iter().map(|p| p.flags.broken).collect();
         let shown_flags: Vec<_> = parts.iter().map(|p| p.flags).collect();
         let point = point.unwrap_or(top);
+        let standing: Vec<bool> = parts.iter().map(|p| p.flags.built && !p.flags.broken).collect();
+        self.note_piece_overlaps(id, &standing);
         pieces::fall(&mut parts, upgrade, last, pct, point, &mut -1.0);
         let mut broke: Vec<usize> = (0..parts.len()).filter(|&i| parts[i].flags.broken && !before[i]).collect();
         broke.sort_by(|&a, &b| {
@@ -1805,5 +1807,7 @@ impl World {
             .collect();
         m2_world::pieces::rise(&mut parts, upgrade, last, pct, &mut -1.0);
         self.piece_memo.insert(id, PieceMemo { built: parts.iter().map(|p| p.flags.built).collect(), broken: parts.iter().map(|p| p.flags.broken).collect() });
+        let standing: Vec<bool> = parts.iter().map(|p| p.flags.built && !p.flags.broken).collect();
+        self.note_piece_overlaps(id, &standing);
     }
 }
