@@ -233,6 +233,34 @@ Interceptor.attach(s(0x10091b20), {
     log(Object.assign({ ev: 'col', t: now(), n: this.n, e0: this.e0, e1: this.e1, rv: r, pen }, this.x || {}));
   },
 });
+// FUN_10053c50 (fastcall: ECX = the pair 0x10053ed0 fills) runs once per
+// volume hit and makes the contact [O REA]. On entry: the pair's entities
+// [0]/[1] (e0/e1) and their +0x54 positions (p0/p1), the hit volumes
+// [0x14]/[0x15] (v0/v1) with their +4 ability words (f0/f1), [0x16] (g:
+// both colliders' +4 flags), [0x17..0x19] (dir: normalised p1 - p0) and
+// the penetration normal [0x20..0x22] (n); on exit [0x24]/+0x91 (o0/o1).
+// `va` holds the VA_CONTACT/VA_OVERLAP bit numbers (scene.dll exports).
+//   {ev:"hit", t, e0, e1, p0, p1, v0, v1, f0, f1, g, dir, n, o0, o1}
+const vaBit = (n) => { try { return scn.getExportByName(n).readS32(); } catch (e) { return null; } };
+log({ ev: 'va', contact: vaBit('?VA_CONTACT@xEntity@@3UeId2@?$eFlexibleFlags@VeVolume@xEntity@@V?$eSolidStorage@KH@xFlexibleFlags@@@xFlexibleFlags@@B'), overlap: vaBit('?VA_OVERLAP@xEntity@@3UeId2@?$eFlexibleFlags@VeVolume@xEntity@@V?$eSolidStorage@KH@xFlexibleFlags@@@xFlexibleFlags@@B') });
+Interceptor.attach(s(0x10053c50), {
+  onEnter() {
+    const q = this.context.ecx;
+    this.r = null;
+    try {
+      const e0 = q.readPointer(), e1 = q.add(4).readPointer();
+      if (!broken.has(e0.toString()) && !broken.has(e1.toString())) return;
+      const v0 = q.add(0x50).readPointer(), v1 = q.add(0x54).readPointer();
+      this.q = q;
+      this.r = { ev: 'hit', t: now(), e0: e0.toString(), e1: e1.toString(), p0: us(e0.add(0x54), 3), p1: us(e1.add(0x54), 3), v0: v0.toString(), v1: v1.toString(), f0: v0.add(4).readU32(), f1: v1.add(4).readU32(), g: q.add(0x58).readU8(), dir: us(q.add(0x5c), 3), n: us(q.add(0x80), 3) };
+    } catch (e) {}
+  },
+  onLeave() {
+    if (!this.r) return;
+    try { this.r.o0 = this.q.add(0x90).readU8(); this.r.o1 = this.q.add(0x91).readU8(); } catch (e) {}
+    log(this.r);
+  },
+});
 // eCollisionProcessor::Collide 0x10054760 [O REA]: which entity queries.
 const broken = new Set();
 let npr = 0;
