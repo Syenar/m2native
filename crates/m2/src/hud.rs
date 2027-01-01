@@ -2687,6 +2687,62 @@ mod unit_upgrade_tests {
         }
     }
 
+    /// The smithy's upgrades [R run r82-34392, single_01, record_upgrade.js,
+    /// exec.js `upgrade` / `bldhp NAME 1` / `bldinfo`, 100000 gold]: refused
+    /// at the castle's first level (r81: 0x53bc70 answered 4, the level's
+    /// prerequisites); with the castle raised and every building at full
+    /// health before each step, the smithy went 0 -> 1 -> 2 -> 3 (0x53bc70
+    /// 0 each time, no store gate on the apply at 2), its health 550 of 550,
+    /// then 550 of 700, 700 of 850, 850 of 950 (the value kept, the maximum
+    /// raised); the castle 1500 -> 2500 -> 4000; at level 3 the card hid the
+    /// upgrade button and kept the other six at 250.
+    #[test]
+    fn install_smithy_upgrades_match_run_82() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 100000.0).unwrap();
+        let castle = w.player_castle().unwrap();
+        let c = w.ents[&castle].pos;
+        let smithy = w.spawn_building_at("smithy", m2_sim::loco::V2::new(c.x - 20.0, c.y), m2_sim::loco::V2::new(1.0, 0.0), Some(k)).unwrap();
+        let heal = |w: &mut World, id| {
+            let e = w.ents.get_mut(&id).unwrap();
+            e.hp = e.max_hp;
+            e.in_build = false;
+            e.site = None;
+        };
+        heal(&mut w, smithy);
+        let hp = |w: &World, id| (w.ents[&id].hp.round() as i64, w.ents[&id].max_hp.round() as i64);
+        assert_eq!(hp(&w, smithy), (550, 550));
+        assert_eq!(hp(&w, castle).1, 1500);
+        assert!(!w.upgrade(smithy), "refused at the castle's first level");
+        assert!(w.upgrade(castle));
+        heal(&mut w, castle);
+        assert_eq!(hp(&w, castle), (2500, 2500));
+        assert!(w.upgrade(smithy));
+        assert_eq!(hp(&w, smithy), (550, 700));
+        heal(&mut w, smithy);
+        assert!(w.upgrade(castle));
+        heal(&mut w, castle);
+        assert_eq!(hp(&w, castle), (4000, 4000));
+        assert!(w.upgrade(smithy));
+        assert_eq!(hp(&w, smithy), (700, 850));
+        heal(&mut w, smithy);
+        assert!(w.upgrade(smithy));
+        assert_eq!(hp(&w, smithy), (850, 950));
+        heal(&mut w, smithy);
+        assert_eq!(w.ents[&smithy].upgrade, Some(3));
+        let mut hud = Hud::new(&gui, &vfs, 1280, 720).unwrap();
+        hud.update(&w, Some(smithy));
+        let p = hud.win.root.find("place_but_action").unwrap();
+        let port: Vec<(bool, String)> = p.children.iter().take(7).map(|c| (c.visible(), if c.visible() { c.props.str("text") } else { String::new() })).collect();
+        let rec = [(true, "250"), (true, "250"), (true, "250"), (false, ""), (true, "250"), (true, "250"), (true, "250")];
+        assert_eq!(port.iter().map(|(v, t)| (*v, t.as_str())).collect::<Vec<_>>(), rec, "{port:?}");
+    }
+
     /// A new smithy's buttons [R run r81-35676, single_01, record_guitree.js
     /// "smithycard" after `wsinput` / `selbld`; the smithy placed with
     /// `buildat` and brought to full health, level 1, the castle at level 2,
