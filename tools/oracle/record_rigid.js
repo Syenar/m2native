@@ -51,6 +51,12 @@
 //   {ev:"pr", t, e0, e1, n0, n1}  the pair routine 0x10053ed0 (fastcall:
 //       ECX = pair, [0] and [1] its entities) on entry, so col rows that
 //       follow belong to that pair in that order
+//   {ev:"cl", t, q, o, f, a, b6q, b6o, ra, rv}  eCollisionProcessor::Collide
+//       0x10054760 (thiscall: querying entity q, eCollisionPoint* with
+//       +0 the flag f, +4 the point's area a, a +8 its entity o) when q or
+//       o is a broken entity: b6q/b6o = entity +0xb6 bit 0 (Collide's
+//       dedup test on f != 0), ra = the caller (the query loop), rv = the
+//       number of `pr` rows logged inside (a pair made or not)
 //   {ev:"isx", t, n, a:{vt,p}, b:{vt,p}, ma:[12], mb:[12], rv, pen:[7]}
 //       traceable.dll xTraceable::Intersecting 0x1000bd70 (objA, objB,
 //       Matrix34 A, B, ePenetration*): vt = the shape's vtable (module
@@ -188,6 +194,7 @@ const ownerOf = (ext) => { try { return ext.add(0x14).readPointer(); } catch (e)
 Interceptor.attach(ptr(0x53fdb0), {
   onEnter(a) {
     const x = this.context.ecx, e = ownerOf(x);
+    if (e) broken.add(e.toString());
     log({ ev: 'brk', t: now(), ext: x.toString(), e: e ? e.toString() : null, name: e ? nameOf(e) : null, j: safe(a[0]), hit: safe(a[1]), pos: e ? us(e.add(0x54), 3) : null, rng: rng() });
   },
 });
@@ -219,11 +226,28 @@ Interceptor.attach(s(0x10091b20), {
     log(Object.assign({ ev: 'col', t: now(), n: this.n, e0: this.e0, e1: this.e1, rv: r, pen }, this.x || {}));
   },
 });
+// eCollisionProcessor::Collide 0x10054760 [O REA]: which entity queries.
+const broken = new Set();
+let npr = 0;
+Interceptor.attach(s(0x10054760), {
+  onEnter(a) {
+    this.on = false;
+    try {
+      const q = a[0], pt = a[1], ar = pt.add(4).readPointer(), o = ar.isNull() ? ptr(0) : ar.add(8).readPointer();
+      if (!broken.has(q.toString()) && !broken.has(o.toString())) return;
+      const b6 = (e) => (e.isNull() ? null : e.add(0xb6).readU8() & 1);
+      this.on = true; this.p0 = npr;
+      this.r = { ev: 'cl', t: now(), q: q.toString(), o: o.toString(), f: pt.readS32(), a: ar.toString(), b6q: b6(q), b6o: b6(o), ra: '0x' + this.returnAddress.sub(scn.base).add(0x10000000).toString(16) };
+    } catch (e) {}
+  },
+  onLeave() { if (this.on) { this.r.rv = npr - this.p0; log(this.r); } },
+});
 // 0x10053ed0 (fastcall, ECX = the pair: [0], [1] its entities) [O REA].
 Interceptor.attach(s(0x10053ed0), {
   onEnter() {
     try {
       const p = this.context.ecx, e0 = p.readPointer(), e1 = p.add(4).readPointer();
+      npr++;
       log({ ev: 'pr', t: now(), e0: e0.toString(), e1: e1.toString(), n0: e0.isNull() ? null : nameOf(e0), n1: e1.isNull() ? null : nameOf(e1) });
     } catch (e) {}
   },
