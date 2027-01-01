@@ -78,6 +78,29 @@ attach(0x494b80, { onEnter() { const c = this.context.ecx; const h = h68(c); if 
 // eEvent's layout was not read from REA [I]: the entry logs the event's
 // first 16 bytes whenever one of its first four dwords is 0x2723.
 attach(0x495e50, { onEnter(args) { try { const e = args[0]; const w = [0, 4, 8, 12].map((o) => e.add(o).readU32()); if (w.indexOf(0x2723) >= 0) log({ ev: 'mus_ev', w: w.map(hex) }); } catch (e) {} } });
+// audio.dll's music manager (xAudio::xMusic::eManager) [O, REA
+// audio-decomp]: each 0x2722 tick 0x1000f710 polls its slots (0x40 bytes;
+// +0xc the Miles stream, +0x3c paused, +0x3d playing) through 0x1000ef10,
+// which sends the end notice 0x2723 {1, id} once the wrapper (mss.dll
+// 0x10002230: AIL_stream_status == 4) says a stream stopped. Events 0x12 /
+// 0x13 set the manager's bytes +0x29 / +0x28 (HandleEvent 0x1000ffa0);
+// when both are set 0x1000fc90 resumes every slot (0x1000f230), else
+// 0x1000f4a0 suspends every slot: position saved, stream closed, +0xc = 0,
+// so no end is ever polled while suspended.
+//   {ev:"mus_suspend"|"mus_resume_all", flags}  0x1000f4a0 / 0x1000fc90 entry
+//   {ev:"mus_slot_end"}                        0x1000eec0 entry (end paths)
+//   {ev:"mus_act", id, val, flags}             HandleEvent entry, ids 0x12 / 0x13
+// flags = the manager's +0x28 / +0x29 (EAX or this+... read at the event).
+try {
+  const am = Process.getModuleByName('audio.dll');
+  const rva = (a) => am.base.add(a - 0x10000000);
+  let mgr = null;
+  const fl = () => { try { return mgr ? [mgr.add(0x28).readU8(), mgr.add(0x29).readU8()] : null; } catch (e) { return null; } };
+  Interceptor.attach(rva(0x1000ffa0), { onEnter(args) { try { const id = args[0].readU32(); if (id === 0x12 || id === 0x13) { mgr = this.context.ecx; let v = null; try { v = args[0].add(4).readPointer().readU8(); } catch (e) {} log({ ev: 'mus_act', id, val: v, flags: fl() }); this.l = true; } } catch (e) {} }, onLeave() { if (this.l) log({ ev: 'mus_act_after', flags: fl() }); } });
+  Interceptor.attach(rva(0x1000f4a0), { onEnter() { log({ ev: 'mus_suspend', flags: fl() }); } });
+  Interceptor.attach(rva(0x1000fc90), { onEnter() { log({ ev: 'mus_resume_all', flags: fl() }); } });
+  Interceptor.attach(rva(0x1000eec0), { onEnter() { log({ ev: 'mus_slot_end' }); } });
+} catch (e) { send({ voice_audio_err: String(e) }); }
 // The empty tag: both message slots hold it once nothing waits or speaks;
 // taken from the first state where they are equal [I].
 const zt = setInterval(() => { const a = u32(0xa13450), b = u32(0xa13454); if (a !== null && a === b) { zero = hex(a); clearInterval(zt); } }, 200);
