@@ -1467,15 +1467,20 @@ impl Hud {
             }
             // The hero's list (0x4410b0): its buildings (0x486dd0), the
             // guild's limit (type 6, 0x4463b0: `#props_guild_full` for a
-            // unit), then the price [O]. The limit's count is the port's
-            // [`World::hire_offer`] one [I].
+            // unit), then the price [O]. The limit is the commodity's own
+            // `Max count` (+0xd4, read once by 0x446720 through 0x43ef70,
+            // not per level), met while the guild's dwellers (0x444490:
+            // its list through extender +0x20 vt+0xc, those whose extender
+            // 0x415170 names something) stay under it; queued orders do
+            // not count [O]. Which dwellers the list holds is taken as the
+            // heroes whose home is the guild [I].
             K::Unit { buildings, max_count, .. } => {
-                for b in buildings {
+                if let Some(b) = buildings {
                     let (name, level) = crate::world::build::split_level(b);
                     building(extra, name, level, kingdom_building(b));
                 }
                 if let Some(m) = max_count {
-                    let have = w.ents.values().filter(|e| e.alive && e.home == Some(owner) && e.def.name.eq_ignore_ascii_case(ud)).count() + s.hire.iter().filter(|o| o.name.eq_ignore_ascii_case(ud)).count();
+                    let have = w.ents.values().filter(|e| e.alive && e.home == Some(owner) && e.is_unit() && e.has_class("hero")).count();
                     if have as i64 >= *m {
                         extra.push_str(&props("#props_guild_full"));
                     }
@@ -2659,8 +2664,9 @@ mod tests {
     }
 
     /// 0x5c2350's other secondary lines on the mage guild: the guild
-    /// under construction, a full queue, a research already queued, and
-    /// the healthy upgrade button (its about and price).
+    /// under construction, a full queue, a research already queued, the
+    /// guild limit and the healthy upgrade button (its about and price);
+    /// all but the full queue and construction seen in run r86-34564.
     #[test]
     fn install_mage_guild_props_kinds() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -2685,13 +2691,35 @@ mod tests {
         let red = |t: &str| format!(r#"<block align="TAL_LEFT"><font face="minion_small_c" color="Red">{t}</font></block>"#);
         let money = |c: &str, v: i64| format!(r#"<block><font face="minion_med_caption_c">$</font><font face="minion_med_caption_c" color="{c}">{v}</font></block>"#);
         let is = |u: &'static str| move |c: &ControlDef| c.userdata.trim() == u;
-        // The healthy upgrade button: about and price.
+        // The healthy upgrade button: about and price [R run r86-34564:
+        // "Upgrade the building", $400 green, footer hidden].
         let up = hint(&mut hud, &w, &|c| c.state_action.as_deref() == Some("CheckBuildUpgradebleAction")).expect("upgrade");
         eprintln!("{up:?}");
         let cost = w.upgrade_offer(mage).cost.unwrap() as i64;
         assert_eq!(up[2], gui.loc.get("#but_upgrade_hint_name").unwrap());
         assert!(up[3].starts_with(&money("green", cost)), "{}", up[3]);
-        // A research queued: `research in the queue` on its button.
+        // Three Mages ordered (Max count 3): `guild is full`, then the
+        // price [R run r86-34564].
+        for _ in 0..3 {
+            assert!(w.order_hero(mage, "hero_mage"));
+        }
+        // Ordered only: the limit counts the guild's dwellers, not the
+        // queue (0x444490).
+        hud.update(&w, Some(mage));
+        let mg = hint(&mut hud, &w, &is("hero_mage")).expect("mage");
+        assert_eq!(mg[3], money("green", 500));
+        for _ in 0..20_000 {
+            if w.ents[&mage].hire.is_empty() {
+                break;
+            }
+            w.quant(crate::world::TICK_MS);
+        }
+        assert!(w.ents[&mage].hire.is_empty());
+        hud.update(&w, Some(mage));
+        let mg = hint(&mut hud, &w, &is("hero_mage")).expect("mage");
+        assert_eq!(mg[3], format!("{}{}", red("guild is full"), money("green", 500)));
+        // A research queued: `research in the queue` on its button [R run
+        // r86-34564, Fireball].
         assert!(w.order_research(mage, "magic_lightning"));
         hud.update(&w, Some(mage));
         let lb = hint(&mut hud, &w, &is("magic_lightning")).expect("lightning");
@@ -2704,7 +2732,8 @@ mod tests {
             }
         }
         while w.production_list(mage).len() < 4 {
-            assert!(w.order_hero(mage, "hero_mage"));
+            let o = m2_game::buildings::hire::production::TradeOrder { name: "hero_mage".into(), ctype: m2_game::buildings::hire::production::CTYPE_UNIT, progress: 0.0, time: 60.0 };
+            w.ents.get_mut(&mage).unwrap().hire.push(o);
         }
         hud.update(&w, Some(mage));
         let mg = hint(&mut hud, &w, &is("hero_mage")).expect("mage");
