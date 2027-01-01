@@ -13,9 +13,9 @@
 //   {ev:"box", st}             0x5de9e0 entry (the message box is told)
 // st = {m8, mc: the message notifier's +8 (0xa13450) / +0xc (0xa13454),
 //       r8: the row notifier's +8 (0xa13470), r18: its +0x18 (f32),
-//       zero: the empty tag (0xa13450 and the rest equal it when empty) [I],
-//       ch_row / ch_msg: +0x68 of the channels at 0xa1340c / 0xa13408
-//       (-1 = quiet, 0x4947f0)}
+//       zero: the empty tag (0xa13450 and the rest equal it when empty) [I]}
+// (0xa1340c / 0xa13408 hold the channels' name tags, not the records:
+// the records' state is in the ch_* lines below.)
 // The key argument is read as a pointer to an MSVC std::string (28 bytes:
 // +4 buffer or pointer, +0x18 capacity) and, failing that, as the string
 // itself on the stack [I: 0x49cfa0 passes its parameter on].
@@ -25,12 +25,11 @@ const T0 = Date.now();
 const log = (o) => { o.t = Date.now() - T0; out.write(JSON.stringify(o) + '\n'); out.flush(); };
 const u32 = (a) => { try { return ptr(a).readU32(); } catch (e) { return null; } };
 const hex = (v) => (v === null ? null : '0x' + (v >>> 0).toString(16));
-const chan = (a) => { try { return ptr(a).readPointer().add(0x68).readS32(); } catch (e) { return null; } };
 let zero = null;
 function state() {
   const m8 = u32(0xa13450), mc = u32(0xa13454);
   let r18 = null; try { r18 = ptr(0xa13468 + 0x18).readFloat(); } catch (e) {}
-  return { m8: hex(m8), mc: hex(mc), r8: hex(u32(0xa13470)), r18, zero, ch_row: chan(0xa1340c), ch_msg: chan(0xa13408) };
+  return { m8: hex(m8), mc: hex(mc), r8: hex(u32(0xa13470)), r18, zero };
 }
 function stdstr(s) {
   try { return (s.add(0x18).readU32() >= 16 ? s.add(4).readPointer() : s.add(4)).readCString(); } catch (e) { return null; }
@@ -57,6 +56,27 @@ function upd(name) {
 attach(0x49cbb0, upd('msg_upd'));
 attach(0x49c8a0, upd('row_upd'));
 attach(0x5de9e0, { onEnter() { log({ ev: 'box', st: state() }); } });
+// The music manager's channel records (0x88 bytes; 0x495860 finds one by
+// its name tag) [O, REA rest-b 0x495200, 0x494af0, 0x494b80, 0x495e50]:
+// +0x68 the xMusic::Play handle (-1 = quiet, what 0x4947f0 reads), set by
+// the track start 0x495200 and cleared by the end notice 0x494af0(handle)
+// (sent to every channel by the manager's event 0x2723 when its data byte
+// is non-zero) or the stop 0x494b80.
+//   {ev:"ch_play", ch, h}               0x495200 exit
+//   {ev:"ch_end", ch, arg, h, after}    0x494af0 entry/exit (logged when the
+//                                       record's handle is not -1)
+//   {ev:"ch_stop", ch, h}               0x494b80 entry (handle not -1)
+//   {ev:"mus_ev", w}                   0x495e50 entry for event 0x2723
+const h68 = (c) => { try { return c.add(0x68).readS32(); } catch (e) { return null; } };
+attach(0x495200, { onEnter() { this.c = this.context.ecx; }, onLeave() { log({ ev: 'ch_play', ch: this.c.toString(), h: h68(this.c) }); } });
+attach(0x494af0, {
+  onEnter(args) { this.c = this.context.ecx; this.h = h68(this.c); this.a = args[0].toInt32(); },
+  onLeave() { if (this.h !== -1) log({ ev: 'ch_end', ch: this.c.toString(), arg: this.a, h: this.h, after: h68(this.c) }); },
+});
+attach(0x494b80, { onEnter() { const c = this.context.ecx; const h = h68(c); if (h !== -1) log({ ev: 'ch_stop', ch: c.toString(), h }); } });
+// eEvent's layout was not read from REA [I]: the entry logs the event's
+// first 16 bytes whenever one of its first four dwords is 0x2723.
+attach(0x495e50, { onEnter(args) { try { const e = args[0]; const w = [0, 4, 8, 12].map((o) => e.add(o).readU32()); if (w.indexOf(0x2723) >= 0) log({ ev: 'mus_ev', w: w.map(hex) }); } catch (e) {} } });
 // The empty tag: both message slots hold it once nothing waits or speaks;
 // taken from the first state where they are equal [I].
 const zt = setInterval(() => { const a = u32(0xa13450), b = u32(0xa13454); if (a !== null && a === b) { zero = hex(a); clearInterval(zt); } }, 200);
