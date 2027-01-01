@@ -238,6 +238,12 @@ impl Engine {
         Ok(())
     }
 
+    /// Something is playing on the message channel (the voice notifier's
+    /// channel check, 0x4947f0: the channel's handle +0x68 is set).
+    pub fn message_playing(&self) -> bool {
+        self.music.is_active(&self.driver, "message")
+    }
+
     /// A voice message (`music/voice/#<id>.mp3`) on the message channel;
     /// it ducks the other channels while it plays.
     pub fn play_message(&mut self, name: &str) -> Result<(), AudioError> {
