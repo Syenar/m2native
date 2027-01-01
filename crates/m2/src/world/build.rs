@@ -1026,16 +1026,9 @@ impl World {
         for (i, h) in changed {
             self.land.insert(i as u32, h);
         }
-        // [I] The game queues the box and applies it at the network's next
-        // query (0x100faa90 -> 0x100fa1c0); here it is applied at once.
-        if let Some(net) = &mut self.nav.net {
-            let d = self.terrain.relandscape(net, std::slice::from_ref(&self.nav_profile), &[area]);
-            self.nav.obstacles = (self.nav.obstacles as isize + d).max(0) as usize;
-            self.nav.edited = true;
-            for sh in &mut self.nav.shadow {
-                self.terrain.relandscape(&mut sh.net, std::slice::from_ref(&self.nav_profile), &[area]);
-            }
-        }
+        // Queued on every network, each running it at its next query
+        // (0x100f8000; 0x100faa90 -> 0x100fa1c0) [O].
+        self.nav.landscape_changed(area, &self.terrain, &self.nav_profile);
         self.cost_grid = self.terrain.cost_grid();
     }
 

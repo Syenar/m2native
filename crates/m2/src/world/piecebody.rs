@@ -13,12 +13,20 @@
 //!   point; when the spin it would give passes a quarter turn a step
 //!   (`0.25 / delta · 2π`) only that share goes at the point, the rest
 //!   through the centre [O].
-//! * Each quant: the volumes' boundary points under the land make ground
-//!   contacts (SimulateBody 0x10075eb0, `rigid::ground_contacts`) with the
-//!   land's and the volume's materials; every two pieces' volumes that
-//!   intersect make a contact (`piece_contacts`: traceable.dll's GJK and
-//!   penetration through [`m2_sim::solid`], friction 0); the contact quant
-//!   solves them (0x10071210), every body integrates (0x10073430).
+//! * Each quant, piece by piece: its collisions (eZones::QuantBefore
+//!   0x10097680 -> Collide 0x10054760), the pair's first side the area
+//!   with the lower storage slot (the pair word is (high << 15) | low,
+//!   0x1010c230 / 0x1010d600 [O]): every later piece and every standing
+//!   piece of the houses the pieces broke from whose volumes intersect
+//!   its own make a contact (`piece_contacts`: traceable.dll's GJK and
+//!   penetration through [`m2_sim::solid`], friction 0; a standing piece
+//!   is a contact without a second body [R av2k-56988: `ct` rows with no
+//!   second body after a `col` hit on a `pr` partner of the same house]);
+//!   then its boundary points under the land make ground contacts
+//!   (SimulateBody 0x10075eb0, `rigid::ground_contacts`) with the land's
+//!   and the volume's materials [R av2k: each body's `pr` rows, then its
+//!   `sb`]; the contact quant solves them (0x10071210), every body
+//!   integrates (0x10073430).
 //! * The rest test (0x540f60 → 0x540100 for the velocity's and the spin's
 //!   six components): a component above 0.05 whose sign flips more than 3
 //!   times, each flip within 0.05 s of the last; then one synced draw
@@ -46,9 +54,10 @@
 //!
 //! [I]: the land's material (the Dummy's: `ground` is not in
 //! materials.set); which pairs of pieces the scene tests and in which
-//! order (here every pair whose reach overlaps, the earlier piece first,
-//! after the ground contacts; in av2i 892 of 9,460 contacts were
-//! body-body, friction 0 and restitution 0.002 [R]) and the def's
+//! order beyond the above (here every pair whose reach overlaps; the
+//! standing pieces' slots against the moving ones'; units met, such as
+//! the ogre, are left out; in av2i 892 of 9,460 contacts were body-body,
+//! friction 0 and restitution 0.002 [R]) and the def's
 //! material for every volume; the
 //! order of the steps within the quant; a polyhedron volume's points
 //! (drawn when the game loads the model, not modelled) come from a
@@ -309,9 +318,8 @@ pub fn flip_test(p: &mut PieceBody, i: usize, v: f32, now: i64) -> bool {
 /// (0x100530f0): point and normal of the penetration, its depth at most
 /// 0.5, friction 0, restitution the smaller of the two (0x100568d0) [O].
 /// Returns (point, normal, depth, restitution).
-fn piece_contacts(bodies: &[Body], a: usize, b: usize, ma: &PieceMass, mb: &PieceMass, dirs: &[[f32; 3]]) -> Vec<([f32; 3], [f32; 3], f32, f32)> {
+fn piece_contacts(wa: [f32; 12], wb: [f32; 12], ma: &PieceMass, mb: &PieceMass, dirs: &[[f32; 3]]) -> Vec<([f32; 3], [f32; 3], f32, f32)> {
     use m2_sim::solid::{intersecting, Placed};
-    let (wa, wb) = (bodies[a].world(), bodies[b].world());
     let reach = |m: &PieceMass, w: &[f32; 12]| {
         let s = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt().max(1.0);
         m.points.iter().map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()).fold(0.0f32, f32::max) * s
@@ -340,6 +348,45 @@ fn piece_contacts(bodies: &[Body], a: usize, b: usize, ma: &PieceMass, mb: &Piec
 }
 
 impl super::World {
+    /// The standing pieces of the buildings the moving pieces broke from,
+    /// as contact partners without bodies [R av2k-56988: pieces collide
+    /// with their house's unbroken ones, `ct` with no second body]: each
+    /// built, unbroken piece at its bone as the break places it, its
+    /// volumes from the model (the points, unused here, from a private
+    /// generator).
+    fn static_pieces(&mut self, idx: &[usize]) -> Vec<(PieceMass, [f32; 12])> {
+        let mut owners: Vec<u64> = idx.iter().map(|&i| self.piece_bodies[i].owner).collect();
+        owners.sort_unstable();
+        owners.dedup();
+        let mut out = Vec::new();
+        for o in owners {
+            let id = o as super::Id;
+            let Some(e) = self.ents.get(&id) else { continue };
+            let (name, pos, z, fwd, scale) = (e.def.name.clone(), e.pos, e.z, e.fwd, e.def.scale);
+            let (Some(site), Some(memo)) = (self.piece_site(&name), self.piece_memo.get(&id).cloned()) else { continue };
+            let l = (fwd.x * fwd.x + fwd.y * fwd.y).sqrt();
+            let f = if l > 0.0 { [fwd.x / l, fwd.y / l] } else { [1.0, 0.0] };
+            for (i, p) in site.pieces.iter().enumerate() {
+                if !memo.built.get(i).copied().unwrap_or(false) || memo.broken.get(i).copied().unwrap_or(true) {
+                    continue;
+                }
+                let key = (p.def.clone(), scale.to_bits());
+                if !self.piece_static.contains_key(&key) {
+                    let path = self.defs.def_path(&p.def);
+                    let mut own = m2_sim::num::Lcg::new(0x5eed_0f52);
+                    let mut poly = m2_sim::num::Lcg::new(0x9017_0f52);
+                    let m = path.and_then(|path| piece_mass(&self.vfs, &path, scale, || own.next_raw(), || poly.next_raw()));
+                    self.piece_static.insert(key.clone(), m);
+                }
+                let Some(m) = self.piece_static[&key].clone() else { continue };
+                let (x, y, zz) = (p.bone[0] * scale, p.bone[1] * scale, p.bone[2] * scale);
+                let at = [pos.x + f[0] * x - f[1] * y, pos.y + f[1] * x + f[0] * y, z + zz];
+                out.push((m, [f[0] * scale, f[1] * scale, 0.0, -f[1] * scale, f[0] * scale, 0.0, 0.0, 0.0, scale, at[0], at[1], at[2]]));
+            }
+        }
+        out
+    }
+
     /// The pieces' quant: ground contacts, the contact quant, every body's
     /// step, then each piece extender's rest test and draw. Old saves'
     /// pieces rest when their straight fall lands.
@@ -349,10 +396,36 @@ impl super::World {
         if dt > 0.0 {
             let idx: Vec<usize> = (0..self.piece_bodies.len()).filter(|&i| self.piece_bodies[i].body.is_some()).collect();
             let mut bodies: Vec<Body> = idx.iter().map(|&i| self.piece_bodies[i].body.unwrap()).collect();
+            let statics = self.static_pieces(&idx);
+            let dirs = m2_sim::solid::directions();
             let mut list = Vec::new();
+            let dbg = std::env::var_os("M2_DBG_CONTACTS").is_some();
+            let mut seen: Vec<String> = Vec::new();
+            // Each entity's quant in turn [O]: its zones' QuantBefore
+            // (0x10097680) collides it with what its points found, the pair
+            // going to the area with the lower storage slot (the earlier
+            // piece here, then the standing pieces [I: their slots]), then
+            // its simulator's SimulateBody adds the ground contacts
+            // [R av2k-56988: each body's `pr` rows, then its `sb`].
             for (k, &i) in idx.iter().enumerate() {
-                let p = &self.piece_bodies[i];
-                let Some(m) = self.piece_mass.get(&p.def) else { continue };
+                let Some(m) = self.piece_mass.get(&self.piece_bodies[i].def) else { continue };
+                for (kb, &ib) in idx.iter().enumerate().skip(k + 1) {
+                    let Some(mb) = self.piece_mass.get(&self.piece_bodies[ib].def) else { continue };
+                    for (p, n, d, e) in piece_contacts(bodies[k].world(), bodies[kb].world(), m, mb, &dirs) {
+                        if dbg {
+                            seen.push(format!("body {k}-{kb} p {p:?} n {n:?} d {d}"));
+                        }
+                        list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(k), Some(kb)], p, n, d, 0.0, e));
+                    }
+                }
+                for (sm, sw) in &statics {
+                    for (p, n, d, e) in piece_contacts(bodies[k].world(), *sw, m, sm, &dirs) {
+                        if dbg {
+                            seen.push(format!("static {k} p {p:?} n {n:?} d {d}"));
+                        }
+                        list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(k), None], p, n, d, 0.0, e));
+                    }
+                }
                 let w = bodies[k].world();
                 let pts: Vec<[f32; 3]> = m.points.iter().map(|q| [q[0] * w[0] + q[1] * w[3] + q[2] * w[6] + w[9], q[0] * w[1] + q[1] * w[4] + q[2] * w[7] + w[10], q[0] * w[2] + q[1] * w[5] + q[2] * w[8] + w[11]]).collect();
                 let gc = m2_sim::rigid::ground_contacts(&pts, |x, y| self.ground(m2_sim::loco::V2::new(x, y)), |x, y| {
@@ -362,18 +435,14 @@ impl super::World {
                 let vol = m2_sim::contact::Material { friction: m.friction, restitution: m.restitution };
                 let land = m2_sim::contact::Material { friction: pieces::DUMMY.friction, restitution: pieces::DUMMY.restitution };
                 for g in &gc {
+                    if dbg {
+                        seen.push(format!("ground {k} p {:?} n {:?} d {}", g.point, g.normal, g.depth));
+                    }
                     list.push(m2_sim::contact::ground(&mut bodies, k, g, land, vol));
                 }
             }
-            let dirs = m2_sim::solid::directions();
-            for (ka, &ia) in idx.iter().enumerate() {
-                for (kb, &ib) in idx.iter().enumerate().skip(ka + 1) {
-                    let (Some(ma), Some(mb)) = (self.piece_mass.get(&self.piece_bodies[ia].def), self.piece_mass.get(&self.piece_bodies[ib].def)) else { continue };
-                    for c in piece_contacts(&bodies, ka, kb, ma, mb, &dirs) {
-                        let (p, n, d, e) = c;
-                        list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(ka), Some(kb)], p, n, d, 0.0, e));
-                    }
-                }
+            if dbg && !seen.is_empty() {
+                eprintln!("contacts at {now} ms ({} standing pieces):\n  {}", statics.len(), seen.join("\n  "));
             }
             m2_sim::contact::quant(list, &mut bodies, dt);
             for (k, &i) in idx.iter().enumerate() {
@@ -669,7 +738,7 @@ mod tests {
                     list.push(m2_sim::contact::ground(&mut bodies, k, g, land, vol));
                 }
             }
-            let cs = piece_contacts(&bodies, 0, 1, &m, &m, &dirs);
+            let cs = piece_contacts(bodies[0].world(), bodies[1].world(), &m, &m, &dirs);
             touched += cs.len();
             for (p, n, d, e) in cs {
                 list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(0), Some(1)], p, n, d, 0.0, e));

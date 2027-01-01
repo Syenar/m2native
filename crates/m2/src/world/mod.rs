@@ -853,6 +853,9 @@ pub struct World {
     /// The building defs' pieces as their damage breaks them (def data,
     /// not saved; `build::PieceSite`).
     pub piece_sites: HashMap<String, Option<Rc<build::PieceSite>>>,
+    /// Standing pieces' volumes by def and scale bits, as contact
+    /// partners (model data, not saved; `piecebody`).
+    pub piece_static: HashMap<(String, u32), Option<piecebody::PieceMass>>,
     /// Piece defs whose volumes have taken their random points (saved).
     pub pieces_sampled: BTreeSet<String>,
     /// Buildings' pieces since their first fall (saved).
@@ -1609,6 +1612,7 @@ impl World {
             tree_kind,
             felled: Default::default(),
             piece_sites: HashMap::new(),
+            piece_static: HashMap::new(),
             pieces_sampled: BTreeSet::new(),
             piece_zone_draws: Vec::new(),
             piece_bodies: Vec::new(),
@@ -2023,10 +2027,9 @@ impl World {
         // probe13-27064: section 2's start opens the 5131 quant].
         self.sensor_sync();
         self.sensor_tick();
-        // Blocks queued by buildings raised or destroyed are rebuilt before
-        // this quant's path queries (the game does it at the next query,
-        // 0x100faa90, drawing from the synced randomizer).
-        self.nav.apply(&mut self.rng);
+        // Blocks queued by buildings raised or destroyed and landscape
+        // changes are run by each network's next path query (0x100faa90,
+        // drawing from the synced randomizer; `nav::Nav::with_net`).
         if let Some(day) = self.days.quant(now, true, LONG_DAY) {
             self.new_day(day);
         }
@@ -2058,6 +2061,7 @@ impl World {
         // and those it removed left, so a save between quants holds them.
         self.sensor_sync();
         self.update_fog();
+        self.nav.settle();
     }
 
     /// The m2sensors' subscriptions brought up to date with the entities:

@@ -2562,6 +2562,23 @@ fn install_a_new_building_flattens_its_ground() {
     assert_eq!(r.land, w.land);
     assert_eq!(r.ground(mid), w.ground(mid));
     assert_eq!(r.terrain.cells, w.terrain.cells);
+    // The landscape change waits on each network's queue for its next
+    // query (row 106); a save keeps the queues (STATE_VERSION 51), and
+    // run on both worlds they give the same networks.
+    if w.nav.landscape.iter().any(|q| !q.is_empty()) {
+        assert_eq!(r.nav.landscape, w.nav.landscape);
+        let (mut a, mut b) = (w.rng, r.rng);
+        w.nav.apply(&mut a);
+        r.nav.apply(&mut b);
+        assert_eq!(a, b, "the same draws");
+        assert!(w.nav.landscape.iter().all(|q| q.is_empty()));
+        assert_eq!(r.nav.net.as_ref().map(|n| &n.obstacles), w.nav.net.as_ref().map(|n| &n.obstacles));
+        assert_eq!(r.nav.obstacles, w.nav.obstacles);
+    }
+    // A version 50 save of the same world still restores.
+    let mut v = single_01(5).unwrap();
+    v.apply_state(&w.state_v50().unwrap()).unwrap();
+    assert_eq!(v.land, w.land);
 }
 
 /// The flattening edits the land mesh and the source heightmap (0x54e8b0
@@ -4350,11 +4367,15 @@ fn install_house_relandscape_matches_the_game_av2f() {
     // Only the networks queried after the change ran their queue; each of
     // those the game ran has a port network with the same regions before.
     assert!((0..runs.len()).all(|r| which.contains(&Some(r))), "the regions before differ");
-    let free0: Vec<usize> = nets(&w).iter().map(|n| n.obstacle_free.len()).collect();
     let kgd = w.player;
     w.spawn_building_at(&name, m2_sim::loco::V2::new(pos[0], pos[1]), m2_sim::loco::V2::new(m[0], m[1]), kgd).unwrap();
     let land = dir.join(format!("m2oracle-{pid}-land-60s-dest.bin"));
     assert_eq!(land_diffs(&w, land.to_str().unwrap()), Some((0, 0, 0)));
+    // Each network runs the queued box at its next query (row 106).
+    assert!(w.nav.landscape.iter().all(|q| q.len() == 1), "the box is queued on every network");
+    let free0: Vec<usize> = nets(&w).iter().map(|n| n.obstacle_free.len()).collect();
+    let mut rng = w.rng.clone();
+    w.nav.apply(&mut rng);
     for ((n, g), f0) in nets(&w).iter().zip(&which).zip(free0) {
         let Some(g) = g else { continue };
         let r = &runs[*g];
@@ -5838,6 +5859,182 @@ fn fight_clips_box_as_the_game_13_fight13() {
 /// the hit at 30639, the clip stopped at 33203 (a quant past its last
 /// frame), the next blow restarted in the attack state with its pick at
 /// 33268 and its hit at 34420 (frame 34.59 at 34355, 36.57 at 34420).
+/// Row 266, the closed loop [R av2k-56988, record_rigid.js]: the first
+/// eight pieces 13_giant_ogre's ogre breaks off a peasant_house1, started
+/// from the game's own bodies after the break (`body`, the first `int`'s
+/// entry state and impulse) and their defs' points drawn from the
+/// generator as the break rows left it, run through the port's piece quant
+/// (contacts, the contact quant, the steps) on the game's quant lengths,
+/// the house's standing pieces those the game collided them with; each
+/// step's exit state against the game's until the house's next break.
+/// Prints where each body first leaves the game's path and the rests.
+#[test]
+fn av2k_pieces_closed_loop() {
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let Ok(text) = std::fs::read_to_string("D:/m2native/target/oracle-recordings/av2k-56988/m2oracle-56988-rigid.jsonl") else { return };
+    let rows: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let f = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap() as u32);
+    let fa = |v: &serde_json::Value, o: usize, n: usize| -> Vec<f32> { (0..n).map(|i| f(&v[o + i])).collect() };
+    let t = |r: &serde_json::Value| r["t"].as_i64().unwrap_or(0);
+    let b0 = rows.iter().position(|r| r["ev"] == "brk" && !r["j"].is_null()).unwrap();
+    let t0 = t(&rows[b0]);
+    let t_end = rows.iter().filter(|r| r["ev"] == "brk" && t(r) > t0).map(t).next().unwrap();
+    // The batch: each break row, its matrix (`mp`) and body (`ub`).
+    struct P {
+        name: String,
+        e: String,
+        ext: String,
+        m: [f32; 12],
+        body: String,
+        rng: [u32; 2],
+    }
+    let mut ps: Vec<P> = Vec::new();
+    for (i, r) in rows.iter().enumerate().skip(b0) {
+        if r["ev"] != "brk" || t(r) != t0 {
+            continue;
+        }
+        let rest = &rows[i + 1..];
+        let end = rest.iter().position(|o| o["ev"] == "brk").unwrap_or(rest.len());
+        let mp = rest[..end].iter().find(|o| o["ev"] == "mp" && o["e"] == r["e"]).unwrap();
+        let ub = rest[..end].iter().find(|o| o["ev"] == "ub").unwrap();
+        ps.push(P {
+            name: r["name"].as_str().unwrap().to_ascii_lowercase(),
+            e: r["e"].as_str().unwrap().to_owned(),
+            ext: r["ext"].as_str().unwrap().to_owned(),
+            m: std::array::from_fn(|j| f(&mp["m"][j])),
+            body: ub["body"].as_str().unwrap().to_owned(),
+            rng: [r["rng"][0].as_u64().unwrap() as u32, r["rng"][1].as_u64().unwrap() as u32],
+        });
+    }
+    let broken: std::collections::BTreeSet<&str> = ps.iter().map(|p| p.e.as_str()).collect();
+    // The standing pieces they met: `pr` partners of the same house.
+    let mut partners = std::collections::BTreeSet::new();
+    for r in &rows {
+        if r["ev"] == "pr" && (t0..t_end).contains(&t(r)) && broken.contains(r["e0"].as_str().unwrap()) && !broken.contains(r["e1"].as_str().unwrap()) {
+            if let Some(n) = r["n1"].as_str().filter(|n| n.ends_with("peasant_house1")) {
+                partners.insert(n.to_ascii_lowercase());
+            }
+        }
+    }
+    let vfs = Arc::new(vfs);
+    let d13 = "map/campaign_01/13_giant_ogre";
+    let water = crate::mprun::water(&vfs, d13).unwrap();
+    let mut w = World::load(vfs.clone(), d13, water, 401_382_555).unwrap();
+    let at0 = [ps[0].m[9], ps[0].m[10]];
+    let house = w.ents.values().filter(|e| e.def.name.eq_ignore_ascii_case("peasant_house1")).min_by(|a, b| {
+        let d = |e: &Ent| (e.pos.x - at0[0]).powi(2) + (e.pos.y - at0[1]).powi(2);
+        d(a).total_cmp(&d(b))
+    }).map(|e| e.id).unwrap();
+    let site = w.piece_site("peasant_house1").unwrap();
+    let names: Vec<String> = site.pieces.iter().map(|p| p.def.to_ascii_lowercase()).collect();
+    let bn: std::collections::BTreeSet<&str> = ps.iter().map(|p| p.name.as_str()).collect();
+    let memo = super::build::PieceMemo { built: names.iter().map(|n| bn.contains(n.as_str()) || partners.contains(n)).collect(), broken: names.iter().map(|n| bn.contains(n.as_str())).collect() };
+    eprintln!("house {house}: {} pieces broken, {} standing partners ({} matched in the site)", ps.len(), partners.len(), memo.built.iter().zip(&memo.broken).filter(|(b, k)| **b && !**k).count());
+    w.piece_memo.insert(house, memo);
+    let index = m2_render::scene::DefIndex::new(&vfs);
+    let mut poly = m2_sim::num::Lcg::new(0x9017_0f51);
+    for p in &ps {
+        let path = index.path(&p.name).unwrap().to_owned();
+        let sc = (p.m[6] * p.m[6] + p.m[7] * p.m[7] + p.m[8] * p.m[8]).sqrt();
+        if !w.piece_mass.contains_key(&p.name) {
+            let mut g = m2_sim::num::Lcg { state: p.rng[0], counter: p.rng[1] };
+            let m = super::piecebody::piece_mass(&vfs, &path, sc, || g.next_raw(), || poly.next_raw()).unwrap();
+            w.piece_mass.insert(p.name.clone(), m);
+        }
+        // The game's body as its first step found it.
+        let bd = rows.iter().find(|r| r["ev"] == "body" && r["body"] == p.body.as_str()).unwrap();
+        let o = rows.iter().find(|r| r["ev"] == "int" && r["body"] == p.body.as_str() && t(r) >= t0).unwrap();
+        let (s0, g) = (&o["s0"], &o["g"]);
+        let v3 = |v: &serde_json::Value, k: usize| -> [f32; 3] { fa(v, k, 3).try_into().unwrap() };
+        let mut b = m2_sim::rigid::Body {
+            mass: f(&bd["mass"]),
+            inertia: v3(&bd["inertia"], 0),
+            com: v3(&bd["com"], 0),
+            gravity: v3(g, 0),
+            lin_damp: f(&g[4]),
+            ang_damp: f(&g[5]),
+            pos: v3(s0, 0),
+            quat: fa(s0, 4, 4).try_into().unwrap(),
+            vel: v3(s0, 8),
+            ang: v3(s0, 12),
+            acc: v3(s0, 16),
+            dang: v3(s0, 20),
+            force: v3(&o["f"], 0),
+            torque: v3(&o["f"], 4),
+            imp_lin: v3(&o["imp"], 0),
+            imp_ang: v3(&o["imp"], 4),
+            rest_t: f(&o["sl0"]),
+            dirty: o["fl"][0].as_u64() == Some(1),
+            contact: o["fl"][1].as_u64() == Some(1),
+            ..Default::default()
+        };
+        b.derive();
+        let i = names.iter().position(|n| *n == p.name).unwrap();
+        w.piece_bodies.push(super::piecebody::PieceBody { owner: house as u64, index: i as u32, def: p.name.clone(), body: Some(b), broke: t0, start: p.m, flips: [0; 6], until: [0; 6], rested: None, rest_at: None, at: [p.m[9], p.m[10], p.m[11]] });
+    }
+    // The game's quants: the steps of the batch's bodies, with their length.
+    let mut quants: Vec<(i64, f32)> = Vec::new();
+    for r in rows.iter().filter(|r| r["ev"] == "int" && (t0..t_end).contains(&t(r)) && ps.iter().any(|p| r["body"] == p.body.as_str())) {
+        if quants.last().is_none_or(|q| q.0 != t(r)) {
+            quants.push((t(r), f(&r["dt"])));
+        }
+    }
+    let state = |b: &m2_sim::rigid::Body| -> Vec<f32> { b.pos.iter().chain(&b.quat).chain(&b.vel).chain(&b.ang).copied().collect() };
+    let want = |r: &serde_json::Value| -> Vec<f32> { [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14].iter().map(|&i| f(&r["s1"][i])).collect() };
+    let mut first: Vec<Option<(i64, f32)>> = vec![None; ps.len()];
+    let mut exact = vec![0usize; ps.len()];
+    let mut port_rest: Vec<Option<i64>> = vec![None; ps.len()];
+    for &(tq, dt) in &quants {
+        w.clock.time_ms = tq as u32;
+        w.clock.delta = dt;
+        // M2_RESYNC: each step from the game's entry state (one-step errors).
+        if std::env::var_os("M2_RESYNC").is_some() {
+            for p in &ps {
+                let Some(r) = rows.iter().find(|r| r["ev"] == "int" && r["body"] == p.body.as_str() && t(r) == tq) else { continue };
+                let Some(b) = w.piece_bodies.iter_mut().find(|b| b.def == p.name && b.broke == t0).and_then(|b| b.body.as_mut()) else { continue };
+                let s0 = &r["s0"];
+                b.pos = fa(s0, 0, 3).try_into().unwrap();
+                b.quat = fa(s0, 4, 4).try_into().unwrap();
+                b.vel = fa(s0, 8, 3).try_into().unwrap();
+                b.ang = fa(s0, 12, 3).try_into().unwrap();
+                b.acc = fa(s0, 16, 3).try_into().unwrap();
+                b.dang = fa(s0, 20, 3).try_into().unwrap();
+                b.derive();
+            }
+        }
+        w.piece_bodies_quant();
+        for (k, p) in ps.iter().enumerate() {
+            let Some(pb) = w.piece_bodies.iter().find(|b| b.def == p.name && b.broke == t0) else { continue };
+            if port_rest[k].is_none() {
+                port_rest[k] = pb.rested;
+            }
+            let (Some(b), Some(r)) = (pb.body.as_ref(), rows.iter().find(|r| r["ev"] == "int" && r["body"] == p.body.as_str() && t(r) == tq)) else { continue };
+            let (g, pw) = (want(r), state(b));
+            let e = g.iter().zip(&pw).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+            if e == 0.0 && first[k].is_none() {
+                exact[k] += 1;
+            } else if first[k].is_none() {
+                first[k] = Some((tq, e));
+                eprintln!("{} leaves the game at {tq} (error {e:e}):\n  port {pw:?}\n  game {g:?}", p.name);
+                if first.iter().flatten().count() == 1 {
+                    // The game's contacts at that quant (the solver's entries).
+                    for r in rows.iter().filter(|r| r["ev"] == "solve" && t(r) == tq) {
+                        for c in r["cs"].as_array().unwrap() {
+                            let body = |i: usize| ps.iter().position(|p| c[i].as_u64().is_some_and(|v| format!("{v:#x}") == p.body));
+                            eprintln!("  game contact {:?}-{:?} mu {} e {} p {:?} d {} n {:?}", body(0), body(1), f(&c[2]), f(&c[3]), fa(c, 4, 3), f(&c[7]), fa(c, 8, 3));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let game_rest = |p: &P| rows.iter().find(|r| r["ev"] == "rest" && r["ext"] == p.ext.as_str() && t(r) >= t0).map(t);
+    for (k, p) in ps.iter().enumerate() {
+        eprintln!("{}: {} exact steps, first off {:?}, rest port {:?} game {:?}", p.name, exact[k], first[k], port_rest[k], game_rest(p));
+    }
+    assert!(exact.iter().all(|&n| n >= 1), "each body's first step is the game's");
+}
+
 #[test]
 fn fight13_draws_follow_the_game() {
     let Some(vfs) = m2_game::install::vfs() else { return };
