@@ -136,9 +136,12 @@ impl Shape {
     /// points' mean: the same for a convex shape up to rounding).
     pub fn cubature(&self) -> f32 {
         match self {
-            Shape::Box(h) => h[2] * h[1] * h[0] * 8.0,
-            Shape::Cylinder { r, hh } => hh * r * r * 6.283_185_5,
-            Shape::Sphere(r) => r * r * r * std::f32::consts::PI,
+            // On the x87 stack, rounded once (eBox 0x10009c50, eCylinder
+            // 0x1000a840, eSphere 0x10006a50) [O; R av2k: 20 box weights
+            // were an ulp off rounded per step].
+            Shape::Box(h) => (h[2] as f64 * h[1] as f64 * h[0] as f64 * 8.0) as f32,
+            Shape::Cylinder { r, hh } => (*hh as f64 * *r as f64 * *r as f64 * 6.283_185_5f32 as f64) as f32,
+            Shape::Sphere(r) => (*r as f64 * *r as f64 * *r as f64 * std::f32::consts::PI as f64) as f32,
             Shape::Polyhedron(p) => {
                 let n = p.verts.len().max(1) as f64;
                 let c = [0, 1, 2].map(|k| p.verts.iter().map(|v| v[k] as f64).sum::<f64>() / n);
@@ -254,7 +257,9 @@ pub fn points_mean(points: &[[f32; 3]]) -> [f32; 3] {
 pub struct MassVolume {
     pub rows: [[f32; 3]; 3],
     pub pos: [f32; 3],
-    pub weight: f32,
+    /// density × cubature, the f32 pair's exact product: 0x10076610 and
+    /// 0x100766f0 keep it on the x87 stack (FLD, FMUL) [O].
+    pub weight: f64,
     pub points: Vec<[f32; 3]>,
 }
 
@@ -290,14 +295,17 @@ pub fn mass_props(vols: &[MassVolume], mass: f32) -> Option<MassProps> {
     let st = |x: f64| x as f32 as f64;
     let (mut m, mut c) = (0.0f64, [0.0f64; 3]);
     for v in vols {
-        let w = v.weight as f64;
+        let w = v.weight;
         m = st(m + w);
         c = [st(c[0] + v.pos[0] as f64 * w), st(v.pos[1] as f64 * w + c[1]), st(v.pos[2] as f64 * w + c[2])];
     }
     if m <= 0.0 {
         return None;
     }
-    let inv = st(1.0 / m);
+    // UpdateBody keeps 1/Σ weight on the x87 stack (FLD1, FDIVRP at
+    // 0x1007528e; FDIV at 0x100752d5) [O; R av2k: the world centre of all
+    // 125 instances].
+    let inv = 1.0 / m;
     let com = [(c[0] * inv) as f32, (c[1] * inv) as f32, (inv * c[2]) as f32];
     inertia_about(vols, mass, com, inv)
 }
@@ -313,11 +321,13 @@ fn inertia_about(vols: &[MassVolume], mass: f32, com: [f32; 3], inv: f64) -> Opt
         if v.points.is_empty() {
             continue;
         }
-        let wp = st(v.weight as f64 / v.points.len() as f64);
+        let wp = st(v.weight / v.points.len() as f64);
         let r = &v.rows;
         for p in &v.points {
             let p = p.map(|x| x as f64);
-            let q: [f64; 3] = std::array::from_fn(|k| r[2][k] as f64 * p[2] + r[0][k] as f64 * p[0] + p[1] * r[1][k] as f64 + v.pos[k] as f64 - com[k] as f64);
+            // 0x10076852..: (y·r1 + r0·x) + z·r2, then the position, then
+            // the centre (f32) [O].
+            let q: [f64; 3] = std::array::from_fn(|k| p[1] * r[1][k] as f64 + r[0][k] as f64 * p[0] + r[2][k] as f64 * p[2] + v.pos[k] as f64 - com[k] as f64);
             for k in 0..3 {
                 lo[k] = lo[k].min(q[k]);
                 hi[k] = hi[k].max(q[k]);
@@ -343,29 +353,32 @@ pub fn m34_mul(a: &M34, b: &M34) -> M34 {
     let (a, b) = (a.map(|x| x as f64), b.map(|x| x as f64));
     let st = |x: f64| x as f32;
     let p = m34_point(&[a[9] as f32, a[10] as f32, a[11] as f32], &b.map(|x| x as f32));
+    // The sums in 0x10019690's order (asm, not the decompile) [O].
     [
-        st(b[6] * a[2] + a[0] * b[0] + a[1] * b[3]),
-        st(b[1] * a[0] + b[7] * a[2] + a[1] * b[4]),
-        st(b[2] * a[0] + b[8] * a[2] + a[1] * b[5]),
-        st(a[4] * b[3] + b[6] * a[5] + a[3] * b[0]),
-        st(b[1] * a[3] + b[4] * a[4] + b[7] * a[5]),
-        st(b[2] * a[3] + b[5] * a[4] + b[8] * a[5]),
-        st(a[8] * b[6] + a[6] * b[0] + a[7] * b[3]),
-        st(a[6] * b[1] + a[7] * b[4] + a[8] * b[7]),
-        st(a[6] * b[2] + a[7] * b[5] + a[8] * b[8]),
+        st(a[1] * b[3] + a[0] * b[0] + b[6] * a[2]),
+        st(a[1] * b[4] + b[7] * a[2] + b[1] * a[0]),
+        st(a[1] * b[5] + b[8] * a[2] + b[2] * a[0]),
+        st(a[3] * b[0] + b[6] * a[5] + a[4] * b[3]),
+        st(b[7] * a[5] + b[4] * a[4] + b[1] * a[3]),
+        st(b[8] * a[5] + b[5] * a[4] + b[2] * a[3]),
+        st(a[7] * b[3] + a[6] * b[0] + a[8] * b[6]),
+        st(a[8] * b[7] + a[7] * b[4] + a[6] * b[1]),
+        st(a[8] * b[8] + a[7] * b[5] + a[6] * b[2]),
         p[0],
         p[1],
         p[2],
     ]
 }
 
+
 /// scene.dll 0x10019600: point `p` moved by `m` [O].
 pub fn m34_point(p: &[f32; 3], m: &M34) -> [f32; 3] {
     let (p, m) = (p.map(|x| x as f64), m.map(|x| x as f64));
+    // 0x10019600's order (asm) [O].
     [
-        (p[0] * m[0] + m[6] * p[2] + m[3] * p[1] + m[9]) as f32,
-        (m[7] * p[2] + m[1] * p[0] + m[4] * p[1] + m[10]) as f32,
-        (m[8] * p[2] + m[2] * p[0] + m[5] * p[1] + m[11]) as f32,
+        (m[3] * p[1] + m[6] * p[2] + p[0] * m[0] + m[9]) as f32,
+        (m[4] * p[1] + m[1] * p[0] + m[7] * p[2] + m[10]) as f32,
+        (m[5] * p[1] + m[2] * p[0] + m[8] * p[2] + m[11]) as f32,
     ]
 }
 
@@ -374,11 +387,12 @@ pub fn m34_point(p: &[f32; 3], m: &M34) -> [f32; 3] {
 pub fn m34_invert(m: &M34) -> Option<M34> {
     let q = m.map(|x| x as f64);
     let det = (q[7] * q[3] - q[6] * q[4]) * q[2] + ((q[4] * q[8] - q[7] * q[5]) * q[0] - (q[3] * q[8] - q[6] * q[5]) * q[1]);
-    let det = det as f32;
-    if !(det.abs() > 1e-5) {
+    // The determinant and its reciprocal stay on the x87 stack (FLD1,
+    // FDIVRP at 0x1001945f) [O].
+    if !(det.abs() > 1e-5f32 as f64) {
         return None;
     }
-    let k = (1.0 / det as f64) as f32 as f64;
+    let k = 1.0 / det;
     let st = |x: f64| x as f32;
     let mut r = [
         st((q[4] * q[8] - q[7] * q[5]) * k),
@@ -395,9 +409,10 @@ pub fn m34_invert(m: &M34) -> Option<M34> {
         0.0,
     ];
     let i = r.map(|x| x as f64);
-    r[9] = st(-(i[0] * q[9] + i[3] * q[10] + i[6] * q[11]));
-    r[10] = st(-(i[1] * q[9] + i[4] * q[10] + i[7] * q[11]));
-    r[11] = st(-(i[2] * q[9] + i[5] * q[10] + i[8] * q[11]));
+    // 0x10019598..: -((i6·z + i3·y) + i0·x), from the stored rows [O].
+    r[9] = st(-(i[6] * q[11] + i[3] * q[10] + i[0] * q[9]));
+    r[10] = st(-(i[7] * q[11] + i[4] * q[10] + i[1] * q[9]));
+    r[11] = st(-(i[8] * q[11] + i[5] * q[10] + i[2] * q[9]));
     Some(r)
 }
 
@@ -412,14 +427,17 @@ pub fn mass_props_at(vols: &[MassVolume], world: &[M34], entity: &M34, mass: f32
     let st = |x: f64| x as f32 as f64;
     let (mut m, mut c) = (0.0f64, [0.0f64; 3]);
     for (v, w34) in vols.iter().zip(world) {
-        let w = v.weight as f64;
+        let w = v.weight;
         m = st(m + w);
         c = [st(c[0] + w34[9] as f64 * w), st(w34[10] as f64 * w + c[1]), st(w34[11] as f64 * w + c[2])];
     }
     if m <= 0.0 {
         return None;
     }
-    let inv = st(1.0 / m);
+    // UpdateBody keeps 1/Σ weight on the x87 stack (FLD1, FDIVRP at
+    // 0x1007528e; FDIV at 0x100752d5) [O; R av2k: the world centre of all
+    // 125 instances].
+    let inv = 1.0 / m;
     let cw = [(c[0] * inv) as f32, (c[1] * inv) as f32, (inv * c[2]) as f32];
     let ie = m34_invert(entity)?;
     // 0x100766f0's own centre (0x10019600) for the inertia ...
@@ -438,9 +456,11 @@ pub fn mass_props_at(vols: &[MassVolume], world: &[M34], entity: &M34, mass: f32
     // for the body's +0x1b4 [O].
     let (c, q) = (cw.map(|x| x as f64), ie.map(|x| x as f64));
     p.com = [
-        (q[6] * c[2] + q[3] * c[1] + c[0] * q[0] + q[9]) as f32,
-        (q[4] * c[1] + q[7] * c[2] + c[0] * q[1] + q[10]) as f32,
-        (q[5] * c[1] + q[8] * c[2] + c[0] * q[2] + q[11]) as f32,
+        // 0x10073809..: ((x·q0 + q3·y) + q6·z) + q9, and y, z with the
+        // z term second [O].
+        (c[0] * q[0] + q[3] * c[1] + q[6] * c[2] + q[9]) as f32,
+        (c[0] * q[1] + q[7] * c[2] + q[4] * c[1] + q[10]) as f32,
+        (c[0] * q[2] + q[8] * c[2] + q[5] * c[1] + q[11]) as f32,
     ];
     Some(p)
 }
@@ -536,7 +556,7 @@ mod tests {
         assert_eq!(pts.len(), 16);
         // The volume's frame, its bone's (y mirrored), the entity's 0.9.
         let k = 0.9f32;
-        let v = MassVolume { rows: [[-k, 0.0, 0.0], [0.0, k, 0.0], [0.0, 0.0, k]], pos: [-0.0297 * k, -0.2159 * k, -0.1969 * k], weight: shape.cubature(), points: pts };
+        let v = MassVolume { rows: [[-k, 0.0, 0.0], [0.0, k, 0.0], [0.0, 0.0, k]], pos: [-0.0297 * k, -0.2159 * k, -0.1969 * k], weight: shape.cubature() as f64, points: pts };
         let m = mass_props(&[v], 300.0).unwrap();
         assert_eq!(m.inertia.map(f32::to_bits), [1118127880, 1092475276, 1117008703]);
         assert_eq!(m.mass.to_bits(), 1133903872);
