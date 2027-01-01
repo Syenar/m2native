@@ -660,6 +660,7 @@ impl Game {
     /// script waiting on it goes on (CloseM2MsgBox → Command::CloseMessage).
     pub fn close_box(&mut self) {
         if let Some(m) = self.boxes.close() {
+            self.sound.message_box_closed();
             if m.waits {
                 self.command(Command::CloseMessage);
             }

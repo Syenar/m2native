@@ -1762,8 +1762,11 @@ impl App {
             }
             // A message box takes every mouse event.
             Screen::Game(g, _) if g.boxes.open() => {
-                if g.boxes.input(&self.gui, &self.vfs, input).is_some_and(|m| m.waits) {
-                    g.command(Command::CloseMessage);
+                if let Some(m) = g.boxes.input(&self.gui, &self.vfs, input) {
+                    g.sound.message_box_closed();
+                    if m.waits {
+                        g.command(Command::CloseMessage);
+                    }
                 }
             }
             Screen::Game(g, _) => {
