@@ -5851,10 +5851,12 @@ fn fight_clips_box_as_the_game_13_fight13() {
 /// nearest the ogre off peasant_house1 (0x5485c0), whose physics start
 /// draws 432 times (CalculateRandomPoints, traceable 0x1000b768, 16 points
 /// in each of their 9 boxes) and whose eZones timers start in the next
-/// quant (eight scene 0x1001330a draws at 30709). They part at 31095 ms,
-/// where the first piece's rigid body comes to rest (0x541356, one draw):
-/// the port's rigid bodies (`world::piecebody`) have not rested by then,
-/// one draw short (port 171394, game 171395). A save and load at 30639 keeps the
+/// quant (eight scene 0x1001330a draws at 30709). They part at 30820 ms,
+/// a piece's rest (0x541356, one draw) a quant off the game's (port
+/// 171271, game 171270): the port collides the pieces with every standing
+/// piece of the house where the game collides them only with the partners
+/// its zones' points found (`pr` rows, eZones +0x8c, QuantBefore
+/// 0x10097680 [O]), so a few contacts differ (row 266). A save and load at 30639 keeps the
 /// pieces' state (the zone draws still due). Past that the ogre's swings still follow the game's FSM rows:
 /// the hit at 30639, the clip stopped at 33203 (a quant past its last
 /// frame), the next blow restarted in the attack state with its pick at
@@ -6018,6 +6020,63 @@ fn av2k_pieces_closed_loop() {
                 b.derive();
             }
         }
+        // Before the second step's contacts: each moving volume's world
+        // position against the game's (Collide's `col` rows give it by
+        // volume, the break's `mv` rows name the volumes).
+        if quants.first().is_some_and(|q| q.0 < tq) && quants.get(1).is_some_and(|q| q.0 == tq) {
+            let mut worst = 0f32;
+            for p in &ps {
+                let Some(b) = w.piece_bodies.iter().find(|b| b.def == p.name && b.broke == t0).and_then(|b| b.body) else { continue };
+                let wb = b.world();
+                let brk = rows.iter().position(|r| r["ev"] == "brk" && r["e"] == p.e.as_str()).unwrap();
+                let vs: Vec<&str> = rows[brk + 1..].iter().skip_while(|r| r["ev"] != "mv").take_while(|r| r["ev"] == "mv").map(|r| r["v"].as_str().unwrap()).collect();
+                for (j, (_, fr)) in w.piece_mass[&p.name].shapes.iter().enumerate() {
+                    let c = m2_game::buildings::pieces::m34_mul(fr, &wb);
+                    let Some(g) = vs.get(j).and_then(|v| rows.iter().find(|r| r["ev"] == "col" && t(r) == tq && r["v0"] == *v)) else { continue };
+                    let gw = fa(&g["w0"], 0, 3);
+                    let e = (0..3).fold(0f32, |m, i| m.max((c[9 + i] - gw[i]).abs()));
+                    worst = worst.max(e);
+                    eprintln!("volume {} {j}: port {:?} game {gw:?} (scale port {})", p.name, &c[9..], (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt());
+                }
+            }
+            eprintln!("moving volumes at {tq}: largest position difference {worst:e}");
+            // The standing volumes the game met: the nearest port one.
+            let ids: Vec<usize> = (0..w.piece_bodies.len()).collect();
+            let statics = w.static_pieces(&ids);
+            let sv: Vec<[f32; 12]> = statics.iter().flat_map(|(m, sw)| m.shapes.iter().map(move |(_, fr)| m2_game::buildings::pieces::m34_mul(fr, sw))).collect();
+            // Every standing volume the game tested (any result) against
+            // the port's standing set, by position.
+            let near = |a: &[f32], b: &[f32]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-3);
+            let tested: Vec<Vec<f32>> = rows.iter().filter(|r| r["ev"] == "col" && t(r) == tq).map(|r| fa(&r["w1"], 0, 3).to_vec()).collect();
+            let (mut hit, mut miss) = (0, 0);
+            for (k, (m, sw)) in statics.iter().enumerate() {
+                for (j, (_, fr)) in m.shapes.iter().enumerate() {
+                    let c = m2_game::buildings::pieces::m34_mul(fr, sw);
+                    if tested.iter().any(|g| near(g, &c[9..])) {
+                        hit += 1;
+                    } else {
+                        miss += 1;
+                        eprintln!("port standing {k}.{j} at {:?}: the game tested no volume there", &c[9..]);
+                    }
+                }
+            }
+            let mut extra = std::collections::BTreeSet::new();
+            for g in &tested {
+                if !sv.iter().any(|c| near(g, &c[9..])) && extra.insert(g.iter().map(|x| x.to_bits()).collect::<Vec<_>>()) {
+                    eprintln!("game tested a volume at {g:?} the port has not standing");
+                }
+            }
+            eprintln!("standing volumes: {hit} the game tested, {miss} not");
+            let mut seen = std::collections::BTreeSet::new();
+            for g in rows.iter().filter(|r| r["ev"] == "col" && t(r) == tq && r["rv"] == 1) {
+                let gw = fa(&g["w1"], 0, 3);
+                if !seen.insert(gw.iter().map(|x| x.to_bits()).collect::<Vec<_>>()) {
+                    continue;
+                }
+                let best = sv.iter().map(|c| (0..3).fold(0f32, |m, i| m.max((c[9 + i] - gw[i]).abs()))).fold(f32::MAX, f32::min);
+                eprintln!("standing volume met at {gw:?}: nearest port volume {best:e} off");
+            }
+        }
         w.piece_bodies_quant();
         for (k, p) in ps.iter().enumerate() {
             let Some(pb) = w.piece_bodies.iter().find(|b| b.def == p.name && b.broke == t0) else { continue };
@@ -6102,7 +6161,7 @@ fn fight13_draws_follow_the_game() {
         let ogre = w.ents.values().find(|e| e.def.name == "boss_ogre").unwrap();
         let sw = ogre.fighter.swing.as_ref().map(|s| (s.fsm.and_then(|f| f.blend), s.hit_done, s.fsm.map(|f| f.time)));
         // The swing and the task are checked only while the draws follow
-        // the game's: from 31095 the port's pieces rest at other times
+        // the game's: from 30820 the port's pieces rest at other times
         // than the game's (row 266: their contacts against each other and
         // the standing pieces are not yet the game's), the draws part, and
         // what the ogre does after depends on them. These checks come back
@@ -6148,7 +6207,7 @@ fn fight13_draws_follow_the_game() {
         let Some(&c) = counters.get(&t) else { continue };
         let mine = w.rng.counter as u64 + 2;
         if mine != c {
-            assert!(t >= 31_095, "the draws part at {t} ms after {matched} quants (port {mine}, game {c})");
+            assert!(t >= 30_820, "the draws part at {t} ms after {matched} quants (port {mine}, game {c})");
             if !parted {
                 eprintln!("the draws part at {t} ms after {matched} quants (port {mine}, game {c})");
             }
@@ -6157,7 +6216,7 @@ fn fight13_draws_follow_the_game() {
         }
         matched += 1;
     }
-    assert!(matched >= 497, "{matched} quants matched");
+    assert!(matched >= 492, "{matched} quants matched");
 }
 
 /// The event log's low-treasury row (0x5cc510) is decided by the world,

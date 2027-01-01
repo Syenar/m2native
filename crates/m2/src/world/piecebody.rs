@@ -361,7 +361,7 @@ impl super::World {
     /// built, unbroken piece at its bone as the break places it, its
     /// volumes from the model (the points, unused here, from a private
     /// generator).
-    fn static_pieces(&mut self, idx: &[usize]) -> Vec<(PieceMass, [f32; 12])> {
+    pub(super) fn static_pieces(&mut self, idx: &[usize]) -> Vec<(PieceMass, [f32; 12])> {
         let mut owners: Vec<u64> = idx.iter().map(|&i| self.piece_bodies[i].owner).collect();
         owners.sort_unstable();
         owners.dedup();
@@ -388,7 +388,13 @@ impl super::World {
                 let Some(m) = self.piece_static[&key].clone() else { continue };
                 let (x, y, zz) = (p.bone[0] * scale, p.bone[1] * scale, p.bone[2] * scale);
                 let at = [pos.x + f[0] * x - f[1] * y, pos.y + f[1] * x + f[0] * y, z + zz];
-                out.push((m, [f[0] * scale, f[1] * scale, 0.0, -f[1] * scale, f[0] * scale, 0.0, 0.0, 0.0, scale, at[0], at[1], at[2]]));
+                // The piece entity's matrix carries no scale while it
+                // stands (the entity scale applies once, in the volumes'
+                // frames); only the break sets the scaled one (0x53fdb0)
+                // [R av2k-56988: the standing volumes the batch met lie
+                // where the scale applies once, the broken pieces' at the
+                // break where it applies twice].
+                out.push((m, [f[0], f[1], 0.0, -f[1], f[0], 0.0, 0.0, 0.0, 1.0, at[0], at[1], at[2]]));
             }
         }
         out
@@ -660,6 +666,7 @@ mod tests {
         let index = m2_render::scene::DefIndex::new(&vfs);
         let mut scale: std::collections::HashMap<String, f32> = Default::default();
         let (mut n, mut exact, mut worst, mut bad_w) = (0, 0, 0f32, 0);
+        let mut shape_worst = 0f32;
         for (i, r) in rows.iter().enumerate() {
             if r["ev"] != "brk" || r["j"].is_null() {
                 continue;
@@ -678,6 +685,17 @@ mod tests {
             let Some(base) = piece_mass(&vfs, path, sc, || g.next_raw(), || poly.next_raw()) else { continue };
             let Some((vols, world)) = instance_volumes(&vfs, path, &base, sc, m) else { continue };
             assert_eq!(world.len(), mv.len(), "{name} volumes");
+            // The contact shapes' frames put on the piece give the same
+            // volume worlds (`piece_contacts`).
+            if base.shapes.len() == mv.len() {
+                for ((_, fr), g) in base.shapes.iter().zip(&mv) {
+                    let c = pieces::m34_mul(fr, &m);
+                    let e = (0..12).fold(0f32, |w, j| w.max((c[j] - g[j]).abs()));
+                    shape_worst = shape_worst.max(e);
+                }
+            } else {
+                eprintln!("{name}: {} contact shapes for {} volumes", base.shapes.len(), mv.len());
+            }
             for (v, o) in vols.iter().zip(&mvs) {
                 let w = f(&o["dens"]) as f64 * f(&o["cub"]) as f64;
                 if v.weight != w {
@@ -699,6 +717,7 @@ mod tests {
             }
         }
         eprintln!("{n} volumes: {exact} bit for bit, worst {worst:e}; {bad_w} weights differ");
+        eprintln!("contact shapes' worlds: largest difference {shape_worst:e}");
         assert!(n > 0);
         assert_eq!((exact, bad_w), (n, 0), "every volume world and weight bit for bit");
     }
