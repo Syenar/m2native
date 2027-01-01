@@ -190,7 +190,7 @@ pub fn piece_mass(vfs: &m2_vfs::Vfs, def_path: &str, scale: f32, mut next: impl 
         }
         let density = v.children().find(|c| c.name.eq_ignore_ascii_case("density")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_f64).unwrap_or(1.0) as f32;
         random.push(pts.clone());
-        vols.push(MassVolume { rows: frame.rows, pos: frame.pos, weight: density * shape.cubature(), points: pts });
+        vols.push(MassVolume { rows: frame.rows, pos: frame.pos, weight: density as f64 * shape.cubature() as f64, points: pts });
     }
     let mass = def.mass.unwrap_or(1.0);
     let m = pieces::mass_props(&vols, mass)?;
@@ -238,7 +238,7 @@ fn instance_volumes(vfs: &m2_vfs::Vfs, def_path: &str, base: &PieceMass, scale: 
         let parent = sk.find(bone).and_then(|i| bw.get(i).copied()).unwrap_or(top);
         let density = v.children().find(|c| c.name.eq_ignore_ascii_case("density")).and_then(|c| c.value(0)).and_then(m2_sdl::Value::as_f64).unwrap_or(1.0) as f32;
         let points = base.random.get(vols.len())?.clone();
-        vols.push(MassVolume { rows: [[0.0; 3]; 3], pos: [0.0; 3], weight: density * shape.cubature(), points });
+        vols.push(MassVolume { rows: [[0.0; 3]; 3], pos: [0.0; 3], weight: density as f64 * shape.cubature() as f64, points });
         world.push(m34_mul(&m34(&super::defs::volume_frame(v)), &parent));
     }
     Some((vols, world))
@@ -407,6 +407,9 @@ impl super::World {
             let v = [b.vel[0], b.vel[1], b.vel[2], b.ang[0], b.ang[1], b.ang[2]];
             if (0..6).any(|c| flip_test(p, c, v[c], now)) {
                 p.rested = Some(now);
+                if std::env::var_os("M2_DBG_REST").is_some() {
+                    eprintln!("piece rest at {now} ms (broke {}) v {v:?}", p.broke);
+                }
                 let at = p.at;
                 if (self.rng.next_raw() >> 8) & 1 != 0 {
                     // 0x5400a0: the simulation ends and the opacity drops
@@ -561,6 +564,7 @@ mod tests {
         }
         eprintln!("{n} instances: inertia bit for bit {exact}, centre {com_exact}, world centre {cw_exact} (worst {cw_worst:e}); worst rel. {worst:e}");
         assert!(n > 0);
+        assert_eq!((exact, com_exact, cw_exact), (n, n, n), "every instance bit for bit");
     }
 
     /// Run av2k-56988 (13_giant_ogre, record_rigid.js with `mv`): each
@@ -574,7 +578,7 @@ mod tests {
         let f = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap() as u32);
         let index = m2_render::scene::DefIndex::new(&vfs);
         let mut scale: std::collections::HashMap<String, f32> = Default::default();
-        let (mut n, mut exact, mut worst) = (0, 0, 0f32);
+        let (mut n, mut exact, mut worst, mut bad_w) = (0, 0, 0f32, 0);
         for (i, r) in rows.iter().enumerate() {
             if r["ev"] != "brk" || r["j"].is_null() {
                 continue;
@@ -584,14 +588,22 @@ mod tests {
             let end = rest.iter().position(|o| o["ev"] == "brk").unwrap_or(rest.len());
             let Some(k) = rest[..end].iter().position(|o| o["ev"] == "mp" && o["e"] == r["e"]) else { continue };
             let m: [f32; 12] = std::array::from_fn(|j| f(&rest[k]["m"][j]));
-            let mv: Vec<[f32; 12]> = rest[k + 1..end].iter().take_while(|o| o["ev"] == "mv").map(|o| std::array::from_fn(|j| f(&o["w"][j]))).collect();
+            let mvs: Vec<&serde_json::Value> = rest[k + 1..end].iter().take_while(|o| o["ev"] == "mv").collect();
+            let mv: Vec<[f32; 12]> = mvs.iter().map(|o| std::array::from_fn(|j| f(&o["w"][j]))).collect();
             let Some(path) = index.path(&name) else { continue };
             let sc = *scale.entry(r["e"].as_str().unwrap().to_owned()).or_insert_with(|| (m[6] * m[6] + m[7] * m[7] + m[8] * m[8]).sqrt());
             let mut g = m2_sim::num::Lcg::new(1);
             let mut poly = m2_sim::num::Lcg::new(1);
             let Some(base) = piece_mass(&vfs, path, sc, || g.next_raw(), || poly.next_raw()) else { continue };
-            let Some((_, world)) = instance_volumes(&vfs, path, &base, sc, m) else { continue };
+            let Some((vols, world)) = instance_volumes(&vfs, path, &base, sc, m) else { continue };
             assert_eq!(world.len(), mv.len(), "{name} volumes");
+            for (v, o) in vols.iter().zip(&mvs) {
+                let w = f(&o["dens"]) as f64 * f(&o["cub"]) as f64;
+                if v.weight != w {
+                    bad_w += 1;
+                    eprintln!("{name}: weight {} game {} (dens {}, cub {})", v.weight, w, f(&o["dens"]), f(&o["cub"]));
+                }
+            }
             for (a, b) in world.iter().zip(&mv) {
                 n += 1;
                 if a.map(f32::to_bits) == b.map(f32::to_bits) {
@@ -605,8 +617,9 @@ mod tests {
                 }
             }
         }
-        eprintln!("{n} volumes: {exact} bit for bit, worst {worst:e}");
+        eprintln!("{n} volumes: {exact} bit for bit, worst {worst:e}; {bad_w} weights differ");
         assert!(n > 0);
+        assert_eq!((exact, bad_w), (n, 0), "every volume world and weight bit for bit");
     }
 
     #[test]
