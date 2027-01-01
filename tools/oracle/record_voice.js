@@ -62,13 +62,14 @@ attach(0x5de9e0, { onEnter() { log({ ev: 'box', st: state() }); } });
 // the track start 0x495200 and cleared by the end notice 0x494af0(handle)
 // (sent to every channel by the manager's event 0x2723 when its data byte
 // is non-zero) or the stop 0x494b80.
-//   {ev:"ch_play", ch, h}               0x495200 exit
+//   {ev:"ch_play", ch, h}               0x495200 exit (it runs every frame;
+//                                       logged when a handle was stored)
 //   {ev:"ch_end", ch, arg, h, after}    0x494af0 entry/exit (logged when the
 //                                       record's handle is not -1)
 //   {ev:"ch_stop", ch, h}               0x494b80 entry (handle not -1)
 //   {ev:"mus_ev", w}                   0x495e50 entry for event 0x2723
 const h68 = (c) => { try { return c.add(0x68).readS32(); } catch (e) { return null; } };
-attach(0x495200, { onEnter() { this.c = this.context.ecx; }, onLeave() { log({ ev: 'ch_play', ch: this.c.toString(), h: h68(this.c) }); } });
+attach(0x495200, { onEnter() { this.c = this.context.ecx; }, onLeave() { const h = h68(this.c); if (h !== -1 && h !== null) log({ ev: 'ch_play', ch: this.c.toString(), h }); } });
 attach(0x494af0, {
   onEnter(args) { this.c = this.context.ecx; this.h = h68(this.c); this.a = args[0].toInt32(); },
   onLeave() { if (this.h !== -1) log({ ev: 'ch_end', ch: this.c.toString(), arg: this.a, h: this.h, after: h68(this.c) }); },
