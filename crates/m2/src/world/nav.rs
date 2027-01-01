@@ -114,6 +114,19 @@ pub struct Nav {
     /// ([`legacy_grass`]): a world restored from such a save keeps that,
     /// and saves as version 37 (36 with `legacy_grid`).
     pub legacy_grass: bool,
+    /// Each network's landscape queue (+0xf4, [`NETWORKS`] order):
+    /// `xNetwork::OnLandscapeChanged` (0x100f8000) appends a changed box
+    /// to every network's, and the network's next query re-inserts its
+    /// terrain regions there (0x100faa90 -> 0x100fa1c0) [O]. Saved
+    /// (STATE_VERSION 51).
+    pub landscape: Vec<Vec<[f32; 4]>>,
+    /// The land those queues read when they run: the terrain field as the
+    /// last change left it (every change queues a box) and the profile.
+    pub land: Option<std::rc::Rc<(m2_sim::terrain::Field, m2_sim::pather::Profile)>>,
+    /// The networks a query brought up to date during this quant
+    /// ([`NETWORKS`] order) with the regions that added, put in place by
+    /// [`Nav::settle`] before the next change and at the quant's end.
+    pub rebuilt: std::cell::RefCell<Vec<Option<(Network, isize)>>>,
 }
 
 thread_local! {
@@ -324,7 +337,7 @@ impl Nav {
             .map(|(s, sidx)| Shadow { net: s, links: idx.iter().zip(&sidx).filter_map(|(a, b)| Some(((*a)?, (*b)?))).collect() })
             .collect();
         let areas = idx.iter().zip(outlines).filter_map(|(i, o)| Some(((*i)?, o.ccw_shape(false).map(|_| o.ccw_verts())?))).collect();
-        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow, areas, base: None, legacy_grid: legacy, legacy_grass: legacy_grass_on() }, idx)
+        (Nav { net: Some(net), rect: pather, obstacles: n, edited: false, shadow, areas, base: None, legacy_grid: legacy, legacy_grass: legacy_grass_on(), landscape: vec![Vec::new(); NETWORKS.len()], land: None, rebuilt: Default::default() }, idx)
     }
 
     /// One network with its obstacles, not built yet.
@@ -387,6 +400,7 @@ impl Nav {
     /// obstacle does not clip other edges (0x100f8bc0) and the nodes it
     /// alone blocks get `bit30` (0x100f5820).
     pub fn insert(&mut self, outlines: &[Outline], actor: bool) -> Vec<u32> {
+        self.settle();
         let Some(net) = &mut self.net else { return Vec::new() };
         let mut out = Vec::new();
         // 0x100fab60 inserts into every network in turn [O].
@@ -424,6 +438,7 @@ impl Nav {
     /// `xNetwork::RemoveObstacle` (0x100f7f80 -> 0x100f7c80): the obstacles
     /// stop blocking at once and their blocks are queued for a rebuild.
     pub fn remove(&mut self, obstacles: &[u32]) {
+        self.settle();
         let Some(net) = &mut self.net else { return };
         for &i in obstacles {
             if (i as usize) < net.obstacles.len() && !net.obstacles[i as usize].verts.is_empty() {
@@ -442,27 +457,131 @@ impl Nav {
         }
     }
 
-    /// Rebuild the queued blocks (0x100faa90, which the game runs at the
-    /// start of the next path query) with the synced randomizer.
+    /// `0x100faa90` on one network, run at the start of its query
+    /// (`ePoint::GetPath` 0x101007a0, past its clip test) [O]: the
+    /// landscape queue's boxes first (0x100fa1c0: the terrain regions
+    /// there taken out and inserted again from the land as it is now),
+    /// then the queued blocks rebuilt from the synced randomizer. Returns
+    /// the regions inserted less those removed.
+    fn update(net: &mut Network, queue: &[[f32; 4]], land: Option<&(m2_sim::terrain::Field, m2_sim::pather::Profile)>, rng: &mut Lcg) -> isize {
+        let mut d = 0;
+        if let (false, Some((field, profile))) = (queue.is_empty(), land) {
+            d = field.relandscape(net, std::slice::from_ref(profile), queue);
+        }
+        net.apply_pending(rng);
+        d
+    }
+
+    /// Network `k` has something queued for its next query.
+    fn due(&self, k: usize) -> bool {
+        self.net_of_raw(k).is_some_and(|n| !n.pending.is_empty()) || self.landscape.get(k).is_some_and(|q| !q.is_empty())
+    }
+
+    /// Queue a landscape change on every network (0x100f8000) and keep
+    /// the land it changed for the queues to read.
+    pub fn landscape_changed(&mut self, area: [f32; 4], field: &m2_sim::terrain::Field, profile: &m2_sim::pather::Profile) {
+        self.settle();
+        if self.net.is_none() {
+            return;
+        }
+        self.landscape.resize(NETWORKS.len(), Vec::new());
+        for q in &mut self.landscape {
+            q.push(area);
+        }
+        self.land = Some(std::rc::Rc::new((field.clone(), profile.clone())));
+        self.edited = true;
+    }
+
+    /// Bring network `k` up to date now (what its next query would do).
+    pub fn update_net(&mut self, k: usize, rng: &mut Lcg) {
+        self.settle();
+        if !self.due(k) {
+            return;
+        }
+        let queue = self.landscape.get_mut(k).map(std::mem::take).unwrap_or_default();
+        let land = self.land.clone();
+        let Some(net) = self.net_of_mut(k) else { return };
+        let d = Self::update(net, &queue, land.as_deref(), rng);
+        if k == MEDIUM {
+            self.obstacles = (self.obstacles as isize + d).max(0) as usize;
+        }
+    }
+
+    /// Bring every network up to date, in [`NETWORKS`] order ("medium"
+    /// second).
     pub fn apply(&mut self, rng: &mut Lcg) {
-        // In name order, "medium" second [I: the game rebuilds each at
-        // its own next query].
-        let n = self.shadow.len().min(1);
-        let (first, rest) = self.shadow.split_at_mut(n);
-        for sh in first {
-            sh.net.apply_pending(rng);
+        for k in 0..NETWORKS.len() {
+            self.update_net(k, rng);
         }
-        if let Some(net) = &mut self.net {
-            net.apply_pending(rng);
+    }
+
+    /// Put the networks this quant's queries brought up to date in place.
+    pub fn settle(&mut self) {
+        let done: Vec<(usize, Network, isize)> = self.rebuilt.get_mut().iter_mut().enumerate().filter_map(|(k, s)| s.take().map(|(n, d)| (k, n, d))).collect();
+        for (k, n, d) in done {
+            if let Some(q) = self.landscape.get_mut(k) {
+                q.clear();
+            }
+            if k == MEDIUM {
+                self.obstacles = (self.obstacles as isize + d).max(0) as usize;
+            }
+            if let Some(net) = self.net_of_mut(k) {
+                *net = n;
+            }
         }
-        for sh in rest {
-            sh.net.apply_pending(rng);
+    }
+
+    /// Network `k` as a query sees it: brought up to date first when
+    /// something is queued and the synced randomizer is at hand.
+    fn with_net<R>(&self, k: usize, rng: Option<&mut Lcg>, f: impl FnOnce(&Network) -> R) -> Option<R> {
+        if let Some(rng) = rng {
+            if self.rebuilt.borrow().get(k).is_none_or(|s| s.is_none()) && self.due(k) {
+                let mut n = self.net_of_raw(k)?.clone();
+                let queue = self.landscape.get(k).cloned().unwrap_or_default();
+                let d = Self::update(&mut n, &queue, self.land.as_deref(), rng);
+                let mut r = self.rebuilt.borrow_mut();
+                if r.len() < NETWORKS.len() {
+                    r.resize_with(NETWORKS.len(), || None);
+                }
+                r[k] = Some((n, d));
+            }
+        }
+        let r = self.rebuilt.borrow();
+        match r.get(k).and_then(|s| s.as_ref()) {
+            Some((n, _)) => Some(f(n)),
+            None => self.net_of_raw(k).map(f),
         }
     }
 
     /// The [`NETWORKS`] index of shadow `k`.
     pub fn shadow_network(k: usize) -> usize {
         if k < MEDIUM { k } else { k + 1 }
+    }
+
+    /// Network `k` of [`NETWORKS`] ("medium" when `k` is out of range),
+    /// as the last change left it.
+    fn net_of_raw(&self, k: usize) -> Option<&Network> {
+        self.net_of(k)
+    }
+
+    fn net_of_mut(&mut self, k: usize) -> Option<&mut Network> {
+        match k {
+            MEDIUM => self.net.as_mut(),
+            k if k < MEDIUM => {
+                if k < self.shadow.len() {
+                    self.shadow.get_mut(k).map(|s| &mut s.net)
+                } else {
+                    self.net.as_mut()
+                }
+            }
+            k => {
+                if k - 1 < self.shadow.len() {
+                    self.shadow.get_mut(k - 1).map(|s| &mut s.net)
+                } else {
+                    self.net.as_mut()
+                }
+            }
+        }
     }
 
     /// Network `k` of [`NETWORKS`] ("medium" when `k` is out of range).
@@ -495,7 +614,7 @@ impl Nav {
     /// No network (straight paths only).
     #[cfg(test)]
     pub fn none(pather: [f32; 4]) -> Nav {
-        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new(), areas: BTreeMap::new(), base: None, legacy_grid: false, legacy_grass: legacy_grass_on() }
+        Nav { net: None, rect: pather, obstacles: 0, edited: false, shadow: Vec::new(), areas: BTreeMap::new(), base: None, legacy_grid: false, legacy_grass: legacy_grass_on(), landscape: Vec::new(), land: None, rebuilt: Default::default() }
     }
 
     /// Inside an entity obstacle. The terrain regions (owned boxes) are
@@ -522,16 +641,17 @@ impl Nav {
 
     /// Waypoints from `from` to `to` (both included), or None when no path.
     pub fn path(&self, from: V2, to: V2, radius: f32) -> Option<Vec<V2>> {
-        self.path_in(MEDIUM, from, to, radius)
+        self.path_in(MEDIUM, from, to, radius, None)
     }
 
     /// [`Self::path`] in network `k`.
-    pub fn path_in(&self, k: usize, from: V2, to: V2, radius: f32) -> Option<Vec<V2>> {
-        let Some(net) = self.net_of(k) else { return Some(vec![from, to]) };
+    /// With `rng` (the synced randomizer) the network first runs what is
+    /// queued on it ([`Nav::with_net`]).
+    pub fn path_in(&self, k: usize, from: V2, to: V2, radius: f32, rng: Option<&mut Lcg>) -> Option<Vec<V2>> {
         // Recorded walk queries are all partial with the 100000 limit: the
         // unit walks as close as it can get.
         let q = Query { from, to, rect: self.rect, slot: 0, radius, partial: true, smooth: true, max_cost: MAX_COST };
-        let out = net.get_path(&q);
+        let Some(out) = self.with_net(k, rng, |net| net.get_path(&q)) else { return Some(vec![from, to]) };
         let gates = out.gates?;
         let mut pts: Vec<V2> = gates
             .iter()
@@ -605,14 +725,15 @@ fn escape_path(nav: &Nav, p: &mut Passage<'_>, pos: V2, dest: V2, radius: f32, k
 /// path: the straight line when [`straight_ok`], else the network's [O;
 /// R storage13b-29400: a peasant's way back from its escape point is the
 /// straight line where the line is clear].
-fn normal_search(nav: &Nav, p: &Passage<'_>, from: V2, dest: V2, radius: f32) -> Option<Vec<V2>> {
+fn normal_search(nav: &Nav, p: &mut Passage<'_>, from: V2, dest: V2, radius: f32) -> Option<Vec<V2>> {
     if (dest.x - from.x).abs() <= 1e-5 && (dest.y - from.y).abs() < 1e-5 {
         return None;
     }
     if nav.net.is_some() && straight_ok(nav, p, from, dest, radius) {
         return Some(vec![from, dest]);
     }
-    nav.path_in(p.net, from, dest, radius)
+    let net = p.net;
+    nav.path_in(net, from, dest, radius, Some(&mut *p.rng))
 }
 
 /// `xPather::IsPositionBlocked` (scene 0x100efee0): with the handle's
@@ -948,7 +1069,7 @@ impl Motion {
         } else if pass.as_deref().is_some_and(|p| nav.net.is_some() && straight_ok(nav, p, pos, dest, radius)) {
             Some(vec![pos, dest])
         } else {
-            nav.path_in(net, pos, dest, radius)
+            nav.path_in(net, pos, dest, radius, pass.as_deref_mut().map(|p| &mut *p.rng))
         };
         match pts {
             None => m.status = bits::NOT_FOUND | bits::FAILED,

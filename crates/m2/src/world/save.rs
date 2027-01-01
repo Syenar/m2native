@@ -101,7 +101,9 @@ use super::{fight, fog, Ent, Id, World};
 /// 51: then the broken pieces' rigid bodies (`World::piece_bodies`) and
 /// the piece defs' body inputs (`World::piece_mass`); the pieces' list of
 /// straight-fall rests is written empty. A save below 51 rests each of
-/// those falls when it lands, with no body.
+/// those falls when it lands, with no body. Then each network's landscape
+/// queue (`nav::Nav::landscape`), which a save below 51 has empty (its
+/// changes were run at once).
 pub const STATE_VERSION: u32 = 51;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
@@ -384,7 +386,8 @@ impl World {
             return Ok(bytes);
         }
         // STATE_VERSION 51: the pieces' bodies and the piece defs' inputs.
-        postcard::to_extend(&(&self.piece_bodies, &self.piece_mass), bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&(&self.piece_bodies, &self.piece_mass), bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        postcard::to_extend(&self.nav.landscape, bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -494,7 +497,12 @@ impl World {
         };
         // The pieces' bodies (51).
         type Bodies = (Vec<super::piecebody::PieceBody>, BTreeMap<String, super::piecebody::PieceMass>);
-        let bodies: Option<Bodies> = if s.version >= 51 { Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state piece bodies: {e}"))?) } else { None };
+        let (bodies, landscape): (Option<Bodies>, Vec<Vec<[f32; 4]>>) = if s.version >= 51 {
+            let (b, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state piece bodies: {e}"))?;
+            (Some(b), postcard::from_bytes(rest).map_err(|e| anyhow!("save state landscape queues: {e}"))?)
+        } else {
+            (None, Vec::new())
+        };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
         }
@@ -624,6 +632,12 @@ impl World {
         (self.piece_memo, self.pieces_sampled, self.piece_zone_draws, rests, self.death_poses) = pieces;
         // A save below 51: its falls rest when they land, bodiless.
         (self.piece_bodies, self.piece_mass) = bodies.unwrap_or_else(|| (rests.into_iter().map(|(t, at)| super::piecebody::PieceBody::legacy(t, at)).collect(), BTreeMap::new()));
+        // The networks' landscape queues (51) read the land as restored.
+        if self.nav.net.is_some() {
+            self.nav.landscape = landscape;
+            self.nav.landscape.resize(self.nav.shadow.len() + 1, Vec::new());
+            self.nav.land = Some(std::rc::Rc::new((self.terrain.clone(), self.nav_profile.clone())));
+        }
         self.anim_runs = anim_runs;
         // A save below 48: the dead units' phases from their death times,
         // no tick residue [I].

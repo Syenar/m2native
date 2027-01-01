@@ -57,6 +57,13 @@
 //       o is a broken entity: b6q/b6o = entity +0xb6 bit 0 (Collide's
 //       dedup test on f != 0), ra = the caller (the query loop), rv = the
 //       number of `pr` rows logged inside (a pair made or not)
+//   {ev:"au", t, op, a, o, name, f, m:[2], vt, box:[6]}  a broken entity's
+//       area put in the storage, op "ins" (eStorage::Insert 0x1010d600)
+//       or "upd" (eStorage::Update 0x1010d2f0), thiscall (area) [O REA]:
+//       a = the area (+8 its entity o), f = its flags +0x14, m = its masks
+//       +0xc/+0x10, vt = its shape's (+4) vtable (module offset) and box =
+//       the shape's +4..+0x18 on exit (what GetIntervals 0x10109ff0
+//       reads); the `cl` rows' partner areas carry the same as ab/af/avt
 //   {ev:"isx", t, n, a:{vt,p}, b:{vt,p}, ma:[12], mb:[12], rv, pen:[7]}
 //       traceable.dll xTraceable::Intersecting 0x1000bd70 (objA, objB,
 //       Matrix34 A, B, ePenetration*): vt = the shape's vtable (module
@@ -226,6 +233,70 @@ Interceptor.attach(s(0x10091b20), {
     log(Object.assign({ ev: 'col', t: now(), n: this.n, e0: this.e0, e1: this.e1, rv: r, pen }, this.x || {}));
   },
 });
+// FUN_10053c50 (fastcall: ECX = the pair 0x10053ed0 fills) runs once per
+// volume hit and makes the contact [O REA]. On entry: the pair's entities
+// [0]/[1] (e0/e1) and their +0x54 positions (p0/p1), the hit volumes
+// [0x14]/[0x15] (v0/v1) with their +4 ability words (f0/f1), [0x16] (g:
+// both colliders' +4 flags), [0x17..0x19] (dir: normalised p1 - p0) and
+// the penetration normal [0x20..0x22] (n); on exit [0x24]/+0x91 (o0/o1).
+// `va` holds the VA_CONTACT/VA_OVERLAP bit numbers (scene.dll exports).
+//   {ev:"hit", t, e0, e1, p0, p1, v0, v1, f0, f1, g, dir, n, o0, o1}
+const vaBit = (n) => { try { return scn.getExportByName(n).readS32(); } catch (e) { return null; } };
+log({ ev: 'va', contact: vaBit('?VA_CONTACT@xEntity@@3UeId2@?$eFlexibleFlags@VeVolume@xEntity@@V?$eSolidStorage@KH@xFlexibleFlags@@@xFlexibleFlags@@B'), overlap: vaBit('?VA_OVERLAP@xEntity@@3UeId2@?$eFlexibleFlags@VeVolume@xEntity@@V?$eSolidStorage@KH@xFlexibleFlags@@@xFlexibleFlags@@B') });
+Interceptor.attach(s(0x10053c50), {
+  onEnter() {
+    const q = this.context.ecx;
+    this.r = null;
+    try {
+      const e0 = q.readPointer(), e1 = q.add(4).readPointer();
+      if (!broken.has(e0.toString()) && !broken.has(e1.toString())) return;
+      const v0 = q.add(0x50).readPointer(), v1 = q.add(0x54).readPointer();
+      this.q = q;
+      this.r = { ev: 'hit', t: now(), e0: e0.toString(), e1: e1.toString(), p0: us(e0.add(0x54), 3), p1: us(e1.add(0x54), 3), v0: v0.toString(), v1: v1.toString(), f0: v0.add(4).readU32(), f1: v1.add(4).readU32(), g: q.add(0x58).readU8(), dir: us(q.add(0x5c), 3), n: us(q.add(0x80), 3) };
+    } catch (e) {}
+  },
+  onLeave() {
+    if (!this.r) return;
+    try { this.r.o0 = this.q.add(0x90).readU8(); this.r.o1 = this.q.add(0x91).readU8(); this.r.i0 = this.q.add(0x92).readU8(); this.r.i1 = this.q.add(0x93).readU8(); } catch (e) {}
+    log(this.r);
+  },
+});
+// The pair's +0x92/+0x93 (i0/i1 in hit rows) are the processor's
+// IgnoreContact(e0, e1) and (e1, e0), taken when 0x10054680 builds the
+// pair [O REA]; a side that ignores is not simulated for the hit, so a
+// piece that ignores a standing piece makes no contact with it.
+// Game::M2CollisionProcessor overrides IgnoreContact (Majesty2.exe
+// 0x53e5a0, thiscall a, b): the scene.dll rule, else true when both have
+// zones data and either's +0xa8 id is in the processor's +0x1c list
+// (0x53e700) [O REA]. Logged when a or b is a broken piece:
+//   {ev:"ign", t, a, b, ta, tb, fa, fb, rv}  ta/tb = +0xa8 (u16),
+//       fa/fb = +0xb4 (the scene.dll rule's bits 24 and 14)
+// The zones data's collider (eZones::FastId slot of entity +0xa0, then
+// +0xc0, as IgnoreContact 0x100535f0 reads it [O REA]): ca/cb = [ptr,
+// +4, +7, +0x28 id byte, +8 mask lo, hi, +0x18 mask lo, hi]. FastId's
+// value is taken from its first return, then the hook is dropped.
+let fid = null;
+const fidHook = Interceptor.attach(scn.getExportByName('?FastId@eZones@xEntity@@SAHXZ'), { onLeave(rv) { if (fid === null) { fid = rv.toInt32(); setTimeout(() => fidHook.detach(), 0); } } });
+const collider = (e) => {
+  if (fid === null) return null;
+  try {
+    const z = e.add(0xa0).readPointer(); if (z.isNull()) return null;
+    const a0 = z.add(0x14).readPointer(), a1 = z.add(0x18).readPointer();
+    if (a0.isNull() || fid >= a1.sub(a0).toInt32() / 4) return null;
+    const zd = a0.add(fid * 4).readPointer(), c = zd.add(0xc0).readPointer();
+    return [c.toString(), c.add(4).readU8(), c.add(7).readU8(), c.add(0x28).readU8(), c.add(8).readU32(), c.add(0xc).readU32(), c.add(0x18).readU32(), c.add(0x1c).readU32()];
+  } catch (err) { return null; }
+};
+Interceptor.attach(ptr(0x53e5a0), {
+  onEnter(a) {
+    this.r = null;
+    try {
+      if (!broken.has(a[0].toString()) && !broken.has(a[1].toString())) return;
+      this.r = { ev: 'ign', t: now(), a: a[0].toString(), b: a[1].toString(), ta: a[0].add(0xa8).readU16(), tb: a[1].add(0xa8).readU16(), fa: a[0].add(0xb4).readU32(), fb: a[1].add(0xb4).readU32(), ca: collider(a[0]), cb: collider(a[1]) };
+    } catch (e) {}
+  },
+  onLeave(rv) { if (this.r) { this.r.rv = rv.toInt32() & 0xff; log(this.r); } },
+});
 // eCollisionProcessor::Collide 0x10054760 [O REA]: which entity queries.
 const broken = new Set();
 let npr = 0;
@@ -238,10 +309,27 @@ Interceptor.attach(s(0x10054760), {
       const b6 = (e) => (e.isNull() ? null : e.add(0xb6).readU8() & 1);
       this.on = true; this.p0 = npr;
       this.r = { ev: 'cl', t: now(), q: q.toString(), o: o.toString(), f: pt.readS32(), a: ar.toString(), b6q: b6(q), b6o: b6(o), ra: '0x' + this.returnAddress.sub(scn.base).add(0x10000000).toString(16) };
+      if (!ar.isNull()) { try { const sh = ar.add(4).readPointer(); this.r.af = ar.add(0x14).readU32(); this.r.avt = '0x' + sh.readPointer().sub(scn.base).add(0x10000000).toString(16); this.r.ab = us(sh.add(4), 6); } catch (e) {} }
     } catch (e) {}
   },
   onLeave() { if (this.on) { this.r.rv = npr - this.p0; log(this.r); } },
 });
+// A broken entity's areas into the storage (thiscall: area) [O REA].
+for (const [va, op] of [[0x1010d600, 'ins'], [0x1010d2f0, 'upd']]) {
+  Interceptor.attach(s(va), {
+    onEnter(a) {
+      this.ar = null;
+      try { const ar = a[0], o = ar.add(8).readPointer(); if (broken.has(o.toString())) { this.ar = ar; this.o = o; } } catch (e) {}
+    },
+    onLeave() {
+      if (!this.ar) return;
+      try {
+        const ar = this.ar, sh = ar.add(4).readPointer();
+        log({ ev: 'au', t: now(), op, a: ar.toString(), o: this.o.toString(), name: nameOf(this.o), f: ar.add(0x14).readU32(), m: [ar.add(0xc).readU32(), ar.add(0x10).readU32()], vt: '0x' + sh.readPointer().sub(scn.base).add(0x10000000).toString(16), box: us(sh.add(4), 6) });
+      } catch (e) {}
+    },
+  });
+}
 // 0x10053ed0 (fastcall, ECX = the pair: [0], [1] its entities) [O REA].
 Interceptor.attach(s(0x10053ed0), {
   onEnter() {
