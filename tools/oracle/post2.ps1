@@ -4,7 +4,7 @@
 # another live game). keeplogs -Restore and the *_*.md move run only when
 # no game is left and this run took the Save.
 param([string]$N, [int]$id, [string]$Work = "$env:TEMP\m2oracle-work")
-Stop-Process -Id $id -ErrorAction SilentlyContinue; Start-Sleep 3
+Stop-Process -Id $id -ErrorAction SilentlyContinue; Wait-Process -Id $id -Timeout 30 -ErrorAction SilentlyContinue
 $S=$Work; New-Item -ItemType Directory -Force $S | Out-Null
 $SB="$env:TEMP\m2sandbox-$N"
 $D="D:\m2native\target\oracle-recordings\$N-$id"; New-Item -ItemType Directory -Force $D | Out-Null

@@ -2552,6 +2552,34 @@ mod unit_upgrade_tests {
         assert_eq!(sp.props.int("width"), 90);
     }
 
+    /// Two spells [R run r72-8476, single_01, 3840x2160, record_guitree.js
+    /// "magic-2"]: magic_heal at a guild_cleric and magic_lightning at the
+    /// player's own guild_mage (exec.js `invent guild_mage@-70,110`):
+    /// LIST_magic holds heal then lightning, both costing 250, the second
+    /// cell 35 to the right, and `spellpanel` is 125 wide (0x5be220 for two).
+    #[test]
+    fn install_magic_panel_two_spells_match_run_72() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        w.invent(k, "magic_heal");
+        w.invent(k, "magic_lightning");
+        let mut hud = Hud::new(&gui, &vfs, 3840, 2160).unwrap();
+        hud.fill_magic(&gui, &vfs, &w);
+        assert_eq!(hud.spells, ["magic_heal", "magic_lightning"]);
+        let list = hud.win.root.find("LIST_magic").unwrap();
+        let cell = |n: &str| list.children.iter().find(|c| c.name == n).unwrap();
+        for (n, tex) in [("item0", "magic_heal"), ("item1", "magic_lightning")] {
+            assert_eq!(cell(n).find("spell_icon").unwrap().props.str("texture"), tex);
+            assert_eq!(cell(n).find("spell_cost").unwrap().props.str("caption"), "250");
+        }
+        assert_eq!(cell("item1").client.x - cell("item0").client.x, 35);
+        assert_eq!(hud.win.root.find("spellpanel").unwrap().props.int("width"), 125);
+    }
+
     /// Run 69 (r69a-42184, single_01): the map's mage guild, handed to the
     /// player by the script, selected before any research, rich (90k
     /// gold): `M2_R69_GTREE` names the guitree recording (dump `mage`), and
