@@ -257,9 +257,29 @@ Interceptor.attach(s(0x10053c50), {
   },
   onLeave() {
     if (!this.r) return;
-    try { this.r.o0 = this.q.add(0x90).readU8(); this.r.o1 = this.q.add(0x91).readU8(); } catch (e) {}
+    try { this.r.o0 = this.q.add(0x90).readU8(); this.r.o1 = this.q.add(0x91).readU8(); this.r.i0 = this.q.add(0x92).readU8(); this.r.i1 = this.q.add(0x93).readU8(); } catch (e) {}
     log(this.r);
   },
+});
+// The pair's +0x92/+0x93 (i0/i1 in hit rows) are the processor's
+// IgnoreContact(e0, e1) and (e1, e0), taken when 0x10054680 builds the
+// pair [O REA]; a side that ignores is not simulated for the hit, so a
+// piece that ignores a standing piece makes no contact with it.
+// Game::M2CollisionProcessor overrides IgnoreContact (Majesty2.exe
+// 0x53e5a0, thiscall a, b): the scene.dll rule, else true when both have
+// zones data and either's +0xa8 id is in the processor's +0x1c list
+// (0x53e700) [O REA]. Logged when a or b is a broken piece:
+//   {ev:"ign", t, a, b, ta, tb, fa, fb, rv}  ta/tb = +0xa8 (u16),
+//       fa/fb = +0xb4 (the scene.dll rule's bits 24 and 14)
+Interceptor.attach(ptr(0x53e5a0), {
+  onEnter(a) {
+    this.r = null;
+    try {
+      if (!broken.has(a[0].toString()) && !broken.has(a[1].toString())) return;
+      this.r = { ev: 'ign', t: now(), a: a[0].toString(), b: a[1].toString(), ta: a[0].add(0xa8).readU16(), tb: a[1].add(0xa8).readU16(), fa: a[0].add(0xb4).readU32(), fb: a[1].add(0xb4).readU32() };
+    } catch (e) {}
+  },
+  onLeave(rv) { if (this.r) { this.r.rv = rv.toInt32() & 0xff; log(this.r); } },
 });
 // eCollisionProcessor::Collide 0x10054760 [O REA]: which entity queries.
 const broken = new Set();
