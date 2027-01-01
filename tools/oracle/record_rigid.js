@@ -271,12 +271,28 @@ Interceptor.attach(s(0x10053c50), {
 // (0x53e700) [O REA]. Logged when a or b is a broken piece:
 //   {ev:"ign", t, a, b, ta, tb, fa, fb, rv}  ta/tb = +0xa8 (u16),
 //       fa/fb = +0xb4 (the scene.dll rule's bits 24 and 14)
+// The zones data's collider (eZones::FastId slot of entity +0xa0, then
+// +0xc0, as IgnoreContact 0x100535f0 reads it [O REA]): ca/cb = [ptr,
+// +4, +7, +0x28 id byte, +8 mask lo, hi, +0x18 mask lo, hi]. FastId's
+// value is taken from its first return, then the hook is dropped.
+let fid = null;
+const fidHook = Interceptor.attach(scn.getExportByName('?FastId@eZones@xEntity@@SAHXZ'), { onLeave(rv) { if (fid === null) { fid = rv.toInt32(); setTimeout(() => fidHook.detach(), 0); } } });
+const collider = (e) => {
+  if (fid === null) return null;
+  try {
+    const z = e.add(0xa0).readPointer(); if (z.isNull()) return null;
+    const a0 = z.add(0x14).readPointer(), a1 = z.add(0x18).readPointer();
+    if (a0.isNull() || fid >= a1.sub(a0).toInt32() / 4) return null;
+    const zd = a0.add(fid * 4).readPointer(), c = zd.add(0xc0).readPointer();
+    return [c.toString(), c.add(4).readU8(), c.add(7).readU8(), c.add(0x28).readU8(), c.add(8).readU32(), c.add(0xc).readU32(), c.add(0x18).readU32(), c.add(0x1c).readU32()];
+  } catch (err) { return null; }
+};
 Interceptor.attach(ptr(0x53e5a0), {
   onEnter(a) {
     this.r = null;
     try {
       if (!broken.has(a[0].toString()) && !broken.has(a[1].toString())) return;
-      this.r = { ev: 'ign', t: now(), a: a[0].toString(), b: a[1].toString(), ta: a[0].add(0xa8).readU16(), tb: a[1].add(0xa8).readU16(), fa: a[0].add(0xb4).readU32(), fb: a[1].add(0xb4).readU32() };
+      this.r = { ev: 'ign', t: now(), a: a[0].toString(), b: a[1].toString(), ta: a[0].add(0xa8).readU16(), tb: a[1].add(0xa8).readU16(), fa: a[0].add(0xb4).readU32(), fb: a[1].add(0xb4).readU32(), ca: collider(a[0]), cb: collider(a[1]) };
     } catch (e) {}
   },
   onLeave(rv) { if (this.r) { this.r.rv = rv.toInt32() & 0xff; log(this.r); } },
