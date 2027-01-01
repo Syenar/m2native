@@ -2328,6 +2328,50 @@ mod tests {
         assert_eq!((p.props.int("width"), p.props.int("height")), (250, 108));
     }
 
+    /// [R run r84-6304, single_01, record_guitree "hint"] The mage
+    /// guild's Mage recruit button (BUTTONWITHTEXT_1_guild_mage_main_dynamic,
+    /// HintPanel::ShowInterfaceHint 0x5c5010 on it): header "Mage" in
+    /// `style_header_colour`, no hot key, the three "- ..." lines of the
+    /// about text, the price "$500" (green) in the secondary section and
+    /// the footer empty and hidden. The port gives "Hire a Mage" and the
+    /// price in the footer (gaps: action-button hint panel, partial).
+    #[test]
+    #[ignore = "the port's recruit hint content differs from run r84"]
+    fn install_mage_recruit_hint_matches_run_84() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        use m2_game::economy::treasure::Keeper;
+        w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 90000.0).unwrap();
+        let mage = w.ents.values().find(|e| e.alive && e.def.name.eq_ignore_ascii_case("guild_mage")).map(|e| e.id).unwrap();
+        w.ents.get_mut(&mage).unwrap().kingdom = Some(k);
+        let mut hud = Hud::new(&gui, &vfs, 3840, 2160).unwrap();
+        hud.update(&w, Some(mage));
+        hud.win.layout(3840, 2160);
+        // The game's BUTTONWITHTEXT_1_..., the port's first control.
+        let b = hud.win.root.find("place_but_action").unwrap().children[0].client;
+        hud.panels.cursor = (b.x + b.w / 2, b.y + b.h / 2);
+        hud.fill_hint_panel(&gui, &vfs, &w);
+        hud.win.layout(3840, 2160);
+        let cap = |n: &str| hud.win.root.find(n).unwrap().props.str("caption");
+        for n in ["panel_hint_header_name", "panel_hint_header_hotkey_text", "panel_hint_primary_about_text", "panel_hint_secomdary_text", "panel_hint_footer_text"] {
+            eprintln!("{n}: {:?}", cap(n));
+        }
+        assert!(hud.win.root.find("PANEL_hint").unwrap().visible());
+        assert_eq!(cap("panel_hint_header_name"), r#"<font face="minion_med_caption_c" color = "style_header_colour">Mage</font>"#);
+        assert_eq!(cap("panel_hint_header_hotkey_text"), "");
+        assert_eq!(cap("panel_hint_primary_about_text"), concat!(
+            r#"<block align="TAL_LEFT"><font face="minion_small_c" color="M2_TEXT_DEFAULT">- can learn many destructive spells</font></block>"#,
+            r#"<block align="TAL_LEFT"><font face="minion_small_c" color="M2_TEXT_DEFAULT">- vulnerable to attack</font></block>"#,
+            r#"<block align="TAL_LEFT"><font face="minion_small_c" color="M2_TEXT_DEFAULT">- can learn the Magic Shield spell on the 5th level</font></block>"#));
+        assert_eq!(cap("panel_hint_secomdary_text"), r#"<block><font face="minion_med_caption_c">$</font><font face="minion_med_caption_c" color="green">500</font></block>"#);
+        assert_eq!(cap("panel_hint_footer_text"), "");
+        assert!(!hud.win.root.find("panel_hint_footer").unwrap().visible());
+    }
+
     /// The castle's action panel: the build categories, a category's
     /// buildings with their prices, a building to place, and back.
     #[test]
@@ -2549,6 +2593,35 @@ mod unit_upgrade_tests {
         let list = hud.win.root.find("LIST_magic").unwrap();
         let item = list.children.iter().find(|c| c.name == "item0").unwrap();
         assert_eq!(item.find("spell_icon").unwrap().props.str("texture"), "magic_heal");
+        assert_eq!(item.find("spell_cost").unwrap().props.str("caption"), "250");
+        let sp = hud.win.root.find("spellpanel").unwrap();
+        assert!(sp.visible());
+        assert_eq!(sp.props.int("width"), 90);
+    }
+
+    /// One spell, lightning [R run r84-6304, single_01, 3840x2160,
+    /// record_guitree.js "magic", MainGameWindow on top]: magic_lightning
+    /// researched at a guild_mage built with exec.js `buildat`: LIST_magic
+    /// holds item0 `spell_icon` `magic_lightning` with `spell_cost` `250`
+    /// at (1692, 2094), and `spellpanel` is shown 90 wide. (Run r83's
+    /// empty panel had a message box on top, which keeps the game window
+    /// update 0x623e90 from refreshing it.)
+    #[test]
+    fn install_magic_panel_lightning_matches_run_84() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        w.invent(k, "magic_lightning");
+        let mut hud = Hud::new(&gui, &vfs, 3840, 2160).unwrap();
+        hud.fill_magic(&gui, &vfs, &w);
+        assert_eq!(hud.spells, ["magic_lightning"]);
+        let list = hud.win.root.find("LIST_magic").unwrap();
+        let item = list.children.iter().find(|c| c.name == "item0").unwrap();
+        assert_eq!((item.client.x, item.client.y), (1692, 2094));
+        assert_eq!(item.find("spell_icon").unwrap().props.str("texture"), "magic_lightning");
         assert_eq!(item.find("spell_cost").unwrap().props.str("caption"), "250");
         let sp = hud.win.root.find("spellpanel").unwrap();
         assert!(sp.visible());
