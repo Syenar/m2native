@@ -407,6 +407,9 @@ impl super::World {
             let v = [b.vel[0], b.vel[1], b.vel[2], b.ang[0], b.ang[1], b.ang[2]];
             if (0..6).any(|c| flip_test(p, c, v[c], now)) {
                 p.rested = Some(now);
+                if std::env::var_os("M2_DBG_REST").is_some() {
+                    eprintln!("piece rest at {now} ms (broke {}) v {v:?}", p.broke);
+                }
                 let at = p.at;
                 if (self.rng.next_raw() >> 8) & 1 != 0 {
                     // 0x5400a0: the simulation ends and the opacity drops
