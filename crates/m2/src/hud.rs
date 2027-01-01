@@ -1288,14 +1288,37 @@ impl Hud {
         let fields = m2_ui::hint::parse_tag(&about);
         let field = |k: &str| m2_ui::hint::tag_field(&fields, k).map(|v| gui.loc.resolve(v).to_owned());
         let header = field("name").unwrap_or(name);
-        let primary = field("about").unwrap_or_else(|| if fields.is_empty() { about.clone() } else { String::new() });
-        // 0x5c1c80: the price, green when affordable, red when not.
-        let footer = match cost.trim().parse::<f32>() {
-            Ok(v) if w.treasury(w.player) >= v => format!("<green>{}</green>", cost.trim()),
-            Ok(_) => format!("<red>{}</red>", cost.trim()),
-            Err(_) => String::new(),
+        // A commodity's button (a hero to hire, an invention, a spell: its
+        // userdata names the commodity): 0x5c2350 fills what is still empty
+        // with the commodity's name (0x46eae0) and its `#<id>_desc`
+        // (GenerateEntityDescKey 0x5c6560), not the button's
+        // `#<texture>_hint`, and appends its price to the secondary
+        // section (0x5c1c80, gold: `$` then the sum, green when
+        // affordable, red when not), the footer left empty [O, REA
+        // kai-decomp; R run r84-6304, the Mage recruit button].
+        let desc = gui.loc.get(&format!("#{}_desc", d.userdata.trim())).filter(|_| !d.userdata.trim().is_empty()).map(str::to_owned);
+        let (primary, extra, footer) = match desc {
+            Some(desc) => {
+                let primary = field("about").unwrap_or(desc);
+                let mut extra = field("extra").unwrap_or_default();
+                if let Ok(v) = cost.trim().parse::<f32>() {
+                    let colour = if w.treasury(w.player) >= v { "green" } else { "red" };
+                    extra.push_str(&format!(r#"<block><font face="minion_med_caption_c">$</font><font face="minion_med_caption_c" color="{colour}">{}</font></block>"#, v as i64));
+                }
+                (primary, extra, String::new())
+            }
+            None => {
+                let primary = field("about").unwrap_or_else(|| if fields.is_empty() { about.clone() } else { String::new() });
+                // 0x5c1c80: the price, green when affordable, red when not.
+                let footer = match cost.trim().parse::<f32>() {
+                    Ok(v) if w.treasury(w.player) >= v => format!("<green>{}</green>", cost.trim()),
+                    Ok(_) => format!("<red>{}</red>", cost.trim()),
+                    Err(_) => String::new(),
+                };
+                (primary, field("extra").unwrap_or_default(), footer)
+            }
         };
-        Some((i, [header, field("hotkey").unwrap_or_default(), primary, field("extra").unwrap_or_default(), footer]))
+        Some((i, [header, field("hotkey").unwrap_or_default(), primary, extra, footer]))
     }
 
     /// ShowInterfaceHint (0x5c5010) for the control under the cursor: its
@@ -2333,10 +2356,9 @@ mod tests {
     /// HintPanel::ShowInterfaceHint 0x5c5010 on it): header "Mage" in
     /// `style_header_colour`, no hot key, the three "- ..." lines of the
     /// about text, the price "$500" (green) in the secondary section and
-    /// the footer empty and hidden. The port gives "Hire a Mage" and the
-    /// price in the footer (gaps: action-button hint panel, partial).
+    /// the footer empty and hidden (the port gave "Hire a Mage" and the
+    /// price in the footer before 0x5c2350 was traced).
     #[test]
-    #[ignore = "the port's recruit hint content differs from run r84"]
     fn install_mage_recruit_hint_matches_run_84() {
         let Some(vfs) = m2_game::install::vfs() else { return };
         let gui = Gui::load(&vfs).unwrap();
@@ -2369,6 +2391,15 @@ mod tests {
             r#"<block align="TAL_LEFT"><font face="minion_small_c" color="M2_TEXT_DEFAULT">- can learn the Magic Shield spell on the 5th level</font></block>"#));
         assert_eq!(cap("panel_hint_secomdary_text"), r#"<block><font face="minion_med_caption_c">$</font><font face="minion_med_caption_c" color="green">500</font></block>"#);
         assert_eq!(cap("panel_hint_footer_text"), "");
+        // The sections sized as the game does (0x5c37b0): the empty footer hidden.
+        let mut gui = gui;
+        for n in ["panel_hint_header_name", "panel_hint_header_hotkey_text", "panel_hint_primary_about_text", "panel_hint_secomdary_text", "panel_hint_footer_text"] {
+            let f = hud.win.root.find(n).unwrap().props.str("font");
+            gui.font(&vfs, &f);
+        }
+        gui.font(&vfs, "minion_med_caption_c");
+        gui.font(&vfs, "minion_small_c");
+        layout_hint_panel(&mut hud.win, &gui);
         assert!(!hud.win.root.find("panel_hint_footer").unwrap().visible());
     }
 
