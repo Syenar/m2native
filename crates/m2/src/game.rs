@@ -1191,10 +1191,22 @@ impl Game {
             self.cam.cam = self.cam.home.clone();
             return;
         }
-        // Any other entity: the target goes to its (x, y) at height 0,
-        // not its ground height [R run r83-40536: a guild_warrior at
-        // (-70, 100), ground 9.75 in the port, gave target (-70, 100, 0),
-        // eye 30.04 above it]; the mover behind 0x6ad0f0 is not located [U].
+        if let Some(e) = id.and_then(|i| self.world.ents.get(&i)) {
+            self.cam.cam.target = Vec3::new(e.pos.x, e.pos.y, e.z);
+        }
+    }
+
+    /// An event log row's focus (EventLogPanel_ItemSelect, EventFocusEntity
+    /// 0x5cfc40): the castle as `focus`; any other entity puts the target
+    /// at its (x, y) at height 0, not its ground height [R run r83-40536:
+    /// a guild_warrior's build row at (-70, 100), ground 9.75 in the port,
+    /// gave target (-70, 100, 0), eye 30.04 above it, pitch, yaw and
+    /// distance kept]. Only this path: the mover behind 0x6ad0f0 is not
+    /// located [U], so other focuses keep the ground height.
+    pub fn log_focus(&mut self, id: Option<Id>) {
+        if id.is_some() && id == self.castle() {
+            return self.focus(id);
+        }
         if let Some(e) = id.and_then(|i| self.world.ents.get(&i)) {
             self.cam.cam.target = Vec3::new(e.pos.x, e.pos.y, 0.0);
         }
@@ -1426,8 +1438,7 @@ mod tests {
     /// `#ui_Log_build` row within its 15 s, then `cam`]: the row's +0x5c
     /// held the building, and the camera target went to (-70, 100, 0),
     /// the building's ground point, with pitch 0.76, yaw 0.3109 and
-    /// distance 43.6 kept. `Game::focus` puts the target at the
-    /// building's (x, y, z); here the port's ground under it.
+    /// distance 43.6 kept: `Game::log_focus`.
     #[test]
     fn install_build_row_focus_target_matches_run_83() {
         let Some(vfs) = m2_game::install::vfs() else { return };
@@ -1437,7 +1448,7 @@ mod tests {
         let id = g.world.ents.values().find(|e| e.alive && e.def.name.eq_ignore_ascii_case("guild_warrior")).map(|e| e.id).unwrap();
         g.world.ents.get_mut(&id).unwrap().pos = m2_sim::loco::V2::new(-70.0, 100.0);
         assert!(g.world.ground(m2_sim::loco::V2::new(-70.0, 100.0)) > 1.0, "the ground is not flat there");
-        g.focus(Some(id));
+        g.log_focus(Some(id));
         let c = &g.cam.cam;
         assert_eq!((c.target.x, c.target.y, c.target.z), (-70.0, 100.0, 0.0));
         assert_eq!((c.pitch, c.yaw, c.distance), (before.pitch, before.yaw, before.distance));

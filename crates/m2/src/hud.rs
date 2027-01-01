@@ -210,6 +210,9 @@ pub enum HudAction {
     Select { id: Id, focus: bool },
     /// An event log row without an entity: the camera to this spot.
     LookAt(f32, f32),
+    /// An event log row with an entity: select it and focus the camera
+    /// on it as the log does (`Game::log_focus`).
+    LogFocus(Id),
     /// QuestlogOpenAction: the quest log window.
     QuestLog,
     /// A button or row of a building window (`bpanels`): its action, the
@@ -1163,7 +1166,7 @@ impl Hud {
             // 0x5cfc40) or the spot.
             "EVENT_LOG_LIST" => match self.panels.log.get(i) {
                 Some(e) => match (e.target, e.at) {
-                    (Some(id), _) => HudAction::Select { id, focus: true },
+                    (Some(id), _) => HudAction::LogFocus(id),
                     (None, Some((x, y))) => HudAction::LookAt(x, y),
                     _ => HudAction::None,
                 },

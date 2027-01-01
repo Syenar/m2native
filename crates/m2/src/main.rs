@@ -1815,6 +1815,10 @@ impl App {
                             }
                         }
                         HudAction::LookAt(x, y) => g.look_at(x, y),
+                        HudAction::LogFocus(id) => {
+                            g.sel = Some(id);
+                            g.log_focus(Some(id));
+                        }
                         HudAction::QuestLog | HudAction::Menu | HudAction::Proceed | HudAction::Replay | HudAction::None => {}
                     }
                 }
