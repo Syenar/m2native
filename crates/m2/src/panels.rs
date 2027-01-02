@@ -1564,6 +1564,22 @@ mod tests {
         w.give_item(hero, Item::Elixir { name: el.0, kind: el.1, perk: el.2 });
         p.fill_card(&mut win, &gui, &vfs, &w);
         assert_eq!(rows(&win, "backpack_LIST")[1].0, "IMG_sell_elixir_strength");
+        // An enchant: `IMG_sell_<name>` (0x4f9150 → 0x4f9b00) [O].
+        let en = w.defs.perk_items.enchants.first().cloned().expect("an enchant");
+        w.give_item(hero, Item::Enchant { name: en.0.clone(), kind: en.1, perk: en.2 });
+        p.fill_card(&mut win, &gui, &vfs, &w);
+        assert!(rows(&win, "backpack_LIST").iter().any(|r| r.0 == format!("IMG_sell_{}", en.0)), "{:?}", rows(&win, "backpack_LIST"));
+        // With `mks_castle` as the kingdom's castle, an artefact's icon
+        // takes `mks_` (0x63f410) [O]; elixirs and enchants do not.
+        let castle = w.player_castle().unwrap();
+        let v = w.vfs.clone();
+        let d = w.defs.get(&v, "mks_castle").expect("the exp3 castle def");
+        w.ents.get_mut(&castle).unwrap().def = d;
+        p.fill_card(&mut win, &gui, &vfs, &w);
+        let r = rows(&win, "backpack_LIST");
+        assert_eq!(r[0].0, "IMG_sell_mks_artefact_of_regeneration");
+        assert_eq!(r[1].0, "IMG_sell_elixir_strength");
+        assert!(r.iter().any(|x| x.0 == format!("IMG_sell_{}", en.0)));
     }
 
     #[test]
