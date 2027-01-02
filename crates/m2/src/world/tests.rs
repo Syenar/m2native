@@ -6316,15 +6316,11 @@ fn install_treasury_row_steps_xrnd_std_in_every_mode() {
     // Saved; a v45 save (no trailing day) starts at 0.
     let b = World::restore(vfs.clone(), 0.0, &headless.state().expect("save")).expect("load");
     assert_eq!(b.treasury_row_day, LOG_TREASURE_DAYS + 1);
-    let mut v45 = headless.state().expect("save");
-    assert_eq!(v45[0] as u32, super::save::STATE_VERSION);
-    v45[0] = 45;
-    // Drop the day and the 47 to 51 trailers after it (no fights, swings,
-    // freed healths, pieces, death animations, subset switches, UnitDeath
-    // phases, tick residue, spell books, graves, piece bodies or piece
-    // masses here: one empty-collection byte each).
-    let day = postcard::to_allocvec(&headless.treasury_row_day).unwrap().len();
-    v45.truncate(v45.len() - day - 15);
+    // The v45 layout from the writer itself: counting trailer bytes broke
+    // whenever a later version's trailer grew (the landscape queues, the
+    // population records).
+    let v45 = headless.state_v45().expect("save");
+    assert_eq!(v45[0], 45);
     assert_eq!(World::restore(vfs, 0.0, &v45).expect("load v45").treasury_row_day, 0);
 }
 

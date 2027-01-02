@@ -256,7 +256,7 @@ pub fn state_head_version(bytes: &[u8]) -> Result<(String, u32, u32)> {
 impl World {
     /// The world's state as save bytes.
     pub fn state(&self) -> Result<Vec<u8>> {
-        self.state_as(None, true, false)
+        self.state_as(None, true, STATE_VERSION)
     }
 
     /// A STATE_VERSION 34 save, the networks whole; with `strip` the shadows
@@ -278,25 +278,34 @@ impl World {
                 }
             }
         }
-        self.state_as(Some(&shadow), false, false)
+        self.state_as(Some(&shadow), false, STATE_VERSION)
     }
 
     /// A STATE_VERSION 35 save: no door fades.
     #[cfg(test)]
     pub fn state_v35(&self) -> Result<Vec<u8>> {
-        self.state_as(None, false, false)
+        self.state_as(None, false, STATE_VERSION)
     }
 
     /// A STATE_VERSION 50 save: the pieces as straight falls resting where
     /// and when their bodies are (in a second), no bodies.
     #[cfg(test)]
     pub fn state_v50(&self) -> Result<Vec<u8>> {
-        self.state_as(None, true, true)
+        self.state_as(None, true, 50)
+    }
+
+    /// A STATE_VERSION 45 save: the trailer ends after the HUD caps sync
+    /// (no treasury-row day or anything after it).
+    #[cfg(test)]
+    pub fn state_v45(&self) -> Result<Vec<u8>> {
+        self.state_as(None, true, 45)
     }
 
     /// With `v34` the version 34 layout and these shadows; without `fades`
-    /// version 35.
-    fn state_as(&self, v34: Option<&[super::nav::Shadow]>, fades: bool, v50: bool) -> Result<Vec<u8>> {
+    /// version 35; `stop` below STATE_VERSION writes that older layout (45
+    /// or 50).
+    fn state_as(&self, v34: Option<&[super::nav::Shadow]>, fades: bool, stop: u32) -> Result<Vec<u8>> {
+        let v50 = stop == 50;
         let whole = v34.is_some() && self.nav.edited;
         let out = StateOut {
             version: if v34.is_some() {
@@ -307,8 +316,8 @@ impl World {
                 36
             } else if self.nav.legacy_grass {
                 37
-            } else if v50 {
-                50
+            } else if stop < STATE_VERSION {
+                stop
             } else {
                 STATE_VERSION
             },
@@ -369,6 +378,9 @@ impl World {
         let bytes = postcard::to_extend(&self.mission.day_waits(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let caps: Vec<bool> = self.kingdoms.list.iter().map(|k| k.caps_synced).collect();
         let bytes = postcard::to_extend(&caps, bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        if stop == 45 {
+            return Ok(bytes);
+        }
         let bytes = postcard::to_extend(&self.treasury_row_day, bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.fight_extras(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.swing_extras(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
