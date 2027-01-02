@@ -103,10 +103,14 @@ use super::{fight, fog, Ent, Id, World};
 /// straight-fall rests is written empty. A save below 51 rests each of
 /// those falls when it lands, with no body. Then each network's landscape
 /// queue (`nav::Nav::landscape`), which a save below 51 has empty (its
-/// changes were run at once).
+/// changes were run at once). Then the PopulationManager by kingdom (max,
+/// reserved, member slots), which a save below 51 has empty.
 pub const STATE_VERSION: u32 = 51;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
+
+/// PopulationManager records by kingdom: (max, reserved, member slots).
+type PopulationState = BTreeMap<u32, (i64, i64, Vec<Option<Id>>)>;
 
 thread_local! {
     /// The definitions a load resolves entity defs against.
@@ -387,7 +391,19 @@ impl World {
         }
         // STATE_VERSION 51: the pieces' bodies and the piece defs' inputs.
         let bytes = postcard::to_extend(&(&self.piece_bodies, &self.piece_mass), bytes).map_err(|e| anyhow!("save state: {e}"))?;
-        postcard::to_extend(&self.nav.landscape, bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&self.nav.landscape, bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        postcard::to_extend(&self.population_state(), bytes).map_err(|e| anyhow!("save state: {e}"))
+    }
+
+    /// The PopulationManager as saved (STATE_VERSION 51): by kingdom, max,
+    /// reserved and the member slots (an empty slot is a deleted member).
+    fn population_state(&self) -> PopulationState {
+        self.population.kingdoms.iter().map(|(k, p)| (*k, (p.max, p.reserved, p.members.iter().map(|m| m.map(|e| e.0)).collect()))).collect()
+    }
+
+    fn set_population_state(&mut self, s: PopulationState) {
+        use m2_game::buildings::hire::{residents::KingdomPopulation, EntityId};
+        self.population.kingdoms = s.into_iter().map(|(k, (max, reserved, members))| (k, KingdomPopulation { max, reserved, members: members.into_iter().map(|m| m.map(EntityId)).collect() })).collect();
     }
 
     /// Load the mission a state was saved in, with the seed it was loaded
@@ -497,11 +513,12 @@ impl World {
         };
         // The pieces' bodies (51).
         type Bodies = (Vec<super::piecebody::PieceBody>, BTreeMap<String, super::piecebody::PieceMass>);
-        let (bodies, landscape): (Option<Bodies>, Vec<Vec<[f32; 4]>>) = if s.version >= 51 {
+        let (bodies, landscape, population): (Option<Bodies>, Vec<Vec<[f32; 4]>>, PopulationState) = if s.version >= 51 {
             let (b, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state piece bodies: {e}"))?;
-            (Some(b), postcard::from_bytes(rest).map_err(|e| anyhow!("save state landscape queues: {e}"))?)
+            let (l, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state landscape queues: {e}"))?;
+            (Some(b), l, postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state population: {e}"))?.0)
         } else {
-            (None, Vec::new())
+            (None, Vec::new(), PopulationState::new())
         };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
@@ -632,6 +649,7 @@ impl World {
         (self.piece_memo, self.pieces_sampled, self.piece_zone_draws, rests, self.death_poses) = pieces;
         // A save below 51: its falls rest when they land, bodiless.
         (self.piece_bodies, self.piece_mass) = bodies.unwrap_or_else(|| (rests.into_iter().map(|(t, at)| super::piecebody::PieceBody::legacy(t, at)).collect(), BTreeMap::new()));
+        self.set_population_state(population);
         // The networks' landscape queues (51) read the land as restored.
         if self.nav.net.is_some() {
             self.nav.landscape = landscape;

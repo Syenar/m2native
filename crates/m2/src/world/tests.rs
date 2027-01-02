@@ -7452,3 +7452,21 @@ fn install_piece_bodies_fall_and_old_saves_rest() {
     }
     assert!(w.piece_bodies.is_empty(), "gone after 14 s");
 }
+
+/// The PopulationManager is saved (STATE_VERSION 51): max, reserved and the
+/// member slots, an empty slot included, come back as they were; a v50 save
+/// starts it empty.
+#[test]
+fn install_save_keeps_the_population() {
+    use m2_game::buildings::hire::{residents::KingdomPopulation, EntityId};
+    let Some(vfs) = m2_game::install::vfs() else { return };
+    let mut w = World::load(Arc::new(vfs), "map/single_missions/single_01", 0.0, 1).expect("single_01 loads");
+    w.quant(TICK_MS);
+    let k = w.player.unwrap() as u32;
+    w.population.kingdoms.insert(k, KingdomPopulation { max: 2, reserved: 1, members: vec![Some(EntityId(7)), None] });
+    let b = World::restore(w.vfs.clone(), 0.0, &w.state().expect("save")).expect("load");
+    assert_eq!(b.population, w.population);
+    assert_eq!(b.population_free(k as usize), -1);
+    let old = World::restore(w.vfs.clone(), 0.0, &w.state_v50().expect("save")).expect("load");
+    assert!(old.population.kingdoms.is_empty());
+}
