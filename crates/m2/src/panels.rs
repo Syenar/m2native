@@ -968,25 +968,27 @@ impl Panels {
                     let icon = Panels::first_texture(gui, &[gn, format!("IMG_SELL_{c}_{g}"), format!("BUT_{c}0"), "BUT_ARMOR0".into()]).unwrap_or_default();
                     rows.push(Panels::icon_row(icon, String::new(), format!("name{{#{class}_name}}")));
                 }
-                // An artefact's row is `sell_` (+ `mks_` when 0x63f410
-                // says so, not ported [I]) + its name, an elixir's
+                // An artefact's row is `sell_` (+ `mks_` when the owner's
+                // kingdom's castle is `mks_castle`: 0x63f410 takes the first
+                // building of that kingdom with the Building extender and
+                // the `castle` class, 0x5721c0) + its name, an elixir's
                 // `sell_elixir_` + its type name (vfunc +0x3c, taken as the
                 // type [I]); the icon is `IMG_` + that (0x4f9b00), always
-                // set [O, REA 0x64d280 / 0x64dae0; R r87d: the super_mage's
-                // `IMG_sell_artefact_of_regeneration`]. Enchants keep the
-                // shop's icon by name [I].
+                // set [O, REA 0x64d280 / 0x64dae0; R r87d:
+                // `IMG_sell_artefact_of_regeneration`].
                 Item::Artefact { name, .. } => {
-                    arts.push(Panels::icon_row(format!("IMG_sell_{name}"), String::new(), format!("name{{#{name}_name}}")));
+                    let mks = e.kingdom.is_some_and(|k| w.ents.values().filter(|b| b.kind == Kind::Building && b.kingdom == Some(k) && b.has_class("castle")).min_by_key(|b| b.id).is_some_and(|b| b.def.name.eq_ignore_ascii_case("mks_castle")));
+                    let mks = if mks { "mks_" } else { "" };
+                    arts.push(Panels::icon_row(format!("IMG_sell_{mks}{name}"), String::new(), format!("name{{#{name}_name}}")));
                 }
                 Item::Elixir { name, kind, .. } => {
                     let t = m2_game::items::ELIXIR_TYPES.get(*kind as usize).copied().unwrap_or_default();
                     arts.push(Panels::icon_row(format!("IMG_sell_elixir_{t}"), String::new(), format!("name{{#{name}_name}}")));
                 }
+                // An enchant's: `sell_` + its name (0x4f9150; the added
+                // string is taken as the name +0x114 [I]), no `mks_`.
                 Item::Enchant { name, .. } => {
-                    let up = name.to_ascii_uppercase();
-                    if let Some(icon) = Panels::first_texture(gui, &[format!("IMG_SELL_{up}"), format!("IMG_PERK_{up}")]) {
-                        arts.push(Panels::icon_row(icon, String::new(), format!("name{{#{name}_name}}")));
-                    }
+                    arts.push(Panels::icon_row(format!("IMG_sell_{name}"), String::new(), format!("name{{#{name}_name}}")));
                 }
                 Item::Bottle { kind, .. } => {
                     let icon = if *kind == BottleKind::HealthPotion { "img_sell_potion_health" } else { "img_sell_potion_mana" };
