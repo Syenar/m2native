@@ -10,7 +10,7 @@ $SB="$env:TEMP\m2sandbox-$N"
 $D="D:\m2native\target\oracle-recordings\$N-$id"; New-Item -ItemType Directory -Force $D | Out-Null
 Move-Item "$env:TEMP\m2oracle-$id-*" $D
 Copy-Item "$S\sbx-before-$N" "$D\sandbox-before.profile"; Copy-Item "$SB\majesty2\profiles\0\0.profile" "$D\sandbox-after.profile"
-$others = @(Get-Process Majesty2,m2 -ErrorAction SilentlyContinue | ? { $_.Id -ne $id -and -not $_.HasExited })
+$others = @(Get-Process Majesty2,m2 -ErrorAction SilentlyContinue | ? { $_.Id -ne $id -and -not $_.HasExited -and $_.HandleCount -gt 0 })
 $docs="$env:USERPROFILE\Documents\majesty2"
 if ($others.Count -eq 0) {
   if (Test-Path "$S\logs-$N") { pwsh $PSScriptRoot\keeplogs.ps1 -Restore "$S\logs-$N" | Out-Null; Write-Output "logs restored" } else { Write-Output "logs: restore from the other run's saved copy" }
