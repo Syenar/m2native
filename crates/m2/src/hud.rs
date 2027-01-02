@@ -3173,6 +3173,19 @@ mod unit_upgrade_tests {
         let sp = hud.win.root.find("spellpanel").unwrap();
         assert!(sp.visible());
         assert_eq!(sp.props.int("width"), 90);
+        // With the treasury at 10 the row stays active and its cost keeps
+        // its colour: only the cooldown sets `active` [R r87b-37784,
+        // "magic-poor" and "magic-rich": item0 active 1, spell_cost 250 in
+        // ffffffff both times].
+        use m2_game::economy::treasure::Keeper;
+        let mut w = w;
+        let gold = w.treasury(Some(k));
+        w.kingdoms.list[k].add(m2_game::economy::treasure::Kind::Money, 10.0 - gold).unwrap();
+        hud.magic_shown = None;
+        hud.fill_magic(&gui, &vfs, &w);
+        let item = hud.win.root.find("LIST_magic").unwrap().children.iter().find(|c| c.name == "item0").unwrap().clone();
+        assert!(item.active());
+        assert_eq!(item.find("spell_cost").unwrap().props.str("caption"), "250");
     }
 
     /// Two spells [R run r72-8476, single_01, 3840x2160, record_guitree.js
