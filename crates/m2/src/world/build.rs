@@ -819,20 +819,19 @@ impl World {
         OfferState::of(ok, cost)
     }
 
-    /// PopulationManager free 0x418860 for kingdom `k`: its maximum (the
-    /// `population_points` of its buildings, 0x6ad110) less the hires in
-    /// progress and the members [O]. The port has no PopulationManager: the
-    /// members are taken as the kingdom's living units whose unit commodity
-    /// needs population points, the hires in progress as the queued orders
-    /// of such units [I].
+    /// PopulationManager free 0x418860 for kingdom `k`: max (+0) less
+    /// reserved (+4) less the member vector's length (+0x14..+0x18, a smart
+    /// vector whose deleted entries stay as empty slots) [O]. The console's
+    /// FreePopulationPointsCount (0x418d00) prints the same sum.
     pub fn population_free(&self, k: usize) -> i64 {
-        let needs = |raw: &str| {
-            self.shops.all(CommodityType::Units).any(|(_, c)| matches!(&c.kind, CommodityKind::Unit { entity, need_population_points: true, .. } if entity.eq_ignore_ascii_case(raw)))
-        };
-        let max: f32 = self.ents.values().filter(|e| e.alive && e.kind == Kind::Building && e.kingdom == Some(k)).map(|e| e.def.population_points).sum();
-        let members = self.ents.values().filter(|e| e.alive && e.is_unit() && e.kingdom == Some(k) && needs(&e.def.name)).count();
-        let reserved: usize = self.ents.values().filter(|e| e.alive && e.kingdom == Some(k)).map(|e| e.hire.iter().filter(|o| needs(&o.name)).count()).sum();
-        max as i64 - reserved as i64 - members as i64
+        self.population.free(k as u32)
+    }
+
+    /// CommodityUnit +0x13c, `Need population points` (reader 0x4414f0):
+    /// whether hiring `raw` from `guild` goes through the PopulationManager.
+    pub(crate) fn needs_population(&self, guild: Id, raw: &str) -> bool {
+        self.seller_commodity(guild, CommodityType::Units, |c| matches!(&c.kind, CommodityKind::Unit { entity, .. } if entity.eq_ignore_ascii_case(raw)))
+            .is_some_and(|c| matches!(&c.kind, CommodityKind::Unit { need_population_points: true, .. }))
     }
 
     /// The castle shop's `Upgrades prerequsity` of `b`'s next level.
@@ -928,6 +927,12 @@ impl World {
             return false;
         }
         self.ents.get_mut(&guild).unwrap().hire.push(TradeOrder { name: raw.to_owned(), ctype: CTYPE_UNIT, progress: 0.0, time });
+        // CommodityUnit vt[13] 0x441030: with +0x13c set, reserved += 1
+        // for the buyer's kingdom (0x418cc0) [O; called when the order is
+        // placed, I].
+        if self.needs_population(guild, raw) {
+            self.population.reserve(k as u32);
+        }
         true
     }
 
@@ -974,6 +979,11 @@ impl World {
                 .map(|c| c.money())
                 .or_else(|| self.hire_price(&raw))
                 .unwrap_or(0.0);
+            // CommodityUnit vt[14] 0x441070: reserved -= 1 (0x418ce0) [O;
+            // called on cancel, I].
+            if self.needs_population(building, &raw) {
+                self.population.release(k as u32);
+            }
             self.ents.get_mut(&building).unwrap().hire.remove(index);
             price
         } else {
@@ -1004,7 +1014,16 @@ impl World {
             if front.progress >= 1.0 {
                 let o = e.hire.remove(0);
                 let (k, at) = (e.kingdom, e.approach.or(e.door).unwrap_or(e.pos));
-                self.spawn_unit_at(&o.name, at, k, Some(id));
+                let unit = self.spawn_unit_at(&o.name, at, k, Some(id));
+                // RecruitHeroOrderCallback 0x5862a0: with +0x13c set, the
+                // new unit's kingdom gets reserved -= 1 (0x418ce0) and the
+                // unit as a member (0x418c60, no duplicates) [O].
+                if let (Some(u), true) = (unit, self.needs_population(id, &o.name)) {
+                    if let Some(uk) = self.ents[&u].kingdom {
+                        self.population.release(uk as u32);
+                        self.population.add(uk as u32, m2_game::buildings::hire::EntityId(u));
+                    }
+                }
             }
         }
     }
@@ -1155,6 +1174,14 @@ impl World {
             e.spawner_on = true;
             self.upgrade_built(id);
             self.events.push(Event::Built(id));
+            // Event 0x6ad110 (0x544420 clears +0x74 and sends it): the
+            // PopulationManager (0x4188b0) adds the building's
+            // `population_points` (+0x138, an int) to its owner kingdom's
+            // max [O].
+            if let Some(k) = self.ents[&id].kingdom {
+                let points = self.ents[&id].def.population_points;
+                self.population.on_building_added(k as u32, points);
+            }
             // Event 0x6ad110: the castles' jailers.
             self.jailer_built();
         }

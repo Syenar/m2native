@@ -1354,7 +1354,7 @@ impl Hud {
                 let primary = field("about").unwrap_or(desc);
                 let mut extra = field("extra").unwrap_or_default();
                 match self.sel {
-                    Some(owner) => Hud::commodity_props(gui, w, owner, ud, &mut extra, &price),
+                    Some(owner) => Hud::commodity_props(gui, w, owner, ud, active, &mut extra, &price),
                     None => price(&mut extra),
                 }
                 (primary, extra, String::new())
@@ -1427,11 +1427,14 @@ impl Hud {
     /// production queue (count >= the manager's limit, 0x57e350)
     /// `#props_queue_full`; an invention already queued there
     /// `#props_invent_take`; else the commodity's requirement list (vt+0x20)
-    /// through 0x5c1c80. 0x5c2350's third argument (it skips the
-    /// shop_build test when set) is taken as clear [I]; the unit-upgrade
-    /// `#props_hero_to_party` / `#props_hero_in_house` branch (type 2) is
-    /// not ported.
-    fn commodity_props(gui: &Gui, w: &World, owner: Id, ud: &str, extra: &mut String, price: &dyn Fn(&mut String)) {
+    /// through 0x5c1c80. 0x5c2350's third argument skips the shop_build
+    /// test: its caller 0x5c7fa0 passes the hovered control's `active`
+    /// property [O], so an active button never says "building in
+    /// progress" [R r87-28336: the Mage and Lightning Bolt buttons, both
+    /// active while the guild upgraded, showed only their price; r86's
+    /// Fireball, inactive then, showed it]. The unit-upgrade branch is
+    /// `unit_upgrade_props`.
+    fn commodity_props(gui: &Gui, w: &World, owner: Id, ud: &str, active: bool, extra: &mut String, price: &dyn Fn(&mut String)) {
         use m2_game::economy::trading::{CommodityKind as K, CommodityType as T, Prerequisites};
         let props = |k: &str| gui.loc.get(k).unwrap_or("").to_owned();
         let Some(s) = w.ents.get(&owner) else { return price(extra) };
@@ -1446,7 +1449,7 @@ impl Hud {
         let Some(k) = s.kingdom else { return price(extra) };
         let constructing = s.in_build && s.upgrade.unwrap_or(0) == 0;
         let upgrading = s.in_build && s.upgrade.unwrap_or(0) > 0;
-        if constructing || (t != T::Buildings && upgrading) {
+        if !active && (constructing || (t != T::Buildings && upgrading)) {
             extra.push_str(&props("#props_shop_build"));
             return;
         }
@@ -1515,9 +1518,9 @@ impl Hud {
                 }
                 // PopulationPrerequesity (0x40f770, type 7): a unit that
                 // needs population points with none free (0x40f9c0: the
-                // flag, then free != 0) gets `#props_mks_temple_arch_hero`
-                // ("Temple to Grum-Gog") [O; the free count I, see
-                // `World::population_free`].
+                // flag, then PopulationManager free 0x418860 != 0, so a
+                // negative count passes) gets `#props_mks_temple_arch_hero`
+                // ("Temple to Grum-Gog") [O].
                 if !m2_game::buildings::hire::residents::population_prerequisite(*need_population_points, w.population_free(k)) {
                     extra.push_str(&props("#props_mks_temple_arch_hero"));
                 }
@@ -2786,6 +2789,19 @@ mod tests {
         e.upgrade = Some(0);
         let mg = hint(&mut hud, &w, &is("hero_mage")).expect("mage");
         assert_eq!(mg[3], red("building in progress"));
+        // Upgrading with the queue empty: 0x5c7fa0 passes the button's
+        // `active`, which skips the shop_build test. Lightning Bolt is
+        // active and shows its price only [R r87-28336]; the Mage button,
+        // inactive with the guild full, says `building in progress` [R
+        // r86-34564: the inactive Fireball did].
+        w.ents.get_mut(&mage).unwrap().hire.clear();
+        w.magic.labs.remove(&mage);
+        w.ents.get_mut(&mage).unwrap().upgrade = Some(1);
+        hud.update(&w, Some(mage));
+        let lb = hint(&mut hud, &w, &is("magic_lightning")).expect("lightning");
+        assert!(lb[3].starts_with(r#"<block><font face="minion_med_caption_c">$</font><font face="minion_med_caption_c" color="green">"#), "{}", lb[3]);
+        let mg = hint(&mut hud, &w, &is("hero_mage")).expect("mage");
+        assert_eq!(mg[3], red("building in progress"));
     }
 
     /// CheckRecruitAction 0x602860 on the mage guild: an upgrading guild
@@ -2848,6 +2864,22 @@ mod tests {
         let red = |t: &str| format!(r#"<block align="TAL_LEFT"><font face="minion_small_c" color="Red">{t}</font></block>"#);
         let money = |c: &str, v: i64| format!(r#"<block><font face="minion_med_caption_c">$</font><font face="minion_med_caption_c" color="{c}">{v}</font></block>"#);
         assert_eq!(h[3], format!("{}{}", red("Temple to Grum-Gog"), money("green", 500)));
+        // The PopulationManager: a placed order reserves a point, a cancel
+        // gives it back, a finished hire turns it into a member (0x5862a0).
+        assert!(w.order_hero(mage, "hero_mage"));
+        assert_eq!(w.population_free(k), -1);
+        assert!(w.cancel_production(mage, 0));
+        assert_eq!(w.population_free(k), 0);
+        assert!(w.order_hero(mage, "hero_mage"));
+        for _ in 0..4000 {
+            if w.ents[&mage].hire.is_empty() {
+                break;
+            }
+            w.quant(crate::world::TICK_MS);
+        }
+        let p = &w.population.kingdoms[&(k as u32)];
+        assert_eq!((p.max, p.reserved, p.members.len()), (0, 0, 1));
+        assert_eq!(w.population_free(k), -1);
     }
 
     /// A unit upgrade on a hero's card (0x5c2350 type 2): a party hero

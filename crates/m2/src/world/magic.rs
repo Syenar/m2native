@@ -99,7 +99,12 @@ impl World {
         let info = &self.invention_db.items[i];
         let parents = self.invention_db.parents[i].iter().all(|&p| self.invented_at(building, &self.invention_db.items[p].name));
         let level = info.building_level as i64 <= b.upgrade.unwrap_or(0) + 1;
-        let ok = !b.in_build && !self.in_research_at(building, name) && self.treasury(Some(k)) >= info.price && parents && level;
+        // The button check 0x602310 stops only a building under
+        // construction (+0x74 set and 0x544400 false); an upgrading one
+        // still researches [O; R r87-28336: Lightning Bolt active while
+        // the guild upgraded].
+        let constructing = b.in_build && b.upgrade.unwrap_or(0) == 0;
+        let ok = !constructing && !self.in_research_at(building, name) && self.treasury(Some(k)) >= info.price && parents && level;
         OfferState { offer: if ok { Offer::Active } else { Offer::Inactive }, cost: Some(info.price) }
     }
 

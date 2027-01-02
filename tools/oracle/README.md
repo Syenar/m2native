@@ -213,6 +213,15 @@ other windows.
     command; `m2SetGameSpeed 4` speeds the hidden game up, and
     `m2CheatMoneyGenaratorMulti "player" 50 100000` sets a 50 % income bonus.
 
+    **Rule: never reload `exec.js`, or any script with an input hook
+    (`GetMessageA` replacement, DirectInput or mouse hooks), inside a running
+    game.** Load every script once at the start and unload only at close.
+    Unloading while the main thread is inside the replacement can hang the
+    game: run r87 (pid 28336) stopped responding after a reload, and REA's
+    `close_frida_session` then timed out. Start the commands file with a
+    `tail` line instead, and append later chunks to it (`cat >>`); the script
+    reads appended lines in turn.
+
   * `grab.js` dumps the back buffer to PNG. It hooks render.dll
     `xRender::eScreen::Present` (export 0x10056c20) and every 5 frames reads
     `<tmp>/m2oracle-<pid>-grab.txt`; each new line is one grab: a bare name

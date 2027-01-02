@@ -824,6 +824,10 @@ pub struct World {
     pub script: mstate::ScriptState,
     /// Loot chests, the dead, parties and lords (`heroes`).
     pub heroes: heroes::Heroes,
+    /// PopulationManager (SE 0xa0f13c) by kingdom index: max from finished
+    /// buildings' `population_points`, reserved hires, members. Not saved
+    /// yet (STATE_VERSION pending) [I after a load].
+    pub population: m2_game::buildings::hire::residents::PopulationManager,
     /// Map objects whose zones permit a building body (`place_tradepost`,
     /// `place_temple`): centre and radius. Their obstacles do not stop a
     /// building being put there (map data, not saved).
@@ -1603,6 +1607,7 @@ impl World {
             magic: magic::MagicState::default(),
             script: mstate::ScriptState::load(&vfs_spells, docs),
             heroes: heroes::Heroes::new(&vfs_spells),
+            population: Default::default(),
             permits,
             trees,
             static_areas,
