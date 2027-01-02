@@ -1322,6 +1322,61 @@ mod tests {
         assert!(got[0].starts_with(r#"PANEL_name/sel_obj_name2=<font face="minion_med_caption_c" color = "hname">"#));
     }
 
+    /// The Wizards Guild's card as run r87c-28856 recorded it (single_01,
+    /// a guild_mage built with exec.js `buildat`, three mages recruited,
+    /// `selbld` + `cardopen`, then `cardpage` 0, 3, 5, 6, 7 under
+    /// record_guitree.js) [R]: it opens on Visitors with the name, the
+    /// portrait, `500/500`, level `1` and the buttons visitors, tenants,
+    /// merchandise and text; its pages are 0, 3, 5, 6, 7 (no Actions page,
+    /// where the warriors' guild of r58 has one: its ActionManager is
+    /// empty); the Inventory, Visitors and Goods lists hold no visible row.
+    #[test]
+    fn install_mage_guild_card_matches_run_87c() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let guild = w.ents.values().find(|e| e.alive && e.def.name.eq_ignore_ascii_case("guild_mage")).map(|e| e.id).unwrap();
+        w.ents.get_mut(&guild).unwrap().kingdom = Some(k);
+        for e in w.ents.values_mut() {
+            if e.inside == Some(guild) {
+                e.inside = None;
+            }
+        }
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 725);
+        let mut p = Panels::new();
+        p.open_card(&w, guild);
+        assert_eq!(p.card, Some((guild, Tab::Visitors)));
+        p.fill_card(&mut win, &gui, &vfs, &w);
+        win.layout(1280, 725);
+        let skip = ["M2_SLOT40", "M2_PROGBAR", "BG_GRAD", "M2_FR_", "M2_BG1", "M2_CAPTION", "M2_DIVIDER", "CLOSEBUTTON", "FRAME_TARGET"];
+        let got: Vec<String> = card_pairs(&win).into_iter().filter(|x| !skip.iter().any(|t| x.1.contains(t)) && x.0 != "panel_icon/obj_icon").map(|(a, b)| format!("{a}={b}")).collect();
+        let want = [
+            r#"PANEL_name/sel_obj_name2=<font face="minion_med_caption_c" color = "style_header_colour">Wizards Guild</font>"#,
+            "PANEL_img/building_portrait_img=img:IMG_guild_mage",
+            "obj_hp_prog1/obj_hp_text2=500/500",
+            "obj_lvl_prog5/obj_lvl_text6=1",
+            r#"PANEL_level/sel_obj_type7=<font face="minion_med_caption_c">Level</font>"#,
+            "PANEL_building/BUT_visitors=img:BUT_CARD_VISITORS_N",
+            "PANEL_building/BUT_tenants=img:BUT_CARD_TENANTS_N",
+            "PANEL_building/BUT_merchandise=img:BUT_CARD_MERCHANDIZE_N",
+            "PANEL_building/BUT_text7=img:BUT_CARD_TEXTINFO_N",
+            r#"win_title_bg9/win_title_text11=<font face="minion_med_caption_c" color="white">Visitors</font>"#,
+        ];
+        assert_eq!(got, want);
+        let rows = |win: &Window, list: &str| win.root.find(list).map(|l| l.children.iter().filter(|c| c.name.starts_with("item") && c.visible()).count()).unwrap_or(0);
+        for (tab, list) in [(Tab::Backpack, "backpack_LIST"), (Tab::Visitors, "visitors_LIST"), (Tab::Merchandise, "merchandise_LIST")] {
+            p.card = Some((guild, tab));
+            p.fill_card(&mut win, &gui, &vfs, &w);
+            win.layout(1280, 725);
+            assert_eq!(rows(&win, list), 0, "{list}");
+        }
+        assert!(Panels::action_rows(&gui, &w, guild).is_empty());
+    }
+
     /// Run r59 (single_01, record_guitree.js, record_actmgr.js): with a
     /// health potion the warrior's card shows it in `bottles_LIST` as
     /// `img_sell_potion_health` with the count `1`, and the backpack page
