@@ -719,7 +719,9 @@ impl Panels {
         set(card, "panel_stats_mana_visible", Value::Bool(f.has_mana));
         if f.has_mana {
             set(card, "card_mana_prog", Value::Int(crate::bars::percent(f.mana, f.max_mana)));
-            set(card, "card_mana_text", Value::Str(format!("{}/{}", f.mana.max(0.0).round() as i64, f.max_mana.round() as i64)));
+            // 0x5bbc50: `"%i/%i"` of the current and maximum mana, each
+            // rounded up, as the health text [O, REA; R r87e: 554.4 → `555/555`].
+            set(card, "card_mana_text", Value::Str(crate::hud::hp_text(f.mana, f.max_mana)));
         }
         let (lvl, lvl_pc) = if !level_row {
             (0, 0)
@@ -1395,6 +1397,50 @@ mod tests {
             assert_eq!(rows(&win, list), 0, "{list}");
         }
         assert!(Panels::action_rows(&gui, &w, guild).is_empty());
+    }
+
+    /// The two mages' cards r87d and r87e recorded [R]: a level-3 hero_mage
+    /// with 13/6/18/8 (str/agi/int/sta) showed `84/84` and mana `180/180`,
+    /// the level-19 super_mage with 7/7/10/6 `303/303` and `555/555`. With
+    /// the port's base block and the random block set to the recorded
+    /// totals (each within the roll's -5..5, 0x66c840), Health 0x66ca40 and
+    /// Mana 0x66cac0 give those maxima, written rounded up (0x5bbae0,
+    /// 0x5bbc50). The rolls themselves sit at draw positions the runs did
+    /// not record.
+    #[test]
+    fn install_mage_cards_health_and_mana_match_r87d_r87e() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let at = w.ents[&w.player_castle().unwrap()].pos;
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 725);
+        for (lvl, stats, hp, mana) in [(3u32, [13.0f32, 6.0, 18.0, 8.0], "84/84", "180/180"), (19, [7.0, 7.0, 10.0, 6.0], "303/303", "555/555")] {
+            let hero = w.spawn_unit_at("hero_mage", at, Some(k), None).unwrap();
+            w.set_level(hero, lvl as i64);
+            {
+                let e = w.ents.get_mut(&hero).unwrap();
+                let r = e.fighter.rpg.as_mut().unwrap();
+                for i in 0..4 {
+                    let d = stats[i] - r.base.stat[i];
+                    assert!((-5.0..=5.0).contains(&d), "level {lvl} stat {i}: base {} vs {}", r.base.stat[i], stats[i]);
+                    r.rnd.stat[i] = d;
+                }
+                let (mh, mm) = (r.max_health(), r.max_mana());
+                e.hp = mh;
+                e.max_hp = mh;
+                e.fighter.mana = mm;
+                e.fighter.max_mana = mm;
+            }
+            let mut p = Panels::new();
+            p.card = Some((hero, Tab::Stats));
+            p.fill_card(&mut win, &gui, &vfs, &w);
+            let cap = |n: &str| win.root.find(n).map(|c| c.props.str("caption").to_string()).unwrap_or_default();
+            assert_eq!((cap("obj_lvl_text6"), cap("obj_hp_text2"), cap("obj_mana_text4")), (lvl.to_string(), hp.to_owned(), mana.to_owned()), "level {lvl}");
+        }
     }
 
     /// A guild's Residents and Visitors rows (0x5da300 → 0x46dab0: icon,
