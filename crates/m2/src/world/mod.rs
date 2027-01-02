@@ -860,13 +860,19 @@ pub struct World {
     /// Standing pieces' volumes by def and scale bits, as contact
     /// partners (model data, not saved; `piecebody`).
     pub piece_static: HashMap<(String, u32), Option<piecebody::PieceMass>>,
+    /// The closed loop's units, from a recording's volume matrices in
+    /// place of the poses (tests only).
+    #[cfg(test)]
+    pub(in crate::world) unit_partners_rec: Option<Vec<piecebody::UnitPartner>>,
     /// Whether two standing pieces of a building overlap, by building and
     /// the pieces' indices, lower first (model data, not saved;
     /// `piecebody`).
     pub piece_overlap: HashMap<(u64, u32, u32), bool>,
     /// The piece pairs whose contacts are refused: BuildingPieces that
     /// overlapped while both were unbroken, by building and indices, lower
-    /// first (not saved, as the game's lists; `piecebody`).
+    /// first (`piecebody`). Saved in STATE_VERSION 51 so a restore replays
+    /// the falls exactly, though the game's lists are not saved; an older
+    /// save rebuilds them at the next fall.
     pub piece_ignore: BTreeSet<(u64, u32, u32)>,
     /// Piece defs whose volumes have taken their random points (saved).
     pub pieces_sampled: BTreeSet<String>,
@@ -1626,6 +1632,8 @@ impl World {
             felled: Default::default(),
             piece_sites: HashMap::new(),
             piece_static: HashMap::new(),
+            #[cfg(test)]
+            unit_partners_rec: None,
             piece_overlap: HashMap::new(),
             piece_ignore: BTreeSet::new(),
             pieces_sampled: BTreeSet::new(),
@@ -2729,6 +2737,7 @@ impl World {
         let grave = self.grave_volume(id);
         if let (Some(pre), Some(st)) = (pre, self.poses.get_mut(&id)) {
             st.local = Some(m.local_box_with(&pre, grave));
+            st.zoned = Some(pre.clone());
             // The FSM's change of this quant shows at the next fire.
             st.dirty = st.pose.as_ref() != Some(&pre);
         }
@@ -2740,6 +2749,7 @@ impl World {
         let Some(st) = self.poses.get_mut(&id) else { return };
         let pose = st.pose.clone().unwrap_or_else(|| m.bind());
         st.local = Some(m.local_box_with(&pose, grave));
+        st.zoned = Some(pose);
         st.dirty = false;
     }
 

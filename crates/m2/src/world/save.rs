@@ -16,7 +16,7 @@
 //! the state hash after N + M ticks is the same (`world::tests`).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -104,7 +104,13 @@ use super::{fight, fog, Ent, Id, World};
 /// those falls when it lands, with no body. Then each network's landscape
 /// queue (`nav::Nav::landscape`), which a save below 51 has empty (its
 /// changes were run at once). Then the PopulationManager by kingdom (max,
-/// reserved, member slots), which a save below 51 has empty.
+/// reserved, member slots), which a save below 51 has empty. Then the pose
+/// each unit's zones last boxed (`pose::PoseState::zoned`, its volumes'
+/// matrices); a save below 51 (or an early 51 without it) has none, the
+/// volumes then taking the unit's pose until its next rebuild. Then the
+/// refused piece pairs (`World::piece_ignore`), so a restore replays the
+/// falls as the unbroken world does; a save without them (below 51, or an
+/// early 51) rebuilds them from the pieces standing at the next fall.
 pub const STATE_VERSION: u32 = 51;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
@@ -404,7 +410,13 @@ impl World {
         // STATE_VERSION 51: the pieces' bodies and the piece defs' inputs.
         let bytes = postcard::to_extend(&(&self.piece_bodies, &self.piece_mass), bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.nav.landscape, bytes).map_err(|e| anyhow!("save state: {e}"))?;
-        postcard::to_extend(&self.population_state(), bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&self.population_state(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        // Then the poses the units' zones last boxed, which their volumes
+        // follow (`PoseState::zoned`).
+        let zoned: BTreeMap<Id, &super::pose::Pose> = self.poses.iter().filter_map(|(id, p)| Some((*id, p.zoned.as_ref()?))).collect();
+        let bytes = postcard::to_extend(&zoned, bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        // Then the refused piece pairs (`World::piece_ignore`).
+        postcard::to_extend(&self.piece_ignore, bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// The PopulationManager as saved (STATE_VERSION 51): by kingdom, max,
@@ -525,12 +537,16 @@ impl World {
         };
         // The pieces' bodies (51).
         type Bodies = (Vec<super::piecebody::PieceBody>, BTreeMap<String, super::piecebody::PieceMass>);
-        let (bodies, landscape, population): (Option<Bodies>, Vec<Vec<[f32; 4]>>, PopulationState) = if s.version >= 51 {
+        type Ignore = Option<BTreeSet<(u64, u32, u32)>>;
+        let (bodies, landscape, population, zoned, ignore): (Option<Bodies>, Vec<Vec<[f32; 4]>>, PopulationState, BTreeMap<Id, super::pose::Pose>, Ignore) = if s.version >= 51 {
             let (b, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state piece bodies: {e}"))?;
             let (l, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state landscape queues: {e}"))?;
-            (Some(b), l, postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state population: {e}"))?.0)
+            let (p, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state population: {e}"))?;
+            let (z, rest) = if rest.is_empty() { (BTreeMap::new(), rest) } else { postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state zoned poses: {e}"))? };
+            let i = if rest.is_empty() { None } else { Some(postcard::from_bytes(rest).map_err(|e| anyhow!("save state refused piece pairs: {e}"))?) };
+            (Some(b), l, p, z, i)
         } else {
-            (None, Vec::new(), PopulationState::new())
+            (None, Vec::new(), PopulationState::new(), BTreeMap::new(), None)
         };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
@@ -718,6 +734,13 @@ impl World {
                     .collect();
             }
         }
+        for (id, z) in zoned {
+            if let Some(st) = self.poses.get_mut(&id) {
+                st.zoned = Some(z);
+            }
+        }
+        // A save without the refused pairs rebuilds them at the next fall.
+        self.piece_ignore = ignore.unwrap_or_default();
         Ok(())
     }
 }

@@ -69,6 +69,14 @@ pub struct PoseModel {
     scale: f32,
     /// Each volume: its bone, its own frame, its boundary points.
     volumes: Vec<(Option<usize>, Matrix34, Vec<[f32; 3]>)>,
+    /// Each volume's shape for traceable.dll, as `volumes` (None: no
+    /// shape the port knows).
+    shapes: Vec<Option<m2_sim::solid::Convex>>,
+    /// Each volume's VA_CONTACT, from its ables word ([`volume_ables`]).
+    contact: Vec<bool>,
+    /// The def's `{"volumes" {defaultMaterial}}` physics (`/set/materials
+    /// .set`, the dummy's without one): the volumes' side of a contact.
+    pub material: m2_game::buildings::pieces::Physics,
     pub clips: Vec<PoseClip>,
     /// `move_default`: the walk clip and its speed.
     pub walk: Option<(usize, f32)>,
@@ -225,12 +233,22 @@ impl PoseModel {
             return None;
         }
         let mirror = sk.bones.iter().map(|b| det(&b.local.rows) < 0.0).collect();
-        let mut volumes = Vec::new();
+        let (mut volumes, mut shapes, mut contact) = (Vec::new(), Vec::new(), Vec::new());
         for v in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {
             let bone = v.child("bone").and_then(|c| c.value(0)).and_then(Value::as_str).and_then(|b| sk.find(b));
             let pts = super::defs::boundary_points_of(v);
             volumes.push((bone, super::defs::volume_frame(v), pts));
+            shapes.push(m2_game::buildings::pieces::Shape::of(v).map(|s| super::piecebody::convex(&s)));
+            contact.push(volume_ables(&def, &v.name) & (1 << VA_CONTACT) != 0);
         }
+        let material = def
+            .components("volumes")
+            .flat_map(|c| c.children())
+            .find(|c| c.name.eq_ignore_ascii_case("defaultMaterial"))
+            .and_then(|c| c.value(0))
+            .and_then(Value::as_str)
+            .map(|m| m2_game::buildings::pieces::Materials::load(vfs).unwrap_or_default().physics(m))
+            .unwrap_or(m2_game::buildings::pieces::DUMMY);
         let mut clips: Vec<PoseClip> = Vec::new();
         let mut blends: HashMap<String, (String, bool)> = HashMap::new();
         for skn in def.components("Skeleton") {
@@ -298,7 +316,7 @@ impl PoseModel {
                 families.push(Family { walk, to_walk, to_idle });
             }
         }
-        Some(PoseModel { sk, mirror, scale, volumes, clips, walk, to_walk, to_idle, death, fsm: graph, families, pose_states })
+        Some(PoseModel { sk, mirror, scale, volumes, shapes, contact, material, clips, walk, to_walk, to_idle, death, fsm: graph, families, pose_states })
     }
 
     /// The family of subset `k` (the `WorkSubset`'s when there is none).
@@ -377,6 +395,30 @@ impl PoseModel {
             })
             .collect();
         self.sk.world_with(&locals)
+    }
+
+    /// The posed volumes with a shape, each with its world frame in model
+    /// space, the def scale applied: `eVolume::UpdateTransform`
+    /// (0x10091a60) makes a volume's matrix (+0x20) its model frame times
+    /// its bone's world matrix [O].
+    /// Each with its VA_CONTACT.
+    pub fn volume_frames(&self, p: &Pose) -> Vec<(m2_sim::solid::Convex, Matrix34, bool)> {
+        let world = self.world(p);
+        let k = Matrix34 { rows: [[self.scale, 0.0, 0.0], [0.0, self.scale, 0.0], [0.0, 0.0, self.scale]], pos: [0.0; 3] };
+        self.volumes
+            .iter()
+            .zip(&self.shapes)
+            .zip(&self.contact)
+            .filter_map(|(((bone, local, _), sh), &c)| {
+                let bw = bone.and_then(|i| world.get(i).copied()).unwrap_or(Matrix34::IDENTITY);
+                Some((sh.clone()?, local.then(&bw).then(&k), c))
+            })
+            .collect()
+    }
+
+    /// Each volume's own frame (the model's, unscaled) with its shape.
+    pub fn volume_shapes(&self) -> Vec<(Matrix34, Option<m2_sim::solid::Convex>)> {
+        self.volumes.iter().zip(&self.shapes).map(|((_, l, _), s)| (*l, s.clone())).collect()
     }
 
     /// The model-space box (min x, y, z, max x, y, z) of the posed volumes'
@@ -469,6 +511,12 @@ pub struct PoseState {
     /// the same entity quant).
     #[serde(skip)]
     pub pre: Option<Pose>,
+    /// The pose the zones last boxed (`local`), which the volumes'
+    /// matrices follow (UpdateTransform runs in that rebuild, 0x10097d70)
+    /// [O]. Saved apart from the rest (STATE_VERSION 51's trailer), so
+    /// the state's layout stays 42's.
+    #[serde(skip)]
+    pub zoned: Option<Pose>,
 }
 
 /// One quant of a unit's animation: `idle` its idle state after this
@@ -629,6 +677,37 @@ fn fam_state(m: &PoseModel, g: &m2_game::anim_fsm::Fsm, st: &PoseState, fam: u8)
         (None, None, Some(_)) => mv.and_then(|s| g.entry(s, "idle", sub)).or(idle),
         _ => idle,
     }
+}
+
+/// scene.dll's volume ability names, in bit order: the flag-name table
+/// DAT_101b0170 as read at run time [R av2s-41644].
+const VA_NAMES: [&str; 13] =
+    ["visible", "bullet", "overlap", "obstacle", "contact", "contact_ground", "blast", "select", "hole", "holed", "touch", "float", "window"];
+/// VA_CONTACT's bit [R av2s-41644: the export reads 4].
+const VA_CONTACT: u32 = 4;
+/// A fresh volume's ables, DAT_101b0d30 (FUN_10093a70) [R av2s-41644: 251].
+const VA_DEFAULT: u32 = 251;
+
+/// A volume's ables word as the game builds it: VolumeAdd starts it at
+/// the default, then every `{"volumes"}` block of the def, in order, whose
+/// entry names the volume or is `"*"` applies its `{able}`, each flag set
+/// for true and cleared for false (FUN_10093950; an unknown name changes
+/// nothing) [O]. [R av2u-3108: boss_ogre's selection boxes go 251 → 132
+/// at selection_box6.inc's `able` → 148 at its own `{"volumes" {"*" {able
+/// {contact 1} ...}}}`, the contact the ogre's hits carry.]
+fn volume_ables(def: &EntityDef, name: &str) -> u32 {
+    let mut f = VA_DEFAULT;
+    for e in def.components("volumes").flat_map(|c| c.children()) {
+        if e.name != "*" && !e.name.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        for a in e.children().filter(|c| c.name.eq_ignore_ascii_case("able")).flat_map(|c| c.children()) {
+            let Some(bit) = VA_NAMES.iter().position(|n| *n == a.name.as_str()) else { continue };
+            let Some(on) = a.value(0).map(|v| v.as_f64().map_or_else(|| v.as_str().is_some_and(|w| w.eq_ignore_ascii_case("true")), |x| x != 0.0)) else { continue };
+            if on { f |= 1 << bit } else { f &= !(1 << bit) }
+        }
+    }
+    f
 }
 
 /// The attack state `tag` names, enabled in `subset` (`attack_fight`).
@@ -1030,4 +1109,30 @@ pub fn animate_death(m: &PoseModel, st: &mut PoseState, death: Option<DeathAnim>
     };
     st.dirty = true;
     Some(next)
+}
+
+#[cfg(test)]
+mod ables_tests {
+    use super::*;
+
+    /// boss_ogre's two `volumes` blocks, as its def has them [O]: the
+    /// selection boxes end with overlap, contact and select (148) as the
+    /// game's do [R av2u-3108]; a volume no block names keeps the default.
+    #[test]
+    fn volume_ables_fold_every_volumes_block_in_order() {
+        let def = EntityDef::parse(
+            "boss_ogre.def",
+            br#"{entity
+                {"volumes" {"selection_box1" {able {visible 0}{bullet 0}{overlap 1}{obstacle 0}{contact 0}{contact_ground 0}
+                    {blast 0}{hole 0}{holed 0}{touch 0}{float 0}{window 0}{select 1}}}}
+                {"volumes" {defaultMaterial "rock"} {"*" {able {visible 0}{obstacle 0}{overlap 1}{contact 1}} {Tags "body"}}}
+            }"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(volume_ables(&def, "selection_box1"), 148);
+        assert_eq!(volume_ables(&def, "other") & (1 << VA_CONTACT), 1 << VA_CONTACT);
+        let bare = EntityDef::parse("x.def", br#"{entity {"volumes" {defaultMaterial "rock"}}}"#, None).unwrap();
+        assert_eq!(volume_ables(&bare, "selection_box1"), VA_DEFAULT);
+    }
 }
