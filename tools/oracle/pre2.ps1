@@ -10,9 +10,11 @@ param([string]$N, [string]$Work = "$env:TEMP\m2oracle-work")
 # Instances: the game, the port and cargo's m2-<hash> test binaries all
 # count toward the limit of two. Only Majesty2 / m2 write the shared
 # Documents\majesty2 logs, so only they decide the log save below.
-$inst = @(Get-Process -ErrorAction SilentlyContinue | ? { $_.Name -eq 'Majesty2' -or $_.Name -eq 'm2' -or $_.Name -like 'm2-*' })
+# A process object with no handles is a dead stub (e.g. a game's exited
+# child kept alive by a lingering reference): it does not count.
+$inst = @(Get-Process -ErrorAction SilentlyContinue | ? { ($_.Name -eq 'Majesty2' -or $_.Name -eq 'm2' -or $_.Name -like 'm2-*') -and $_.HandleCount -gt 0 })
 if ($inst.Count -ge 2) { Write-Output "TWO INSTANCES RUNNING: $($inst | % { "$($_.Name) $($_.Id)" })"; exit 1 }
-$others = @(Get-Process Majesty2,m2 -ErrorAction SilentlyContinue)
+$others = @(Get-Process Majesty2,m2 -ErrorAction SilentlyContinue | ? { $_.HandleCount -gt 0 })
 $S=$Work; New-Item -ItemType Directory -Force $S | Out-Null
 "$($others | % { $_.Id })" | Set-Content "$S\others-$N.txt"
 $SB="$env:TEMP\m2sandbox-$N"

@@ -24,7 +24,7 @@ if ($Save) {
     }
     "saved logs to $Save"
 } elseif ($Restore) {
-    if (Get-Process Majesty2 -ErrorAction SilentlyContinue) {
+    if (Get-Process Majesty2 -ErrorAction SilentlyContinue | ? { $_.HandleCount -gt 0 }) {
         'a Majesty2.exe still runs: logs not restored'
         exit 1
     }
