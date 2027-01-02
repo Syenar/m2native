@@ -968,13 +968,23 @@ impl Panels {
                     let icon = Panels::first_texture(gui, &[gn, format!("IMG_SELL_{c}_{g}"), format!("BUT_{c}0"), "BUT_ARMOR0".into()]).unwrap_or_default();
                     rows.push(Panels::icon_row(icon, String::new(), format!("name{{#{class}_name}}")));
                 }
-                // Artefacts, elixirs and enchants: the shop's icon by
-                // name, written `IMG_sell_<name>` [R r87d: the super_mage's
-                // `IMG_sell_artefact_of_regeneration`; the rule for the
-                // others is I].
-                Item::Artefact { name, .. } | Item::Elixir { name, .. } | Item::Enchant { name, .. } => {
+                // An artefact's row is `sell_` (+ `mks_` when 0x63f410
+                // says so, not ported [I]) + its name, an elixir's
+                // `sell_elixir_` + its type name (vfunc +0x3c, taken as the
+                // type [I]); the icon is `IMG_` + that (0x4f9b00), always
+                // set [O, REA 0x64d280 / 0x64dae0; R r87d: the super_mage's
+                // `IMG_sell_artefact_of_regeneration`]. Enchants keep the
+                // shop's icon by name [I].
+                Item::Artefact { name, .. } => {
+                    arts.push(Panels::icon_row(format!("IMG_sell_{name}"), String::new(), format!("name{{#{name}_name}}")));
+                }
+                Item::Elixir { name, kind, .. } => {
+                    let t = m2_game::items::ELIXIR_TYPES.get(*kind as usize).copied().unwrap_or_default();
+                    arts.push(Panels::icon_row(format!("IMG_sell_elixir_{t}"), String::new(), format!("name{{#{name}_name}}")));
+                }
+                Item::Enchant { name, .. } => {
                     let up = name.to_ascii_uppercase();
-                    if let Some(icon) = Panels::first_texture(gui, &[format!("IMG_sell_{name}"), format!("IMG_PERK_{up}")]) {
+                    if let Some(icon) = Panels::first_texture(gui, &[format!("IMG_SELL_{up}"), format!("IMG_PERK_{up}")]) {
                         arts.push(Panels::icon_row(icon, String::new(), format!("name{{#{name}_name}}")));
                     }
                 }
@@ -1547,6 +1557,11 @@ mod tests {
         eprintln!("bottles {bottles:?} backpack {backpack:?}");
         assert_eq!(bottles, [("img_sell_potion_mana".to_owned(), "5".to_owned())]);
         assert_eq!(backpack, [("IMG_sell_artefact_of_regeneration".to_owned(), String::new())]);
+        // An elixir: `IMG_sell_elixir_<type>` (0x64dae0 → 0x4f9b00) [O].
+        let el = w.defs.perk_items.elixirs.iter().find(|e| m2_game::items::ELIXIR_TYPES[e.1 as usize] == "strength").cloned().expect("a strength elixir");
+        w.give_item(hero, Item::Elixir { name: el.0, kind: el.1, perk: el.2 });
+        p.fill_card(&mut win, &gui, &vfs, &w);
+        assert_eq!(rows(&win, "backpack_LIST")[1].0, "IMG_sell_elixir_strength");
     }
 
     #[test]
