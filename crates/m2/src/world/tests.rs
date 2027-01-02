@@ -7418,6 +7418,10 @@ fn install_single_01_visit_mage_reaction() {
     assert_eq!((m.def.name.as_str(), m.kingdom), ("hero_mage", Some(k)));
     assert!(libm::hypotf(at.x + 93.82, at.y - 134.48) < 3.5, "at mage_spawn: {at:?}");
     assert_eq!(w.ents[&guild].kingdom, Some(k), "the guild is the player's");
+    // The reaction's Experience 10000 (0x6d32a0 → 0x56a460, every level
+    // the sum pays for) makes it level 19 [R r87e-42440: the super_mage's
+    // card read level `19`, 303/303, mana 555/555].
+    assert_eq!(w.ents[&mage].fighter.level.level, 19, "the super mage's level");
     let fog = fog.unwrap_or_else(|| panic!("the caves opened: {:?} cinematic {:?}", caves.iter().map(|(p, r)| (p, r, fogged(&w, *p))).collect::<Vec<_>>(), w.script.cinematic.is_some()));
     // Two `delay 2` and the camera trajectory between them.
     assert!(fog >= won + 4_000, "the fog opens after the delays: won {won}, fog {fog}");
