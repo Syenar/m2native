@@ -870,7 +870,9 @@ pub struct World {
     pub piece_overlap: HashMap<(u64, u32, u32), bool>,
     /// The piece pairs whose contacts are refused: BuildingPieces that
     /// overlapped while both were unbroken, by building and indices, lower
-    /// first (not saved, as the game's lists; `piecebody`).
+    /// first (`piecebody`). Saved in STATE_VERSION 51 so a restore replays
+    /// the falls exactly, though the game's lists are not saved; an older
+    /// save rebuilds them at the next fall.
     pub piece_ignore: BTreeSet<(u64, u32, u32)>,
     /// Piece defs whose volumes have taken their random points (saved).
     pub pieces_sampled: BTreeSet<String>,

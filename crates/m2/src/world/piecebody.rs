@@ -538,8 +538,10 @@ impl super::World {
     /// (+0x1c, u16 entity ids; 0x53e700) holds the other; the list grows
     /// on NC_Overlap (BuildingPiece notify 0x1e, 0x5416d0): a piece not
     /// broken (+0x3a) overlapping a BuildingPiece not broken adds its id;
-    /// it is neither saved (0x540b30) nor read (0x540880), so a load
-    /// rebuilds it from the overlaps of the pieces then unbroken [O REA].
+    /// it is neither saved (0x540b30) nor read (0x540880), so a game
+    /// load rebuilds it from the overlaps of the pieces then unbroken [O
+    /// REA]; the port saves it (STATE_VERSION 51) so a restore replays
+    /// exactly, and rebuilds it so only for a save without it.
     /// `standing[i]`: piece i is built and unbroken now; called before
     /// each fall breaks pieces and after each rise, the moments the set of
     /// unbroken pieces changes (standing pieces do not move, so their

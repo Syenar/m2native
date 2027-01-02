@@ -7501,11 +7501,13 @@ fn install_single_03_autofog_opens_the_touching_chain() {
     eprintln!("autofog chain opened {t} ms ({q} quants) after the spawn, {closed} closed zones before");
 }
 
-/// The refused piece pairs (BuildingPiece lists, 0x53e5a0) are not saved:
-/// a load starts empty and rebuilds them from the overlaps of the pieces
-/// unbroken at the load, so after a save and load the next fall refuses
-/// exactly the pairs of pieces that stood at the load, while the running
-/// world also keeps the pairs of pieces broken before it.
+/// The refused piece pairs (BuildingPiece lists, 0x53e5a0) save in
+/// STATE_VERSION 51's trailer, so a restore refuses what the running world
+/// does. The game keeps them out of its saves; a v50 save (as the game's)
+/// starts empty and rebuilds them from the overlaps of the pieces unbroken
+/// at the load, so the next fall refuses exactly the pairs of pieces that
+/// stood at the load, while the running world also keeps the pairs of
+/// pieces broken before it.
 #[test]
 fn install_piece_refusals_rebuild_after_a_load() {
     let Some(mut w) = single_01(1) else { return };
@@ -7518,10 +7520,14 @@ fn install_piece_refusals_rebuild_after_a_load() {
     assert!(first.iter().all(|&(o, a, b)| o == id as u64 && a < b));
     let m = w.piece_memo[&id].clone();
     let standing: Vec<bool> = m.built.iter().zip(&m.broken).map(|(b, k)| *b && !*k).collect();
-    let mut b = World::restore(w.vfs.clone(), 0.0, &w.state().expect("save")).expect("load");
-    assert!(b.piece_ignore.is_empty(), "the lists are not saved");
+    let mut a = World::restore(w.vfs.clone(), 0.0, &w.state().expect("save")).expect("load");
+    assert_eq!(a.piece_ignore, w.piece_ignore, "v51 keeps the lists");
+    let mut b = World::restore(w.vfs.clone(), 0.0, &w.state_v50().expect("v50 save")).expect("v50 load");
+    assert!(b.piece_ignore.is_empty(), "v50 has no lists");
     w.building_piece_fall(id, 50.0, 5.0, [1.0, 0.0, 0.0], None);
+    a.building_piece_fall(id, 50.0, 5.0, [1.0, 0.0, 0.0], None);
     b.building_piece_fall(id, 50.0, 5.0, [1.0, 0.0, 0.0], None);
+    assert_eq!(a.piece_ignore, w.piece_ignore, "a v51 load refuses as the running world");
     assert_eq!(b.piece_memo, w.piece_memo);
     let rebuilt: std::collections::BTreeSet<(u64, u32, u32)> = w.piece_ignore.iter().copied().filter(|&(_, a, c)| standing[a as usize] && standing[c as usize]).collect();
     assert_eq!(b.piece_ignore, rebuilt, "a load refuses the pairs that stood at the load");
@@ -7531,11 +7537,9 @@ fn install_piece_refusals_rebuild_after_a_load() {
 
 /// The poses the units' zones last boxed (`PoseState::zoned`, which the
 /// volumes the falling pieces meet follow) save in STATE_VERSION 51's
-/// trailer: a save and load in the middle of a fall gives back every
-/// unit's, and they go on as in the world that never stopped. (The fall
-/// itself need not: the refused piece pairs are not saved and a load
-/// rebuilds them from the pieces still standing, see
-/// `install_piece_refusals_rebuild_after_a_load`.)
+/// trailer with the refused piece pairs: a save and load in the middle of
+/// a fall gives back every unit's, and the fall goes on as in the world
+/// that never stopped.
 #[test]
 fn install_zoned_poses_save_across_a_fall() {
     let Some(mut w) = single_01(1) else { return };
@@ -7558,6 +7562,7 @@ fn install_zoned_poses_save_across_a_fall() {
         b.quant(TICK_MS);
     }
     assert_eq!(zoned(&b), zoned(&w), "the zoned poses go on alike");
+    assert_eq!(b.piece_bodies, w.piece_bodies, "the fall goes on alike");
     assert!(w.state_v50().is_ok(), "the v50 layout still writes");
 }
 
