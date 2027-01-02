@@ -860,6 +860,14 @@ pub struct World {
     /// Standing pieces' volumes by def and scale bits, as contact
     /// partners (model data, not saved; `piecebody`).
     pub piece_static: HashMap<(String, u32), Option<piecebody::PieceMass>>,
+    /// Whether two standing pieces of a building overlap, by building and
+    /// the pieces' indices, lower first (model data, not saved;
+    /// `piecebody`).
+    pub piece_overlap: HashMap<(u64, u32, u32), bool>,
+    /// The piece pairs whose contacts are refused: BuildingPieces that
+    /// overlapped while both were unbroken, by building and indices, lower
+    /// first (not saved, as the game's lists; `piecebody`).
+    pub piece_ignore: BTreeSet<(u64, u32, u32)>,
     /// Piece defs whose volumes have taken their random points (saved).
     pub pieces_sampled: BTreeSet<String>,
     /// Buildings' pieces since their first fall (saved).
@@ -1618,6 +1626,8 @@ impl World {
             felled: Default::default(),
             piece_sites: HashMap::new(),
             piece_static: HashMap::new(),
+            piece_overlap: HashMap::new(),
+            piece_ignore: BTreeSet::new(),
             pieces_sampled: BTreeSet::new(),
             piece_zone_draws: Vec::new(),
             piece_bodies: Vec::new(),

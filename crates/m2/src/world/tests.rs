@@ -5933,6 +5933,68 @@ fn av2k_pieces_closed_loop() {
     let bn: std::collections::BTreeSet<&str> = ps.iter().map(|p| p.name.as_str()).collect();
     let memo = super::build::PieceMemo { built: names.iter().map(|n| bn.contains(n.as_str()) || partners.contains(n)).collect(), broken: names.iter().map(|n| bn.contains(n.as_str())).collect() };
     eprintln!("house {house}: {} pieces broken, {} standing partners ({} matched in the site)", ps.len(), partners.len(), memo.built.iter().zip(&memo.broken).filter(|(b, k)| **b && !**k).count());
+    // Before the batch broke, its pieces and their partners stood: their
+    // overlaps then refuse their contacts (0x53e5a0, see
+    // note_piece_overlaps).
+    w.note_piece_overlaps(house, &memo.built);
+    eprintln!("refused piece pairs: {}", w.piece_ignore.len());
+    // Against the game's overlap adds (`ovl` rows, av2q on): the pairs of
+    // the house's pieces that overlapped while unbroken.
+    {
+        let own = rows.iter().find(|r| r["ev"] == "ovl" && broken.contains(r["e"].as_str().unwrap_or(""))).and_then(|r| r["own"].as_str());
+        if let Some(own) = own {
+            let mut game = std::collections::BTreeSet::new();
+            let mut pieces = std::collections::BTreeSet::new();
+            for r in rows.iter().filter(|r| r["ev"] == "ovl" && r["own"].as_str() == Some(own) && r["oown"].as_str() == Some(own)) {
+                let idx = |k: &str| r[k].as_str().and_then(|n| names.iter().position(|m| m.eq_ignore_ascii_case(n)));
+                if let (Some(a), Some(b)) = (idx("name"), idx("oname")) {
+                    game.insert((a.min(b) as u32, a.max(b) as u32));
+                    pieces.insert(a as u32);
+                    pieces.insert(b as u32);
+                }
+            }
+            let pv: Vec<u32> = pieces.iter().copied().collect();
+            let mut port = std::collections::BTreeSet::new();
+            for (k, &a) in pv.iter().enumerate() {
+                for &b in &pv[k + 1..] {
+                    if w.pieces_overlap(house as u64, a, b) {
+                        port.insert((a, b));
+                    }
+                }
+            }
+            eprintln!("overlap adds: {} pieces, game {} pairs, port {}, both {}; game only {:?}; port only {:?}", pv.len(), game.len(), port.len(), game.intersection(&port).count(), game.difference(&port).map(|&(a, b)| (&names[a as usize], &names[b as usize])).collect::<Vec<_>>(), port.difference(&game).map(|&(a, b)| (&names[a as usize], &names[b as usize])).collect::<Vec<_>>());
+        }
+    }
+    // Against the game's IgnoreContact results (`ign` rows, av2p on):
+    // the pairs of the batch and its house's pieces it met.
+    {
+        let mut ename: std::collections::BTreeMap<&str, String> = ps.iter().map(|p| (p.e.as_str(), p.name.clone())).collect();
+        for r in &rows {
+            if r["ev"] == "pr" && (t0..t_end).contains(&t(r)) && broken.contains(r["e0"].as_str().unwrap()) {
+                if let Some(n) = r["n1"].as_str().filter(|n| n.ends_with("peasant_house1")) {
+                    ename.entry(r["e1"].as_str().unwrap()).or_insert_with(|| n.to_ascii_lowercase());
+                }
+            }
+        }
+        let (mut game, mut seen) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        for r in rows.iter().filter(|r| r["ev"] == "ign" && (t0..t_end).contains(&t(r))) {
+            let (a, b) = (r["a"].as_str().unwrap(), r["b"].as_str().unwrap());
+            if !broken.contains(a) {
+                continue;
+            }
+            let (Some(na), Some(nb)) = (ename.get(a), ename.get(b)) else { continue };
+            let (Some(ia), Some(ib)) = (names.iter().position(|n| n == na), names.iter().position(|n| n == nb)) else { continue };
+            let k = (ia.min(ib) as u32, ia.max(ib) as u32);
+            seen.insert(k);
+            if r["rv"].as_i64() == Some(1) {
+                game.insert(k);
+            }
+        }
+        if !seen.is_empty() {
+            let port: std::collections::BTreeSet<(u32, u32)> = seen.iter().copied().filter(|&(a, b)| w.piece_ignore.contains(&(house as u64, a, b))).collect();
+            eprintln!("IgnoreContact: {} pairs asked, game refuses {}, port {}, both {}; game only {:?}, port only {:?}", seen.len(), game.len(), port.len(), game.intersection(&port).count(), game.difference(&port).map(|&(a, b)| (&names[a as usize], &names[b as usize])).collect::<Vec<_>>(), port.difference(&game).map(|&(a, b)| (&names[a as usize], &names[b as usize])).collect::<Vec<_>>());
+        }
+    }
     w.piece_memo.insert(house, memo);
     // The standing pieces are placed as the break places a piece: check
     // that placement on the broken ones against the game's matrices.
@@ -6045,13 +6107,13 @@ fn av2k_pieces_closed_loop() {
             // The standing volumes the game met: the nearest port one.
             let ids: Vec<usize> = (0..w.piece_bodies.len()).collect();
             let statics = w.static_pieces(&ids);
-            let sv: Vec<[f32; 12]> = statics.iter().flat_map(|(m, sw, _)| m.shapes.iter().map(move |(_, fr)| m2_game::buildings::pieces::m34_mul(fr, sw))).collect();
+            let sv: Vec<[f32; 12]> = statics.iter().flat_map(|(m, sw, _, _)| m.shapes.iter().map(move |(_, fr)| m2_game::buildings::pieces::m34_mul(fr, sw))).collect();
             // Every standing volume the game tested (any result) against
             // the port's standing set, by position.
             let near = |a: &[f32], b: &[f32]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-3);
             let tested: Vec<Vec<f32>> = rows.iter().filter(|r| r["ev"] == "col" && t(r) == tq).map(|r| fa(&r["w1"], 0, 3).to_vec()).collect();
             let (mut hit, mut miss) = (0, 0);
-            for (k, (m, sw, _)) in statics.iter().enumerate() {
+            for (k, (m, sw, _, _)) in statics.iter().enumerate() {
                 for (j, (_, fr)) in m.shapes.iter().enumerate() {
                     let c = m2_game::buildings::pieces::m34_mul(fr, sw);
                     if tested.iter().any(|g| near(g, &c[9..])) {
@@ -6086,7 +6148,7 @@ fn av2k_pieces_closed_loop() {
         if tq > quants[0].0 {
             let ids: Vec<usize> = (0..w.piece_bodies.len()).collect();
             let statics = w.static_pieces(&ids);
-            let sb: Vec<([f32; 6], &str)> = statics.iter().map(|(m, sw, n)| (crate::world::piecebody::boundary_box(m, sw), n.as_str())).collect();
+            let sb: Vec<([f32; 6], &str)> = statics.iter().map(|(m, sw, n, _)| (crate::world::piecebody::boundary_box(m, sw), n.as_str())).collect();
             for p in &ps {
                 let Some(b) = w.piece_bodies.iter().find(|b| b.def == p.name && b.broke == t0).and_then(|b| b.body) else { continue };
                 let mb = crate::world::piecebody::boundary_box(&w.piece_mass[&p.name], &b.world());
@@ -7406,6 +7468,34 @@ fn install_single_03_autofog_opens_the_touching_chain() {
         assert!(!f.fogged(k, z.center.x, z.center.y), "{c} explored");
     }
     eprintln!("autofog chain opened {t} ms ({q} quants) after the spawn, {closed} closed zones before");
+}
+
+/// The refused piece pairs (BuildingPiece lists, 0x53e5a0) are not saved:
+/// a load starts empty and rebuilds them from the overlaps of the pieces
+/// unbroken at the load, so after a save and load the next fall refuses
+/// exactly the pairs of pieces that stood at the load, while the running
+/// world also keeps the pairs of pieces broken before it.
+#[test]
+fn install_piece_refusals_rebuild_after_a_load() {
+    let Some(mut w) = single_01(1) else { return };
+    w.quant(TICK_MS);
+    let ids: Vec<(Id, String)> = w.ents.values().filter(|e| e.def.is_building()).map(|e| (e.id, e.def.name.clone())).collect();
+    let id = ids.into_iter().find(|(_, n)| w.piece_site(n).is_some_and(|s| s.pieces.len() > 4)).map(|(i, _)| i).expect("a building with pieces");
+    w.building_piece_fall(id, 100.0, 50.0, [1.0, 0.0, 0.0], None);
+    let first = w.piece_ignore.clone();
+    assert!(!first.is_empty(), "standing pieces overlap");
+    assert!(first.iter().all(|&(o, a, b)| o == id as u64 && a < b));
+    let m = w.piece_memo[&id].clone();
+    let standing: Vec<bool> = m.built.iter().zip(&m.broken).map(|(b, k)| *b && !*k).collect();
+    let mut b = World::restore(w.vfs.clone(), 0.0, &w.state().expect("save")).expect("load");
+    assert!(b.piece_ignore.is_empty(), "the lists are not saved");
+    w.building_piece_fall(id, 50.0, 5.0, [1.0, 0.0, 0.0], None);
+    b.building_piece_fall(id, 50.0, 5.0, [1.0, 0.0, 0.0], None);
+    assert_eq!(b.piece_memo, w.piece_memo);
+    let rebuilt: std::collections::BTreeSet<(u64, u32, u32)> = w.piece_ignore.iter().copied().filter(|&(_, a, c)| standing[a as usize] && standing[c as usize]).collect();
+    assert_eq!(b.piece_ignore, rebuilt, "a load refuses the pairs that stood at the load");
+    assert!(w.piece_ignore.is_superset(&first), "the lists only grow");
+    eprintln!("refused pairs: {} before the save, {} running, {} after the load", first.len(), w.piece_ignore.len(), b.piece_ignore.len());
 }
 
 /// Broken pieces fall as rigid bodies (STATE_VERSION 51) and save whole; a
