@@ -96,7 +96,7 @@ pub struct PieceMass {
 }
 
 /// A model volume's shape for traceable.dll.
-fn convex(s: &Shape) -> m2_sim::solid::Convex {
+pub(super) fn convex(s: &Shape) -> m2_sim::solid::Convex {
     use m2_sim::solid::Convex;
     match s {
         Shape::Box(h) => Convex::Box(*h),
@@ -385,6 +385,34 @@ fn piece_contacts(wa: [f32; 12], wb: [f32; 12], ma: &PieceMass, mb: &PieceMass, 
     out
 }
 
+/// A unit's contact volumes as the pieces meet them.
+#[derive(Clone)]
+pub(super) struct UnitPartner {
+    pub id: super::Id,
+    /// Each contact volume's shape and world matrix (eVolume +0x20).
+    pub vols: Vec<(m2_sim::solid::Convex, [f32; 12])>,
+    /// Its area's box in the storage (the zones' box through its matrix).
+    pub bx: [f32; 6],
+    pub material: pieces::Physics,
+}
+
+/// The contacts between a piece's volumes (frames on `wa`) and a unit's:
+/// every penetration, as [`piece_contacts`] (0x100530f0: depth at most
+/// 0.5, friction 0, the smaller restitution) [O].
+fn unit_contacts(wa: [f32; 12], ma: &PieceMass, u: &UnitPartner, dirs: &[[f32; 3]]) -> Vec<([f32; 3], [f32; 3], f32, f32)> {
+    use m2_sim::solid::{intersecting, Placed};
+    let (_, e) = m2_sim::contact::combine(m2_sim::contact::Material { friction: ma.friction, restitution: ma.restitution }, m2_sim::contact::Material { friction: u.material.friction, restitution: u.material.restitution });
+    let mut out = Vec::new();
+    for (sa, fa) in &ma.shapes {
+        let pa = Placed { shape: sa, m: pieces::m34_mul(fa, &wa) };
+        for (sb, wb) in &u.vols {
+            let Some(p) = intersecting(&pa, &Placed { shape: sb, m: *wb }, dirs) else { continue };
+            out.push((p.point, p.normal, p.depth.min(0.5), e));
+        }
+    }
+    out
+}
+
 /// Whether any volume of one piece meets one of the other's (eVolume::
 /// Collide's result, no facing test) [O].
 fn volumes_meet(wa: [f32; 12], wb: [f32; 12], ma: &PieceMass, mb: &PieceMass, dirs: &[[f32; 3]]) -> bool {
@@ -450,6 +478,40 @@ impl super::World {
         out
     }
 
+    /// The units the falling pieces can meet: each posed unit's contact
+    /// volumes where its zones last put them (`PoseState::zoned`, else its
+    /// pose), through its matrix, and its area's box.
+    pub(super) fn unit_partners(&self) -> Vec<UnitPartner> {
+        #[cfg(test)]
+        if let Some(u) = &self.unit_partners_rec {
+            return u.clone();
+        }
+        let mut out = Vec::new();
+        for (&id, st) in &self.poses {
+            let Some(e) = self.ents.get(&id) else { continue };
+            let Some(m) = e.def.pose.as_deref() else { continue };
+            let Some(pose) = st.zoned.as_ref().or(st.pose.as_ref()) else { continue };
+            let Some(local) = st.local else { continue };
+            let f = e.fwd;
+            let em = m2_world::Matrix34 { rows: [[f.x, f.y, 0.0], [-f.y, f.x, 0.0], [0.0, 0.0, 1.0]], pos: [e.pos.x, e.pos.y, e.z] };
+            let vols: Vec<(m2_sim::solid::Convex, [f32; 12])> = m.volume_frames(pose).into_iter().filter(|(_, _, contact)| *contact).map(|(sh, fr, _)| (sh, flat(&fr.then(&em)))).collect();
+            if vols.is_empty() {
+                continue;
+            }
+            let mut bx = [f32::MAX, f32::MAX, f32::MAX, f32::MIN, f32::MIN, f32::MIN];
+            for c in 0..8 {
+                let q = [local[if c & 1 == 0 { 0 } else { 3 }], local[if c & 2 == 0 { 1 } else { 4 }], local[if c & 4 == 0 { 2 } else { 5 }]];
+                let w = em.transform(q);
+                for j in 0..3 {
+                    bx[j] = bx[j].min(w[j]);
+                    bx[j + 3] = bx[j + 3].max(w[j]);
+                }
+            }
+            out.push(UnitPartner { id, vols, bx, material: m.material });
+        }
+        out
+    }
+
     /// Whether two pieces of one building pass through each other while
     /// they stand: their standing areas' boxes meet and a volume pair's
     /// Collide finds the overlap [O eStorage, eVolume::Collide]. Cached
@@ -511,6 +573,7 @@ impl super::World {
             let idx: Vec<usize> = (0..self.piece_bodies.len()).filter(|&i| self.piece_bodies[i].body.is_some()).collect();
             let mut bodies: Vec<Body> = idx.iter().map(|&i| self.piece_bodies[i].body.unwrap()).collect();
             let statics = self.static_pieces(&idx);
+            let units = self.unit_partners();
             let dirs = m2_sim::solid::directions();
             let mut list = Vec::new();
             let dbg = std::env::var_os("M2_DBG_CONTACTS").is_some();
@@ -583,6 +646,24 @@ impl super::World {
                         if dbg {
                             let cs = |m: &PieceMass, w: &[f32; 12]| m.shapes.iter().map(|(sh, fr)| { let c = pieces::m34_mul(fr, w); format!("{:?}@{:?}", sh, &c[9..]) }).collect::<Vec<_>>();
                             seen.push(format!("static {k} {sname} p {p:?} n {n:?} d {d}\n    body vols {:?}\n    static vols {:?}", cs(m, &cw[k]), cs(sm, sw)));
+                        }
+                        list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(k), None], p, n, d, 0.0, e));
+                    }
+                }
+                // Then the units whose areas meet the piece's, after the
+                // standing pieces [R av2q-39672: boss_ogre's `pr` row last
+                // in each piece's]: a unit does not simulate, so its side
+                // is static, and IgnoreContact is scene.dll's rule alone (no
+                // BuildingPiece list) [O], which refused none of the ogre's
+                // hits [R av2q].
+                for u in &units {
+                    if !boxes[k].is_some_and(|b| boxes_meet(&b, &u.bx)) {
+                        continue;
+                    }
+                    let Some(m) = self.piece_mass.get(&self.piece_bodies[i].def) else { continue };
+                    for (p, n, d, e) in unit_contacts(cw[k], m, u, &dirs) {
+                        if dbg {
+                            seen.push(format!("unit {k} {} p {p:?} n {n:?} d {d}", u.id));
                         }
                         list.push(m2_sim::contact::Contact::new(&mut bodies, [Some(k), None], p, n, d, 0.0, e));
                     }

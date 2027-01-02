@@ -69,6 +69,17 @@ pub struct PoseModel {
     scale: f32,
     /// Each volume: its bone, its own frame, its boundary points.
     volumes: Vec<(Option<usize>, Matrix34, Vec<[f32; 3]>)>,
+    /// Each volume's shape for traceable.dll, as `volumes` (None: no
+    /// shape the port knows).
+    shapes: Vec<Option<m2_sim::solid::Convex>>,
+    /// Each volume's VA_CONTACT as the def's `{"volumes" {"name" {able
+    /// {contact N}}}}` gives it (false without one) [I: the game sets it
+    /// on boss_ogre's selection boxes though their `able` says 0 (av2q
+    /// f1 148); what sets it at run time is not traced yet].
+    contact: Vec<bool>,
+    /// The def's `{"volumes" {defaultMaterial}}` physics (`/set/materials
+    /// .set`, the dummy's without one): the volumes' side of a contact.
+    pub material: m2_game::buildings::pieces::Physics,
     pub clips: Vec<PoseClip>,
     /// `move_default`: the walk clip and its speed.
     pub walk: Option<(usize, f32)>,
@@ -225,12 +236,32 @@ impl PoseModel {
             return None;
         }
         let mirror = sk.bones.iter().map(|b| det(&b.local.rows) < 0.0).collect();
-        let mut volumes = Vec::new();
+        let (mut volumes, mut shapes, mut contact) = (Vec::new(), Vec::new(), Vec::new());
         for v in doc.nodes().filter(|n| n.name.eq_ignore_ascii_case("volumes")).flat_map(|z| z.children()) {
             let bone = v.child("bone").and_then(|c| c.value(0)).and_then(Value::as_str).and_then(|b| sk.find(b));
             let pts = super::defs::boundary_points_of(v);
             volumes.push((bone, super::defs::volume_frame(v), pts));
+            shapes.push(m2_game::buildings::pieces::Shape::of(v).map(|s| super::piecebody::convex(&s)));
+            let able = def
+                .components("volumes")
+                .flat_map(|c| c.children())
+                .filter(|c| c.name.eq_ignore_ascii_case(&v.name))
+                .flat_map(|c| c.children())
+                .filter(|c| c.name.eq_ignore_ascii_case("able"))
+                .flat_map(|c| c.children())
+                .filter(|c| c.name.eq_ignore_ascii_case("contact"))
+                .filter_map(|c| c.value(0).and_then(Value::as_f64))
+                .last();
+            contact.push(able.is_some_and(|x| x != 0.0));
         }
+        let material = def
+            .components("volumes")
+            .flat_map(|c| c.children())
+            .find(|c| c.name.eq_ignore_ascii_case("defaultMaterial"))
+            .and_then(|c| c.value(0))
+            .and_then(Value::as_str)
+            .map(|m| m2_game::buildings::pieces::Materials::load(vfs).unwrap_or_default().physics(m))
+            .unwrap_or(m2_game::buildings::pieces::DUMMY);
         let mut clips: Vec<PoseClip> = Vec::new();
         let mut blends: HashMap<String, (String, bool)> = HashMap::new();
         for skn in def.components("Skeleton") {
@@ -298,7 +329,7 @@ impl PoseModel {
                 families.push(Family { walk, to_walk, to_idle });
             }
         }
-        Some(PoseModel { sk, mirror, scale, volumes, clips, walk, to_walk, to_idle, death, fsm: graph, families, pose_states })
+        Some(PoseModel { sk, mirror, scale, volumes, shapes, contact, material, clips, walk, to_walk, to_idle, death, fsm: graph, families, pose_states })
     }
 
     /// The family of subset `k` (the `WorkSubset`'s when there is none).
@@ -377,6 +408,30 @@ impl PoseModel {
             })
             .collect();
         self.sk.world_with(&locals)
+    }
+
+    /// The posed volumes with a shape, each with its world frame in model
+    /// space, the def scale applied: `eVolume::UpdateTransform`
+    /// (0x10091a60) makes a volume's matrix (+0x20) its model frame times
+    /// its bone's world matrix [O].
+    /// Each with its VA_CONTACT.
+    pub fn volume_frames(&self, p: &Pose) -> Vec<(m2_sim::solid::Convex, Matrix34, bool)> {
+        let world = self.world(p);
+        let k = Matrix34 { rows: [[self.scale, 0.0, 0.0], [0.0, self.scale, 0.0], [0.0, 0.0, self.scale]], pos: [0.0; 3] };
+        self.volumes
+            .iter()
+            .zip(&self.shapes)
+            .zip(&self.contact)
+            .filter_map(|(((bone, local, _), sh), &c)| {
+                let bw = bone.and_then(|i| world.get(i).copied()).unwrap_or(Matrix34::IDENTITY);
+                Some((sh.clone()?, local.then(&bw).then(&k), c))
+            })
+            .collect()
+    }
+
+    /// Each volume's own frame (the model's, unscaled) with its shape.
+    pub fn volume_shapes(&self) -> Vec<(Matrix34, Option<m2_sim::solid::Convex>)> {
+        self.volumes.iter().zip(&self.shapes).map(|((_, l, _), s)| (*l, s.clone())).collect()
     }
 
     /// The model-space box (min x, y, z, max x, y, z) of the posed volumes'
@@ -469,6 +524,12 @@ pub struct PoseState {
     /// the same entity quant).
     #[serde(skip)]
     pub pre: Option<Pose>,
+    /// The pose the zones last boxed (`local`), which the volumes'
+    /// matrices follow (UpdateTransform runs in that rebuild, 0x10097d70)
+    /// [O]. Saved apart from the rest (STATE_VERSION 51's trailer), so
+    /// the state's layout stays 42's.
+    #[serde(skip)]
+    pub zoned: Option<Pose>,
 }
 
 /// One quant of a unit's animation: `idle` its idle state after this

@@ -267,14 +267,18 @@ Interceptor.attach(ptr(0x5400a0), {
   },
 });
 // eVolume::Collide 0x10091b20 and traceable.dll's Intersecting
-// 0x1000bd70: the body-body contact inputs and outputs [O].
+// 0x1000bd70: the body-body contact inputs and outputs [O]; m1 is the
+// second volume's whole world matrix (+0x20: UpdateTransform 0x10091a60,
+// the volume's frame times its bone's world matrix), for partners whose
+// volumes follow an animated skeleton (units), f1 the volume def's
+// model frame (+0xc -> +0x50), which names it among the model's volumes.
 let ncol = 0, nisx = 0, dirsDone = false;
 Interceptor.attach(s(0x10091b20), {
   onEnter(a) {
     this.n = ++ncol;
     try {
       this.e0 = a[0].add(0x18).readPointer().toString(); this.e1 = a[1].add(0x18).readPointer().toString();
-      this.x = { v0: a[0].toString(), v1: a[1].toString(), w0: us(a[0].add(0x44), 3), w1: us(a[1].add(0x44), 3), o0: a[0].add(0x1c).readPointer().toString(), o1: a[1].add(0x1c).readPointer().toString() };
+      this.x = { v0: a[0].toString(), v1: a[1].toString(), w0: us(a[0].add(0x44), 3), w1: us(a[1].add(0x44), 3), m1: us(a[1].add(0x20), 12), f1: us(a[1].add(0xc).readPointer().add(0x50), 12), o0: a[0].add(0x1c).readPointer().toString(), o1: a[1].add(0x1c).readPointer().toString() };
     } catch (e) {}
     this.pen = a[2];
   },

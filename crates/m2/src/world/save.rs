@@ -104,7 +104,10 @@ use super::{fight, fog, Ent, Id, World};
 /// those falls when it lands, with no body. Then each network's landscape
 /// queue (`nav::Nav::landscape`), which a save below 51 has empty (its
 /// changes were run at once). Then the PopulationManager by kingdom (max,
-/// reserved, member slots), which a save below 51 has empty.
+/// reserved, member slots), which a save below 51 has empty. Then the pose
+/// each unit's zones last boxed (`pose::PoseState::zoned`, its volumes'
+/// matrices); a save below 51 (or an early 51 without it) has none, the
+/// volumes then taking the unit's pose until its next rebuild.
 pub const STATE_VERSION: u32 = 51;
 /// The oldest layout still read: 34, the networks whole.
 pub const OLDEST_STATE_VERSION: u32 = 34;
@@ -404,7 +407,11 @@ impl World {
         // STATE_VERSION 51: the pieces' bodies and the piece defs' inputs.
         let bytes = postcard::to_extend(&(&self.piece_bodies, &self.piece_mass), bytes).map_err(|e| anyhow!("save state: {e}"))?;
         let bytes = postcard::to_extend(&self.nav.landscape, bytes).map_err(|e| anyhow!("save state: {e}"))?;
-        postcard::to_extend(&self.population_state(), bytes).map_err(|e| anyhow!("save state: {e}"))
+        let bytes = postcard::to_extend(&self.population_state(), bytes).map_err(|e| anyhow!("save state: {e}"))?;
+        // Then the poses the units' zones last boxed, which their volumes
+        // follow (`PoseState::zoned`).
+        let zoned: BTreeMap<Id, &super::pose::Pose> = self.poses.iter().filter_map(|(id, p)| Some((*id, p.zoned.as_ref()?))).collect();
+        postcard::to_extend(&zoned, bytes).map_err(|e| anyhow!("save state: {e}"))
     }
 
     /// The PopulationManager as saved (STATE_VERSION 51): by kingdom, max,
@@ -525,12 +532,14 @@ impl World {
         };
         // The pieces' bodies (51).
         type Bodies = (Vec<super::piecebody::PieceBody>, BTreeMap<String, super::piecebody::PieceMass>);
-        let (bodies, landscape, population): (Option<Bodies>, Vec<Vec<[f32; 4]>>, PopulationState) = if s.version >= 51 {
+        let (bodies, landscape, population, zoned): (Option<Bodies>, Vec<Vec<[f32; 4]>>, PopulationState, BTreeMap<Id, super::pose::Pose>) = if s.version >= 51 {
             let (b, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state piece bodies: {e}"))?;
             let (l, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state landscape queues: {e}"))?;
-            (Some(b), l, postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state population: {e}"))?.0)
+            let (p, rest) = postcard::take_from_bytes(rest).map_err(|e| anyhow!("save state population: {e}"))?;
+            let z = if rest.is_empty() { BTreeMap::new() } else { postcard::from_bytes(rest).map_err(|e| anyhow!("save state zoned poses: {e}"))? };
+            (Some(b), l, p, z)
         } else {
-            (None, Vec::new(), PopulationState::new())
+            (None, Vec::new(), PopulationState::new(), BTreeMap::new())
         };
         if !s.dir.eq_ignore_ascii_case(&self.dir) || s.seed != self.seed {
             return Err(anyhow!("the save is of {} (seed {}), not {} (seed {})", s.dir, s.seed, self.dir, self.seed));
@@ -716,6 +725,11 @@ impl World {
                     .filter(|e| e.alive && e.quanted && e.def.pose.is_some() && e.def.has_zones)
                     .map(|e| (e.id, super::pose::PoseState { zone: m2_sim::timers::Periodic { deadline: now.max(1) }, ..Default::default() }))
                     .collect();
+            }
+        }
+        for (id, z) in zoned {
+            if let Some(st) = self.poses.get_mut(&id) {
+                st.zoned = Some(z);
             }
         }
         Ok(())

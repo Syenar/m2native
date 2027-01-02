@@ -6188,6 +6188,37 @@ fn av2k_pieces_closed_loop() {
                 }
             }
         }
+        // The units the pieces meet this quant, from the recording's
+        // volume matrices (`col` m1, f1: av2r on) [R].
+        {
+            let broken_e: std::collections::BTreeSet<&str> = ps.iter().map(|p| p.e.as_str()).collect();
+            let mut units: BTreeMap<String, crate::world::piecebody::UnitPartner> = BTreeMap::new();
+            let mut cur: Option<String> = None;
+            for r in rows.iter().filter(|r| t(r) == tq) {
+                if r["ev"] == "pr" {
+                    let n1 = r["n1"].as_str().unwrap_or("").to_ascii_lowercase();
+                    cur = (broken_e.contains(r["e0"].as_str().unwrap_or("")) && !n1.ends_with("peasant_house1")).then_some(n1);
+                    continue;
+                }
+                let Some(name) = cur.as_ref() else { continue };
+                if r["ev"] != "col" || r["m1"].is_null() || r["f1"].is_null() {
+                    continue;
+                }
+                let Some(e) = w.ents.values().find(|e| e.def.name.eq_ignore_ascii_case(name)) else { continue };
+                let Some(m) = e.def.pose.clone() else { continue };
+                let m1: [f32; 12] = std::array::from_fn(|k| f(&r["m1"][k]));
+                let f1: [f32; 12] = std::array::from_fn(|k| f(&r["f1"][k]));
+                let Some(sh) = m.volume_shapes().into_iter().find(|(l, _)| (0..3).all(|a| (0..3).all(|b| (l.rows[a][b] - f1[a * 3 + b]).abs() < 1e-4)) && (0..3).all(|a| (l.pos[a] - f1[9 + a]).abs() < 1e-4)).and_then(|(_, s)| s) else {
+                    eprintln!("unit {name} volume frame {f1:?}: no model volume");
+                    continue;
+                };
+                let u = units.entry(format!("{name} {}", r["e1"])).or_insert_with(|| crate::world::piecebody::UnitPartner { id: e.id, vols: Vec::new(), bx: [f32::MIN, f32::MIN, f32::MIN, f32::MAX, f32::MAX, f32::MAX], material: m.material });
+                if !u.vols.iter().any(|(_, wm)| *wm == m1) {
+                    u.vols.push((sh, m1));
+                }
+            }
+            w.unit_partners_rec = Some(units.into_values().collect());
+        }
         w.piece_bodies_quant();
         for (k, p) in ps.iter().enumerate() {
             let Some(pb) = w.piece_bodies.iter().find(|b| b.def == p.name && b.broke == t0) else { continue };
@@ -7498,6 +7529,38 @@ fn install_piece_refusals_rebuild_after_a_load() {
     eprintln!("refused pairs: {} before the save, {} running, {} after the load", first.len(), w.piece_ignore.len(), b.piece_ignore.len());
 }
 
+/// The poses the units' zones last boxed (`PoseState::zoned`, which the
+/// volumes the falling pieces meet follow) save in STATE_VERSION 51's
+/// trailer: a save and load in the middle of a fall gives back every
+/// unit's, and they go on as in the world that never stopped. (The fall
+/// itself need not: the refused piece pairs are not saved and a load
+/// rebuilds them from the pieces still standing, see
+/// `install_piece_refusals_rebuild_after_a_load`.)
+#[test]
+fn install_zoned_poses_save_across_a_fall() {
+    let Some(mut w) = single_01(1) else { return };
+    for _ in 0..20 {
+        w.quant(TICK_MS);
+    }
+    let ids: Vec<(Id, String)> = w.ents.values().filter(|e| e.def.is_building()).map(|e| (e.id, e.def.name.clone())).collect();
+    let id = ids.into_iter().find(|(_, n)| w.piece_site(n).is_some_and(|s| !s.pieces.is_empty())).map(|(i, _)| i).expect("a building with pieces");
+    w.building_piece_fall(id, 100.0, 5.0, [1.0, 0.0, 0.0], None);
+    for _ in 0..3 {
+        w.quant(TICK_MS);
+    }
+    assert!(!w.piece_bodies.is_empty(), "a fall in progress");
+    let zoned = |w: &World| w.poses.iter().filter_map(|(id, p)| Some((*id, p.zoned.clone()?))).collect::<BTreeMap<_, _>>();
+    assert!(!zoned(&w).is_empty(), "units have zoned poses");
+    let mut b = World::restore(w.vfs.clone(), 0.0, &w.state().expect("save")).expect("load");
+    assert_eq!(zoned(&b), zoned(&w), "the zoned poses come back");
+    for _ in 0..40 {
+        w.quant(TICK_MS);
+        b.quant(TICK_MS);
+    }
+    assert_eq!(zoned(&b), zoned(&w), "the zoned poses go on alike");
+    assert!(w.state_v50().is_ok(), "the v50 layout still writes");
+}
+
 /// Broken pieces fall as rigid bodies (STATE_VERSION 51) and save whole; a
 /// STATE_VERSION 50 save of the same moment (its falls still to rest, no
 /// bodies) loads them as bodiless rests that draw and go when due.
@@ -7511,10 +7574,19 @@ fn install_piece_bodies_fall_and_old_saves_rest() {
     let n = w.piece_bodies.len();
     assert!(n > 0, "pieces broke");
     assert!(w.piece_bodies.iter().all(|p| p.body.is_some()), "every piece simulates");
-    let z0: Vec<f32> = w.piece_bodies.iter().map(|p| p.at[2]).collect();
+    // Centre against centre: `at` starts at the piece's bone and becomes
+    // the body's centre from its first step, so it cannot measure a fall.
+    let z0: Vec<f32> = w.piece_bodies.iter().map(|p| p.body.unwrap().pos[2]).collect();
     w.quant(TICK_MS);
     w.quant(TICK_MS);
-    assert!(w.piece_bodies.iter().zip(&z0).any(|(p, z)| p.at[2] < *z), "the pieces fall");
+    // Every piece drops: the pairs that overlapped while standing refuse
+    // each other (IgnoreContact, as the game refuses every such first-quant
+    // hit [R av2k, av2p, av2q]), so nothing pushes a piece up out of the
+    // building; without that rule three of these rise.
+    for (p, z) in w.piece_bodies.iter().zip(&z0) {
+        let b = p.body.unwrap();
+        assert!(b.pos[2] < *z && b.vel[2] < 0.0, "{} falls: centre z {z} -> {}, vz {}", p.def, b.pos[2], b.vel[2]);
+    }
     // The current layout keeps the bodies bit for bit.
     let b = World::restore(w.vfs.clone(), 0.0, &w.state().expect("save")).expect("load");
     assert_eq!(b.piece_bodies, w.piece_bodies);
