@@ -831,6 +831,12 @@ impl Panels {
                         if let Some(t) = image_of(gui, &x.def.name) {
                             vars.push(("obj_icon".into(), Value::Str(t)));
                         }
+                        // 0x46dab0's `obj_text`: a hero's Level extender
+                        // level (0x572060, index 0x46e960, 0x751910), else
+                        // empty [O, REA 0x5da300 / 0x46dab0; R r87d: `3`
+                        // for a level-3 mage].
+                        let lvl = if x.has_class("hero") { x.fighter.level.level } else { 0 };
+                        vars.push(("obj_text".into(), Value::Str(if lvl < 1 { String::new() } else { lvl.to_string() })));
                         ListItem { captions: Vec::new(), textures: Vec::new(), vars }
                     })
                     .collect();
@@ -963,10 +969,12 @@ impl Panels {
                     rows.push(Panels::icon_row(icon, String::new(), format!("name{{#{class}_name}}")));
                 }
                 // Artefacts, elixirs and enchants: the shop's icon by
-                // name (`IMG_SELL_<NAME>`) [I].
+                // name, written `IMG_sell_<name>` [R r87d: the super_mage's
+                // `IMG_sell_artefact_of_regeneration`; the rule for the
+                // others is I].
                 Item::Artefact { name, .. } | Item::Elixir { name, .. } | Item::Enchant { name, .. } => {
                     let up = name.to_ascii_uppercase();
-                    if let Some(icon) = Panels::first_texture(gui, &[format!("IMG_SELL_{up}"), format!("IMG_PERK_{up}")]) {
+                    if let Some(icon) = Panels::first_texture(gui, &[format!("IMG_sell_{name}"), format!("IMG_PERK_{up}")]) {
                         arts.push(Panels::icon_row(icon, String::new(), format!("name{{#{name}_name}}")));
                     }
                 }
@@ -1377,6 +1385,41 @@ mod tests {
         assert!(Panels::action_rows(&gui, &w, guild).is_empty());
     }
 
+    /// A guild's Residents and Visitors rows (0x5da300 → 0x46dab0: icon,
+    /// tag, `obj_text`): `obj_text` is a hero's Level extender level
+    /// (0x572060, index 0x46e960, written by 0x751910), else empty [O, REA];
+    /// [R r87d-27788] the Wizards Guild's Residents page showed
+    /// `IMG_hero_mage` with `3` while a level-3 hero_mage lived.
+    #[test]
+    fn install_guild_resident_rows_show_the_level() {
+        let Some(vfs) = m2_game::install::vfs() else { return };
+        let gui = Gui::load(&vfs).unwrap();
+        let vfs = std::sync::Arc::new(vfs);
+        let mut w = World::load(vfs.clone(), "map/single_missions/single_01", 0.0, 1).unwrap();
+        w.quant(crate::world::TICK_MS);
+        let k = w.player.unwrap();
+        let guild = w.ents.values().find(|e| e.alive && e.def.name.eq_ignore_ascii_case("guild_mage")).map(|e| e.id).unwrap();
+        w.ents.get_mut(&guild).unwrap().kingdom = Some(k);
+        let at = w.ents[&guild].pos;
+        let hero = w.spawn_unit_at("hero_mage", at, Some(k), None).unwrap();
+        w.set_level(hero, 3);
+        assert_eq!(w.ents[&hero].fighter.level.level, 3);
+        for e in w.ents.values_mut() {
+            if e.home == Some(guild) {
+                e.home = None;
+            }
+        }
+        w.ents.get_mut(&hero).unwrap().home = Some(guild);
+        let mut win = gui.window(&vfs, "GAME_WINDOW").unwrap();
+        win.layout(1280, 725);
+        let mut p = Panels::new();
+        p.card = Some((guild, Tab::Tenants));
+        p.fill_card(&mut win, &gui, &vfs, &w);
+        let l = win.root.find("tenants_LIST").unwrap();
+        let rows: Vec<(String, String)> = l.children.iter().filter(|c| c.name.starts_with("item") && c.visible()).map(|c| (c.find("obj_icon").map(|i| i.props.str("texture").to_string()).unwrap_or_default(), c.find("obj_text").map(|i| i.props.str("caption").to_string()).unwrap_or_default())).collect();
+        assert_eq!(rows, [("IMG_hero_mage".to_owned(), "3".to_owned())]);
+    }
+
     /// Run r59 (single_01, record_guitree.js, record_actmgr.js): with a
     /// health potion the warrior's card shows it in `bottles_LIST` as
     /// `img_sell_potion_health` with the count `1`, and the backpack page
@@ -1503,7 +1546,7 @@ mod tests {
         let (bottles, backpack) = (rows(&win, "bottles_LIST"), rows(&win, "backpack_LIST"));
         eprintln!("bottles {bottles:?} backpack {backpack:?}");
         assert_eq!(bottles, [("img_sell_potion_mana".to_owned(), "5".to_owned())]);
-        assert_eq!(backpack, [("IMG_SELL_ARTEFACT_OF_REGENERATION".to_owned(), String::new())]);
+        assert_eq!(backpack, [("IMG_sell_artefact_of_regeneration".to_owned(), String::new())]);
     }
 
     #[test]
